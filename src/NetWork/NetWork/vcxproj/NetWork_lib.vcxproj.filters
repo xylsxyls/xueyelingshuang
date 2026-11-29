@@ -71,9 +71,14 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\NetWorkHostPools.h" />
+    <ClInclude Include="..\src\NetWorkQueueConfig.h" />
+    <ClInclude Include="..\src\NetWorkQueueConfig.inl" />
+    <ClInclude Include="..\src\NetWorkWorkerConfig.h" />
     <ClInclude Include="..\src\NetWorkFilePools.h" />
     <ClCompile Include="..\src\NetWorkHostPools.cpp" />
     <ClCompile Include="..\src\NetWorkFilePools.cpp" />
+    <ClCompile Include="..\src\NetWorkQueueConfig.cpp" />
+    <ClCompile Include="..\src\NetWorkWorkerConfig.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\NetWorkWorker.h" />

@@ -44,12 +44,10 @@ public:
     */
     bool publish(const char* source, const char* destination, bool replace);
 
-    /** 复制借用的系统句柄
-    @param [in] native 原句柄
-    @param [in] writable 当前工作是否允许写
-    @return 是否成功
+    /** 将请求已经拥有的只读副本转入新建的文件记录
+    @param [in,out] native 独占系统句柄，移交后为-1
     */
-    bool duplicate(intptr_t native, bool writable);
+    void adoptReadHandle(intptr_t& native);
 
     /** 转交系统有界位置读
     @param [in] offset 位置
@@ -126,7 +124,7 @@ private:
 struct NetFileIoEntry
 {
 public:
-    // 请求标量副本，借用指针均清空，数据由下列独占字段保留
+    // 请求标量副本，借用指针均清空；descriptor仅持有接纳时取得、尚未移交的副本，否则为-1
     NetFileIoRequest m_request;
     // 文件执行者写结果，完成原子发布后只读；bytes在owner的peek时绑定
     NetFileIoResult m_result;
@@ -153,7 +151,7 @@ public:
     */
     explicit NetFileIoEntry(const NetFileIoRequest& request);
 
-    /** 擦除输入/输出
+    /** 关闭尚未移交的句柄副本并擦除输入/输出
     */
     ~NetFileIoEntry();
 };
@@ -184,15 +182,21 @@ class NetFileIoState
     */
     void execute(NetFileIoEntry& entry);
 
-    /** 文件执行者中的增量摘要，逐64KiB检查停止/取消
+    /** 文件执行者中的增量摘要，按配置的摘要块大小检查停止和取消，默认每64KiB一次
     @param [in,out] entry 工作
     @param [in] file 已打开句柄
     */
     void hash(NetFileIoEntry& entry, NetFileIoHandle& file);
 
   public:
-    // 持久计数提示；等待有100ms兜底，提示失败不会导致停止永久挂起
+    // 持久计数提示；等待按配置的间隔兜底，提示失败不会导致停止永久挂起
     Semaphore m_wake;
+    // 构造时冻结的文件线程空闲重查间隔及维护量
+    const uint32_t m_idleWaitMs;
+    // 每次空闲重查后执行的维护工作量
+    const size_t m_maintenanceBudget;
+    // 每次摘要更新前读取的最大字节数
+    const uint32_t m_hashChunkBytes;
     // 合并提示；实际队列发布先于置位，空观察后消费提示并再次检查队列
     std::atomic<bool> m_notified;
     // 0开放、1唯一提交者在途、2关闭、3关闭且原提交者仍在途；不是互斥锁
@@ -223,8 +227,6 @@ class NetFileIoState
     uint64_t m_allocatedRequest;
     // 唯一文件执行者分配的文件编号高水位，关闭后不复用
     uint64_t m_lastFile;
-    // 已接纳WRITE副本总字节，仅统计；consume后归还实际缓冲
-    uint64_t m_inputBytes;
     // 已经构造的协调状态数，存在任何文件后端时禁止替换默认配置
     static std::atomic<size_t> m_instances;
 };

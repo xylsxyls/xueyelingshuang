@@ -1,7 +1,7 @@
 {
     "cmake.sourceDirectory": "${workspaceFolder}/scripts/",
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=",
+        "-DLIBRARIESRELY=libNetPeerd.so;libNetInterfaced.so;libNetChanneld.so;libCTaskThreadManagerd.so;libCSystemd.so;libCStringManagerd.so;libSemaphored.so;libLockFreeQueued.so;libLockFreeHashMapd.so;libLockFreeMapd.so;libCEncodeDecoded.so",
         "-DBIT=32",
         "-DDLLLIB=dll",
         "-DDEBUGRELEASE=debug"

@@ -20,8 +20,8 @@ extern "C"
     NET_WORK_C_EXPORT NetWorkAPI uint32_t netWorkPointerBytes(void);
 
     /** 程序入口选择默认字节宿主，必须先于任何网络工作执行者或实例创建
-    @param [in] functions 不可空的完整v1表，context借用到全部实例释放；成功后不允许更换
-    @return OK、INVALID_ARGUMENT或INVALID_STATE；不创建连接/线程/文件
+    @param [in] functions 非空的完整 v1 表。登记后不可更换，context 及其引用须有效至所有宿主调用结束，包括最后一个套接字释放后的 netWorkRandomBytes 和新实例创建
+    @return NI_OK 表示配置完成。原生端先登记字节宿主，再按需登记文件工厂；后一步失败时返回其错误，已登记的字节宿主继续生效
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netWorkConfigureHost(const NetHostFunctions* functions);
 

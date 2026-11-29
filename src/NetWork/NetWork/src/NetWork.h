@@ -1,39 +1,51 @@
 ﻿#pragma once
 #include "NetWorkBackend.h"
+#include "NetWorkWorkerConfig.h"
 #include "NetWorkTypes.h"
 #include "NetWorkHostPools.h"
 #include "NetWorkFilePools.h"
 #include "NetPeer/NetPeerAPI.h"
 #include "NetWorkClientSession.h"
 #include "NetWorkEndpointRouter.h"
-#ifndef __EMSCRIPTEN__
-#include "NetNativeFileIo.h"
-#endif
 
 class NetWorkSenderState;
 
-/** 本库主入口，登记宿主并创建独立发送器；不拥有全局业务会话或增加调度层
+/** 本库主入口，登记宿主并创建独立发送器。所有客户端的生命周期操作由进程内同一线程串行调用。
 */
 class NetWorkAPI NetWork
 {
 public:
     /** 首次连接前设置并行send执行者数量，线程按需创建；只有生命周期owner调用
-    @param [in] count 非零线程数，串行post使用另外一个共享执行者
+    @param [in] count 并行执行者槽位数，范围 1 至 UINT32_MAX-1，串行 post 使用独立槽位
     @return NI_OK或参数/生命周期错误，存在工作者时不得修改
     */
     static int32_t configureWorkers(uint32_t count);
 
+    /** 在首个连接前或所有工作者退出后，分别配置两种执行者。
+    @param [in] count 并行执行者数量，范围 1 至 UINT32_MAX-1
+    @param [in] parallel 并行执行者的线程、命令池、本地等待池及调度参数
+    @param [in] serial 串行执行者的独立参数，所有串行客户端共享该执行者
+    @return NI_OK 或参数、生命周期、内存错误
+    */
+    static int32_t configureWorkers(uint32_t count, const NetWorkWorkerConfig& parallel, const NetWorkWorkerConfig& serial);
+
+    /** 在进程任务管理器首次使用前配置共享线程登记表，保留依赖库的结果。
+    @param [in] config 本模块协议及文件线程使用的管理器配置，各执行者的线程参数另行指定
+    @return 任务管理器的配置结果，已有工作线程或正在创建、批量退出时拒绝重配
+    */
+    static CTaskThreadResult configureTaskManager(const CTaskThreadManagerConfig& config);
+
     /** 低层句柄在首次连接前选择执行者类别，仅生命周期owner调用
     @param [in] client 已创建但从未连接的句柄
     @param [in] parallel true为并行send，false为串行post
-    @return NI_OK或参数/生命周期错误
+    @return NI_OK 表示设置成功。无效参数返回 NI_INVALID_ARGUMENT，活动或已绑定执行者返回 NI_INVALID_STATE。首次连接失败后若旧线程暂时无法注销，返回其资源错误，可在配额恢复后重试
     */
     int32_t clientConfigureDispatch(NetWorkClientHandle client, bool parallel);
 
     /** prepare之后首次连接前选择调度，配置/连接/销毁由一个生命周期owner串行执行
     @param [in] client 已prepare但从未连接的客户端
-    @param [in] parallel true分配并行send执行者，false归共享串行post执行者；默认true
-    @return NI_OK或参数/生命周期错误；调用方必须只使用所选send或post，不能混用
+    @param [in] parallel true 分配并行 send 执行者，false 选择共享串行 post 执行者。默认 true，同一代业务调用须使用所选方式
+    @return NI_OK 表示设置成功。无效参数返回 NI_INVALID_ARGUMENT，活动或已绑定执行者返回 NI_INVALID_STATE。首次连接失败后若旧线程暂时无法注销，返回其资源错误，可在配额恢复后重试
     */
     int32_t configureDispatch(NetWorkSenderState* client, bool parallel);
 
@@ -62,10 +74,17 @@ public:
     */
     int32_t prepareGateway(NetWorkSenderState* client);
 
+    /** 以指定配置首次准备客户端，失败后可重试。
+    @param [in] client 由本提供方创建的静止状态
+    @param [in] config 创建前复制的各条传输路径配置；回调仅在本次调用期间执行
+    @return 已准备或重入返回 NI_INVALID_STATE，其他返回值与 clientCreate 相同
+    */
+    int32_t prepareGateway(NetWorkSenderState* client, const NetPeerConfig& config);
+
     /** 连接安全网关；桌面IPC经已配置后端接本机网关，进程内接远端数值IP
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
-    @param [in] options v1客户端配置；nonce由核心强随机生成
+    @param [in] options 直连使用调用方提供的 TLS 信任根和主机名，nonce 由核心强随机生成
     @param [in] listener 借用至停止；桌面和NetPeer回调在poll执行者，NetWork在内部执行者；禁止销毁或等待
     未启用 pthreads 的 Wasm 返回 NI_NOT_SUPPORTED。
     @return OK接纳，真实就绪由回调；不降级旧协议
@@ -76,7 +95,7 @@ public:
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
     @param [in] product 目标服务号，每对象本代次固定一个目标
-    @param [in] options 原v1配置布局，地址/能力/设备/强随机/期限有效，信任根/服务身份内置
+    @param [in] options v1 地址、能力、设备、强随机及期限配置。内置业务通道用内置 CA 验证 service.<十进制产品号>；自定义发现器的 start 会收到调用方的 TLS 配置
     @param [in] listener 借用至停止；请求/取消/文件接口与原方法一致
     未启用 pthreads 的 Wasm 返回 NI_NOT_SUPPORTED。
     @return NI_OK接纳；真实业务TLS及握手完成后才ready
@@ -106,6 +125,14 @@ public:
     @return NI_OK或参数/资源/状态错误；失败保留原池
     */
     int32_t configureSubmissionPools(NetWorkSenderState* client, const NetSenderSubmissionPools& pools);
+
+    /** 在提交层空闲且连接代次为 0 时配置提交池和命令预算。连接过的客户端即使已停止也返回 NI_INVALID_STATE。
+    @param [in] client 本提供方已准备的客户端
+    @param [in] pools 各提交资源的独立物理池
+    @param [in] options 当前客户端的提交配置
+    @return NI_OK 或参数、状态、资源错误
+    */
+    int32_t configureSubmissionPools(NetWorkSenderState* client, const NetSenderSubmissionPools& pools, const NetSenderSubmissionOptions& options);
 
     /** 连接前设置公开无秘密RPC压缩候选，默认空；不压缩身份秘密和文件内容
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
@@ -179,7 +206,7 @@ public:
 
     /** 由非GUI生命期owner释放完整上下文，仅在实际停止、生产者退出及回调收敛之后调用
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
-    回调/poll或异步资源未收敛时保留对象，继续推进后重试；成功后须重新createClient再prepare。
+    NetWork 在关闭期间用 sendResult 逐张领取票据终态，待 pollGateway 返回 NI_OK 后销毁。销毁失败时保留原句柄，待资源可用后重试 destroyClient。成功后须重新 createClient 再 prepare。
     @param [in,out] client 本提供方创建的客户端或空；成功销毁置空，失败保留
     @return NI_OK已释放或原本为空；负数表示未释放，调用方仍须持有对象
     */
@@ -199,7 +226,7 @@ public:
     */
     uint64_t gatewayGeneration(NetWorkSenderState* client) const;
 
-    /** 最近有返回码操作的诊断；状态查询、成功poll及关闭不清除它。多生产者以各次函数直接返回值为准
+    /** 当前客户端的操作诊断，包括带票据提交的接纳结果。状态及票据查询、成功poll、关闭请求保留该值。多生产者以各次直接返回值为准
     线程：NetWork支持同一客户端并发查询；桌面src/NetSender和NetPeer仅同一执行者串行查询。可在回调中查询，不得与生命周期变更并发
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
     @return NetInterface结果
@@ -227,18 +254,26 @@ public:
     */
     int32_t sendData(NetWorkSenderState* client, const NetInterfaceFrame& frame);
 
-    /** 创建独立客户端；不创建线程
-    线程：由本句柄唯一生命周期owner串行调用，不能与提交或回调并发
+    /** 创建独立客户端，不启动线程。原生端先按需登记文件工厂，再配置 Peer；后续创建失败时已登记的工厂继续生效。
+    线程：由进程内所有 NetWork 客户端共用的唯一生命周期线程串行调用，不能与提交或回调并发
     @param [in] callbacks v1完整回调表，四个函数均不可空
     @param [out] handle 不可空，失败清零
     @return NI_OK或负数
     */
     int32_t clientCreate(const NetWorkClientCallbacks* callbacks, NetWorkClientHandle* handle);
 
-    /** 收敛回调并释放；context须仍存活
-    线程：由本句柄唯一生命周期owner串行调用，不能与提交或回调并发
+    /** 原生端先按需登记文件工厂，再同步配置 Peer 的直连、业务网关、发现路径及派发器。配置失败时不发布句柄，已登记的工厂继续生效。
+    @param [in] callbacks 完整 v1 回调表
+    @param [out] handle 成功时接收句柄，失败置空
+    @param [in] config 三条独立路径的配置；回调仅在创建期间配置会话和派发器；提交对象及唤醒门由 NetWork 管理，配置期间保持静止
+    @return NI_OK 或配置、内存错误，初始化回调的负值原样返回
+    */
+    int32_t clientCreate(const NetWorkClientCallbacks* callbacks, NetWorkClientHandle* handle, const NetPeerConfig& config);
+
+    /** 回收已停止的客户端。先停止生产者、等待回调退出并通过 clientPoll 观察到 NI_OK；context 须有效至销毁成功
+    线程：由进程内所有 NetWork 客户端共用的唯一生命周期线程串行调用，不能与提交或回调并发
     @param [in] handle 有效句柄或null；禁止重复销毁
-    @return OK；回调/poll或异步资源尚未收敛时INVALID_STATE且句柄仍有效，继续poll后重试
+    @return NI_OK 表示已释放或原本为空。负值保留句柄；未收敛时 NI_INVALID_STATE，最后一个工作者暂时无法注销时可返回 NI_LIMIT_EXCEEDED，资源恢复后重试
     */
     int32_t clientDestroy(NetWorkClientHandle handle);
 
@@ -263,8 +298,16 @@ public:
     */
     int32_t clientConfigureSubmissionPools(NetWorkClientHandle handle, const NetSenderSubmissionPools& pools);
 
+    /** 在提交层空闲且连接代次为 0 时配置提交池和命令预算。连接过的客户端即使已停止也返回 NI_INVALID_STATE。
+    @param [in] handle 本提供方已准备的客户端
+    @param [in] pools 各提交资源的独立物理池
+    @param [in] options 当前客户端的提交配置
+    @return NI_OK 或参数、状态、资源错误
+    */
+    int32_t clientConfigureSubmissionPools(NetWorkClientHandle handle, const NetSenderSubmissionPools& pools, const NetSenderSubmissionOptions& options);
+
     /** 连接前配置公开RPC压缩白名单；不改变v1结构，不配置敏感内容或文件类型
-    线程：由本句柄唯一生命周期owner串行调用，不能与提交或回调并发
+    线程：由进程内所有 NetWork 客户端共用的唯一生命周期线程串行调用，不能与提交或回调并发
     @param [in] handle 静止的独立客户端
     @param [in] types count非零时不可空，调用时借用
     @param [in] count 非负项数，0清空
@@ -273,7 +316,7 @@ public:
     int32_t clientConfigureCompression(NetWorkClientHandle handle, const uint32_t* types, uint32_t count);
 
     /** 启动前配置v3备用入口及公开缓存，不改变原v1结构布局
-    线程：由本句柄唯一生命周期owner串行调用，不能与提交或回调并发
+    线程：由进程内所有 NetWork 客户端共用的唯一生命周期线程串行调用，不能与提交或回调并发
     @param [in] handle 独立客户端；多个服务用独立句柄
     @param [in] seeds 可空NUL结尾IP:port,[IPv6]:port列表，最大4096字节；空用连接默认地址
     @param [in] cachePath 可空UTF8路径，空为内存缓存
@@ -282,19 +325,19 @@ public:
     int32_t clientConfigureGateways(NetWorkClientHandle handle, const char* seeds, const char* cachePath);
 
     /** 启动或重连，证书/地址调用时借用，随机context仍借用至关闭
-    线程：由本句柄唯一生命周期owner串行调用，不能与提交或回调并发
+    线程：由进程内所有 NetWork 客户端共用的唯一生命周期线程串行调用，不能与提交或回调并发
     @param [in] handle 独立客户端
-    @param [in] options v1配置
+    @param [in] options 直连使用 v1 配置中的 TLS 信任根和主机名
     未启用 pthreads 的 Wasm 返回 NI_NOT_SUPPORTED。
-    @return 与NetSession.connect相同
+    @return NI_OK 表示工作者已接纳连接启动，握手完成由 ready 通知。工作者分配、命令入队或启动失败时返回相应错误
     */
     int32_t clientConnect(NetWorkClientHandle handle, const NetWorkClientOptions* options);
 
-    /** NTW3网关逻辑服务连接，固定内置CA和目标服务身份，复用原请求/文件接口
-    线程：由本句柄唯一生命周期owner串行调用，不能与提交或回调并发
+    /** NTW3 网关逻辑服务连接，复用原请求及文件接口
+    线程：由进程内所有 NetWork 客户端共用的唯一生命周期线程串行调用，不能与提交或回调并发
     @param [in] handle 独立客户端，必须已停止上一代
     @param [in] product 目标逻辑服务号；外部客户端不能直达内部服务0
-    @param [in] options 原v1布局的地址/设备/能力/强随机/期限；证书和域名由库内部决定
+    @param [in] options v1 地址、设备、能力、强随机及期限配置。内置业务通道用内置 CA 验证 service.<十进制产品号>；自定义发现器的 start 会收到调用方的 TLS 配置
     未启用 pthreads 的 Wasm 返回 NI_NOT_SUPPORTED。
     @return NI_OK已接纳，真实业务TLS/握手就绪由ready回调报告
     */
@@ -314,7 +357,7 @@ public:
     @param [in] type 命令
     @param [in] timeoutMs 总期限1至60000
     @param [out] requestId 不可空，失败清零
-    @return 与NetSession.beginRequest相同
+    @return NI_OK 表示提交层已预留非零业务请求号和总期限；参数、状态或资源错误返回负值
     */
     int32_t clientBegin(NetWorkClientHandle handle, uint32_t product, uint32_t type, uint32_t timeoutMs, uint64_t* requestId);
 
@@ -324,7 +367,7 @@ public:
     @param [in] requestId 未发送的预留号
     @param [in] bytes size非零时不可空
     @param [in] size 最大1048560
-    @return 与NetSession.sendRequest相同
+    @return NI_OK 表示提交层已复制正文并接纳入队，工作者随后异步交付；负值表示未接纳
     */
     int32_t clientPost(NetWorkClientHandle handle, uint64_t requestId, const uint8_t* bytes, uint32_t size);
 
@@ -339,16 +382,16 @@ public:
     /** 发送已授权的有界数据帧
     线程：同句柄允许多生产者并发，不得与销毁／配置／连接并发
     @param [in] handle 客户端
-    @param [in] frame DATA/DATA_ACK，不可空
-    @return 与NetSession.sendData相同
+    @param [in] frame 非空，产品号和请求号均非零。可提交 NI_DATA、NI_DATA_ACK，或消息类型为 NI_FILE_DATA_TYPE 且正文长度为零的 NI_CANCEL
+    @return NI_OK 表示提交层已复制帧及正文并接纳入队，工作者随后异步交付；负值表示未接纳
     */
     int32_t clientPostData(NetWorkClientHandle handle, const NetInterfaceFrame* frame);
 
-    /** 标记关闭，之后由poll/销毁收敛；回调内允许
+    /** 请求关闭，回调内允许。内部工作者负责收尾，外部通过 clientPoll 观察到 NI_OK 后再调用 clientDestroy
     线程：同句柄允许多生产者并发，不得与销毁／配置／连接并发
     @param [in] handle 客户端
     @param [in] reason 关闭原因
-    @return OK或INVALID_ARGUMENT
+    @return NI_OK 表示已提出关闭请求，负值表示调用错误
     */
     int32_t clientClose(NetWorkClientHandle handle, int32_t reason);
 
@@ -381,8 +424,8 @@ public:
 
     /** 在创建连接之前一次性登记借用的网络宿主；调用方负责宿主上下文寿命
     线程：唯一初始化执行者串行调用，不与已有连接并发更换
-    @param [in] functions 完整v1回调表；复制表项，context仍由宿主拥有
-    @return NI_OK或参数／生命期错误，沿用底层宿主登记契约
+    @param [in] functions 完整 v1 表，库复制表项。宿主须保证 context 及其引用在所有宿主调用结束前有效，包括最后一个套接字释放后的 randomBytes 和新实例创建
+    @return NI_OK 表示配置完成。原生端先登记字节宿主，再按需登记文件工厂；后一步失败时返回其错误，已登记的字节宿主继续生效
     */
     static int32_t configureHost(const NetHostFunctions& functions);
 
@@ -425,21 +468,21 @@ public:
     int32_t gatewayState(NetWorkSenderState* client, uint64_t& generation, bool& ready);
 
     /** 非阻塞建立请求交付票据；仅sendResult返回NI_OK后才完成send责任交接
-    线程：NetWork允许生产者调用；其他提供方唯一执行者；禁止本客户端协议回调内调用
+    线程：NetWork 允许外部生产者并发申请票据，本对象的协议执行线程（含回调）禁止调用；其他提供方由唯一执行者调用
     @param [in] client 本提供方有效客户端
     @param [in] requestId 当前预留请求号
     @param [in] bytes size非零时不可空，接纳时复制
     @param [in] size 正文字节数，受请求额度限制
-    @param [out] ticket 失败清零；接纳后须推进并读取最终结果，不得丢弃票据
+    @param [out] ticket 须与输入独立；重叠时保留输入，其余失败清零；接纳后须推进并读取最终结果，不得丢弃票据
     @return NI_OK只表示票据已接纳；负数失败，不表示已交付网络
     */
     int32_t beginSendRequest(NetWorkSenderState* client, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t& ticket);
 
     /** 非阻塞建立流帧交付票据，sendResult为NI_OK时才表示网络宿主或共享内存交付完成
-    线程：NetWork允许生产者调用；其他提供方唯一执行者；禁止本客户端协议回调内调用
+    线程：NetWork 允许外部生产者并发申请票据，本对象的协议执行线程（含回调）禁止调用；其他提供方由唯一执行者调用
     @param [in] client 本提供方有效客户端
     @param [in] frame 接纳时复制的帧与正文
-    @param [out] ticket 失败清零；成功后必须查询至终态
+    @param [out] ticket 须与输入独立；重叠时保留输入，其余失败清零；成功后必须查询至终态
     @return NI_OK只表示票据接纳，完成需查询sendResult
     */
     int32_t beginSendData(NetWorkSenderState* client, const NetInterfaceFrame& frame, uint64_t& ticket);

@@ -3,11 +3,7 @@
 #include <NetPeer/NetPeerAPI.h>
 #include "NetInterface/NetInterfaceAPI.h"
 #include <CTaskThreadManager/CTaskThreadManagerAPI.h>
-#include "Semaphore/SemaphoreAPI.h"
 #include <atomic>
-#if defined(__EMSCRIPTEN__)
-#include <pthread.h>
-#endif
 
 class NetWorkWorker;
 struct NetWorkClientOpaque;
@@ -20,16 +16,16 @@ public:
     std::shared_ptr<NetWorkWorker> m_worker;
     // 首次连接前选择：true为并行send执行者，false为共享串行post执行者
     bool m_parallel;
+    // 首次建连被拒且仍在清理时保留执行者；生命周期线程观察收敛后归还
+    bool m_releaseFailedWorker;
+    // 仅协议线程设置和读取，未接纳连接的清理不交付业务回调
+    bool m_cleanupOnly;
     // 合并提交提示；配置原生事件宿主后直接唤醒等待，提示不承担数据同步
     std::atomic<bool> m_notified;
     // 从投递接纳至任务最后一条访问；拒绝提前释放
     std::atomic<bool> m_running;
-    // 任务实际开始，不能用PostTask返回代替
-    std::atomic<bool> m_entered;
-    // 非零为协议执行者的身份；Wasm使用完整pthread指针值，不能在wasm64截断
+    // 非零为协议线程独有的 TLS 地址，所有平台均保留完整指针宽度
     std::atomic<uintptr_t> m_owner;
-    // 最近内部错误；提交错误由各次调用直接返回
-    std::atomic<int32_t> m_error;
     // 统一无锁有界接纳，生产者不访问协议执行者的链结和正文借用
     NetSenderSubmission m_submission;
     // 用户表只读，context由外部保留
@@ -37,34 +33,38 @@ public:
     // 只在创建／连接生命期owner或已移交的协议执行者访问
     NetPeerClientHandle m_peer;
 
-
 public:
     /** 初始化静止上下文
     @param [in] callbacks 完整v1回调，context借用到释放
     */
     explicit NetWorkClientOpaque(const NetWorkClientCallbacks& callbacks);
 
+    /** 在初始化回调之前绑定实际提交对象并登记内部唤醒函数
+    @param [in] context 创建期间借用的客户端及原配置
+    @param [in] session 当前客户端的实际会话
+    @param [in] dispatch 新创建的实际派发器
+    @return NI_OK 或配置错误
+    */
+    static int32_t configurePeer(void* context, NetClientSession& session, NetSenderDispatch& dispatch);
+
     /** 仅在任务、Peer及所有外部调用均已收敛后释放
     */
     ~NetWorkClientOpaque();
 
+#ifdef __EMSCRIPTEN__
     /** owner回收边界等待一个调度间隔，不持提交锁、不执行业务回调
     @param [in] context 本实例，仅保留函数表形状
     */
     static void pause(void* context);
+#endif
 
     /** 输入发布后合并通知协议执行者
     @param [in] context 本实例，全部外部调用退出前保持有效
     */
     static void wake(void* context);
 
-    /** 在共享执行者中登记客户端；不把任务接纳视作协议就绪
-    @return OK仅本地接纳，失败保存可观察错误
-    */
-    int32_t start();
-
     /** 生命周期owner检查客户端是否已退出，不停止其他客户端的线程
-    @return 活跃时INVALID_STATE，否则OK
+    @return 运行中或在协议执行者上调用返回 NI_INVALID_STATE。待回收工作者的释放错误原样返回，成功或无需回收时返回 NI_OK
     */
     int32_t reap();
 
@@ -74,7 +74,7 @@ public:
     bool onOwner() const;
 
     /** 读取当前执行线程的身份，只用于存活期间判断回调重入
-    @return 原生系统线程号或Wasm pthread身份；不作为跨进程/持久身份
+    @return 当前线程局部对象的地址，仅在线程存活期间用于本进程内比较
     */
     static uintptr_t currentThreadId();
 
@@ -113,4 +113,13 @@ public:
     @param [in] detail 下层诊断码，不作为业务结果码
     */
     static void closed(void* context, uint64_t generation, int32_t reason, int32_t detail);
+};
+
+// 仅在同步创建回调期间借用，创建完成前释放。
+struct NetWorkClientPreparation
+{
+    // 生产者提交和工作线程唤醒的所属对象
+    NetWorkClientOpaque& m_client;
+    // 调用者提供的初始化回调和上下文
+    const NetPeerConfig& m_config;
 };

@@ -17,15 +17,15 @@ class NetWorkAPI NetWorkNetSender
 {
 public:
     /** 首次连接前设置并行send执行者数量，线程按需创建；只有生命周期owner调用
-    @param [in] count 非零线程数，串行post使用另外一个共享执行者
+    @param [in] count 并行执行者槽位数，范围 1 至 UINT32_MAX-1；串行 post 使用独立执行者
     @return NI_OK或参数/生命周期错误，存在工作者时不得修改
     */
     static int32_t configureWorkers(uint32_t count);
 
     /** prepare之后首次连接前选择调度，配置/连接/销毁由一个生命周期owner串行执行
     @param [in] client 已prepare但从未连接的客户端
-    @param [in] parallel true分配并行send执行者，false归共享串行post执行者；默认true
-    @return NI_OK或参数/生命周期错误；调用方必须只使用所选send或post，不能混用
+    @param [in] parallel true 分配并行 send 执行者，false 选择共享串行 post 执行者。默认 true，同一代业务调用须使用所选方式
+    @return NI_OK 表示设置成功。无效参数返回 NI_INVALID_ARGUMENT，活动或已绑定执行者返回 NI_INVALID_STATE。首次连接失败后若旧线程暂时无法注销，返回其资源错误，可在配额恢复后重试
     */
     int32_t configureDispatch(NetSenderClient* client, bool parallel);
 
@@ -52,7 +52,7 @@ public:
     /** 连接安全网关；桌面IPC经已配置后端接本机网关，进程内接远端数值IP
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
-    @param [in] options v1客户端配置；nonce由核心强随机生成
+    @param [in] options 直连使用调用方提供的 TLS 信任根和主机名，nonce 由核心强随机生成
     @param [in] listener 借用至停止；桌面和NetPeer回调在poll执行者，NetWork在内部执行者；禁止销毁或等待
     @return OK接纳，真实就绪由回调；不降级旧协议
     */
@@ -62,7 +62,7 @@ public:
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
     @param [in] product 目标服务号，每对象本代次固定一个目标
-    @param [in] options 原v1配置布局，地址/能力/设备/强随机/期限有效，信任根/服务身份内置
+    @param [in] options v1 地址、能力、设备、强随机及期限配置。内置业务通道用内置 CA 验证 service.<十进制产品号>；自定义发现器的 start 会收到调用方的 TLS 配置
     @param [in] listener 借用至停止；请求/取消/文件接口与原方法一致
     @return NI_OK接纳；真实业务TLS及握手完成后才ready
     */
@@ -164,7 +164,7 @@ public:
 
     /** 由非GUI生命期owner释放完整上下文，仅在实际停止、生产者退出及回调收敛之后调用
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
-    回调/poll或异步资源未收敛时保留对象，继续推进后重试；成功后须重新createClient再prepare。
+    NetWork 在关闭期间用 sendResult 逐张领取票据终态，待 pollGateway 返回 NI_OK 后销毁。销毁失败时保留原句柄，待资源可用后重试 destroyClient。成功后须重新 createClient 再 prepare。
     @param [in,out] client 本提供方创建的客户端或空；成功销毁置空，失败保留
     @return NI_OK已释放或原本为空；负数表示未释放，调用方仍须持有对象
     */
@@ -184,7 +184,7 @@ public:
     */
     uint64_t gatewayGeneration(NetSenderClient* client) const;
 
-    /** 最近有返回码操作的诊断；状态查询、成功poll及关闭不清除它。多生产者以各次函数直接返回值为准
+    /** 当前客户端的操作诊断，包括带票据提交的接纳结果。状态及票据查询、成功poll、关闭请求保留该值。多生产者以各次直接返回值为准
     线程：NetWork支持同一客户端并发查询；桌面src/NetSender和NetPeer仅同一执行者串行查询。可在回调中查询，不得与生命周期变更并发
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
     @return NetInterface结果
@@ -222,21 +222,21 @@ public:
     int32_t gatewayState(NetSenderClient* client, uint64_t& generation, bool& ready);
 
     /** 非阻塞建立请求交付票据；仅sendResult返回NI_OK后才完成send责任交接
-    线程：NetWork允许生产者调用；其他提供方唯一执行者；禁止本客户端协议回调内调用
+    线程：NetWork 允许外部生产者并发申请票据，本对象的协议执行线程（含回调）禁止调用；其他提供方由唯一执行者调用
     @param [in] client 本提供方有效客户端
     @param [in] requestId 当前预留请求号
     @param [in] bytes size非零时不可空，接纳时复制
     @param [in] size 正文字节数，受请求额度限制
-    @param [out] ticket 失败清零；接纳后须推进并读取最终结果，不得丢弃票据
+    @param [out] ticket 须与输入独立；重叠时保留输入，其余失败清零；接纳后须推进并读取最终结果，不得丢弃票据
     @return NI_OK只表示票据已接纳；负数失败，不表示已交付网络
     */
     int32_t beginSendRequest(NetSenderClient* client, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t& ticket);
 
     /** 非阻塞建立流帧交付票据，sendResult为NI_OK时才表示网络宿主或共享内存交付完成
-    线程：NetWork允许生产者调用；其他提供方唯一执行者；禁止本客户端协议回调内调用
+    线程：NetWork 允许外部生产者并发申请票据，本对象的协议执行线程（含回调）禁止调用；其他提供方由唯一执行者调用
     @param [in] client 本提供方有效客户端
     @param [in] frame 接纳时复制的帧与正文
-    @param [out] ticket 失败清零；成功后必须查询至终态
+    @param [out] ticket 须与输入独立；重叠时保留输入，其余失败清零；成功后必须查询至终态
     @return NI_OK只表示票据接纳，完成需查询sendResult
     */
     int32_t beginSendData(NetSenderClient* client, const NetInterfaceFrame& frame, uint64_t& ticket);

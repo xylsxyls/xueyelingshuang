@@ -5,6 +5,7 @@
 #include <memory>
 
 class NetFileIoState;
+struct NetWorkThreadRegistration;
 
 // nextRequestId/submit/cancel/peek/consume由同一协议owner串行调用，StopTask仅操作原子停止标志。
 // 由SDK拥有的一名CTask文件执行者。记录、正文和文件句柄由实际池控制；网络线程不执行磁盘I/O。
@@ -95,6 +96,6 @@ class NetNativeFileIo : public NetFileIoBackend
     static std::unique_ptr<NetWorkFilePools> m_pools;
     // 本后端与唯一文件任务共同保留的协调状态，uninit等待任务后释放
     std::shared_ptr<NetFileIoState> m_state;
-    // 本实例独占的CTask线程编号；0表示未创建或已回收
-    uint32_t m_thread;
+    // 独占线程的强引用和登记号，注销失败时保留到下次收尾。
+    std::unique_ptr<NetWorkThreadRegistration> m_thread;
 };

@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "NetWorkHostPools.h"
 #include <NetPeer/NetPeerAPI.h>
 #include "NetInterface/NetInterfaceAPI.h"
 #include "LockFreeHashMap/LockFreeHashMapAPI.h"
@@ -6,29 +7,15 @@
 #include <atomic>
 #include <memory>
 #include <map>
-#include "NetWorkHostPools.h"
 
 // 一个宿主连接的跨线程入口；路由快照保留本对象，owner独占协议和派发状态
 struct NetWorkHostMail
 {
 public:
-    /** 初始化不可复用的宿主连接身份
-    @param [in] peer 非零宿主连接号
-    */
-    explicit NetWorkHostMail(uint64_t peer);
-
-    /** 取得非独占发布借用，关闭后立即失败
-    @return 是否成功，成功后必须leave
-    */
-    bool enter();
-
-    /** 完成队列发布后归还，不等待其他生产者
-    */
-    void leave();
-
-public:
     // 不变连接身份
     uint64_t m_peer;
+    // 创建连接时冻结的竞争让步间隔
+    const uint32_t m_contentionYield;
     // 高位禁止新输入，低31位为仍可能发布输入的回调数
     std::atomic<uint32_t> m_calls;
     // 已预留且owner尚未导入的事件数，含正在复制/发布的项；终态必须等其归零
@@ -43,6 +30,22 @@ public:
     std::atomic<int32_t> m_failure;
     // owner已交付终态，旧快照只能退出，不能再次创建同一连接
     std::atomic<bool> m_retired;
+
+public:
+    /** 初始化不可复用的宿主连接身份
+    @param [in] peer 非零宿主连接号
+    @param [in] contentionYield 非零竞争让步间隔
+    */
+    NetWorkHostMail(uint64_t peer, uint32_t contentionYield);
+
+    /** 取得非独占发布借用，关闭后立即失败
+    @return 是否成功，成功后必须leave
+    */
+    bool enter();
+
+    /** 完成队列发布后归还，不等待其他生产者
+    */
+    void leave();
 };
 
 // 原生事件输入：0连接，1字节，2可写，3关闭；只拷贝原始输入
@@ -51,12 +54,6 @@ struct NetWorkHostEvent
 public:
     // 正文占用额度的归属，跨线程入口与owner槽共同保留至消费，不形成引用环
     NetObjectReference<NetWorkHostMail> m_mail;
-    // 事件种类
-    uint32_t m_kind;
-    // 不复用的宿主连接号
-    uint64_t m_peer;
-    // 终态原因
-    int32_t m_reason;
     // owner独占FIFO下一项，nullptr表示尾部
     NetWorkHostEvent* m_next;
     // 本对象的池槽所有权，仅出队后的owner归还一次
@@ -84,8 +81,6 @@ public:
 struct NetWorkHostPeer
 {
 public:
-    // 非零活动身份；终态交付前删除，不保留无界墓碑
-    uint64_t m_id;
     // 本连接FIFO首项，nullptr表示空；仅owner访问
     NetWorkHostEvent* m_head;
     // 本连接FIFO尾项，nullptr表示空
@@ -98,8 +93,12 @@ public:
     bool m_announced;
     // owner已要求暂停；排队输入等待恢复后再交付
     bool m_paused;
+    // 本地主动关闭已被接纳，丢弃未交付的输入并等待原始宿主确认终态
+    bool m_closing;
     // 合并宿主可写通知
     bool m_writable;
+    // 上次已交付可写通知，有可读正文时先交付一段。
+    bool m_preferInput;
     // 原始宿主已报告终态，排队尾部仍须先于关闭通知交付，不再操作原始socket
     bool m_closed;
     // 仅本连接接纳失败，不使健康连接失效
@@ -133,7 +132,7 @@ public:
     ~NetWorkHostBridge();
 
     /** 注册完整原生宿主；只能在任何实例／执行者启动之前调用
-    @param [in] functions 完整v1表，context借用至全部实例释放
+    @param [in] functions 完整 v1 表。字节宿主只登记一次，最后一个套接字释放后仍可能调用 entropy 或创建新实例；context 及其引用须保持有效至所有宿主调用结束
     @return OK或明确参数／配置错误
     */
     static int32_t configure(const NetHostFunctions* functions);
@@ -280,7 +279,7 @@ private:
     */
     NetObjectReference<NetWorkHostMail> mailbox(uint64_t peer, bool create);
 
-    /** owner按新增提示导入连接索引；每轮检查已有mail的连接/失败/终态并导入输入
+    /** owner先导入有界正文，再按已发布的连接号扫描索引，并处理连接、失败和终态
     */
     void pumpMail();
 
@@ -351,6 +350,16 @@ private:
     NetHostClosed m_closed;
     // 构造期实际池初始化结果
     int32_t m_poolStatus;
+    // 每个连接入口的竞争让步间隔
+    const uint32_t m_contentionYield;
+    // 单轮接收上限
+    const uint32_t m_inputBudget;
+    // 单轮交付上限
+    const uint32_t m_deliveryBudget;
+    // 连续通告上限
+    const uint32_t m_announcementBudget;
+    // 队列与索引的每轮维护量
+    const size_t m_maintenanceBudget;
     // 实际正文池，晚于所有事件及回调借用销毁
     NetBufferPool m_bodies;
     // 连接对象池，晚于索引、owner状态及输入引用销毁
@@ -361,17 +370,17 @@ private:
     LockFreeHashMap<uint64_t, NetObjectReference<NetWorkHostMail>> m_mailboxes;
     // 独占池记录指针，成功发布后生产者不再访问记录
     LockFreeQueue<NetWorkHostEvent*> m_incoming;
-    // 新mail发布后置位，owner先交换清零再扫描
-    std::atomic<bool> m_mailDirty;
+    // 上次交换后新发布的最大连接号，零表示空；限定一次弱一致索引扫描可通告的范围。
+    std::atomic<uint64_t> m_pendingPeer;
     // owner独占，按连接号通告和轮询；每节点对应真实mail池槽，不另设连接数门槛
     std::map<uint64_t, NetWorkHostPeer> m_peers;
     // 尚未通告的连接数量，仅统计而非接纳限制
     size_t m_announcements;
-    // 连续通告工作量，达到32后给已通告连接一次交付机会
+    // 连续通告工作量，达到配置预算后给已通告连接一次交付机会
     uint32_t m_announcementBurst;
     // 下轮优先查找大于此号的连接，避免暂停或繁忙连接饿死其他连接
     uint64_t m_cursor;
-    // 原始connect调用尚未返回，可接纳同步失败的关闭事件
+    // 从调用原始 connect 到完成连接登记，允许尚未 connected 的拨号接纳关闭事件
     std::atomic<bool> m_connecting;
     // owner已请求停止，拒绝新增连接和输入，仍接纳已知连接终态
     std::atomic<bool> m_stopping;

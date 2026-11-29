@@ -2,7 +2,13 @@
 #include "NetWorkHostPools.h"
 #include "NetWorkHostBridge.h"
 
-NetWorkHostPools::NetWorkHostPools()
+NetWorkHostPools::NetWorkHostPools() :
+m_indexBuckets(256),
+m_inputBudget(4096),
+m_deliveryBudget(256),
+m_announcementBudget(32),
+m_maintenanceBudget(16),
+m_contentionYield(64)
 {
     m_mail.initialCapacity = m_records.initialCapacity = m_index.initialCapacity = 128;
     m_mail.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetWorkHostMail>>);

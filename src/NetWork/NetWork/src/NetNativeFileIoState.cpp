@@ -1,15 +1,21 @@
 ﻿#ifndef __EMSCRIPTEN__
 #include "NetNativeFileIoState.h"
+#include "NetWorkWorker.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <cstring>
 #include <algorithm>
+#include <cerrno>
 
 #ifdef _WIN32
 // Windows拒绝写入只读文件的错误码
-static const uint32_t kNetFileIoReadOnlyError = 5;
+static const uint32_t kNetFileIoReadOnlyError = ERROR_ACCESS_DENIED;
+// 未提供可用的本地文件名或文件号与源路径不符。
+static const uint32_t kNetFileIoPathError = ERROR_INVALID_NAME;
 #else
 // POSIX拒绝写入只读文件的错误码
-static const uint32_t kNetFileIoReadOnlyError = 13;
+static const uint32_t kNetFileIoReadOnlyError = EACCES;
+// 本地路径参数不合法时使用 POSIX 参数错误。
+static const uint32_t kNetFileIoPathError = EINVAL;
 #endif
 
 void NetFileIoState::hash(NetFileIoEntry& entry, NetFileIoHandle& file)
@@ -39,7 +45,7 @@ void NetFileIoState::hash(NetFileIoEntry& entry, NetFileIoHandle& file)
     std::vector<uint8_t> bytes;
     try
     {
-        bytes.resize(65536);
+        bytes.resize(m_hashChunkBytes);
         uint64_t offset = 0;
         while (offset < length && entry.m_result.result == NI_OK)
         {
@@ -48,7 +54,7 @@ void NetFileIoState::hash(NetFileIoEntry& entry, NetFileIoHandle& file)
                 entry.m_result.result = NI_CANCELLED;
                 break;
             }
-            const uint32_t size = static_cast<uint32_t>((std::min)(UINT64_C(65536), length - offset));
+            const uint32_t size = static_cast<uint32_t>((std::min)(static_cast<uint64_t>(m_hashChunkBytes), length - offset));
             uint32_t read = 0;
             if (!file.read(offset, bytes.data(), size, &read) || read != size)
             {
@@ -61,9 +67,12 @@ void NetFileIoState::hash(NetFileIoEntry& entry, NetFileIoHandle& file)
         }
         if (entry.m_result.result == NI_OK)
         {
-            entry.m_outputSize = 32;
             entry.m_result.result = NetInterface::hashFinish(hash, entry.m_output.data(), 32);
-            entry.m_result.length = length;
+            if (entry.m_result.result == NI_OK)
+            {
+                entry.m_outputSize = 32;
+                entry.m_result.length = length;
+            }
         }
         NetInterface::wipe(bytes.data(), static_cast<uint32_t>(bytes.size()));
     }
@@ -91,24 +100,37 @@ void NetFileIoState::execute(NetFileIoEntry& entry)
         {
             return;
         }
-        const bool opened = request.operation == NET_FILE_IO_OPEN_TEMPORARY ? file->openTemporary(entry.m_path.c_str()) :
-            (request.operation == NET_FILE_IO_DUPLICATE_READ ? file->duplicate(request.descriptor, false) :
-            file->open(entry.m_path.c_str(), request.operation));
-        if (!opened)
+        // 先完成表节点分配。唯一文件执行者尚未发布新编号，异常或打开失败均可直接撤销登记。
+        const uint64_t id = m_lastFile + 1;
+        const auto slot = m_files.insert(std::make_pair(id, std::move(file))).first;
+        const auto eraseSlot = [&](NetFileIoHandle*) { m_files.erase(slot); };
+        std::unique_ptr<NetFileIoHandle, decltype(eraseSlot)> opened(slot->second.get(), eraseSlot);
+        if (request.operation == NET_FILE_IO_DUPLICATE_READ)
+        {
+            if (request.descriptor == -1)
+            {
+                entry.m_result.result = NI_INVALID_STATE;
+                return;
+            }
+            opened->adoptReadHandle(entry.m_request.descriptor);
+        }
+        else if (!(request.operation == NET_FILE_IO_OPEN_TEMPORARY ? opened->openTemporary(entry.m_path.c_str()) :
+            opened->open(entry.m_path.c_str(), request.operation)))
         {
             entry.m_result.result = NI_INVALID_STATE;
-            entry.m_result.detail = file->lastError();
+            entry.m_result.detail = opened->lastError();
             return;
         }
+        // 独占创建直接得到空文件，成功后只发布编号；既有文件和借入的副本仍查询实际长度。
         uint64_t size = 0;
-        if (!file->size(&size))
+        if (request.operation != NET_FILE_IO_OPEN_NEW && request.operation != NET_FILE_IO_OPEN_TEMPORARY && !opened->size(&size))
         {
             entry.m_result.result = NI_INVALID_STATE;
-            entry.m_result.detail = file->lastError();
+            entry.m_result.detail = opened->lastError();
             return;
         }
-        const uint64_t id = ++m_lastFile;
-        m_files.insert(std::make_pair(id, std::move(file)));
+        opened.release();
+        m_lastFile = id;
         entry.m_result.file = id;
         entry.m_result.length = size;
         return;
@@ -130,12 +152,12 @@ void NetFileIoState::execute(NetFileIoEntry& entry)
             }
             const bool published = temporary->second->publish(entry.m_path.c_str(), entry.m_destination.c_str(), request.flags != 0);
             entry.m_result.result = published ? NI_OK : NI_INVALID_STATE;
-            m_files.erase(temporary);
+            entry.m_result.detail = published ? 0 : temporary->second->lastError();
         }
         else
         {
-            entry.m_result.result =
-                CSystem::publishFileUtf8(entry.m_path.c_str(), entry.m_destination.c_str(), request.flags != 0) ? NI_OK : NI_INVALID_STATE;
+            entry.m_result.result = CSystem::publishFileUtf8(entry.m_path.c_str(), entry.m_destination.c_str(),
+                request.flags != 0, &entry.m_result.detail) ? NI_OK : NI_INVALID_STATE;
         }
         return;
     }
@@ -183,10 +205,6 @@ void NetFileIoState::execute(NetFileIoEntry& entry)
     else if (request.operation == NET_FILE_IO_CLOSE)
     {
         result = file.close();
-        entry.m_result.detail = file.lastError();
-        m_files.erase(found);
-        entry.m_result.result = result ? NI_OK : NI_INVALID_STATE;
-        return;
     }
     entry.m_result.result = result ? NI_OK : NI_INVALID_STATE;
     entry.m_result.detail = result ? 0 : file.lastError();
@@ -216,8 +234,11 @@ bool NetFileIoHandle::open(const char* path, uint32_t mode)
     // 自动删除权仍只由openTemporary在独占创建成功后授予。
     if (mode == NET_FILE_IO_OPEN_NEW || mode == NET_FILE_IO_OPEN_WRITE)
     {
-        m_temporary = CSystem::canonicalPathUtf8(path, false);
-        if (m_temporary.empty()) { return false; }
+        m_temporary = CSystem::resolveFilePathUtf8(path, false, &m_error);
+        if (m_temporary.empty())
+        {
+            return false;
+        }
     }
     m_handle = CSystem::openFileHandle((mode == NET_FILE_IO_OPEN_NEW || mode == NET_FILE_IO_OPEN_WRITE) ? m_temporary.c_str() : path, mode, &m_error);
     m_writable = m_handle != -1 && mode != 1;
@@ -230,9 +251,8 @@ bool NetFileIoHandle::openTemporary(const char* path)
     {
         return false;
     }
-    m_temporary = CSystem::canonicalPathUtf8(path, false);
-    const std::string parent = CSystem::GetName(m_temporary, 4);
-    if (m_temporary.empty() || parent.empty() || !CSystem::createDirectoriesUtf8(parent))
+    m_temporary = CSystem::resolveFilePathUtf8(path, true, &m_error);
+    if (m_temporary.empty())
     {
         return false;
     }
@@ -241,26 +261,60 @@ bool NetFileIoHandle::openTemporary(const char* path)
     m_cleanupPath = CStringManager::Utf8ToUnicode(m_temporary);
     if (m_cleanupPath.empty())
     {
+        m_error = ERROR_NO_UNICODE_TRANSLATION;
         return false;
     }
 #endif
-    if (!open(m_temporary.c_str(), 2))
+    m_handle = CSystem::openFileHandle(m_temporary.c_str(), NET_FILE_IO_OPEN_NEW, &m_error);
+    if (m_handle == -1)
     {
         return false;
     }
+    m_writable = true;
     m_ownsTemporary = true;
     return true;
 }
 
 bool NetFileIoHandle::publish(const char* source, const char* destination, bool replace)
 {
-    if (!m_writable || m_handle == -1 || m_temporary.empty() || source == nullptr || destination == nullptr ||
-        CSystem::canonicalPathUtf8(source, false) != m_temporary)
+    m_error = 0;
+    if (!m_writable)
+    {
+        m_error = kNetFileIoReadOnlyError;
+        return false;
+    }
+    if (m_handle == -1 || m_temporary.empty() || source == nullptr || destination == nullptr)
+    {
+        m_error = kNetFileIoPathError;
+        return false;
+    }
+    const std::string from = CSystem::resolveFilePathUtf8(source, false, &m_error);
+    if (from.empty())
+    {
+        return false;
+    }
+    if (from != m_temporary)
+    {
+#ifdef _WIN32
+        // 大小写不敏感目录可用同一名称的不同拼写；敏感目录中的两个文件必须区分。
+        const std::string existing = CSystem::canonicalPathUtf8(source, true, true);
+        if (existing.empty() || existing != CSystem::canonicalPathUtf8(m_temporary, true, true))
+        {
+            m_error = kNetFileIoPathError;
+            return false;
+        }
+#else
+        m_error = kNetFileIoPathError;
+        return false;
+#endif
+    }
+    const std::string to = CSystem::resolveFilePathUtf8(destination, false, &m_error);
+    if (to.empty())
     {
         return false;
     }
     if (!CSystem::closeFileHandle(&m_handle, &m_error) ||
-        !CSystem::publishFileUtf8(m_temporary.c_str(), destination, replace))
+        !CSystem::publishFileUtf8(m_temporary.c_str(), to.c_str(), replace, &m_error))
     {
         return false;
     }
@@ -272,15 +326,10 @@ bool NetFileIoHandle::publish(const char* source, const char* destination, bool 
     return true;
 }
 
-bool NetFileIoHandle::duplicate(intptr_t native, bool writable)
+void NetFileIoHandle::adoptReadHandle(intptr_t& native)
 {
-    if (m_handle != -1)
-    {
-        return false;
-    }
-    m_handle = CSystem::duplicateFileHandle(native, &m_error);
-    m_writable = m_handle != -1 && writable;
-    return m_handle != -1;
+    m_handle = native;
+    native = -1;
 }
 
 bool NetFileIoHandle::read(uint64_t offset, uint8_t* bytes, uint32_t size, uint32_t* received)
@@ -331,10 +380,10 @@ bool NetFileIoHandle::close()
     if (m_ownsTemporary)
     {
 #ifdef _WIN32
-        removed = CSystem::deleteFile(m_cleanupPath);
+        removed = CSystem::deleteFile(m_cleanupPath, closed ? &m_error : nullptr);
 #else
         // POSIX路径原本就是UTF8字节，避免经过宽字符再次分配并转换。
-        removed = CSystem::deleteFile(m_temporary.c_str());
+        removed = CSystem::deleteFile(m_temporary.c_str(), closed ? &m_error : nullptr);
 #endif
         if (removed)
         {
@@ -377,10 +426,17 @@ m_completed(false)
     m_request.path = nullptr;
     m_request.destination = nullptr;
     m_request.bytes = nullptr;
+    // 最后取得副本，确保此前复制路径抛异常时没有待释放的系统资源。
+    m_request.descriptor = request.operation == NET_FILE_IO_DUPLICATE_READ ?
+        CSystem::duplicateFileHandle(request.descriptor, &m_result.detail) : -1;
 }
 
 NetFileIoEntry::~NetFileIoEntry()
 {
+    if (m_request.descriptor != -1)
+    {
+        CSystem::closeFileHandle(&m_request.descriptor);
+    }
     NetInterface::wipe(m_input.data(), m_inputSize);
     NetInterface::wipe(m_output.data(), m_output.capacity());
 }
@@ -388,6 +444,10 @@ NetFileIoEntry::~NetFileIoEntry()
 std::atomic<size_t> NetFileIoState::m_instances(0);
 
 NetFileIoState::NetFileIoState(const NetWorkFilePools& pools) :
+m_wake(pools.m_wake),
+m_idleWaitMs(pools.m_idleWaitMs),
+m_maintenanceBudget(pools.m_maintenanceBudget),
+m_hashChunkBytes(pools.m_hashChunkBytes),
 m_notified(false),
 m_admission(0),
 m_poolStatus(NI_OK),
@@ -400,17 +460,30 @@ m_done(false),
 m_waitFailed(false),
 m_lastRequest(0),
 m_allocatedRequest(0),
-m_lastFile(0),
-m_inputBytes(0)
+m_lastFile(0)
 {
     m_poolStatus = m_entryPool.status();
-    if (m_poolStatus == NI_OK) { m_poolStatus = m_filePool.status(); }
-    if (m_poolStatus == NI_OK) { m_poolStatus = m_bodies.status(); }
-    const LockFreeQueueResult configured = m_queued.configurePool(pools.m_queue);
-    const LockFreeQueueResult initialized = configured == LockFreeQueueSuccess ? m_queued.tryInit() : configured;
-    if (m_poolStatus == NI_OK && initialized != LockFreeQueueSuccess)
+    if (m_poolStatus == NI_OK)
     {
-        m_poolStatus = initialized == LockFreeQueueAllocationFailure ? NI_NO_MEMORY : NI_INVALID_ARGUMENT;
+        m_poolStatus = m_filePool.status();
+    }
+    if (m_poolStatus == NI_OK)
+    {
+        m_poolStatus = m_bodies.status();
+    }
+    const LockFreeQueueResult configured = pools.m_queue.apply(m_queued);
+    const LockFreeQueueResult initialized = configured == LockFreeQueueSuccess ? m_queued.tryInit() : configured;
+    if (m_poolStatus == NI_OK)
+    {
+        m_poolStatus = NetResourceStatus::queue(initialized);
+    }
+    if (!m_idleWaitMs || m_idleWaitMs > INT32_MAX || !m_maintenanceBudget || m_hashChunkBytes == 0 || m_hashChunkBytes > 65536)
+    {
+        m_poolStatus = NI_INVALID_ARGUMENT;
+    }
+    if (m_poolStatus == NI_OK)
+    {
+        m_poolStatus = NetWorkWakeStatus(m_wake.initializationResult().status);
     }
     m_instances.fetch_add(1);
 }
@@ -488,14 +561,14 @@ void NetFileIoTask::doTask()
                 {
                     break;
                 }
-                const SemaphoreResult waited = m_state->m_wake.waitResult(100);
+                const SemaphoreResult waited = m_state->m_wake.waitResult(m_state->m_idleWaitMs);
                 if (waited.status != SEMAPHORE_OK && waited.status != SEMAPHORE_TIMEOUT)
                 {
                     m_state->m_waitFailed = true;
                     m_state->stop();
                     CSystem::Sleep(1);
                 }
-                m_state->m_queued.maintain(16);
+                m_state->m_queued.maintain(m_state->m_maintenanceBudget);
                 continue;
             }
         }

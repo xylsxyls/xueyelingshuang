@@ -2,7 +2,7 @@
 #include "NetWorkSenderState.h"
 
 NetWorkSenderState::NetWorkSenderState() :
-m_client(nullptr), m_listener(nullptr), m_lastError(NI_INVALID_STATE)
+m_client(nullptr), m_preparing(false), m_listener(nullptr), m_lastError(NI_INVALID_STATE)
 {
 
 }

@@ -3,6 +3,8 @@
 
 #ifndef __EMSCRIPTEN__
 #include "NetNativeFileIoState.h"
+#include "NetWorkWorker.h"
+#include "CStringManager/CStringManagerAPI.h"
 #include <cstring>
 
 std::unique_ptr<NetWorkFilePools> NetNativeFileIo::m_pools;
@@ -16,7 +18,11 @@ int32_t NetNativeFileIo::configurePools(const NetWorkFilePools& pools)
     try
     {
         std::unique_ptr<NetWorkFilePools> copy(new NetWorkFilePools(pools));
-        NetFileIoState probe(pools);
+        if (copy->m_thread)
+        {
+            copy->m_thread = std::make_shared<CTaskThreadConfig>(*copy->m_thread);
+        }
+        NetFileIoState probe(*copy);
         if (probe.m_poolStatus != NI_OK)
         {
             return probe.m_poolStatus;
@@ -30,8 +36,7 @@ int32_t NetNativeFileIo::configurePools(const NetWorkFilePools& pools)
     }
 }
 
-NetNativeFileIo::NetNativeFileIo() :
-m_thread(0)
+NetNativeFileIo::NetNativeFileIo()
 {
 
 }
@@ -39,6 +44,7 @@ m_thread(0)
 NetNativeFileIo::~NetNativeFileIo()
 {
     uninit();
+    NetWorkThreadRegistration::defer(m_thread);
 }
 
 NetFileIoBackend* NetNativeFileIo::create()
@@ -48,7 +54,7 @@ NetFileIoBackend* NetNativeFileIo::create()
 
 int32_t NetNativeFileIo::init()
 {
-    if (m_thread != 0 || m_state)
+    if (m_thread || m_state)
     {
         return NI_INVALID_STATE;
     }
@@ -61,25 +67,29 @@ int32_t NetNativeFileIo::init()
             m_state.reset();
             return result;
         }
-        m_thread = CTaskThreadManager::instance().init();
-        auto executor = CTaskThreadManager::instance().getThreadInterface(m_thread);
-        if (!executor)
+        m_thread.reset(new NetWorkThreadRegistration());
+        const int32_t created = m_thread->start(m_pools ? m_pools->m_thread : std::shared_ptr<const CTaskThreadConfig>());
+        if (created != NI_OK)
         {
+            m_state->m_done.store(true);
             uninit();
-            return NI_INVALID_STATE;
+            return created;
         }
-        const CTaskThreadResult posted = executor->tryPostTaskResult(std::shared_ptr<CTask>(new NetFileIoTask(m_state)), 1, true, false);
+        const CTaskThreadResult posted = m_thread->m_executor->tryPostTaskResult(std::shared_ptr<CTask>(new NetFileIoTask(m_state)), 1, true, false);
         if (!posted.m_committed)
         {
-            executor.reset();
+            m_state->m_done.store(true);
             uninit();
-            return posted.m_status == CTaskThreadNoMemory ? NI_NO_MEMORY : NI_INVALID_STATE;
+            return NetWorkTaskStatus(posted.m_status);
         }
-        executor.reset();
         return NI_OK;
     }
     catch (...)
     {
+        if (m_state)
+        {
+            m_state->m_done.store(true);
+        }
         uninit();
         return NI_NO_MEMORY;
     }
@@ -106,14 +116,6 @@ int32_t NetNativeFileIo::submit(const NetFileIoRequest& request)
     {
         return NI_INVALID_STATE;
     }
-    if (request.id == 0 || request.operation < NET_FILE_IO_OPEN_READ || request.operation > NET_FILE_IO_OPEN_TEMPORARY || request.size > 65536 ||
-        (request.operation == NET_FILE_IO_WRITE && request.size != 0 && request.bytes == nullptr) || request.flags > 1 ||
-        (request.path != nullptr && std::strlen(request.path) > 4096) ||
-        (request.destination != nullptr && std::strlen(request.destination) > 4096))
-    {
-        return NI_INVALID_ARGUMENT;
-    }
-    const uint32_t inputSize = request.operation == NET_FILE_IO_WRITE ? request.size : 0;
     // 关闭与接纳共享一个原子字；成功的在途租约允许本次提交完成，执行者不能提前退出。
     NetFileIoAdmission admission(*m_state);
     if (!admission.accepted())
@@ -129,6 +131,14 @@ int32_t NetNativeFileIo::submit(const NetFileIoRequest& request)
     {
         m_state->m_allocatedRequest = request.id;
     }
+    if (request.operation < NET_FILE_IO_OPEN_READ || request.operation > NET_FILE_IO_OPEN_TEMPORARY || request.size > 65536 ||
+        (request.operation == NET_FILE_IO_WRITE && request.size != 0 && request.bytes == nullptr) || request.flags > 1 ||
+        (request.path != nullptr && CStringManager::boundedLength(request.path, 4097) > 4096) ||
+        (request.destination != nullptr && CStringManager::boundedLength(request.destination, 4097) > 4096))
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    const uint32_t inputSize = request.operation == NET_FILE_IO_WRITE ? request.size : 0;
     try
     {
         NetObjectReference<NetFileIoEntry> entry;
@@ -160,14 +170,8 @@ int32_t NetNativeFileIo::submit(const NetFileIoRequest& request)
         if (queued != LockFreeQueueSuccess)
         {
             m_state->m_entries.erase(request.id);
-            if (queued == LockFreeQueueCapacityLimit || queued == LockFreeQueueResourceUnavailable ||
-                queued == LockFreeQueueGrowthDeclined || queued == LockFreeQueueSequenceExhausted)
-            {
-                return NI_LIMIT_EXCEEDED;
-            }
-            return queued == LockFreeQueueAllocationFailure ? NI_NO_MEMORY : NI_INVALID_STATE;
+            return NetResourceStatus::queue(queued);
         }
-        m_state->m_inputBytes += inputSize;
         return NI_OK;
     }
     catch (...)
@@ -229,7 +233,6 @@ int32_t NetNativeFileIo::consume(uint64_t id)
     {
         return NI_INVALID_STATE;
     }
-    m_state->m_inputBytes -= entry->second->m_inputSize;
     m_state->m_entries.erase(entry);
     return NI_OK;
 }
@@ -244,17 +247,30 @@ void NetNativeFileIo::stop()
 
 bool NetNativeFileIo::done() const
 {
-    return !m_state || m_state->m_done.load();
+    if (m_state && !m_state->m_done.load())
+    {
+        return false;
+    }
+    if (m_thread && m_thread->m_executor)
+    {
+        // 观察接口不等任务执行或用户策略。任务返回后先使空闲系统线程退出，下一轮再注销。
+        m_thread->m_executor->requestShutdown(true);
+        if (!m_thread->m_executor->statistics().m_exited)
+        {
+            return false;
+        }
+    }
+    return !m_thread || m_thread->finish() == NI_OK;
 }
 
 void NetNativeFileIo::uninit()
 {
     stop();
-    if (m_thread != 0)
+    if (m_thread && m_thread->finish() != NI_OK)
     {
-        CTaskThreadManager::instance().waitForEnd(m_thread);
-        m_thread = 0;
+        return;
     }
+    m_thread.reset();
     m_state.reset();
 }
 

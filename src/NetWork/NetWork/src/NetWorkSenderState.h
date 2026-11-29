@@ -54,6 +54,8 @@ public:
 public:
     // 只由本提供方分配、销毁
     NetWorkClientHandle m_client;
+    // 同一生命周期 owner 在同步初始化回调期间拒绝递归准备或释放
+    bool m_preparing;
     // 连接之前设置，协议及回调收敛之后才可更换
     NetSessionListener* m_listener;
     // 多生产者各次结果仍以直接返回为准

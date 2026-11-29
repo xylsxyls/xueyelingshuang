@@ -24,7 +24,7 @@ extern "C"
     typedef struct NetWorkSenderClientOpaque* NetSenderClientHandle;
 
     /** 启动前配置并行执行者数量，生命周期owner串行调用
-    @param [in] count NetWork为非零线程数，NetPeer只支持1
+    @param [in] count NetWork 并行执行者槽位数为 1 至 UINT32_MAX-1，NetPeer 只支持 1
     @return NI_OK或参数/生命周期/不支持错误
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderConfigureWorkers(uint32_t count);
@@ -32,7 +32,7 @@ extern "C"
     /** 首次连接前选择send并行或post串行调度，不改变NetPeer单线程性质
     @param [in] handle 已创建且未连接的句柄
     @param [in] parallel 0为post串行，1为send并行；NetPeer不创建线程
-    @return NI_OK或参数/生命周期错误
+    @return NI_OK 表示设置成功。无效参数返回 NI_INVALID_ARGUMENT，活动或已绑定执行者返回 NI_INVALID_STATE。首次连接失败后若旧线程暂时无法注销，返回其资源错误，可在配额恢复后重试
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientConfigureDispatch(NetSenderClientHandle handle, int32_t parallel);
 
@@ -61,13 +61,13 @@ extern "C"
     @param [in] handle 有效句柄
     @param [in] product 1至INT32_MAX产品号，内部账号服务0仅由SERVICE专用接口接入
     @param [in] gatewayPid v1布局保留项，必须为0；进程内提供方不使用桌面进程号
-    @param [in] options 原v1原生配置，调用时复制必要值；随机context借用至关闭
+    @param [in] options v1 配置，调用时复制必要值，随机 context 借用至关闭。内置业务通道用内置 CA 验证 service.<十进制产品号>
     @return NI_OK接纳，真实就绪由回调报告；回调/poll内拒绝
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientConnectService(NetSenderClientHandle handle, uint32_t product, int32_t gatewayPid,
     const NetInterfaceClientOptions* options);
 
-    /** 非阻塞推进，同一执行者且不能重入
+    /** 非阻塞查询客户端状态，NetWork 由后台执行者推进协议
     线程：NetPeer仅唯一owner推进，禁止重入及回调中调用；NetWork允许外部线程并发观察，但禁止本对象内部协议回调线程调用。均不得与释放并发
     @param [in] handle 有效句柄
     @return NI_READY仍在运行，NI_OK已停止，负数错误
@@ -106,7 +106,7 @@ extern "C"
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientCancel(NetSenderClientHandle handle, uint64_t requestId);
 
-    /** 投递已授权的数据/确认帧到本进程队列，文件必须绑定原连接代次
+    /** 投递已授权的 NI_DATA、NI_DATA_ACK 或文件取消帧到本进程队列；文件取消帧须为 NI_FILE_DATA_TYPE 且正文为空，文件须绑定原连接代次
     线程：NetWork同实例允许多生产者并发并可在回调中调用；NetPeer仅同一执行者串行调用。均不得与配置／连接／释放并发
     @param [in] handle 有效句柄
     @param [in] frame 调用时借用，不接受普通RPC帧
@@ -114,7 +114,7 @@ extern "C"
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientPostData(NetSenderClientHandle handle, const NetInterfaceFrame* frame);
 
-    /** 主动关闭并停止自动恢复，之后继续poll收敛或非回调destroy
+    /** 请求关闭并停止自动恢复。后台执行者收尾，外部用 netSenderClientSendResult 逐张领取票据终态，通过 netSenderClientPoll 观察到 NI_OK 后再销毁
     线程：NetWork同实例允许多生产者并发并可在回调中调用；NetPeer仅同一执行者串行调用。均不得与配置／连接／释放并发
     @param [in] handle 有效句柄
     @param [in] reason 关闭原因，正常为0
@@ -131,10 +131,10 @@ extern "C"
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientState(NetSenderClientHandle handle, uint64_t* generation, int32_t* ready);
 
-    /** 在创建模块收敛回调、停止桌面IPC并释放；禁止回调/poll内销毁
+    /** 由创建句柄的提供方释放客户端；先停止生产者，逐张领取已接纳票据的终态，待回调退出且 netSenderClientPoll 返回 NI_OK 后调用
     线程：由唯一生命周期owner串行调用，不与本对象其他接口并发；禁止在协议回调中调用
     @param [in] handle 有效句柄或null
-    @return NI_OK或NI_INVALID_STATE；拒绝时句柄仍有效
+    @return NI_OK 表示已释放或原本为空。负值保留句柄；活动或回调期间返回 NI_INVALID_STATE，线程注销暂时缺少资源时可返回 NI_LIMIT_EXCEEDED，资源恢复后用原句柄重试
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientDestroy(NetSenderClientHandle handle);
 
@@ -145,7 +145,7 @@ extern "C"
     @param [in] requestId 未投递预留号
     @param [in] bytes 调用时复制，size非零时不可空
     @param [in] size 最大1048560字节
-    @return 0表示副本已入队，负数失败；回调内拒绝且不接纳；失败禁止自动重放
+    @return NI_OK 表示副本已入队。回调内调用会被拒绝；因 NI_LIMIT_EXCEEDED 未接纳时可在原期限内重试，已接纳后不得自动重放
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientSend(NetSenderClientHandle handle, uint64_t requestId, const uint8_t* bytes, uint32_t size);
 
@@ -167,36 +167,38 @@ extern "C"
 #define netSenderClientConnect netWorkSenderClientConnect
     /** 启动直接端点连接，配置调用时借用，实际就绪仍由回调通知
     @param [in] handle 本提供方创建且未销毁的有效句柄
-    @param [in] options 完整v1配置，随机上下文借用至关闭
-    @return NI_OK、NI_READY或负数错误，具体交付边界见说明
+    @param [in] options 完整 v1 配置，直连使用调用方提供的 TLS 信任根和主机名，随机上下文借用至关闭
+    @return NI_OK 表示已接纳连接启动，负值为失败。握手完成由 ready 回调通知
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientConnect(NetSenderClientHandle handle, const NetInterfaceClientOptions* options);
 
 #define netSenderClientSendBegin netWorkSenderClientSendBegin
     /** 非阻塞申请请求交付票据；结果为0仅接纳，须查询SendResult至终态
+    线程：允许外部生产者并发申请，禁止在本对象协议执行线程（含回调）上调用，有效参数在该线程上返回 NI_INVALID_STATE
     @param [in] handle 本提供方创建且未销毁的有效句柄
     @param [in] requestId 当前预留请求号
     @param [in] bytes size非零时不可空，接纳时复制
     @param [in] size 正文字节数
-    @param [out] ticket 交付票据，输出失败清零；接纳后须查询至终态
-    @return NI_OK、NI_READY或负数错误，具体交付边界见说明
+    @param [out] ticket 非空且须与正文独立。若重叠则保留原字节，其余失败清零。成功后由调用方查询至终态
+    @return NI_OK 表示已接纳并签发非零票据，负值为失败
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientSendBegin(NetSenderClientHandle handle, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t* ticket);
 
 #define netSenderClientSendDataBegin netWorkSenderClientSendDataBegin
     /** 非阻塞申请帧交付票据，返回后不再借用正文
+    线程：允许外部生产者并发申请，禁止在本对象协议执行线程（含回调）上调用，有效参数在该线程上返回 NI_INVALID_STATE
     @param [in] handle 本提供方创建且未销毁的有效句柄
     @param [in] frame 不可空完整帧，接纳时复制
-    @param [out] ticket 交付票据，输出失败清零；接纳后须查询至终态
-    @return NI_OK、NI_READY或负数错误，具体交付边界见说明
+    @param [out] ticket 非空且须与帧及正文独立。若重叠则保留原字节，其余失败清零。成功后由调用方查询至终态
+    @return NI_OK 表示已接纳并签发非零票据，负值为失败
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientSendDataBegin(NetSenderClientHandle handle, const NetInterfaceFrame* frame, uint64_t* ticket);
 
 #define netSenderClientSendResult netWorkSenderClientSendResult
     /** 查询并消费交付票据终态；NI_READY等待，NI_OK才表示交付完成
     @param [in] handle 本提供方创建且未销毁的有效句柄
-    @param [in] ticket 交付票据，输出失败清零；接纳后须查询至终态
-    @return NI_OK、NI_READY或负数错误，具体交付边界见说明
+    @param [in] ticket 本客户端签发的非零票据，由一个消费者查询
+    @return NI_READY 表示待交付，NI_OK 表示完成本地交付，负值为错误。读取终态后再次查询返回 NI_NOT_FOUND
     */
     NET_WORK_C_EXPORT NetWorkAPI int32_t netSenderClientSendResult(NetSenderClientHandle handle, uint64_t ticket);
 

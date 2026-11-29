@@ -3,7 +3,10 @@
 #include "NetNativeFileIoState.h"
 #endif
 
-NetWorkFilePools::NetWorkFilePools()
+NetWorkFilePools::NetWorkFilePools() :
+m_idleWaitMs(100),
+m_maintenanceBudget(16),
+m_hashChunkBytes(65536)
 {
     m_entries.initialCapacity = m_files.initialCapacity = 128;
 #ifndef __EMSCRIPTEN__

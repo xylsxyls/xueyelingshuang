@@ -15,3 +15,8 @@ int32_t NetWorkBackend::configureNativeFileIo()
 {
     return NetWork::configureNativeFileIo();
 }
+
+int32_t NetWorkBackend::prepareGateway(NetWorkSenderState* client, const NetPeerConfig& config)
+{
+    return NetWork::instance().prepareGateway(client, config);
+}
