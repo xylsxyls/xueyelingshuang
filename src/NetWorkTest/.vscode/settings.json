@@ -1,7 +1,8 @@
 {
     "cmake.sourceDirectory": "${workspaceFolder}/NetWorkTest/",
+    "cmake.buildBeforeRun": true,
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=",
+        "-DCMAKE_BUILD_TYPE=Debug",
         "-DBIT=32",
         "-DDEBUGRELEASE=debug"
     ]
