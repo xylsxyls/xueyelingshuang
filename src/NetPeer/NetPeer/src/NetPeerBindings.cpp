@@ -141,7 +141,8 @@ static uint32_t NetPeerJsPeerCount(void* instance)
 
 /** 从JS强随机池读取
 @param [in] context 提供方上下文
-@param [out] output,size 输出缓冲及长度
+@param [out] output 调用方提供的可写随机字节缓冲
+@param [in] size 本次请求写入的字节数
 @return 0完整成功，负数失败
 */
 static int32_t NetPeerJsEntropy(void* context, uint8_t* output, uint32_t size)
@@ -335,6 +336,9 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         // 线程：仅所属JS执行者串行操作；禁止回调中调用，变更生命周期前须等待在途send及回调收敛。
         constructor(runtime, listener) {
             if (!(runtime instanceof NetPeerRuntime) || runtime !== runtimeInstance) throw new TypeError('Use this module NetPeerRuntime');
+            // runtime 为所属宿主，listener 与 handlers 分别保存当前监听器和已读取的回调。
+            // handle 为原生客户端，memory 为回调暂存区，context 为回调登记号。
+            // error 保存最近诊断，depth 统计读取宿主输入、调用原生或派发回调时的嵌套深度。
             senderStates.set(this, { runtime, listener, handle: 0, memory: 0, context: 0, error: -7, depth: 0 });
         }
         // 准备当前客户端的原生句柄和回调表；限所属执行者使用。
@@ -459,7 +463,7 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         // 线程：仅所属JS执行者串行操作；禁止回调中调用，变更生命周期前须等待在途send及回调收敛。
         configureCompression(types) {
             const state = senderStates.get(this);
-            if (!state.handle) return this._record(-7);
+            if (!state.handle || state.depth) return this._record(-7);
             let memory = 0, byteSize = 0;
             ++state.depth;
             try {
@@ -481,11 +485,7 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         }
         // 线程：仅所属JS执行者非重入推进，禁止在本对象协议回调中调用。
         pollGateway() {
-            const state = senderStates.get(this);
-            if (!state.handle) return false;
-            const result = module._netPeerSenderClientPoll(state.handle);
-            if (result < 0) this._record(result);
-            return result === 2;
+            return senderEntry.pollGateway(this) === 2;
         }
         // 线程：仅所属JS执行者提交，可在回调中调用；禁止跨Worker共享实例或句柄。
         beginRequest(product, type, timeoutMs, output) {
@@ -660,13 +660,17 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
 
     // JS宿主独占的实际缓冲池，存储按大小类复用；异步网络写完成前不归还。
     class NetHostBufferPool {
-        /** 配置本执行者的实际ArrayBuffer存储上限，默认8MiB，不按消息条数计费 */
+        /** 配置本执行者的实际ArrayBuffer存储上限，默认8MiB，不按消息条数计费
+        */
         constructor(maximum = 8388608) {
             if (!Number.isSafeInteger(maximum) || (maximum !== -1 && maximum < 32768)) throw new TypeError('Invalid host buffer pool capacity');
+            // maximum 限制总字节，reserved 统计已借出与空闲缓冲合计占用的字节。
+            // classes 给出各档容量，free 按相同下标保存可再次借出的缓冲。
             this.maximum = maximum === -1 ? Infinity : maximum; this.reserved = 0;
             this.classes = [64, 1024, 16384, 32768]; this.free = this.classes.map(() => []);
         }
-        /** 借出一个实际缓冲；无可用容量时返回null，分配异常交给调用边界 */
+        /** 借出一个实际缓冲；无可用容量时返回null，分配异常交给调用边界
+        */
         acquire(size) {
             const at = this.classes.findIndex(value => value >= size);
             if (at < 0) return null;
@@ -681,7 +685,8 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
             if (this.reserved + capacity > this.maximum) return null;
             const bytes = new Uint8Array(capacity); this.reserved += capacity; return bytes;
         }
-        /** 归还一次真实缓冲，擦除旧内容；调用者之后不得保留可变借用 */
+        /** 归还一次真实缓冲，擦除旧内容；调用者之后不得保留可变借用
+        */
         release(bytes) {
             bytes.fill(0);
             const at = this.classes.indexOf(bytes.length);
@@ -695,6 +700,7 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         constructor(options) {
             if (runtimeInstance) throw new Error('One native byte host is allowed per module');
             if (!options || typeof options.createSocket !== 'function' || typeof options.randomSource !== 'function') throw new TypeError('Raw socket and strong random hosts are required');
+            // module 持有本实例的 Wasm 导出，options 借用创建参数，randomSource 用于异步补充强随机字节。
             this.module = module; this.options = options; this.randomSource = options.randomSource;
             // 单次宿主轮询交付的事件个数，可在创建时调节公平性。
             this.hostEventBudget = optionOr(options.hostEventBudget, 256);
@@ -706,11 +712,16 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
             this.hostDrainTimeoutMs = optionOr(options.hostDrainTimeoutMs, 5000);
             if (!integer(this.hostDrainTimeoutMs, 1, 2147483647)) throw new RangeError('Invalid host drain timeout');
             const pools = options.hostBufferPools || {};
+            // inputPool 按入站缓冲计费，outputPool 独立管理待宿主写出的缓冲。
             this.inputPool = new NetHostBufferPool(pools.inputBytes);
             this.outputPool = new NetHostBufferPool(pools.outputBytes);
             // 当前因同模块共享输出池耗尽而等候可写通知的宿主。
             this.outputWaiters = new Set();
+            // random 保存当前随机字节，randomOffset 指向首个未消费字节。
+            // refilling 保存进行中的补充任务，randomFailed 标记随机源补充失败。
             this.random = new Uint8Array(0); this.randomOffset = 0; this.refilling = null; this.randomFailed = false;
+            // clients 统计已准备且尚未释放的客户端。hosts 按编号保存字节宿主，nextHost 用于分配宿主编号。
+            // memory 指向原生宿主回调表，lastBindingError 保存最近一次捕获的绑定异常。
             this.clients = 0; this.hosts = new Map(); this.nextHost = 0; this.memory = 0; this.lastBindingError = null;
         }
         /** 准备强随机池并安装本模块唯一字节宿主
@@ -761,7 +772,7 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         configureGateways(sender, seeds, cachePath = '') {
             const state = senderStates.get(sender);
             if (!state || state.runtime !== this) return -7;
-            if (!state.handle) return sender._record(-7);
+            if (!state.handle || state.depth) return sender._record(-7);
             const owned = [];
             try {
                 const seedBytes = textBytes(seeds, 4096), pathBytes = textBytes(cachePath, 4096);
@@ -1068,6 +1079,12 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
             const pollInterval = io && io.pollIntervalMs;
             this.pollIntervalMs = pollInterval === undefined ? 25 : pollInterval;
             if (!integer(this.pollIntervalMs, 1, 2147483647)) throw new RangeError('Invalid file poll interval');
+            // client 是提交帧的连接，module 拥有原生资源，io 提供文件操作。
+            // sender 区分发送与接收方向；handle 是原生文件流，memory 是编解码和 I/O 交换区。
+            // busy 表示异步工作在途，closeStarted 表示文件关闭已发起，closed 停止调度新工作。
+            // finishing 标记已开始收尾，closing 表示正在等待关闭；terminal 保存终态结果，error 保存宿主异常。
+            // timer 是空闲轮询定时器，pollQueued 合并主动唤醒，primeOffset 是断点续传已补读的字节数。
+            // completed 供调用者等待，resolveCompleted 在释放资源后完成该 Promise。
             this.sender = !!sender;
             this.handle = 0;
             this.memory = 0;
@@ -1091,6 +1108,9 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
                 this.check(this.module._netPeerFileInfoFields(this.memory + 128, 160, this.memory,
                     this.memory + 48, this.memory + 64, this.memory + 96));
                 const fields = this.module.HEAPU32.slice(this.memory / 4, (this.memory + 48) / 4);
+                // resume 是恢复位置，stream 保存流号的低、高 32 位，product 是帧使用的产品编号。
+                // progressTimeoutMs 为进展期限，finalOutputSince 记录末帧首次等待发送的时间。
+                // maxWriteBytes 限制每次宿主写入长度，batchWrites 指示接收端是否已启用合批写。
                 this.resume = this.safeOffset(fields[6], fields[7]);
                 this.stream = [fields[8], fields[9]];
                 this.product = product;
@@ -1406,6 +1426,8 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         pollGateway(client) {
             const state = senderStates.get(client);
             if (!state) return -1;
+            // 读取调用方属性或派发回调时，同一客户端尚未结束本次操作。
+            if (state.depth) return client._record(-7);
             if (!state.handle) return 0;
             const result = module._netPeerSenderClientPoll(state.handle);
             if (result < 0) client._record(result);

@@ -11,15 +11,6 @@ m_closing(false), m_tcpClosed(false), m_reason(0), m_detail(0)
 
 }
 
-NetDirectTransportConfig::NetDirectTransportConfig()
-{
-    LockFreeHashMapPoolConfig& config = m_peers;
-    config.initialCapacity = 128;
-    config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetTransportPeer>>);
-    config.directoryCapacity = 128;
-    config.lookupCacheCapacity = 0;
-}
-
 NetTransportState::NetTransportState(const NetDirectTransportConfig& config) :
 m_connectionPools(new NetConnectionPoolConfig(config.m_connection)), m_ciphertext(config.m_ciphertext),
 m_payloadLimit(config.m_payloadLimit), m_channel(nullptr, config.m_host),

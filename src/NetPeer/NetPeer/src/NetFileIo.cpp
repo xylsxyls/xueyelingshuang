@@ -7,15 +7,6 @@
 
 NetFileIoBackendFactory NetFileIo::m_factory = nullptr;
 
-NetPeerFileIoState::NetPeerFileIoState() :
-m_backend(nullptr),
-m_error(NI_OK),
-m_phase(NET_FILE_BACKEND_STARTING),
-m_calling(false)
-{
-
-}
-
 NetFileIo::NetFileIo() :
 m_state(nullptr),
 m_idleError(NI_OK)
@@ -130,6 +121,10 @@ int32_t NetFileIo::nextRequestId(uint64_t& id)
     {
         return NI_INVALID_STATE;
     }
+    if (m_state->m_highestId == UINT64_MAX)
+    {
+        return NI_LIMIT_EXCEEDED;
+    }
     uint64_t candidate = 0;
     int32_t result = NI_NO_MEMORY;
     m_state->m_calling = true;
@@ -148,7 +143,9 @@ int32_t NetFileIo::nextRequestId(uint64_t& id)
     }
     if (result == NI_OK)
     {
-        id = candidate;
+        // 参数检查可能在宿主见到手工编号前拒绝提交。保留宿主更高的编号，同时跨过已使用的范围。
+        id = candidate > m_state->m_highestId ? candidate : m_state->m_highestId + 1;
+        m_state->m_highestId = id;
     }
     finishCall();
     return result;
@@ -160,7 +157,16 @@ int32_t NetFileIo::submit(const NetFileIoRequest& request)
     {
         return NI_INVALID_STATE;
     }
-    if (request.id == 0 || request.operation < NET_FILE_IO_OPEN_READ || request.operation > NET_FILE_IO_OPEN_TEMPORARY ||
+    if (request.id <= m_state->m_lastSubmittedId)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    m_state->m_lastSubmittedId = request.id;
+    if (request.id > m_state->m_highestId)
+    {
+        m_state->m_highestId = request.id;
+    }
+    if (request.operation < NET_FILE_IO_OPEN_READ || request.operation > NET_FILE_IO_OPEN_TEMPORARY ||
         request.size > 65536 || request.flags > 1 ||
         (request.operation == NET_FILE_IO_WRITE && request.size != 0 && request.bytes == nullptr) ||
         CStringManager::boundedLength(request.path, 4097) > 4096 || CStringManager::boundedLength(request.destination, 4097) > 4096)

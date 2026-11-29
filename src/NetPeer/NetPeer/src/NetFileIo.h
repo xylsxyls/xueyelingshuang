@@ -44,13 +44,14 @@ public:
     */
     int32_t init();
 
-    /** 在多个流之间分配本工作队列唯一编号，不回退复用
+    /** 在本次初始化周期内分配编号，超过已分配和手工提交过的最大值。可提前分配多个编号并按序提交。
     @param [out] id 成功非零，失败0
-    @return OK或负数；之后submit拒绝也消耗该编号
+    @return 成功为 NI_OK，编号耗尽为 NI_LIMIT_EXCEEDED，后端分配错误原样返回
     */
     int32_t nextRequestId(uint64_t& id);
 
     /** 复制任务至有界队列；生产者只有一个网络/业务执行者
+    活动期内的非重入提交须使用递增非零编号。参数错误、容量不足或后端拒绝时也消耗该编号。
     @param [in] request 参数仅调用时借用，READ/WRITE最大65536，路径最大4096
     @return OK已接纳，LIMIT_EXCEEDED未接纳；不是I/O已完成
     */

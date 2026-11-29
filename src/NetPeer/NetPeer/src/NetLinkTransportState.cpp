@@ -17,15 +17,6 @@ NetLinkTransportPeer::NetLinkTransportPeer(const NetInterfaceLinkOptions& option
 
 }
 
-NetLinkTransportConfig::NetLinkTransportConfig()
-{
-    LockFreeHashMapPoolConfig& config = m_peers;
-    config.initialCapacity = 128;
-    config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetLinkTransportPeer>>);
-    config.directoryCapacity = 128;
-    config.lookupCacheCapacity = 0;
-}
-
 NetLinkTransportState::NetLinkTransportState(const NetLinkTransportConfig& config) :
 m_raw(config.m_host, config.m_relay), m_linkPools(config.m_link), m_stepBudget(config.m_stepBudget),
 m_backpressureMs(config.m_backpressureMs), m_listener(nullptr), m_options(), m_peerPool(new NetObjectPool<NetLinkTransportPeer>(config.m_peers)), m_started(false), m_stopping(false),

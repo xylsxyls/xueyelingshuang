@@ -35,15 +35,6 @@ NetHostSocketPeer::~NetHostSocketPeer()
     }
 }
 
-NetHostPoolConfig::NetHostPoolConfig()
-{
-    LockFreeHashMapPoolConfig& config = m_peers;
-    config.initialCapacity = 128;
-    config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetHostSocketPeer>>);
-    config.directoryCapacity = 128;
-    config.lookupCacheCapacity = 0;
-}
-
 NetHostSocketState::NetHostSocketState(const NetHostFunctions& functions, const NetHostPoolConfig& pools) :
 m_functions(functions),
 m_instance(nullptr),

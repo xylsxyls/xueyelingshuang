@@ -1,7 +1,47 @@
 ﻿#include "NetRelayPoolConfig.h"
+#include "NetHostSocketState.h"
+#include "NetLinkTransportState.h"
 #include "NetRelayTransportState.h"
+#include "NetTransportState.h"
 
-NetRelayPoolConfig::NetRelayPoolConfig()
+NetHostPoolConfig::NetHostPoolConfig() :
+m_eventBudget(2048)
+{
+    LockFreeHashMapPoolConfig& config = m_peers;
+    config.initialCapacity = 128;
+    config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetHostSocketPeer>>);
+    config.directoryCapacity = 128;
+    config.lookupCacheCapacity = 0;
+}
+
+NetDirectTransportConfig::NetDirectTransportConfig() :
+m_payloadLimit(NET_INTERFACE_DEFAULT_PAYLOAD_LIMIT),
+m_frameBudget(64),
+m_outputBudget(65536),
+m_drainTimeoutMs(5000)
+{
+    LockFreeHashMapPoolConfig& config = m_peers;
+    config.initialCapacity = 128;
+    config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetTransportPeer>>);
+    config.directoryCapacity = 128;
+    config.lookupCacheCapacity = 0;
+}
+
+NetLinkTransportConfig::NetLinkTransportConfig() :
+m_stepBudget(64),
+m_backpressureMs(5000)
+{
+    LockFreeHashMapPoolConfig& config = m_peers;
+    config.initialCapacity = 128;
+    config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetLinkTransportPeer>>);
+    config.directoryCapacity = 128;
+    config.lookupCacheCapacity = 0;
+}
+
+NetRelayPoolConfig::NetRelayPoolConfig() :
+m_stepBudget(64),
+m_startupMs(5000),
+m_backpressureMs(5000)
 {
     m_dataRecords.initialCapacity = 128;
     m_dataRecords.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetRelayTransportWrite>>);

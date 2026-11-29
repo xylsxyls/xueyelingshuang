@@ -180,6 +180,7 @@
     <ClCompile Include="..\src\NetDirectorySnapshot.cpp" />
     <ClCompile Include="..\src\NetSender.cpp" />
     <ClCompile Include="..\src\NetFileIo.cpp" />
+    <ClCompile Include="..\src\NetPeerFileIoState.cpp" />
     <ClCompile Include="..\src\NetFileTransfer.cpp" />
     <ClCompile Include="..\src\NetGatewayDirectoryStore.cpp" />
     <ClCompile Include="..\src\NetGatewayDiscovery.cpp" />
