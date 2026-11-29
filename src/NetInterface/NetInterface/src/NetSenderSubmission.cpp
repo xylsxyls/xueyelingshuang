@@ -172,8 +172,9 @@ int32_t NetSenderSubmission::ready(uint64_t generation, uint32_t requests, uint3
     m_state->m_generation = generation;
     m_state->m_chunk = chunk;
     m_state->m_ready = true;
-    ++m_state->m_stateRevision;
+    // 读方观察到已就绪的完整快照时，首次提交必须能进入接纳区。
     m_state->m_admission.store(0, std::memory_order_release);
+    ++m_state->m_stateRevision;
     return NI_OK;
 }
 

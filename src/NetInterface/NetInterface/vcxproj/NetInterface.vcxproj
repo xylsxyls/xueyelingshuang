@@ -374,6 +374,8 @@
     <ClCompile Include="..\src\NetBufferPoolConfig.cpp" />
     <ClCompile Include="..\src\NetHeartbeatConfig.cpp" />
     <ClInclude Include="..\src\NetSenderSubmissionPools.h" />
+    <ClInclude Include="..\src\NetResourceStatus.h" />
+    <ClCompile Include="..\src\NetResourceStatus.cpp" />
     <ClCompile Include="..\src\NetSenderSubmissionPools.cpp" />
   </ItemGroup>
   <ItemGroup>

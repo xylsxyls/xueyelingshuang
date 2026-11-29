@@ -9,6 +9,7 @@
 #include "NetInterface.h"
 #include "NetExecution.h"
 #include "NetBufferPool.h"
+#include "NetResourceStatus.h"
 #include "NetInterfaceHandshake.h"
 #include "NetInterfaceTunnel.h"
 #include "NetClientDiscovery.h"

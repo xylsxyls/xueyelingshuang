@@ -31,6 +31,15 @@ public:
     */
     void begin();
 
+    /** 仅重置本轮进展和期限，供唯一执行者在停止使用事件宿主后继续处理收尾 */
+    void beginLocal();
+
+    /** 唯一执行者在本轮推进后计算可等待的时间，宿主等待和本地等待共用
+    @param [in] maximumMs 调用方允许的最长等待毫秒
+    @return 已有进展或期限到达时为0，否则取剩余期限和给定上限的较小值
+    */
+    uint32_t remainingWaitMs(uint32_t maximumMs) const;
+
     /** 无新进展时等待事件，回调和其他线程只能wake
     @param [in] timeoutMs 下一次维护期限的最大等待毫秒，不是每轮固定休眠
     @return NI_OK 表示宿主正常结束等待，NI_NEED_MORE 表示没有事件宿主，NI_INVALID_STATE 表示宿主失败
@@ -104,8 +113,15 @@ private:
     uint64_t m_observed;
     // 转换成本机单调时间的最早截止；每轮begin重置，不延长业务原期限
     uint64_t m_waitUntil;
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     // 创建或回调异常由等待执行者及并发唤醒者共同观察。
     std::atomic<int32_t> m_status;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 当前owner轮次已经消费过工作；只影响本轮wait，不向自己的宿主循环发通知
     bool m_progressed;
 };

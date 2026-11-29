@@ -1,5 +1,6 @@
 ﻿#include "NetSenderSubmissionState.h"
 #include "NetInterfaceMacro.h"
+#include "NetResourceStatus.h"
 #include "NetInterface.h"
 #include "NetInterfaceFileGuard.h"
 #include "NetSenderSubmission.h"
@@ -393,51 +394,13 @@ void NetSenderSubmissionState::pauseContention(uint32_t& attempts) const
 
 int32_t NetSenderSubmissionState::indexResult(const LockFreeHashMapResult& result)
 {
-    if (result.m_committed)
-    {
-        return NI_OK;
-    }
-    switch (result.m_status)
-    {
-    case LockFreeHashMapCapacityLimit:
-    case LockFreeHashMapGrowthDeclined:
-    case LockFreeHashMapProtectionUnavailable:
-    case LockFreeHashMapVersionExhausted:
-    case LockFreeHashMapDirectoryFull:
-        return NI_LIMIT_EXCEEDED;
-    case LockFreeHashMapNoMemory:
-        return NI_NO_MEMORY;
-    case LockFreeHashMapNotFound:
-        return NI_NOT_FOUND;
-    case LockFreeHashMapInvalidArgument:
-        return NI_INVALID_ARGUMENT;
-    case LockFreeHashMapUnsupported:
-        return NI_NOT_SUPPORTED;
-    default:
-        return NI_INVALID_STATE;
-    }
+    if (result.m_committed) { return NI_OK; }
+    return result.m_status == LockFreeHashMapOk ? NI_INVALID_STATE : NetResourceStatus::index(result.m_status);
 }
 
 int32_t NetSenderSubmissionState::queueResult(LockFreeQueueResult result)
 {
-    switch (result)
-    {
-    case LockFreeQueueSuccess:
-        return NI_OK;
-    case LockFreeQueueCapacityLimit:
-    case LockFreeQueueGrowthDeclined:
-    case LockFreeQueueSequenceExhausted:
-    case LockFreeQueueResourceUnavailable:
-        return NI_LIMIT_EXCEEDED;
-    case LockFreeQueueAllocationFailure:
-        return NI_NO_MEMORY;
-    case LockFreeQueueInvalidConfiguration:
-        return NI_INVALID_ARGUMENT;
-    case LockFreeQueueAtomicUnavailable:
-        return NI_NOT_SUPPORTED;
-    default:
-        return NI_INVALID_STATE;
-    }
+    return NetResourceStatus::queue(result);
 }
 
 void NetSenderSubmissionState::requestClose(int32_t reason)

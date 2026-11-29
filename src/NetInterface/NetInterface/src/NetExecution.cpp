@@ -57,8 +57,7 @@ int32_t NetExecution::status() const
 
 void NetExecution::begin()
 {
-    m_waitUntil = UINT64_MAX;
-    m_progressed = false;
+    beginLocal();
     if (m_instance && status() == NI_OK)
     {
         try { m_observed = m_functions.begin(m_instance); }
@@ -66,14 +65,26 @@ void NetExecution::begin()
     }
 }
 
+void NetExecution::beginLocal()
+{
+    m_waitUntil = UINT64_MAX;
+    m_progressed = false;
+}
+
+uint32_t NetExecution::remainingWaitMs(uint32_t maximumMs) const
+{
+    if (m_progressed) { return 0; }
+    if (m_waitUntil == UINT64_MAX) { return maximumMs; }
+    const uint64_t now = ExecutionNow();
+    const uint64_t remaining = m_waitUntil > now ? m_waitUntil - now : 0;
+    return static_cast<uint32_t>((std::min)(remaining, static_cast<uint64_t>(maximumMs)));
+}
+
 int32_t NetExecution::wait(uint32_t timeoutMs)
 {
     if (status() != NI_OK) { return NI_INVALID_STATE; }
     if (m_instance == nullptr) { return NI_NEED_MORE; }
-    const uint64_t now = ExecutionNow();
-    const uint64_t remaining = m_waitUntil > now ? m_waitUntil - now : 0;
-    timeoutMs = static_cast<uint32_t>((std::min)(remaining, static_cast<uint64_t>(timeoutMs)));
-    try { return m_functions.wait(m_instance, m_observed, m_progressed ? 0 : timeoutMs) == 0 ? NI_OK : NI_INVALID_STATE; }
+    try { return m_functions.wait(m_instance, m_observed, remainingWaitMs(timeoutMs)) == 0 ? NI_OK : NI_INVALID_STATE; }
     catch (...) { m_status = NI_INVALID_STATE; return NI_INVALID_STATE; }
 }
 
