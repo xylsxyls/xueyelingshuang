@@ -614,11 +614,21 @@ async function runNetPeerSenderFacadeTest(wasm, runtime) {
             throw new Error('Sender options');
         let reads = 0;
         const types = [1];
-        Object.defineProperty(types, 0, {get() { ++reads; return 17; }});
+        const nested = [];
+        Object.defineProperty(types, 0, {get() {
+            ++reads;
+            nested.push(client.pollGateway(), api.lastGatewayError(client), api.pollGateway(client),
+                api.configureCompression(client, [9]), runtime.configureGateways(client, '', ''));
+            return 17;
+        }});
         const unavailable = [1];
         Object.defineProperty(unavailable, 0, {get() { throw new Error('Option unavailable'); }});
         if (api.configureCompression(client, unavailable) !== -1 || api.lastGatewayError(client) !== -1 ||
             api.configureCompression(client, types) !== 0 || reads !== 1) throw new Error('Compression option snapshot');
+        if (nested.length !== 5 || nested[0] !== false || nested[1] !== -7 || nested[2] !== -7 ||
+            nested[3] !== -7 || nested[4] !== -7 || api.lastGatewayError(client) !== 0 ||
+            api.pollGateway(client) !== 0 || runtime.configureGateways(client, '', '') !== 0)
+            throw new Error('Sender configuration or poll reentered an active option getter');
         const brokenListener = {get onSessionReady() { throw new Error('Listener unavailable'); }};
         const brokenOptions = {get network() { throw new Error('Options unavailable'); }};
         const quiet = {onSessionReady() {}, onSessionResult() {}, onSessionFrame() {}, onSessionClosed() {}};

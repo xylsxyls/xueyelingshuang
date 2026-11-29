@@ -26,6 +26,9 @@ static int Lifecycle()
     NetPeer& api = NetPeer::instance();
     NetPeerSenderState* client = nullptr;
     CHECK_TEST(api.createClient(client) == NI_OK && client);
+    /** 释放测试创建的客户端
+    @param [in] state 当前执行者拥有的客户端
+    */
     const auto release = [&](NetPeerSenderState* state) { api.destroyClient(state); };
     std::unique_ptr<NetPeerSenderState, decltype(release)> owner(client, release);
     NetPeerSenderState* original = client;
@@ -92,6 +95,9 @@ static int Configuration()
     NetPeer& api = NetPeer::instance();
     NetPeerSenderState* client = nullptr;
     CHECK_TEST(api.createClient(client) == NI_OK && client);
+    /** 释放测试创建的客户端
+    @param [in] state 当前执行者拥有的客户端
+    */
     const auto release = [&](NetPeerSenderState* state) { api.destroyClient(state); };
     std::unique_ptr<NetPeerSenderState, decltype(release)> owner(client, release);
     NetPeerSenderState* other = nullptr;
@@ -201,6 +207,11 @@ static int InstallWire()
     NetHostFunctions host = {};
     host.structSize = sizeof(host);
     host.version = 1;
+    /** 建立内存字节宿主并登记回调
+    @param [in] observer,connected,data,writable,closed 观察者及其四个事件入口
+    @param [out] out 成功时返回新建的测试宿主
+    @return 成功返回 0，分配失败返回 -1
+    */
     host.create = [](void*, void* observer, NetHostConnected connected, NetHostData data, NetHostWritable writable,
         NetHostClosed closed, void** out) -> int32_t {
         PeerTestWire* wire = new (std::nothrow) PeerTestWire;
@@ -214,10 +225,19 @@ static int InstallWire()
         *out = wire;
         return 0;
     };
+    /** 记录测试监听端口
+    @param [in] instance,port 测试宿主和端口，零表示自动选择；地址与队列长度在内存宿主中忽略
+    @return 完成登记返回 0
+    */
     host.listen = [](void* instance, const char*, uint32_t port, uint32_t) -> int32_t {
         static_cast<PeerTestWire*>(instance)->boundPort = port == 0 ? 40123 : port;
         return 0;
     };
+    /** 在内存宿主上建立测试连接
+    @param [in] instance 测试宿主；地址和端口由用例控制
+    @param [out] peer 固定测试连接编号
+    @return 成功返回 0；异常分支按测试开关注入
+    */
     host.connect = [](void* instance, const char*, uint32_t, uint64_t* peer) -> int32_t {
         if (failConnect) { failConnect = false; throw std::runtime_error("connect"); }
         PeerTestWire& wire = *static_cast<PeerTestWire*>(instance);
@@ -229,14 +249,26 @@ static int InstallWire()
         }
         return 0;
     };
+    /** 报告宿主能否继续轮询
+    @param [in] p 当前测试宿主
+    @return 有连接或监听时返回 1，否则返回 0
+    */
     host.poll = [](void* p) -> int32_t {
         const PeerTestWire* wire = static_cast<PeerTestWire*>(p);
         return wire->live || wire->boundPort != 0 ? 1 : 0;
     };
+    /** 切换内存宿主的读暂停标记
+    @param [in] p,paused 当前宿主和非零暂停标记；本宿主只有一个连接
+    @return 更新成功返回 0
+    */
     host.pauseRead = [](void* p, uint64_t, int32_t paused) -> int32_t {
         static_cast<PeerTestWire*>(p)->paused = paused != 0;
         return 0;
     };
+    /** 记录宿主接收的写入片段
+    @param [in] p,data,size 测试宿主、只在调用期间借用的字节及长度
+    @return 背压返回 1，接收完成返回 0
+    */
     host.write = [](void* p, uint64_t, const uint8_t* data, uint32_t size) -> int32_t {
         PeerTestWire* wire = static_cast<PeerTestWire*>(p);
         if (wire->m_blockWrites)
@@ -249,6 +281,10 @@ static int InstallWire()
         wire->writes += size;
         return 0;
     };
+    /** 记录指定连接关闭及其原因
+    @param [in] p,peer,reason 测试宿主、连接编号及关闭原因
+    @return 处理完成返回 0
+    */
     host.close = [](void* p, uint64_t peer, int32_t reason) -> int32_t {
         PeerTestWire* w = static_cast<PeerTestWire*>(p);
         ++w->closes;
@@ -259,19 +295,40 @@ static int InstallWire()
         if (w->live) { w->live = false; w->closed(w->observer, peer, reason); }
         return 0;
     };
+    /** 停止监听并结算尚存的连接
+    @param [in] p 当前测试宿主
+    @return 停止完成返回 0
+    */
     host.shutdown = [](void* p) -> int32_t {
         PeerTestWire* w = static_cast<PeerTestWire*>(p);
         w->boundPort = 0;
         if (w->live) { w->live = false; w->closed(w->observer, 1, 0); }
         return 0;
     };
+    /** 释放测试连接宿主并解除登记
+    @param [in] p 本次创建的测试宿主
+    @return 释放完成返回 0
+    */
     host.destroy = [](void* p) -> int32_t {
         if (p == activeWire) { activeWire = nullptr; }
         delete static_cast<PeerTestWire*>(p);
         return 0;
     };
+    /** 查询内存宿主监听端口
+    @param [in] p 当前测试宿主
+    @return 已绑定端口，未监听为零
+    */
     host.localPort = [](void* p) -> uint32_t { return static_cast<PeerTestWire*>(p)->boundPort; };
+    /** 查询内存宿主活跃连接数
+    @param [in] p 当前测试宿主
+    @return 本用例的活跃连接数，取值 0 或 1
+    */
     host.peerCount = [](void* p) -> uint32_t { return static_cast<PeerTestWire*>(p)->live ? 1U : 0U; };
+    /** 向宿主调用方提供可验证的测试随机序列
+    @param [out] out 写入测试字节的缓冲
+    @param [in] size 请求字节数
+    @return 成功返回 0，模拟随机源失败返回 -1
+    */
     host.entropy = [](void*, uint8_t* out, uint32_t size) -> int32_t {
         if (failEntropy) { if (size) { out[0] = 0xcc; } return -1; }
         for (uint32_t i = 0; i < size; ++i) { out[i] = static_cast<uint8_t>(i + 7); }
@@ -291,7 +348,13 @@ static void ObservePool(LockFreeHashMapPoolConfig& config, size_t& count)
     config.setInitialCapacity(0);
     config.setMaximumCapacity(-1);
     config.setGrowFreeThreshold(0);
+    /** 指定测试池单次扩容量，忽略传入的增长上下文
+    @return 固定返回一个槽位
+    */
     config.setGrowPolicy([](const LockFreeHashMapGrowContext&) -> size_t { return 1; });
+    /** 累计实际增加的槽位，忽略通知中的版本号
+    @param [in] added 本次新分配的槽位数
+    */
     config.setGrowthObserver([&count](size_t added, uint64_t) { count += added; });
 }
 
@@ -303,12 +366,19 @@ static int PreparedConfiguration()
     NetPeer& api = NetPeer::instance();
     NetPeerSenderState* client = nullptr;
     CHECK_TEST(api.createClient(client) == NI_OK);
+    /** 释放测试创建的客户端
+    @param [in] state 当前执行者拥有的客户端
+    */
     const auto release = [&](NetPeerSenderState* state) { api.destroyClient(state); };
     std::unique_ptr<NetPeerSenderState, decltype(release)> owner(client, release);
     CHECK_TEST(api.configureDispatch(client, true) == NI_INVALID_STATE);
     NetPeerConfig config;
     PeerPreparationProbe probe = {client, NI_OK};
     config.m_context = &probe;
+    /** 在准备回调中尝试默认准备同一客户端
+    @param [in,out] context 保存客户端和嵌套返回值的记录；会话与派发器由外层借用
+    @return 返回 NI_INVALID_ARGUMENT 以核对外层回滚
+    */
     config.m_configure = [](void* context, NetClientSession&, NetSenderDispatch&) -> int32_t {
         PeerPreparationProbe& probe = *static_cast<PeerPreparationProbe*>(context);
         probe.m_nested = NetPeer::instance().prepareGateway(probe.m_client);
@@ -316,9 +386,16 @@ static int PreparedConfiguration()
     };
     CHECK_TEST(api.prepareGateway(client, config) == NI_INVALID_ARGUMENT && probe.m_nested == NI_INVALID_STATE);
     CHECK_TEST(api.configureDispatch(client, true) == NI_INVALID_STATE);
+    /** 模拟配置回调异常返回正状态；本例不访问上下文、会话或派发器
+    @return 固定返回 NI_READY
+    */
     config.m_configure = [](void*, NetClientSession&, NetSenderDispatch&) -> int32_t { return NI_READY; };
     CHECK_TEST(api.prepareGateway(client, config) == NI_INVALID_STATE);
     CHECK_TEST(api.configureDispatch(client, true) == NI_INVALID_STATE);
+    /** 在准备回调中尝试以配置对象重复准备
+    @param [in,out] context 保存客户端和嵌套返回值的记录
+    @return 返回 NI_INVALID_ARGUMENT 以核对外层回滚
+    */
     config.m_configure = [](void* context, NetClientSession&, NetSenderDispatch&) -> int32_t {
         PeerPreparationProbe& probe = *static_cast<PeerPreparationProbe*>(context);
         NetPeerConfig nestedConfig;
@@ -326,6 +403,10 @@ static int PreparedConfiguration()
         return NI_INVALID_ARGUMENT;
     };
     CHECK_TEST(api.prepareGateway(client, config) == NI_INVALID_ARGUMENT && probe.m_nested == NI_INVALID_STATE);
+    /** 在准备回调中尝试销毁同一客户端
+    @param [in,out] context 保存客户端和嵌套销毁结果的记录
+    @return 返回 NI_INVALID_ARGUMENT 以核对客户端保留
+    */
     config.m_configure = [](void* context, NetClientSession&, NetSenderDispatch&) -> int32_t {
         PeerPreparationProbe& probe = *static_cast<PeerPreparationProbe*>(context);
         probe.m_nested = NetPeer::instance().destroyClient(probe.m_client);
@@ -334,6 +415,10 @@ static int PreparedConfiguration()
     CHECK_TEST(api.prepareGateway(client, config) == NI_INVALID_ARGUMENT && probe.m_nested == NI_INVALID_STATE && probe.m_client == client);
     unsigned calls = 0;
     config.m_context = &calls;
+    /** 按调用顺序验证失败配置和更正后的配置
+    @param [in,out] context,session,dispatch 调用次数、当前会话及派发器
+    @return 返回实际配置状态
+    */
     config.m_configure = [](void* context, NetClientSession& session, NetSenderDispatch& dispatch) -> int32_t {
         unsigned& count = *static_cast<unsigned*>(context);
         ++count;
@@ -761,6 +846,9 @@ static int EndpointRetry()
         CHECK_TEST(direct.connect("127.0.0.1", 0, tls, &listener, id) == NI_INVALID_ARGUMENT && id == 0);
         LockFreeHashMapPoolConfig empty;
         empty.setInitialCapacity(0);
+        /** 模拟不再扩容的连接池，忽略增长上下文
+        @return 固定返回零个新槽位
+        */
         empty.setGrowPolicy([](const LockFreeHashMapGrowContext&) -> size_t { return 0; });
         CHECK_TEST(!activeWire && direct.configurePeerPool(empty) == NI_OK);
         CHECK_TEST(direct.connect("127.0.0.1", 9001, tls, &listener, id) == NI_LIMIT_EXCEEDED && id == 0);
@@ -1137,6 +1225,9 @@ static int InstallFileBackend()
     static bool installed = false;
     if (!installed)
     {
+        /** 创建本次测试拥有的文件后端
+        @return 模拟拒绝或分配失败时返回空指针，成功返回新后端
+        */
         CHECK_TEST(NetFileIo::configureBackend([]() -> NetFileIoBackend* {
             if (rejectNextFileFactory)
             {
@@ -1303,6 +1394,9 @@ static int NumericOptions()
     NetPeer& api = NetPeer::instance();
     NetPeerSenderState* client = nullptr;
     CHECK_TEST(api.createClient(client) == NI_OK && client);
+    /** 释放测试创建的客户端
+    @param [in] state 当前执行者拥有的客户端
+    */
     const auto release = [&](NetPeerSenderState* state) { api.destroyClient(state); };
     std::unique_ptr<NetPeerSenderState, decltype(release)> owner(client, release);
     NetPeerConfig cfg;
@@ -1903,10 +1997,15 @@ static int CheckInitializedPrefetch(uint32_t batches, uint32_t items)
     PeerConfigChannel channel(remote);
     channel.m_dataSize = 65;
     channel.m_blockData = true;
+    /** 设置会话通道与派发器预取参数
+    @param [in,out] session,dispatch 当前初始化中的会话和派发器
+    @return 返回通道绑定状态或配置错误
+    */
     PeerConfiguredClient client([&](NetClientSession& session, NetSenderDispatch& dispatch) -> int32_t
     {
         NetSenderSubmissionPools pools;
-        pools.m_queue.initialCapacity = pools.m_queue.maximumCapacity = 16;
+        pools.m_queue.initialCapacity = 16;
+        pools.m_queue.maximumCapacity = 16;
         NetSenderSubmissionOptions options;
         options.m_inputBatchBudget = batches;
         options.m_inputBatchSize = items;
@@ -1964,6 +2063,10 @@ static int CheckInitializedService(bool shortDeadline)
     PeerServiceProbe probe;
     const uint32_t window = shortDeadline ? 65536 : 131072;
     const uint32_t ciphertext = shortDeadline ? 31 : 67;
+    /** 为测试会话配置窗口和 TLS 排队期限，派发器使用默认值
+    @param [in,out] session 正在准备的会话
+    @return 返回准备状态
+    */
     PeerConfiguredClient client([&](NetClientSession& session, NetSenderDispatch&) -> int32_t
     {
         CEncodeDecodeTlsQueueLimits limits;
@@ -2175,11 +2278,19 @@ static int CheckClientSubmissionWait(NetExecution& execution, uint32_t& waited)
 {
     NetInterfaceHandshake remote(PeerOptionHello(), 0);
     PeerConfigChannel channel(remote);
+    /** 绑定可观测的会话通道，派发器使用默认值
+    @param [in,out] session 正在准备的会话
+    @return 返回绑定状态
+    */
     PeerConfiguredClient client([&](NetClientSession& session, NetSenderDispatch&) -> int32_t {
         return session.bindChannel(&channel);
     });
     CHECK_TEST(ReadyConfiguredClient(client) == 0);
     NetPeer& api = NetPeer::instance();
+    /** 记录实际等待上限并与预期比较
+    @param [in] limit 预期上限，毫秒
+    @return 等待成功且上限相等时返回 true
+    */
     const auto expectsWait = [&](uint32_t limit) -> bool {
         waited = UINT32_MAX;
         return execution.wait(60000) == NI_OK && waited == limit;
@@ -2374,7 +2485,8 @@ static int CheckTransportWaitBudgets(NetExecution& execution, uint32_t& waited)
     point.m_version = 1;
     std::memcpy(point.m_name, "node.0123456789abcdef0123456789abcdef", 37);
     std::memcpy(point.m_address, "127.0.0.1", 10);
-    point.m_capacity = point.m_boot = 1;
+    point.m_capacity = 1;
+    point.m_boot = 1;
     /** 通过公开解析入口核对实际已发布的缓存正文，不借用生产缓存状态
     @param [in] port 本轮最后接纳快照的独立预期端口
     @return 已发布恰好一个匹配节点时返回 true
@@ -3195,6 +3307,11 @@ static int CheckConfiguredRequests(const NetPeerClientCallbacks& events, NetPeer
     NetPeerConfig config;
     PeerDispatchProbe probe = {&channel, commands, bytes};
     config.m_context = &probe;
+    /** 设置每轮派发预算并绑定测试通道
+    @param [in] context 通道与预算配置
+    @param [in,out] session,dispatch 初始化中的会话及派发器
+    @return 返回配置或绑定状态
+    */
     config.m_configure = [](void* context, NetClientSession& session, NetSenderDispatch& dispatch) -> int32_t {
         const PeerDispatchProbe& settings = *static_cast<PeerDispatchProbe*>(context);
         const int32_t result = dispatch.configurePollBudgets(settings.m_commands, settings.m_bytes);
@@ -3204,6 +3321,9 @@ static int CheckConfiguredRequests(const NetPeerClientCallbacks& events, NetPeer
     NetPeer& api = NetPeer::instance();
     NetPeerClientHandle handle = nullptr;
     CHECK_TEST(api.clientCreate(&events, &handle, config) == NI_OK);
+    /** 在离开用例时关闭并有界轮询以释放句柄
+    @param [in] remaining 当前仍由用例拥有的原生句柄
+    */
     const auto release = [&](NetPeerClientHandle remaining) {
         api.clientClose(remaining, 0);
         for (unsigned i = 0; i < 16; ++i)
@@ -3231,6 +3351,9 @@ static int CheckConfiguredRequests(const NetPeerClientCallbacks& events, NetPeer
     submission.m_queue.initialCapacity = 2;
     submission.m_queue.maximumCapacity = -1;
     NetSenderSubmissionOptions policy;
+    /** 记录队列扩容请求，忽略传入的增长上下文
+    @return 每次允许增加四个槽位
+    */
     policy.m_growPolicy = [&](const LockFreeQueueGrowContext&) -> size_t { ++queueGrowth; return 4; };
     if (deliveryTimeoutMs) { policy.m_deliveryTimeoutMs = deliveryTimeoutMs; }
     CHECK_TEST(api.clientConfigureRequestPool(handle, pending) == NI_OK &&
@@ -3342,9 +3465,18 @@ static int ClientPaths()
     NetPeerClientCallbacks events = {};
     events.structSize = sizeof(events);
     events.version = 1;
+    /** 就绪占位回调；本用例忽略上下文、代次、请求窗口和分块上限
+    */
     events.ready = [](void*, uint64_t, uint32_t, uint32_t) {};
+    /** 请求结果占位回调；本用例忽略请求标识、状态和借用的响应数据
+    */
     events.result = [](void*, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, const uint8_t*, uint32_t) {};
+    /** 接纳当前连接代次借用的帧，本例无需记录上下文或正文
+    @return 返回 1 表示已接纳
+    */
     events.frame = [](void*, uint64_t, const NetInterfaceFrame*) -> int32_t { return 1; };
+    /** 关闭占位回调；本例忽略上下文、代次、主原因及附加诊断
+    */
     events.closed = [](void*, uint64_t, int32_t, int32_t) {};
     static const uint8_t ca[] = TEST_CA_CRT_RSA_SHA256_PEM;
     NetPeerClientOptions opts = {};
@@ -3413,6 +3545,11 @@ static int CheckTlsFrames(uint32_t drainMs, bool largeWrite = false, bool single
     serverTls.server = 1;
     serverTls.certificate = cert; serverTls.certificateSize = sizeof(cert);
     serverTls.privateKey = key; serverTls.privateKeySize = sizeof(key);
+    /** 从已登记的宿主随机源填充 TLS 缓冲
+    @param [out] out 调用方可写的目标
+    @param [in] size 请求字节数
+    @return 返回宿主随机源的状态
+    */
     serverTls.entropy = [](void*, uint8_t* out, uint32_t size) -> int32_t { return NetPeer::randomBytes(out, size); };
     NetInterfaceConnection server(serverTls);
     NetDirectTransportConfig config;
@@ -4237,10 +4374,17 @@ static int Benchmark()
     NetPeer& api = NetPeer::instance();
     NetPeerSenderState* client = nullptr;
     CHECK_TEST(api.createClient(client) == NI_OK && client);
+    /** 释放测试创建的客户端
+    @param [in] state 当前执行者拥有的客户端
+    */
     const auto release = [&](NetPeerSenderState* state) { api.destroyClient(state); };
     std::unique_ptr<NetPeerSenderState, decltype(release)> owner(client, release);
     CHECK_TEST(api.prepareGateway(client) == NI_OK);
     bool correct = true;
+    /** 在一次校准批次中验证连续空闲状态查询
+    @param [in] count 本批查询次数
+    @return 符合预期的查询次数
+    */
     LibraryBenchmark::run("NetPeer.idleState", [&](uint32_t count) -> uint64_t {
         uint64_t valid = 0;
         for (uint32_t i = 0; i < count; ++i)
@@ -4582,6 +4726,12 @@ static int DiscoveryBackoff()
     unsigned entropyCalls = 0;
     NetInterfaceTlsOptions tls = {};
     tls.entropyContext = &entropyCalls;
+    /** 记录随机源被调用并提供全零测试序列
+    @param [in,out] context 调用次数
+    @param [out] out 输出缓冲
+    @param [in] size 请求字节数
+    @return 填充成功返回 0
+    */
     tls.entropy = [](void* context, uint8_t* out, uint32_t size) -> int32_t {
         ++*static_cast<unsigned*>(context);
         std::memset(out, 0, size);
@@ -4604,6 +4754,9 @@ static int DiscoveryBackoff()
     config.m_backoffMs = 0;
     config.m_jitterMs = 2;
     NetGatewayDiscovery retry(config);
+    /** 模拟随机源不可用，忽略上下文、缓冲和请求长度
+    @return 固定返回 -1
+    */
     tls.entropy = [](void*, uint8_t*, uint32_t) -> int32_t { return -1; };
     CHECK_TEST(retry.start(seeds, "", tls) == NI_OK && retry.choose(point));
     retry.failed(point);
@@ -4695,6 +4848,9 @@ static int SenderFacade()
     CHECK_TEST(sender.backend().configureHost(badHost) < 0);
     NetSenderClient* client = nullptr;
     CHECK_TEST(sender.createClient(client) == NI_OK && client);
+    /** 在测试离开作用域时交还统一门面的客户端
+    @param [in] value 本次测试创建的客户端
+    */
     const auto release = [&](NetSenderClient* value) { sender.destroyClient(value); };
     std::unique_ptr<NetSenderClient, decltype(release)> owner(client, release);
     NetSenderGatewayOptions beforePrepare = {};
@@ -4777,12 +4933,23 @@ static int SenderC()
     callbacks.structSize = sizeof(callbacks);
     callbacks.version = 1;
     callbacks.context = &events;
+    /** 核对握手就绪通知和回调期间的轮询状态
+    @param [in,out] p 本用例的事件记录
+    @param [in] g 本次就绪的连接代次
+    @param [in] requests,chunk 协商的请求窗口与分块字节数
+    */
     callbacks.ready = [](void* p, uint64_t g, uint32_t requests, uint32_t chunk) {
         PeerSenderEvents& e = *static_cast<PeerSenderEvents*>(p);
         e.generation = g;
         ++e.ready;
         e.valid = e.valid && g && requests == 4 && chunk == 4096 && netSenderClientPoll(e.handle) == NI_INVALID_STATE;
     };
+    /** 核对请求完成通知及回调期间借用的响应正文
+    @param [in,out] p 本用例的事件记录
+    @param [in] g,id 所属连接代次与请求编号
+    @param [in] product,type,status 产品、消息类型与完成状态
+    @param [in] bytes,size 响应字节及长度
+    */
     callbacks.result = [](void* p, uint64_t g, uint64_t id, uint32_t product, uint32_t type, uint32_t status,
         const uint8_t* bytes, uint32_t size) {
         PeerSenderEvents& e = *static_cast<PeerSenderEvents*>(p);
@@ -4790,6 +4957,11 @@ static int SenderC()
         e.valid = e.valid && g == e.generation && id == e.request && product == 7 && type == 11 &&
             status == NI_RPC_SUCCESS && size == 2 && bytes && bytes[0] == 0 && bytes[1] == 83;
     };
+    /** 首次对事件施加背压，核对再次交付
+    @param [in,out] p 本用例的事件记录
+    @param [in] g,frame 连接代次与仅在回调期间有效的帧
+    @return 首次返回 0 暂缓消费，再次交付返回 1 接收
+    */
     callbacks.frame = [](void* p, uint64_t g, const NetInterfaceFrame* frame) -> int32_t {
         PeerSenderEvents& e = *static_cast<PeerSenderEvents*>(p);
         ++e.frames;
@@ -4799,6 +4971,11 @@ static int SenderC()
             netSenderClientDestroy(e.handle) == NI_INVALID_STATE;
         return e.frames > 1 ? 1 : 0;
     };
+    /** 核对测试主动取消时的关闭通知
+    @param [in,out] p 本用例的事件记录
+    @param [in] g,reason 关闭的连接代次和主原因
+    最后一个参数为宿主提供的附加诊断，本用例只核对主原因。
+    */
     callbacks.closed = [](void* p, uint64_t g, int32_t reason, int32_t) {
         PeerSenderEvents& e = *static_cast<PeerSenderEvents*>(p);
         ++e.closed;
@@ -4842,6 +5019,11 @@ static int SenderC()
     options.tls.authority = ca; options.tls.authoritySize = sizeof(ca); options.tls.hostname = "localhost"; options.device[0] = 1;
     NetInterfaceTlsOptions tls = {};
     tls.server = 1; tls.certificate = cert; tls.certificateSize = sizeof(cert); tls.privateKey = key; tls.privateKeySize = sizeof(key);
+    /** 从已登记的宿主随机源填充 TLS 缓冲
+    @param [out] out 调用方可写的目标
+    @param [in] size 请求字节数
+    @return 返回宿主随机源的状态
+    */
     tls.entropy = [](void*, uint8_t* out, uint32_t size) -> int32_t { return NetPeer::randomBytes(out, size); };
     NetInterfaceConnection server(tls);
     NetInterfaceHandshakeOptions hello = {};
@@ -4854,6 +5036,9 @@ static int SenderC()
     activeWire->connected(activeWire->observer, 1);
     const uint8_t body[] = {0, 83};
     unsigned requests = 0;
+    /** 在内存宿主两端推进一轮 TLS 与业务握手
+    @return 原生轮询、处理入站字节与发出回复均成功时返回 true
+    */
     const auto advance = [&]() -> bool {
         if (netSenderClientPoll(events.handle) < 0 || !activeWire || !activeWire->live || server.progress(1000) < 0) { return false; }
         std::vector<uint8_t>& wire = activeWire->output;
@@ -4961,14 +5146,26 @@ static int TransportAdapters()
     CHECK_TEST(!session.ready() && !session.generation() && session.bindChannel(nullptr) == NI_OK);
     NetPeerClientCallbacks callbacks = {};
     callbacks.structSize = sizeof(callbacks); callbacks.version = 1;
+    /** 就绪占位回调；本用例忽略上下文、代次、请求窗口和分块上限
+    */
     callbacks.ready = [](void*, uint64_t, uint32_t, uint32_t) {};
+    /** 请求结果占位回调；本用例忽略请求标识、状态和借用的响应数据
+    */
     callbacks.result = [](void*, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, const uint8_t*, uint32_t) {};
+    /** 接纳当前连接代次借用的帧，本例无需记录上下文或正文
+    @return 返回 1 表示已接纳
+    */
     callbacks.frame = [](void*, uint64_t, const NetInterfaceFrame*) -> int32_t { return 1; };
+    /** 关闭占位回调；本例忽略上下文、代次、主原因及附加诊断
+    */
     callbacks.closed = [](void*, uint64_t, int32_t, int32_t) {};
     NetSenderSubmission submission;
     NetPeerClientHandle handle = nullptr;
     NetPeer& api = NetPeer::instance();
     CHECK_TEST(api.clientCreate(&callbacks, &handle) == NI_OK && handle);
+    /** 在退出用例时释放其拥有的原生句柄
+    @param [in] h 由本用例成功创建的客户端
+    */
     const auto release = [&api](NetPeerClientHandle h) { api.clientDestroy(h); };
     std::unique_ptr<NetPeerClientOpaque, decltype(release)> owner(handle, release);
     NetSenderSubmissionPools pools;
@@ -4985,8 +5182,16 @@ static int TransportAdapters()
 */
 static int CheckFileCOutputs(NetInterfaceFileFlowHandle live)
 {
+    /** 核对缓冲中的每个字节是否保持指定值
+    @param [in] data,size,value 被核对的缓冲、字节数与预期填充值
+    @return 整段相同时返回 true
+    */
     const auto filled = [](const void* data, size_t size, uint8_t value) -> bool {
         const uint8_t* first = static_cast<const uint8_t*>(data);
+        /** 逐字节检查哨兵值
+        @param [in] byte 当前观察到的字节
+        @return 等于捕获的预期值时返回 true
+        */
         return std::all_of(first, first + size, [value](uint8_t byte) { return byte == value; });
     };
     NetInterfaceFileInfo info;
@@ -5076,6 +5281,10 @@ static int FileC()
     CHECK_TEST(netPeerFileFlowSetWriteBatchChunks(target, 1) == NI_OK && netPeerFileFlowPrime(source, 0, 0, body, 1) == NI_INVALID_ARGUMENT &&
         netPeerFileFlowProgress(source, 2, 0) == NI_OK && netPeerFileFlowRead(source, fields) == NI_READY &&
         fields[0] == 0 && fields[1] == 0 && fields[2] == sizeof(body) && netPeerFileFlowProduced(source, 0, 0, body, sizeof(body)) == NI_OK);
+    /** 经公开门面从一端取出并交付文件帧
+    @param [in] from,to,kind 发送流、接收流与预期帧类型
+    @return 帧字段正确且接收与消费成功时返回 true
+    */
     const auto deliver = [](NetInterfaceFileFlowHandle from, NetInterfaceFileFlowHandle to, uint32_t kind) -> bool {
         uint32_t frame[6] = {};
         const uint8_t* data = nullptr;

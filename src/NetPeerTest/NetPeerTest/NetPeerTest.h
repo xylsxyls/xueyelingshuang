@@ -9,9 +9,9 @@
 
 运行方法
 使用当前 SDK 构建测试工程。原生 version_debug.sh/version_release.sh 在全部依赖构建成功后，单独复制同版本 NetPeerClientState.h 供白盒只读观察；不更换 SDK 的公开头和 NetPeerMacro.h。手工构建时也须先完成依赖发布，再执行这一准备。Wasm 使用其 SDK 发布事务的头文件，现行发布分支不执行原生 after。
-无参数或 --all 执行全部用例，--instant 执行瞬时用例，
+无参数或 --all 执行全部 28 个编号用例，--instant 执行瞬时用例，
 --stress 执行压力用例，--cases 1,9 只执行指定编号。任一检查失败返回1，原生选择器参数错误返回2，Wasm 的 LibraryTestHost 对非法编号退出1。
-CTest 可选注册：同时提供 NET_PEER_TEST_SERVICE_CERTIFICATE 和 NET_PEER_TEST_SERVICE_KEY 注册 NetPeerServiceOptions；提供 NET_PEER_TEST_DISCOVERY_IDENTITY 注册 NetPeerDiscoveryTimers。桌面传测试进程可读路径，Android/iOS 传设备内已部署的路径，Wasm 需 LIBRARY_TEST_HOST=ON 和 Node 模拟器并传 Node 可读路径；素材仅在运行时读取。原生生成器 NetPeerServiceFixture 需要两个尚未存在的不同输出路径。可选 CTest NetPeerServiceFixtureOutputs 检查路径别名、已有文件、第二项失败回滚、成对创建成功和重复运行。
+两个素材专项和 Wasm JS 宿主专项各有独立入口。CTest 可选注册：同时提供 NET_PEER_TEST_SERVICE_CERTIFICATE 和 NET_PEER_TEST_SERVICE_KEY 注册 NetPeerServiceOptions；提供 NET_PEER_TEST_DISCOVERY_IDENTITY 注册 NetPeerDiscoveryTimers。桌面传测试进程可读路径，Android/iOS 传设备内已部署的路径，Wasm 需 LIBRARY_TEST_HOST=ON 和 Node 模拟器并传 Node 可读路径；素材仅在运行时读取。原生生成器 NetPeerServiceFixture 需要两个尚未存在的不同输出路径。可选 CTest NetPeerServiceFixtureOutputs 检查路径别名、已有文件、第二项失败回滚、成对创建成功和重复运行。
 JS 宿主用带非零偏移的单字节视图核对 C 入口收到的长度与正文；即使对象自行定义 length，借用边界仍由原始视图确定。JS 宿主专项核对直连地址 4096 字节、服务地址 39 字节、直连信任根及 DNS 名的上下界，覆盖多字节地址、末尾根点和 getter 中分离的输入视图，超界时应在首次模块堆分配前返回参数错误。在直连和服务入口分别传入显式无效的 PID 或网络选项，预期返回 -1、最近诊断为 -1、代次保持 0，原生拨号和字节宿主拨号均为零次。再通过首选字段和兼容字段各启动一个真实服务连接，记录首选与兼容 getter 的调用次数，核对原生入口调用一次且字节宿主收到正确地址和端口。JS 宿主专项同时核对连接字段和监听方法的单次读取、读取时的生命周期保护、各级分配失败后的返回码与清理、文件写预算快照、微信回调注册与解绑中断，以及迟到的写入拒绝保留先前的关闭原因。
 Wasm 正式入口由 LibraryTestHost 加载匹配位宽的模块。测试使用进程内字节宿主和内存文件后端。
 静态 NetPeer 测试直接验证兼容种子解析接口；动态 NetPeer 测试使用固定布局的候选数组，在测试模块内构造和释放种子容器。服务控制回复和发现回复写入调用方持有的字节区。
@@ -88,35 +88,39 @@ JS 必须收到非负 Number/BigInt；关闭原因 -7、详情 -83 仍为负数�
 10号的 Wasm 文件流专项还分别令连接的 ready、disposed 属性读取抛错。主动取消以 -72 结束，异步读取拒绝以 -83 结束。四种情形均检查 wait 保留首次原因、文件只关闭一次、取消帧与连接故障通知均为零次，并监听未处理的 Promise 拒绝。
 10号的 Wasm 异步子场景通过 Wasm CTest 的 NetPeerWasmHost 运行。协商块长1024，宿主单次最多300字节，1300字节的文件应写为300、300、300、124、276字节。逐一核对偏移和正文；ACK不得超过刷新进度，读端和写端各关闭一次，写端关闭成功后才可提交一次。另验读端拒绝且未提供异常对象、写端关闭失败、读端最终关闭失败。分别预期读端返回 NI_INVALID_STATE、写端保留宿主错误且不提交、读端关闭报错且写端仍完成提交；各端只关闭一次。发送端关闭尚未完成时连续调用 destroy，done 和 wait 均须继续等待，随后关文件失败返回 -9。另在取消帧发送抛异常时分别提供重入且抛异常的故障回调、或省略回调，均须保留首次取消原因 -83，最多通知一次，宿主关闭一次。传入小数原因 -0.5 时以 NI_CANCELLED 结束。发送端完成异步读后，连接适配器的 schedulePump 抛出 -83 时应关闭一次，wait 返回 -83，对端没有收到文件正文。宿主读取或最终关闭拒绝 Promise，且拒绝对象的 code 属性读取也抛异常时，wait 须返回 NI_INVALID_STATE（-7），不产生未处理的 Promise 拒绝。另验直接以 -83、-1 拒绝读取时 wait 返回原值，以 -0.5、0、-2147483649 拒绝时返回 -7，以 -2147483648 拒绝最终关闭时保留该值。读取失败场景只发起一次读取，各端关闭一次，不再重试；最终关闭失败场景须先完整传输 1300 字节、正常完成两次读取，再报告关闭错误，各端仍只关闭一次。
 
-功能结果记录（2026-11-28，北京时间）
-本轮重新编译 NetPeer 及仓库依赖。Windows 使用 VS2013 v120，Wasm 使用 Emscripten 3.1.74、Node 24.0.0。六种配置各运行 --all 的28个编号，27个瞬时、1个压力。各配置另行执行发现期限、服务 TLS 两个专项，两个 Wasm 位宽还分别执行 JS 宿主专项。
-Windows Win32 Debug 静态库，28/28 编号与 2/2 专项通过，耗时 4.594 秒。
-    NetPeerTestd.exe SHA256 02696470AEE84EA6ACC2A73B846F32B4C8B9E6569EFDCF0D2D5D4DC88E344485
-Windows Win32 Debug 共享库，28/28 编号与 2/2 专项通过，耗时 5.074 秒。
-    NetPeerTestd.exe SHA256 8AC611EFD673666152DFEC5ED26618F54F088ED521D7C2ED0B559135659ABAE1
-    NetInterfaced.dll SHA256 59B2273A626F055012ADE8299D98828732C42ABA20F3FA12F81CD4FAE208CC73
-    NetPeerd.dll SHA256 4A22825DD9DBE98E185D766416118886C6ED69D64913543CC00424120D1AACB9
-Windows x64 Release 静态库，28/28 编号与 2/2 专项通过，耗时 3.509 秒。
-    NetPeerTest.exe SHA256 4F6541C93241D91FC30D82F91F962F6BB53DFFCC2E993DE9D8AC54E863E9E312
-Windows x64 Release 共享库，28/28 编号与 2/2 专项通过，耗时 3.509 秒。
-    NetPeerTest.exe SHA256 2EE405C90E2863E8ACB9992E8557811C66019B827110F1A85E9A3CD5F393C420
-    NetInterface.dll SHA256 AC1B34B48844D5D58E37835C6A9DB84ED0C05D9190026EA5373F7EAEE5C3C724
-    NetPeer.dll SHA256 20D898F66AB3DC0B44C0B445359E53E44FACFE6CB0AB7D2E652F5A10A1A9845F
-Node Wasm32 Release，28/28 编号与 3/3 专项通过，耗时 5.178 秒。
-    NetPeerTest.wasm SHA256 A883133BBB5C8396ECCEBBA5FE10B637E1F432DAF898B746F7D4B24E59334C1C
-    NetPeerTest.js SHA256 07CB03E7DF4924AC02E7871FAA0919B6BC69B9912934FC441E2931A8055BE914
-Node Wasm64 Release，28/28 编号与 3/3 专项通过，耗时 5.322 秒。
-    NetPeerTest.wasm SHA256 4AE7D826A92F22293A95992709D33D42261B766AD2A18199994ED07B7A2EA1AC
-    NetPeerTest.js SHA256 E4860E90F5B31E3C377607551B43A5EB44FF87DDD6A7E4219071AE03DAD11E5F
-执行168次编号（162瞬时、6压力），通过168，失败、取消、未执行和删除跳过均为0。编号4每次4轮，每轮512次候选选择。另通过14次专项。六配置功能运行耗时合计 27.186 秒，含进程启动及专项。
-x64 Release 静态库另行执行 NetPeerServiceFixtureOutputs，核对成对生成、保留已有文件及失败回收。服务 TLS 使用本轮生成的测试证书和密钥，发现使用隔离网关的 NGI3 叶身份。用相同 SDK 编译运行 NetPeer.cpp 中的离线 main 示例，退出码0。
-x64 静态隔离对照还在有效目录应答复制候选表时单次注入 std::bad_alloc，观测到旧关闭码 -2、修复后 -5（NI_NO_MEMORY），均未发布候选。正式 --discovery-timers 另验证损坏应答返回 NI_PROTOCOL_ERROR 且保留上一份候选。回归辨识力核验使用隔离的 x64 静态库。第12号同步关闭场景在缺少通知的实现上因等待时间未归零而失败。第16号在最终 ACK 后、提交 CLOSE 前停止后端，缺少本地取消处理的实现未返回 NI_CANCELLED，该项失败。第28号另用 x64 隔离副本验证了两个反例：重叠时提前写零和独立输出失败时漏清零，各使对应的非零哨兵检查失败。与正式库相同的实现返回0。上列正式结果来自修复后的产物。临时构建目录为 src/temp/NetPeer-fresh-280805，结果归入本头后清理。
-Wasm32 与 Wasm64 各通过 CTest 的4个入口（编号批次、JS 宿主、服务 TLS、发现期限）。另用仓库发布程序从干净根分别打包两种位宽的静态 SDK。纯 C、C++ 共四个调用方通过 NetSender/NetSenderAPI.h 编译、链接并在 Node 返回 0，编译依赖均指向 include/wasm/NetSender。污染静态统一头时发布摘要检查失败。另在两个位宽实际配置测试工程：共享目录存在原生同名头时，Wasm 头缺失及与提供方不一致均配置失败，恢复同批头后配置成功。修复前同样四次编译均因缺头失败。两种位宽均验证了四种回归的辨识力：首错被覆盖、越界直连材料触发堆分配、最终 ACK 背压时迟到 END 干扰同会话其他流，以及非法 PID 进入原生拨号；对应修复前的模块各自失败。另外在错误和 EOF 已登记但尚未上送时分别重试写入，两种旧模块在两条路径上均返回 -1 并被测试拒绝。当前实现没有额外调用宿主写入，预算为 1 时依次交付两个字节 19、83，只通知一次关闭并保留原关闭详情 -83。在 Wasm32、Wasm64 分别独立执行 ready/disposed 访问抛错与主动取消/异步读失败的四种组合。修复前各四组均失败，两个异步场景均观测到未处理的 Promise 拒绝。当前各四组均通过，保留 -72/-83，文件各关闭一次。另行在两个位宽通过公开 Sender 建立直连并确认发出 TLS ClientHello，随后字节宿主报告 -91。每端仅一次上层关闭，报告 TLS 截断及底层 TLS 诊断（本构建实测 reason=-105、detail=-29312）。上层详情的具体数值随 TLS 实现而定；字节监听者保留原始 -91。Win32 Debug 共享库另在独立进程复跑5轮发现期限和第12、16号。上述复跑单列。
-Linux、Linux ARM、macOS、Android 和 iOS 仅检查源码及构建分支。另用 CMake 3.31.6 和 NMake 生成 Linux ARM64 分支的链接命令，预置原子操作直接可链接和需要 libatomic 两种探针结果。NetPeer 共享库、NetPeerTest 与 NetPeerServiceFixture 共 6/6 个生成结果符合预期：直接可链接时不带 -latomic，需要时位于归档组之后。此项未编译或运行 ARM 二进制。未执行大端 ARM、浏览器或微信真机测试。未运行性能基准，当前版本缺少性能测试数据。
-生产目录 100 个文件 SHA256 529D9313DC5A841FDF6BE26301E68086E8A41933452BE51E86BF7CE5AAFF9551，测试目录 15 个文件 SHA256 F337B49B96FC8065EAD6AD3B1327E95D5D2DCF57722C8D5160AF5E6E1B8A6F0D。按仓库相对路径（/ 分隔）字典序排列，每行路径加一个空格和大写文件 SHA256，行间 LF、末尾无换行，取 UTF-8 汇总 SHA256。测试头的本结果段不纳入摘要。
-独立源码验收记录。三个全新上下文 peer_accept_window_t、peer_accept_window_u、peer_accept_window_v 依次审查同一版 100 个生产文件和 15 个测试文件，三份独立结论均通过。三轮期间生产逻辑及测试代码没有变更。三个窗口均已核对最终使用说明，其 SHA256 为 519D39DBD18CE8DCD7C5C0E9AE5C83829AEEE348514760F55AF418B0CE248636。T、V 核对既有功能证据。U 独立重跑 Windows 四种配置的瞬时用例和专项、两种 Wasm 的宿主专项，并验证公开 TLS 关闭回调。
+Wasm Sender 配置压缩类型时，由同一客户端的数组 getter 调用两种 poll、配置压缩和配置网关。预期布尔 poll 返回 false、诊断为 NI_INVALID_STATE，其余入口返回 NI_INVALID_STATE。外层配置成功后，正常 poll 和网关配置应恢复成功。
+
+功能结果记录（2026-11-28 北京时间，批次 NetPeer-audit-281412）
+VS2013 v120、MSBuild 12.0.31101.0；Emscripten 3.1.74、Node 24.0.0、CMake 3.31.6。六种配置分别从本批源文件重新构建 NetPeer 和依赖。以下仅统计最终验收批次。下列相对产物路径以 src/temp/NetPeer-audit-281412 为根。
+Windows Win32 Debug 静态：28/28 编号、2/2 专项通过，功能批次 4.635 秒。
+    w32lib/lib/NetPeerTestd.exe SHA256 B6BBB5B511F3D4A55807B1E73CC2557A115B34CEB57DA709D741460E2CD00BC1
+Windows Win32 Debug 共享：28/28 编号、2/2 专项通过，功能批次 4.987 秒。
+    w32dll/lib/NetPeerTestd.exe SHA256 1EBC9135C3DCC6385EEA26251F76D6F8670730487D5DD75BEE46DBBBAB2B6B12
+    w32dll/lib/NetPeerd.dll SHA256 0D56EB23DB9CD16CE030025E3C4C25B9B901B667D0044E0786561E1A0BF13B90
+    w32dll/lib/NetInterfaced.dll SHA256 6C9D5488DE571958187991C2C3538579D0B1A5A88B7C0DB45DD24AA0209F7600
+Windows x64 Release 静态：28/28 编号、2/2 专项通过，功能批次 3.495 秒。
+    w64lib/lib/NetPeerTest.exe SHA256 B7951BEBB6F1870EB9159007A3A8F9B58F13581D19F89DCFE4E58BF9DC86CEEA
+Windows x64 Release 共享：28/28 编号、2/2 专项通过，功能批次 3.502 秒。
+    w64dll/lib/NetPeerTest.exe SHA256 78D8A84FA2E48990B0E45C64B922983D784CE96D267C0C265993B23244D26ECB
+    w64dll/lib/NetPeer.dll SHA256 C2205D3DB86A50E93F15702F712F178E0810B0C6ABDBE0C6C8E32145AEDBB4A1
+    w64dll/lib/NetInterface.dll SHA256 CD85BEC767FACF798DAF6BDF8C54938F1FF141632EE9781F33CFF62B44D8394F
+Node Wasm32 Release：28/28 编号、3/3 专项通过，功能批次 5.254 秒。
+    wasm32/build/NetPeerTest.js SHA256 61C4B0B0FCA2B70EDD3C860C21464EC401EEBE29D1069CA99F6C3F3664042936
+    wasm32/build/NetPeerTest.wasm SHA256 B9039B49D3B3F3F3B69526C9598D7E6736C48A2B4F3F036703E0A109E357710A
+Node Wasm64 Release：28/28 编号、3/3 专项通过，功能批次 5.219 秒。
+    wasm64/build/NetPeerTest.js SHA256 B6F4B79CE4AD96F1781D590D7FE6D06A2F27FC5C9234F00E9CC87806666BEC85
+    wasm64/build/NetPeerTest.wasm SHA256 B7D659C25C630E94FDFB43553C76D1C9A1EED9F4F332FE3F4BC362ADDB3E2446
+合计 168 次编号执行：162 次瞬时、6 次压力；168 通过，0 失败、0 取消、0 跳过。压力用例 4 每次做 4 轮，每轮选择候选 512 次。
+Windows 共享配置的可执行文件已核对导入对应的 NetPeer 和 NetInterface DLL；两种静态配置均不导入这两个 DLL。各配置另跑发现期限与服务 TLS 两个专项；两个 Wasm 位宽各增加 JS 宿主专项，共 14/14。Wasm CTest 每个位宽的四个入口均通过。单批耗时含启动和专项，六种配置合计 27.091 秒。
+Windows x64 Release 静态另外通过 NetPeerServiceFixtureOutputs，验证测试证书与密钥的成对创建和失败回收。服务测试使用该批生成的叶素材，发现专项使用隔离网关测试身份。离线 main 示例通过同批 SDK 编译运行，输出 generation 0、ready 0、status 0，进程返回 0。
+Linux、Linux ARM、macOS、Android 和 iOS 仅做源码和构建配置静态检查。未运行这些平台的二进制，也未运行大端 ARM、浏览器或微信真机。功能批次未启用 benchmark。
+Emscripten 以 C++14、C++17 分别通过聚合初始化语法编译。NetGatewayDiscoveryConfig 的七个成员和 NetPeerConfig 的五个成员均由调用者按声明顺序显式传入。
+本批生产目录 101 个文件，SHA256 1DEA78C6327926CB8096ADF50F36C8D2FDE6438086085B18A9D94D660F3B0CFC。
+本批测试目录 15 个文件，SHA256 E5753D72739F0893A5B0FD348460A48AC961F41E0DFFB2DD3B125B4DED824FD7。
+摘要按仓库相对路径（/ 分隔）字典序排列，每行由路径、空格、大写文件 SHA256 组成，行间 LF、无尾换行，再取 UTF-8 汇总 SHA256。测试头从行首“功能结果记录”首字节起到行首“性能口径”首字节前剔除，保留其余原始字节（含 BOM 及 CRLF）；独立审查统计另按实际完成情况汇总。
 
 性能口径
+CTest 默认关闭 LIBRARY_TEST_BENCHMARKS。开启后会单列 NetPeerTestBenchmark，并标记为 performance、串行执行。只运行功能用例可用 ctest -LE performance。
 --benchmark 单独测量已准备、未连接、同一执行者的 gatewayState，每次核对generation和ready。
 使用同一Release编译器、位宽、宿主、CPU和调度条件；先预热一个进程，再启动至少五个独立进程，
 分别记录校准后九个批次的中位数，报告进程中位数、最小值、最大值和环境。调度干扰明显时应记录离散程度。
@@ -127,8 +131,17 @@ Linux、Linux ARM、macOS、Android 和 iOS 仅检查源码及构建分支。另
 
 函数与用例索引
 以下是当前源码调用关系与测试场景的索引，不代表本轮逐函数动态覆盖率。下列编号可用 --cases 单独运行；认证时限专项使用上文的独立入口。
-每个函数列出相应调用场景。同名重载可能对应多个编号。输入、预期输出和状态变化见相应的编号说明。仅内联且没有独立符号的函数随调用场景检查。
+索引按 C 导出、本库类方法和参与用例的内部适配器列出调用场景。同名重载可能对应多个编号。输入、预期输出和状态变化见相应的编号说明。仅内联且没有独立符号的函数随调用场景检查。
+文件级辅助函数
+  17、18 号及发现期限专项　DirectoryStoreNow 为目录缓存写入提供当前时间。15 号及发现期限专项用到 DiscoveryNow 计算发现退避和刷新期限。
+  管理链路和认证期限专项　LinkTransportNow 为管理通道推进提供单调时间。5、11 号的配置检查经过 ValidLinkConfig。
+  12、25、26 号　NotifyPeerSubmission 在请求和数据提交后通知执行者继续推进。
+  Wasm 字节宿主适配　NetPeerJsCreate、NetPeerJsConnect、NetPeerJsPoll、NetPeerJsWrite、NetPeerJsPause、NetPeerJsClose、NetPeerJsShutdown、NetPeerJsDestroy、NetPeerJsLocalPort、NetPeerJsPeerCount、NetPeerJsEntropy 对应创建与释放、连接及收发、暂停、查询和取随机字节。
+  Wasm 监听适配　NetPeerJsReady、NetPeerJsResult、NetPeerJsFrame、NetPeerJsClosed 对应握手就绪、请求完成、帧交付与连接关闭通知。上述条目用于对照适配器调用关系。
+  TLS 握手和宿主随机源　NetTransportEntropy 将宿主填充操作转为 TLS 随机回调的 0 或 -1，关联 8 号随机源边界和 13 号 TLS 路径。
+  Wasm 模块加载　NetPeerInitializeJsBindings 提交本位宽的 ABI 偏移及原生入口，NetPeerInstallJsBindings 安装 JS 门面。NetPeerCallJsHost 与 NetPeerCallJsClient 分别转发宿主操作和客户端监听事件。对应两个位宽的 JS 宿主专项。
 C 导出函数
+  NetSenderC.h 将调用方使用的 netSenderClient* 和 netSenderConfigureWorkers 映射到下列带 netPeer 前缀的导出名，26 号经公开 C 头调用。
   Wasm 宿主专项　netPeerWasmConfigureGateways、netPeerWasmFileFlowAccept，分别验证未准备客户端配置和文件帧交付状态。
   26 号　netPeerConfigureHost、 netPeerPointerBytes、 netPeerRandomBytes、 netPeerSenderClientBegin
       netPeerSenderClientCancel、 netPeerSenderClientClose、 netPeerSenderClientConfigureCompression
@@ -225,6 +238,7 @@ NetHostSocketState
   8 号　valid
   9 号　NetHostSocketState、 addPeer、 clearInput、 close、 closed、 connected、 data、 dispatch、 poll、 queue、 start
       stop、 validConnect、 writable、 ~NetHostSocketState
+  13、14 号　pending，检查直连和中继关闭时仍待派发的宿主事件。
   14 号　validListen
   27 号　fail
 NetInterfaceLinkPools
@@ -439,14 +453,19 @@ public:
     */
     int32_t release();
 
-    // 创建结果与拥有的句柄。
+    // 创建客户端的返回码。
     int32_t m_created = NI_INVALID_STATE;
+    // 成功创建后持有至 release 完成的句柄。
     NetPeerClientHandle m_handle = nullptr;
-    // 就绪、关闭及请求超时通知的实际观察值。
-    unsigned m_ready = 0, m_closed = 0;
+    // 客户端就绪通知次数。
+    unsigned m_ready = 0;
+    // 关闭通知次数。
+    unsigned m_closed = 0;
+    // 最近一次关闭通知的原因，收到通知前为 NI_READY。
     int32_t m_closeReason = NI_READY;
     // 最近关闭回调的真实单调毫秒，用于核对下一次恢复等待预算。
     uint64_t m_closedAt = 0;
+    // 按回调顺序保存已超时的请求号。
     std::vector<uint64_t> m_timeouts;
     // 每次回调的参数是否符合测试的产品、类型及空超时正文约定。
     bool m_valid = true;
@@ -477,18 +496,24 @@ public:
     @param [in,out] flow 须保持到运输销毁
     */
     explicit PeerServiceFlowTransport(PeerServiceFlow& flow);
-    /** @copydoc NetGatewayTransport::connect */
+    /** @copydoc NetGatewayTransport::connect
+    */
     int32_t connect(const char* address, uint32_t port, const NetInterfaceLinkOptions& options,
         NetLinkTransportListener* listener, uint64_t& peer) override;
-    /** @copydoc NetGatewayTransport::poll */
+    /** @copydoc NetGatewayTransport::poll
+    */
     bool poll() override;
-    /** @copydoc NetGatewayTransport::sendControl */
+    /** @copydoc NetGatewayTransport::sendControl
+    */
     int32_t sendControl(uint64_t peer, const NetInterfaceFrame& frame) override;
-    /** @copydoc NetGatewayTransport::sendRecord */
+    /** @copydoc NetGatewayTransport::sendRecord
+    */
     int32_t sendRecord(uint64_t peer, const NetInterfaceTunnelRecord& record) override;
-    /** @copydoc NetGatewayTransport::shutdown */
+    /** @copydoc NetGatewayTransport::shutdown
+    */
     void shutdown() override;
-    /** @copydoc NetGatewayTransport::outputState */
+    /** @copydoc NetGatewayTransport::outputState
+    */
     int32_t outputState(uint64_t peer) const override;
 private:
     // 比运输长寿的 TLS 对端。
@@ -509,7 +534,8 @@ public:
     @param [in] tls 证书与私钥借用覆盖本对象，必须为服务端设置
     */
     explicit PeerServiceFlow(const NetInterfaceTlsOptions& tls);
-    /** @copydoc NetGatewayTransportFactory::create */
+    /** @copydoc NetGatewayTransportFactory::create
+    */
     NetGatewayTransport* create() override;
     /** 推进服务 TLS 并核对客户端完整业务帧
     @return 正文和握手正确且未关闭时返回 true
@@ -526,19 +552,28 @@ public:
     std::unique_ptr<NetInterfaceConnection> m_server;
     // 服务端的真实业务握手。
     NetInterfaceHandshake m_hello;
-    // 各运输 poll 开始后发出的密文记录数、应用成功接纳帧数。
-    std::vector<uint32_t> m_recordsPerPoll, m_framesPerPoll;
-    // 已完整接纳的事件编号和数据帧数量。
+    // 每轮运输 poll 发出的密文记录数。
+    std::vector<uint32_t> m_recordsPerPoll;
+    // 每轮运输 poll 中应用成功接纳的帧数。
+    std::vector<uint32_t> m_framesPerPoll;
+    // 已完整接纳的事件编号，按接纳顺序保存。
     std::vector<uint64_t> m_events;
+    // 已完整收到的数据帧数。
     uint32_t m_dataFrames;
-    // 所有线格式及正文是否正确、是否已回送业务 HELLO。
-    bool m_valid, m_helloSent;
-    // 应用拒收开关、实际调用次数及首次拒收单调毫秒。
+    // 收到的帧格式和正文是否符合预期。
+    bool m_valid;
+    // 是否已回送业务 HELLO。
+    bool m_helloSent;
+    // 应用暂时拒收当前帧时为 true。
     bool m_reject;
+    // 应用帧回调次数，包括背压后的再次交付。
     uint32_t m_frameCalls;
+    // 首次拒收时的单调时间，单位毫秒。
     uint64_t m_firstRefusalMs;
-    // 管理运输创建/停止的真实次数。
-    unsigned m_created, m_stopped;
+    // 工厂创建的管理运输总数。
+    unsigned m_created;
+    // 管理运输停止次数。
+    unsigned m_stopped;
 };
 
 // 受控管理运输只提供 OPEN 回复和记录真实业务 TLS 密文，不伪造业务握手成功。
@@ -549,25 +584,33 @@ public:
     @param [in,out] probe 须存活至运输销毁
     */
     explicit PeerServiceTransport(PeerServiceProbe& probe);
-    /** @copydoc NetGatewayTransport::connect */
+    /** @copydoc NetGatewayTransport::connect
+    */
     int32_t connect(const char* address, uint32_t port, const NetInterfaceLinkOptions& options,
         NetLinkTransportListener* listener, uint64_t& peer) override;
-    /** @copydoc NetGatewayTransport::poll */
+    /** @copydoc NetGatewayTransport::poll
+    */
     bool poll() override;
-    /** @copydoc NetGatewayTransport::sendControl */
+    /** @copydoc NetGatewayTransport::sendControl
+    */
     int32_t sendControl(uint64_t peer, const NetInterfaceFrame& frame) override;
-    /** @copydoc NetGatewayTransport::sendRecord */
+    /** @copydoc NetGatewayTransport::sendRecord
+    */
     int32_t sendRecord(uint64_t peer, const NetInterfaceTunnelRecord& record) override;
-    /** @copydoc NetGatewayTransport::shutdown */
+    /** @copydoc NetGatewayTransport::shutdown
+    */
     void shutdown() override;
-    /** @copydoc NetGatewayTransport::outputState */
+    /** @copydoc NetGatewayTransport::outputState
+    */
     int32_t outputState(uint64_t peer) const override;
 private:
-    // 工厂观察值及存活期间借用的真实通道监听者。
+    // 此场景的工厂观察值，借用至运输销毁。
     PeerServiceProbe& m_probe;
+    // 连接存活期间借用的通道监听者。
     NetLinkTransportListener* m_listener = nullptr;
-    // 本次是否已报告管理连接就绪，及待交付的 OPEN 回复。
+    // 本连接是否已报告管理就绪。
     bool m_announced = false;
+    // 待下一轮 poll 交付的 OPEN 回复正文。
     std::string m_response;
 };
 
@@ -575,13 +618,20 @@ private:
 class PeerServiceProbe : public NetGatewayTransportFactory
 {
 public:
-    /** @copydoc NetGatewayTransportFactory::create */
+    /** @copydoc NetGatewayTransportFactory::create
+    */
     NetGatewayTransport* create() override;
-    // 实际创建的运输数、OPEN 请求窗口和首个 ClientHello 记录字节数。
+    // 实际创建的管理运输数。
     unsigned m_created = 0;
-    uint32_t m_window = 0, m_firstCiphertext = 0;
-    // 连续两条不完整 TLS 输入记录的接纳结果和实际返还的密文信用。
-    bool m_inputSent = false, m_tailAccepted = false;
+    // OPEN 请求中声明的接收窗口字节数。
+    uint32_t m_window = 0;
+    // 首个 ClientHello 密文记录的字节数。
+    uint32_t m_firstCiphertext = 0;
+    // 首条不完整 TLS 输入记录是否已被接纳。
+    bool m_inputSent = false;
+    // 紧接着投递的尾部记录是否被接纳。
+    bool m_tailAccepted = false;
+    // 客户端实际返还的密文信用字节数。
     uint32_t m_creditBytes = 0;
     // 拒绝拨号用于独立观察恢复退避，默认接纳管理连接。
     bool m_refuseConnect = false;
@@ -597,18 +647,24 @@ public:
     */
     PeerPendingDiscovery();
 
-    /** @copydoc NetClientDiscovery::start */
+    /** @copydoc NetClientDiscovery::start
+    */
     int32_t start(const std::vector<NetGatewayAddress>& seeds, const std::string& cachePath,
         const NetInterfaceTlsOptions& tls) override;
-    /** @copydoc NetClientDiscovery::poll */
+    /** @copydoc NetClientDiscovery::poll
+    */
     bool poll() override;
-    /** @copydoc NetClientDiscovery::shutdown */
+    /** @copydoc NetClientDiscovery::shutdown
+    */
     void shutdown() override;
-    /** @copydoc NetClientDiscovery::stopped */
+    /** @copydoc NetClientDiscovery::stopped
+    */
     bool stopped() const override;
-    /** @copydoc NetClientDiscovery::choose */
+    /** @copydoc NetClientDiscovery::choose
+    */
     bool choose(NetClientDiscoveryPoint& endpoint) override;
-    /** @copydoc NetClientDiscovery::failed */
+    /** @copydoc NetClientDiscovery::failed
+    */
     void failed(const NetClientDiscoveryPoint& endpoint) override;
 
 public:
@@ -670,8 +726,10 @@ struct PeerTestWire
     uint32_t boundPort = 0;
     // 宿主接纳的总字节数。
     uint32_t writes = 0;
-    // 测试宿主暂缓写入时的拒收次数和单次接纳的最大字节数。
-    uint32_t m_writeRefusals = 0, m_largestWrite = 0;
+    // 测试宿主因背压拒收写入的累计次数。
+    uint32_t m_writeRefusals = 0;
+    // 已观察到的最大单次宿主写入字节数。
+    uint32_t m_largestWrite = 0;
     // 为 true 时宿主向运输回报发送背压。
     bool m_blockWrites = false;
     // 宿主收到的关闭调用数。
@@ -713,10 +771,14 @@ public:
     uint32_t writableCount = 0;
     // 最近一次输入的独立副本。
     std::vector<uint8_t> input;
-    // 就绪与关闭通知次数。
-    uint32_t readyCount = 0, closeCount = 0;
-    // 最近关闭的协议原因与宿主原始诊断。
-    int32_t closeReason = 0, closeDetail = 0;
+    // 已交付的就绪通知次数。
+    uint32_t readyCount = 0;
+    // 已交付的关闭通知次数。
+    uint32_t closeCount = 0;
+    // 最近关闭的协议原因。
+    int32_t closeReason = 0;
+    // 最近关闭通知携带的底层诊断。
+    int32_t closeDetail = 0;
     // 为 true 时持续拒绝本条中继记录，直至用例解除背压。
     bool m_rejectRelayRecord = false;
     // 实际收到的中继记录回调次数，包含拒收后的重试。
@@ -737,43 +799,56 @@ public:
     std::vector<uint8_t> bodies;
 
 public:
-    /** @copydoc NetTransportListener::onReady */
+    /** @copydoc NetTransportListener::onReady
+    */
     void onReady(uint64_t peer) override;
 
-    /** @copydoc NetTransportListener::onFrame */
+    /** @copydoc NetTransportListener::onFrame
+    */
     bool onFrame(uint64_t peer, const NetInterfaceFrame& frame) override;
 
-    /** @copydoc NetHostSocketListener::onConnected */
+    /** @copydoc NetHostSocketListener::onConnected
+    */
     void onConnected(uint64_t peer) override;
 
-    /** @copydoc NetHostSocketListener::onData */
+    /** @copydoc NetHostSocketListener::onData
+    */
     void onData(uint64_t peer, const uint8_t* data, uint32_t size) override;
 
-    /** @copydoc NetHostSocketListener::onWritable */
+    /** @copydoc NetHostSocketListener::onWritable
+    */
     void onWritable(uint64_t peer) override;
 
-    /** @copydoc NetHostSocketListener::onClosed */
+    /** @copydoc NetHostSocketListener::onClosed
+    */
     void onClosed(uint64_t peer, int32_t reason, int32_t detail) override;
 
-    /** @copydoc NetRelayTransportListener::onRelayConnected */
+    /** @copydoc NetRelayTransportListener::onRelayConnected
+    */
     void onRelayConnected(uint64_t peer) override;
 
-    /** @copydoc NetRelayTransportListener::onRelayRecord */
+    /** @copydoc NetRelayTransportListener::onRelayRecord
+    */
     bool onRelayRecord(uint64_t peer, const NetInterfaceTunnelRecord& record) override;
 
-    /** @copydoc NetRelayTransportListener::onRelayClosed */
+    /** @copydoc NetRelayTransportListener::onRelayClosed
+    */
     void onRelayClosed(uint64_t peer, int32_t reason) override;
 
-    /** @copydoc NetLinkTransportListener::onLinkReady */
+    /** @copydoc NetLinkTransportListener::onLinkReady
+    */
     void onLinkReady(uint64_t peer, const NetInterfaceLinkPeer& identity) override;
 
-    /** @copydoc NetLinkTransportListener::onLinkControl */
+    /** @copydoc NetLinkTransportListener::onLinkControl
+    */
     bool onLinkControl(uint64_t peer, const NetInterfaceFrame& frame) override;
 
-    /** @copydoc NetLinkTransportListener::onLinkRecord */
+    /** @copydoc NetLinkTransportListener::onLinkRecord
+    */
     bool onLinkRecord(uint64_t peer, const NetInterfaceTunnelRecord& record) override;
 
-    /** @copydoc NetLinkTransportListener::onLinkClosed */
+    /** @copydoc NetLinkTransportListener::onLinkClosed
+    */
     void onLinkClosed(uint64_t peer, int32_t reason) override;
 };
 
@@ -815,34 +890,44 @@ public:
     std::vector<uint8_t> written;
 
 public:
-    /** 记录生命周期负责人最终销毁了后端 */
+    /** 记录生命周期负责人最终销毁了后端
+    */
     ~PeerTestFileBackend() override;
 
-    /** @copydoc NetFileIoBackend::init */
+    /** @copydoc NetFileIoBackend::init
+    */
     int32_t init() override;
 
-    /** @copydoc NetFileIoBackend::nextRequestId */
+    /** @copydoc NetFileIoBackend::nextRequestId
+    */
     int32_t nextRequestId(uint64_t& id) override;
 
-    /** @copydoc NetFileIoBackend::submit */
+    /** @copydoc NetFileIoBackend::submit
+    */
     int32_t submit(const NetFileIoRequest& request) override;
 
-    /** @copydoc NetFileIoBackend::cancel */
+    /** @copydoc NetFileIoBackend::cancel
+    */
     int32_t cancel(uint64_t id) override;
 
-    /** @copydoc NetFileIoBackend::peek */
+    /** @copydoc NetFileIoBackend::peek
+    */
     int32_t peek(NetFileIoResult& out) override;
 
-    /** @copydoc NetFileIoBackend::consume */
+    /** @copydoc NetFileIoBackend::consume
+    */
     int32_t consume(uint64_t id) override;
 
-    /** @copydoc NetFileIoBackend::stop */
+    /** @copydoc NetFileIoBackend::stop
+    */
     void stop() override;
 
-    /** @copydoc NetFileIoBackend::done */
+    /** @copydoc NetFileIoBackend::done
+    */
     bool done() const override;
 
-    /** @copydoc NetFileIoBackend::uninit */
+    /** @copydoc NetFileIoBackend::uninit
+    */
     void uninit() override;
 };
 
@@ -855,28 +940,36 @@ public:
     */
     explicit PeerConfigChannel(NetInterfaceHandshake& server);
 
-    /** @copydoc NetClientChannel::configureConnectionPools */
+    /** @copydoc NetClientChannel::configureConnectionPools
+    */
     int32_t configureConnectionPools(const NetConnectionPoolConfig& pools) override;
 
-    /** @copydoc NetClientChannel::configureCompression */
+    /** @copydoc NetClientChannel::configureCompression
+    */
     int32_t configureCompression(uint64_t peer, const uint32_t* types, uint32_t count, bool negotiated) override;
 
-    /** @copydoc NetClientChannel::connect */
+    /** @copydoc NetClientChannel::connect
+    */
     int32_t connect(const char* address, uint32_t port, const NetInterfaceTlsOptions& tls, NetTransportListener* listener, uint64_t& peer) override;
 
-    /** @copydoc NetClientChannel::poll */
+    /** @copydoc NetClientChannel::poll
+    */
     bool poll() override;
 
-    /** @copydoc NetClientChannel::send */
+    /** @copydoc NetClientChannel::send
+    */
     int32_t send(uint64_t peer, const NetInterfaceFrame& frame) override;
 
-    /** @copydoc NetClientChannel::outputState */
+    /** @copydoc NetClientChannel::outputState
+    */
     int32_t outputState(uint64_t peer) const override;
 
-    /** @copydoc NetClientChannel::close */
+    /** @copydoc NetClientChannel::close
+    */
     void close(uint64_t peer, int32_t reason) override;
 
-    /** @copydoc NetClientChannel::shutdown */
+    /** @copydoc NetClientChannel::shutdown
+    */
     void shutdown() override;
 
 public:
@@ -892,8 +985,9 @@ public:
     uint32_t m_dataSize = 1;
     // RPC 期望正文；默认仍为原有配置用例的单字节 73。
     std::vector<uint8_t> m_expectedRpc = std::vector<uint8_t>(1, 73);
-    // 实际发送的合法 PING 数量及首次时刻，用真实单调时间检查期限。
+    // 测试通道收到的合法 PING 数量。
     uint32_t m_pings = 0;
+    // 首次收到心跳时的单调时间，单位毫秒。
     uint64_t m_firstPingMs = 0;
     // 通道实际接到的池参数副本。
     NetConnectionPoolConfig m_received;
