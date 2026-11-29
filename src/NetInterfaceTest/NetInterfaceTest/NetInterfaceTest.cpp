@@ -2435,6 +2435,27 @@ static int SubmissionReceiptProtection()
 */
 static int SubmissionConfiguration()
 {
+    CHECK_TEST(NetResourceStatus::queue(LockFreeQueueAtomicUnavailable) == NI_NOT_SUPPORTED &&
+        NetResourceStatus::index(LockFreeHashMapUnsupported) == NI_NOT_SUPPORTED);
+    // 遍历持有唯一保护记录，同一线程重入四种真实索引操作都应报告额度用尽。
+    LockFreeHashMapPoolConfig indexPool;
+    indexPool.protectionRecordCount = 1;
+    LockFreeHashMap<uint64_t, uint32_t> index(8, indexPool);
+    CHECK_TEST(index.trySet(7, 11).m_committed);
+    LockFreeHashMapStatus nested[4] = {};
+    decltype(index)::Snapshot found;
+    const LockFreeHashMapResult scanned = index.forEachResult([&](const uint64_t& key, const uint32_t& value) {
+        nested[0] = index.find(key, found).m_status;
+        nested[1] = index.forEachResult([](const uint64_t& key, const uint32_t& value) {}).m_status;
+        nested[2] = index.tryInsertIfAbsent(8, value, found, true, false).m_status;
+        nested[3] = index.tryErase(key, true, false).m_status;
+    });
+    CHECK_TEST(scanned.m_count == 1 && !scanned.m_committed && NetResourceStatus::index(scanned.m_status) == NI_OK);
+    for (auto status : nested)
+    {
+        CHECK_TEST(status == LockFreeHashMapProtectionUnavailable && NetResourceStatus::index(status) == NI_LIMIT_EXCEEDED);
+    }
+    CHECK_TEST(index.find(7, found).m_status == LockFreeHashMapOk && index.tryErase(7, true, false).m_committed);
     CHECK_TEST(SubmissionPrefetch(1, 1) == 0 && SubmissionPrefetch(2, 3) == 0 &&
         SubmissionPrefetch(2, 4) == 0 && SubmissionPrefetch(8, 32) == 0);
     CHECK_TEST(SubmissionOwnerLifetime() == 0);
@@ -3747,6 +3768,7 @@ uint32_t RouterHandshakeTransport::peerCount() const
 @param [in] milliseconds 要经过的毫秒数
 */
 static void YieldTimerProbe(uint32_t milliseconds);
+static void WaitTimerProbe(std::chrono::steady_clock::time_point due);
 
 /** 核对直接监听时协商的三项值及真正交给宿主的握手超时
 @param [in] custom 是否使用独立非默认配置
@@ -4246,7 +4268,7 @@ static int StagedCiphertextProgress()
         owner.begin();
         CHECK_TEST(gateway.poll() && owner.wait(60000) == NI_OK && waited > 0 &&
             waited <= shortHandshake.handshakeTimeoutMs && host.m_prefixCredit == 4);
-        YieldTimerProbe(351);
+        WaitTimerProbe(TimerProbeNow() + std::chrono::milliseconds(351));
         CHECK_TEST(!gateway.poll() && listener.m_reason == NET_INTERFACE_TLS_TIMEOUT);
         CiphertextProbeHost silent;
         CiphertextProbeTransport slow(silent);
@@ -4256,7 +4278,7 @@ static int StagedCiphertextProgress()
             outer.connect("127.0.0.1", 8000, tls, &stopped, peer) == NI_OK);
         owner.begin();
         CHECK_TEST(outer.poll() && outer.poll() && silent.m_first != 0 && owner.wait(60000) == NI_OK && waited <= 150);
-        YieldTimerProbe(151);
+        WaitTimerProbe(TimerProbeNow() + std::chrono::milliseconds(151));
         CHECK_TEST(!outer.poll() && stopped.m_reason == NI_TIMEOUT);
         gateway.shutdown();
 
@@ -6078,7 +6100,7 @@ static int RelatedRequestTimeouts()
         CHECK_TEST(router.receiveService(server, frame) == NI_OK);
     }
     CHECK_TEST(router.pendingCount() == 3);
-    YieldTimerProbe(151);
+    WaitTimerProbe(TimerProbeNow() + std::chrono::milliseconds(151));
     for (unsigned step = 0; step < 3; ++step)
     {
         CHECK_TEST(router.poll() && router.pendingCount() == 2 - step &&
@@ -6105,7 +6127,7 @@ static int RouterPollBudgets()
     CHECK_TEST(RelatedRequestTimeouts() == 0);
 #if defined(__EMSCRIPTEN__)
     const auto before = TimerProbeNow();
-    YieldTimerProbe(2050);
+    WaitTimerProbe(TimerProbeNow() + std::chrono::milliseconds(2050));
     CHECK_TEST(TimerProbeNow() - before >= std::chrono::milliseconds(2050));
 #endif
     return WithWaitProbe([](const uint32_t& waited) -> int { return CheckRouterStorage(4096, waited, true); });
