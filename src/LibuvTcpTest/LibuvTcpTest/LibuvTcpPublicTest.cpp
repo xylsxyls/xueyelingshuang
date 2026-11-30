@@ -1,6 +1,7 @@
 ﻿#include "LibuvTcpPublicTest.h"
 #include "libuv/uv.h"
 #include <chrono>
+#include <future>
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -44,6 +45,74 @@ bool LibuvTcpPublicTest::checkStream()
     data(&repeated, 1, bytes, 1024);
     data(&repeated, 1, bytes, 1024);
     return !correct.m_failed && correct.m_received == sizeof(bytes) && swapped.m_failed && repeated.m_failed;
+}
+
+bool LibuvTcpPublicTest::checkDialOutput()
+{
+    for (unsigned mode = 0; mode < 2; ++mode)
+    {
+        LibuvTcpPublicTest client, server;
+        LibuvChannelWritePoolConfig config;
+        config.m_maximumLanes = 0;
+        config.m_records.initialCapacity = config.m_records.maximumCapacity = 1024;
+        config.m_submission.initialCapacity = config.m_submission.maximumCapacity = 1024;
+        config.m_submission.m_distributed = mode != 0;
+        if (!client.initialize() || !server.initialize() ||
+            LibuvTcp::hostConfigureWritePool(client.m_instance, config) != 0 ||
+            LibuvTcp::hostListen(server.m_instance, "127.0.0.1", 0, 1) != 0)
+        {
+            return false;
+        }
+        uint64_t peer = 0;
+        if (LibuvTcp::hostConnect(client.m_instance, "127.0.0.1", LibuvTcp::hostLocalPort(server.m_instance), &peer) != 0)
+        {
+            return false;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while ((!client.m_connected || !server.m_connected) && std::chrono::steady_clock::now() < deadline)
+        {
+            LibuvTcp::hostPoll(server.m_instance);
+            LibuvTcp::hostPoll(client.m_instance);
+        }
+        if (!client.m_connected || !server.m_connected)
+        {
+            return false;
+        }
+        auto writer = std::async(std::launch::async, [&]() {
+            for (uint32_t index = 0; index < 256; ++index)
+            {
+                const uint8_t byte = streamByte(index);
+                if (LibuvTcp::post(client.m_instance, peer, &byte, 1) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        });
+        if (!writer.get() || LibuvTcp::hostDialOutputPending(client.m_instance, peer) != 1)
+        {
+            return false;
+        }
+        while (LibuvTcp::hostDialOutputPending(client.m_instance, peer) == 1 && std::chrono::steady_clock::now() < deadline)
+        {
+            LibuvTcp::hostPoll(client.m_instance);
+            LibuvTcp::hostPoll(server.m_instance);
+        }
+        if (LibuvTcp::hostDialOutputPending(client.m_instance, peer) != 0 || LibuvTcp::hostClose(client.m_instance, peer, 0) != 0)
+        {
+            return false;
+        }
+        while ((!server.m_closed || !client.m_closed) && std::chrono::steady_clock::now() < deadline)
+        {
+            LibuvTcp::hostPoll(client.m_instance);
+            LibuvTcp::hostPoll(server.m_instance);
+        }
+        if (server.m_received != 256 || server.m_closed != 1 || client.m_closed != 1 || server.m_failed || client.m_failed)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool LibuvTcpPublicTest::initialize()

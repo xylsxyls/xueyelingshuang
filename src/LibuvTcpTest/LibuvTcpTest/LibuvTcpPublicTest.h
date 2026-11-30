@@ -103,6 +103,11 @@ public:
     */
     static bool checkStream();
 
+    /** 单一跨线程生产者正好发布一段 256 条写，在两种计数方式下验证本地写完和对端 EOF
+    @return 所有字节均先于 EOF 通过校验，连接无积压时为 true
+    */
+    static bool checkDialOutput();
+
     /** 建立回环连接并逐字节验证真实交付，性能计时不包含建立和销毁
     @param [in] payload 单次写长度，1 至 32768
     @param [in] count 写入次数，1 至 1000000

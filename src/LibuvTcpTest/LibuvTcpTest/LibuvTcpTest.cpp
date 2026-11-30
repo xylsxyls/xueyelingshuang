@@ -4392,6 +4392,7 @@ int LibuvTcpTest::run(int argc, char** argv)
 {
     static const std::map<int32_t, LibuvTestCase> s_cases =
     {
+        { LibuvTestDialOutput, { "共享队列段末排空后关闭拨号连接", false, &LibuvTcpPublicTest::checkDialOutput } },
         { LibuvTestSiblingPoll, { "同一事件循环的跨宿主重入", false, &TestSiblingPoll } },
         { LibuvTestWakeDuringWork, { "持续业务通知时共同循环仍交付网络数据", false, &TestWakeDuringWork } },
         { LibuvTestTinyDistribution, { "逐生产者完整交付判定", false, &TestTinyDistribution } },

@@ -604,8 +604,10 @@ enum LibuvTestCaseId
     LibuvTestWakeDuringWork = 100,
     // 同一事件循环中的跨宿主嵌套驱动必须报告错误
     LibuvTestSiblingPoll = 101,
+    // 独占拨号连接的跨线程写在完整队列段末收到真实完成，关闭前保留全部字节
+    LibuvTestDialOutput = 102,
     // 有效用例最大编号
-    LibuvTestLast = LibuvTestSiblingPoll
+    LibuvTestLast = LibuvTestDialOutput
 };
 
 /** 调度和输出共用的用例登记，不以元数据代替实际断言
