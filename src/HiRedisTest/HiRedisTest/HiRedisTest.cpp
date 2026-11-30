@@ -191,6 +191,14 @@ static bool SocketSettings(HiRedis& redis, int32_t connectMs, int32_t commandMs,
     {
         return false;
     }
+#ifdef __APPLE__
+    int suppressSigpipe = 0;
+    length = sizeof(suppressSigpipe);
+    if (getsockopt(context->fd, SOL_SOCKET, SO_NOSIGPIPE, &suppressSigpipe, &length) || !suppressSigpipe)
+    {
+        return false;
+    }
+#endif
     length = sizeof(receive);
     if (getsockopt(context->fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&receive), &length) ||
         getsockopt(context->fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&send), &length))
@@ -358,7 +366,7 @@ static int RunBlockingTimeout()
     const std::string diagnostic = expired->error();
     bool readTimeout = diagnostic == "recv timeout";
 #ifndef _WIN32
-    // Linux 上阻塞 recv 达到 SO_RCVTIMEO 时可返回 EAGAIN 或 EWOULDBLOCK。
+    // Linux 和 macOS 上阻塞 recv 达到 SO_RCVTIMEO 时可返回 EAGAIN 或 EWOULDBLOCK。
     readTimeout = readTimeout || diagnostic == std::strerror(EAGAIN) || diagnostic == std::strerror(EWOULDBLOCK);
 #endif
     if (!expired->isError() || expired->toReply() != nullptr || !readTimeout ||
@@ -822,9 +830,12 @@ static int RunReaderSettings()
         int idle = 0;
 #ifdef _WIN32
         int length = sizeof(idle);
-        const int idleOption = TCP_KEEPALIVE;
 #else
         socklen_t length = sizeof(idle);
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+        const int idleOption = TCP_KEEPALIVE;
+#else
         const int idleOption = TCP_KEEPIDLE;
 #endif
         if (!context || !context->reader ||
