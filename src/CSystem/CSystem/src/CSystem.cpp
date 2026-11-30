@@ -1668,11 +1668,14 @@ bool CSystem::syncParentDirectory(const std::string& path) try
     {
         result = fsync(fd);
     } while (result < 0 && errno == EINTR);
+    const int failure = result < 0 ? errno : 0;
     close(fd);
+    if (failure != 0) { errno = failure; }
     return result == 0;
 }
 catch (const std::bad_alloc&)
 {
+    errno = ENOMEM;
     return false;
 }
 #endif
@@ -2134,6 +2137,7 @@ bool CSystem::migrateDirectory(const std::string& source, const std::string& des
 
 bool CSystem::createDirectories(const std::string& path)
 {
+#ifdef _WIN32
     const std::string target = canonicalPath(path, false);
     if (target.empty())
     {
@@ -2150,6 +2154,32 @@ bool CSystem::createDirectories(const std::string& path)
     }
     // 另一创建者可能已完成 mkdir，只在最后检查到普通目录时接受 EEXIST。
     return (CreateDir(target) || errno == EEXIST) && plainDirectory(target);
+#else
+    if (path.empty() || path.find('\0') != std::string::npos) { errno = EINVAL; return false; }
+    std::string target = absolutePath(path);
+    if (target.empty()) { return false; }
+    while (target.size() > 1 && target.back() == '/') { target.pop_back(); }
+    if (plainDirectory(target)) { return true; }
+    if (errno != ENOENT) { return false; }
+    // 将原路径交给内核处理，符号链接后的 .. 不能事先按文字消折。
+    std::string previous("/");
+    size_t begin = target.find_first_not_of('/');
+    while (begin != std::string::npos)
+    {
+        const size_t end = target.find('/', begin);
+        const std::string prefix = target.substr(0, end);
+        struct stat information = {};
+        if (::lstat(prefix.c_str(), &information) != 0)
+        {
+            if (errno != ENOENT || !plainDirectory(previous)) { return false; }
+            if (!CreateDir(prefix) && errno != EEXIST) { return false; }
+        }
+        if (end == std::string::npos) { break; }
+        previous = prefix;
+        begin = target.find_first_not_of('/', end);
+    }
+    return plainDirectory(target);
+#endif
 }
 #endif // CSYSTEM_NATIVE_API
 
@@ -2211,11 +2241,17 @@ std::string CSystem::GetName(const std::string& path, int32_t flag)
 #if CSYSTEM_HAS_NATIVE_API
 bool CSystem::deleteFile(const char* path)
 {
+    return deleteFile(path, nullptr);
+}
+
+bool CSystem::deleteFile(const char* path, uint32_t* error)
+{
+    if (error) { *error = 0; }
     if (path == nullptr || path[0] == '\0')
     {
-        return false;
+        return systemFileFailure(error, EINVAL);
     }
-    return ::remove(path) == 0;
+    return ::remove(path) == 0 || systemFileFailure(error, errno);
 }
 
 FILE* CSystem::openBinaryOutputFile(const std::wstring& path, std::string* errorText)
@@ -2489,22 +2525,32 @@ bool CSystem::closeBinaryOutputFile(FILE* file)
 
 bool CSystem::deleteFile(const std::wstring& path)
 {
+    return deleteFile(path, nullptr);
+}
+
+bool CSystem::deleteFile(const std::wstring& path, uint32_t* error)
+{
+    if (error) { *error = 0; }
     if (path.empty() || path.find(L'\0') != std::wstring::npos)
     {
-        return false;
+#ifdef _WIN32
+        return systemFileFailure(error, ERROR_INVALID_NAME);
+#else
+        return systemFileFailure(error, EINVAL);
+#endif
     }
 
 #ifdef _WIN32
-    return ::DeleteFileW(path.c_str()) ? true : false;
+    return ::DeleteFileW(path.c_str()) || systemFileFailure(error, GetLastError());
 #elif defined(__unix__) || defined(__APPLE__)
     std::string utf8Path = widePathToUtf8(path);
     if (utf8Path.empty())
     {
-        return false;
+        return systemFileFailure(error, EILSEQ);
     }
-    return ::remove(utf8Path.c_str()) == 0;
+    return deleteFile(utf8Path.c_str(), error);
 #else
-    return false;
+    return systemFileFailure(error, ENOSYS);
 #endif
 }
 
@@ -3137,6 +3183,11 @@ bool CSystem::commandArguments(int32_t argc, char** argv, std::vector<std::strin
 #if CSYSTEM_HAS_NATIVE_API
 std::string CSystem::canonicalPathUtf8(const std::string& path, bool requireExisting)
 {
+    return canonicalPathUtf8(path, requireExisting, false);
+}
+
+std::string CSystem::canonicalPathUtf8(const std::string& path, bool requireExisting, bool preserveCase)
+{
     if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos)
     {
         return "";
@@ -3147,27 +3198,19 @@ std::string CSystem::canonicalPathUtf8(const std::string& path, bool requireExis
     {
         return "";
     }
-    DWORD needed = GetFullPathNameW(input.c_str(), 0, nullptr, nullptr);
-    if (needed == 0 || needed > 32768)
-    {
-        return "";
-    }
-    std::vector<wchar_t> wide(needed + 1);
-    DWORD count = GetFullPathNameW(input.c_str(), static_cast<DWORD>(wide.size()), wide.data(), nullptr);
-    if (count == 0 || count >= wide.size())
-    {
-        return "";
-    }
+    std::vector<wchar_t> wide;
+    DWORD count = 0;
     if (requireExisting)
     {
-        HANDLE file = CreateFileW(wide.data(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        // 先按调用者的真实拼写打开。GetFullPathNameW 会消去显式扩展路径文件名末尾的点。
+        HANDLE file = CreateFileW(input.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
             return "";
         }
         std::unique_ptr<void, decltype(&::CloseHandle)> handle(file, &::CloseHandle);
-        needed = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        const DWORD needed = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         if (needed == 0 || needed > 32768)
         {
             return "";
@@ -3178,6 +3221,14 @@ std::string CSystem::canonicalPathUtf8(const std::string& path, bool requireExis
         {
             return "";
         }
+    }
+    else
+    {
+        const DWORD needed = GetFullPathNameW(input.c_str(), 0, nullptr, nullptr);
+        if (needed == 0 || needed > 32768) { return ""; }
+        wide.resize(needed + 1);
+        count = GetFullPathNameW(input.c_str(), static_cast<DWORD>(wide.size()), wide.data(), nullptr);
+        if (count == 0 || count >= wide.size()) { return ""; }
     }
     std::wstring value(wide.data(), count);
     if (value.compare(0, 8, L"\\\\?\\UNC\\") == 0)
@@ -3195,7 +3246,7 @@ std::string CSystem::canonicalPathUtf8(const std::string& path, bool requireExis
         {
             byte = '/';
         }
-        else if (byte >= 'A' && byte <= 'Z')
+        else if (!preserveCase && byte >= 'A' && byte <= 'Z')
         {
             byte = static_cast<char>(byte - 'A' + 'a');
         }
@@ -3206,37 +3257,160 @@ std::string CSystem::canonicalPathUtf8(const std::string& path, bool requireExis
     }
     return result;
 #else
+    (void)preserveCase;
     return canonicalPath(path, requireExisting);
+#endif
+}
+
+bool CSystem::hasFileNameUtf8(const char* path, size_t size)
+{
+    size_t leaf = size;
+    while (leaf && path[leaf - 1] != '/'
+#ifdef _WIN32
+        && path[leaf - 1] != '\\'
+#endif
+    ) { --leaf; }
+#ifdef _WIN32
+    if (leaf == 0 && size >= 2 && path[1] == ':') { leaf = 2; }
+#endif
+    const size_t length = size - leaf;
+    return length && !(length == 1 && path[leaf] == '.') &&
+        !(length == 2 && path[leaf] == '.' && path[leaf + 1] == '.');
+}
+
+#ifdef _WIN32
+std::string CSystem::windowsIoPathUtf8(const std::string& path, size_t& rootLength)
+{
+    rootLength = 0;
+    const bool extended = path.compare(0, 4, "\\\\?\\") == 0;
+    if (extended && (path.size() > 4096 || path.find('\0') != std::string::npos ||
+        path.find('/') != std::string::npos || utf8PathToWide(path).empty())) { return ""; }
+    // v120 调试库在分配失败时须分别清理规范化结果和目标字符串。
+    std::string full;
+    if (extended)
+    {
+        full = path;
+    }
+    else
+    {
+        full = canonicalPathUtf8(path, false, true);
+    }
+    if (full.empty()) { return ""; }
+    const char separator = extended ? '\\' : '/';
+    const bool unc = extended ? full.size() >= 8 && _strnicmp(full.c_str() + 4, "UNC\\", 4) == 0 :
+        full.compare(0, 2, "//") == 0 && full.compare(0, 4, "//./") != 0;
+    if (full.compare(0, 4, "//./") == 0) { rootLength = 4; return full; }
+    // 共享根须包含服务器和共享名；其余根为盘符或扩展卷名，递归建目录不越过根。
+    size_t begin = extended ? 4 : 0;
+    if (unc) { begin += extended ? 4 : 2; }
+    size_t end = full.find(separator, begin);
+    if (unc && end != std::string::npos) { end = full.find(separator, end + 1); }
+    rootLength = end == std::string::npos ? full.size() : end + 1;
+    return full;
+}
+
+bool CSystem::checkWindowsDirectory(const std::wstring& path, bool followLinks, uint32_t* error)
+{
+    const DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (followLinks ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
+    const HANDLE directory = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, flags, nullptr);
+    if (directory == INVALID_HANDLE_VALUE)
+    {
+        return systemFileFailure(error, GetLastError());
+    }
+    std::unique_ptr<void, decltype(&::CloseHandle)> owner(directory, &::CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!GetFileInformationByHandle(directory, &info))
+    {
+        return systemFileFailure(error, GetLastError());
+    }
+    return ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (followLinks || !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) ||
+        systemFileFailure(error, ERROR_DIRECTORY);
+}
+#endif
+
+std::string CSystem::resolveFilePathUtf8(const std::string& path, bool createParent, uint32_t* error)
+{
+    if (error) { *error = 0; }
+    if (path.size() > 4096 || path.find('\0') != std::string::npos || !hasFileNameUtf8(path.c_str(), path.size()))
+    {
+#ifdef _WIN32
+        systemFileFailure(error, ERROR_INVALID_NAME);
+#else
+        systemFileFailure(error, EINVAL);
+#endif
+        return "";
+    }
+#ifdef _WIN32
+    size_t root = 0;
+    const std::string result = windowsIoPathUtf8(path, root);
+    if (result.size() <= root) { systemFileFailure(error, ERROR_INVALID_NAME); return ""; }
+    // 根的分隔符属于路径本身，其他目录去掉末尾分隔符后再向系统核实类型。
+    const std::string parent = result.substr(0, (std::max)(root, result.find_last_of("/\\")));
+    if (createParent ? !createDirectoriesUtf8(parent, error) : !checkWindowsDirectory(utf8PathToWide(parent), true, error))
+    {
+        return "";
+    }
+    return result;
+#else
+    const std::string absolute = absolutePath(path);
+    if (absolute.empty()) { systemFileFailure(error, errno); return ""; }
+    const size_t leaf = nativeFileNameOffset(absolute);
+    const std::string parent = absolute.substr(0, leaf);
+    if (createParent && !createDirectoriesUtf8(parent, error)) { return ""; }
+    // 父项末尾的分隔符要求 realpath 排除普通文件。末级原名不经过 realpath。
+    const std::string resolved = canonicalPath(parent, true);
+    if (resolved.empty()) { systemFileFailure(error, errno); return ""; }
+    return nativeChildPath(resolved, absolute.substr(leaf));
 #endif
 }
 
 bool CSystem::createDirectoriesUtf8(const std::string& path)
 {
+    return createDirectoriesUtf8(path, nullptr);
+}
+
+bool CSystem::createDirectoriesUtf8(const std::string& path, uint32_t* error)
+{
+    if (error) { *error = 0; }
 #ifdef _WIN32
-    const std::string absolute = canonicalPathUtf8(path, false);
+    size_t root = 0;
+    std::string absolute = windowsIoPathUtf8(path, root);
     if (absolute.empty())
     {
-        return false;
+        return systemFileFailure(error, ERROR_INVALID_NAME);
     }
+    while (absolute.size() > root && (absolute.back() == '/' || absolute.back() == '\\')) { absolute.pop_back(); }
     const std::wstring wide = utf8PathToWide(absolute);
     const DWORD attributes = GetFileAttributesW(wide.c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES)
     {
-        return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+        return ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) ||
+            systemFileFailure(error, ERROR_DIRECTORY);
     }
-    const std::string parent = GetName(absolute, 4);
-    if (parent.empty() || parent == absolute || !createDirectoriesUtf8(parent))
+    const DWORD missing = GetLastError();
+    if (absolute.size() <= root)
+    {
+        // GetFileAttributesW 可能拒绝直接查询 UNC 共享根，改用原路径的目录句柄核实属性。
+        return checkWindowsDirectory(wide, false, error);
+    }
+    if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND) { return systemFileFailure(error, missing); }
+    const std::string parent = absolute.substr(0, (std::max)(root, absolute.find_last_of("/\\")));
+    if (!createDirectoriesUtf8(parent, error))
     {
         return false;
     }
     if (!CreateDirectoryW(wide.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
     {
-        return false;
+        return systemFileFailure(error, GetLastError());
     }
     const DWORD created = GetFileAttributesW(wide.c_str());
-    return created != INVALID_FILE_ATTRIBUTES && (created & FILE_ATTRIBUTE_DIRECTORY) != 0 && (created & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+    if (created == INVALID_FILE_ATTRIBUTES) { return systemFileFailure(error, GetLastError()); }
+    return ((created & FILE_ATTRIBUTE_DIRECTORY) != 0 && (created & FILE_ATTRIBUTE_REPARSE_POINT) == 0) ||
+        systemFileFailure(error, ERROR_DIRECTORY);
 #else
-    return createDirectories(path);
+    if (path.empty() || path.find('\0') != std::string::npos) { return systemFileFailure(error, EINVAL); }
+    return createDirectories(path) || systemFileFailure(error, errno);
 #endif
 }
 
@@ -3272,6 +3446,9 @@ intptr_t CSystem::openFileHandle(const char* path, uint32_t mode, uint32_t* erro
         return -1;
     }
     handle = reinterpret_cast<intptr_t>(native);
+    // CREATE_NEW 不接管既有文件或重解析点，也不创建目录。磁盘文件已是新的普通空文件。
+    // DOS 设备名也可能返回有效句柄，非磁盘或未确定类型仍走完整校验，保留系统诊断。
+    if (mode == 2 && GetFileType(native) == FILE_TYPE_DISK) { return handle; }
 #else
     // 在识别普通文件之前避免因误传 FIFO 而等待另一端；普通文件的按偏移读写不受此标志影响。
     handle = ::open(path, O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | (mode == 1 ? O_RDONLY : O_RDWR) |
@@ -3281,6 +3458,8 @@ intptr_t CSystem::openFileHandle(const char* path, uint32_t mode, uint32_t* erro
         systemFileFailure(error, errno);
         return -1;
     }
+    // O_CREAT | O_EXCL 成功就已创建普通空文件，无需在产生目录项后再次 fstat。
+    if (mode == 2) { return handle; }
 #endif
     if (!validateSystemFileHandle(handle, error))
     {
@@ -3316,7 +3495,8 @@ intptr_t CSystem::createObservedOutputFile(const char* path, uint32_t* error)
         return -1;
     }
     intptr_t handle = reinterpret_cast<intptr_t>(native);
-    if (!validateSystemFileHandle(handle, error))
+    // 与独占新建相同，磁盘新文件无需再读取可能失败的元数据；设备句柄仍须验证。
+    if (GetFileType(native) != FILE_TYPE_DISK && !validateSystemFileHandle(handle, error))
     {
         closeFileHandle(&handle);
         return -1;
@@ -3364,6 +3544,60 @@ intptr_t CSystem::duplicateFileHandle(intptr_t native, uint32_t* error)
     return handle;
 }
 
+#ifdef _WIN32
+DWORD CSystem::transferFileAt(HANDLE file, uint64_t offset, uint8_t* output, const uint8_t* input, uint32_t size, uint32_t& transferred)
+{
+    transferred = 0;
+    // 沿用同步句柄的定位语义，包括空请求和拒绝不可定位的句柄。
+    LARGE_INTEGER position;
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(file, position, nullptr, FILE_BEGIN))
+    {
+        return GetLastError();
+    }
+    if (size == 0)
+    {
+        return ERROR_SUCCESS;
+    }
+    std::unique_ptr<void, decltype(&::CloseHandle)> event(CreateEventW(nullptr, TRUE, FALSE, nullptr), &::CloseHandle);
+    if (!event)
+    {
+        return GetLastError();
+    }
+    while (transferred < size)
+    {
+        OVERLAPPED operation = {};
+        const uint64_t start = offset + transferred;
+        operation.Offset = static_cast<DWORD>(start);
+        operation.OffsetHigh = static_cast<DWORD>(start >> 32);
+        // 低位屏蔽本次操作的完成端口投递。调用返回后，宿主不会收到指向栈对象的完成包。
+        operation.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<ULONG_PTR>(event.get()) | 1);
+        DWORD count = 0;
+        const BOOL completed = input ? WriteFile(file, input + transferred, size - transferred, &count, &operation) :
+            ReadFile(file, output + transferred, size - transferred, &count, &operation);
+        DWORD status = completed ? ERROR_SUCCESS : GetLastError();
+        if (status == ERROR_SUCCESS || status == ERROR_IO_PENDING)
+        {
+            status = GetOverlappedResult(file, &operation, &count, TRUE) ? ERROR_SUCCESS : GetLastError();
+        }
+        if (!input && status == ERROR_HANDLE_EOF)
+        {
+            break;
+        }
+        if (status != ERROR_SUCCESS)
+        {
+            return status;
+        }
+        if (count == 0)
+        {
+            return input ? ERROR_WRITE_FAULT : ERROR_SUCCESS;
+        }
+        transferred += count;
+    }
+    return ERROR_SUCCESS;
+}
+#endif
+
 bool CSystem::readFileHandle(intptr_t handle, uint64_t offset, uint8_t* output, uint32_t capacity, uint32_t* received, uint32_t* error)
 {
     if (received)
@@ -3398,24 +3632,10 @@ bool CSystem::readFileHandle(intptr_t handle, uint64_t offset, uint8_t* output, 
     }
     uint32_t used = 0;
 #ifdef _WIN32
-    LARGE_INTEGER position;
-    position.QuadPart = static_cast<LONGLONG>(offset);
-    if (!SetFilePointerEx(reinterpret_cast<HANDLE>(handle), position, nullptr, FILE_BEGIN))
+    const DWORD status = transferFileAt(reinterpret_cast<HANDLE>(handle), offset, output, nullptr, capacity, used);
+    if (status != ERROR_SUCCESS)
     {
-        return systemFileFailure(error, GetLastError());
-    }
-    while (used < capacity)
-    {
-        DWORD count = 0;
-        if (!ReadFile(reinterpret_cast<HANDLE>(handle), output + used, capacity - used, &count, nullptr))
-        {
-            return systemFileFailure(error, GetLastError());
-        }
-        if (count == 0)
-        {
-            break;
-        }
-        used += count;
+        return systemFileFailure(error, status);
     }
 #else
     uint32_t interrupted = 0;
@@ -3465,24 +3685,10 @@ bool CSystem::writeFileHandle(intptr_t handle, uint64_t offset, const uint8_t* i
     }
     uint32_t used = 0;
 #ifdef _WIN32
-    LARGE_INTEGER position;
-    position.QuadPart = static_cast<LONGLONG>(offset);
-    if (!SetFilePointerEx(reinterpret_cast<HANDLE>(handle), position, nullptr, FILE_BEGIN))
+    const DWORD status = transferFileAt(reinterpret_cast<HANDLE>(handle), offset, nullptr, input, size, used);
+    if (status != ERROR_SUCCESS)
     {
-        return systemFileFailure(error, GetLastError());
-    }
-    while (used < size)
-    {
-        DWORD count = 0;
-        if (!WriteFile(reinterpret_cast<HANDLE>(handle), input + used, size - used, &count, nullptr))
-        {
-            return systemFileFailure(error, GetLastError());
-        }
-        if (count == 0)
-        {
-            return systemFileFailure(error, ERROR_WRITE_FAULT);
-        }
-        used += count;
+        return systemFileFailure(error, status);
     }
 #else
     uint32_t interrupted = 0;
@@ -3669,47 +3875,70 @@ bool CSystem::closeFileHandle(intptr_t* handle, uint32_t* error)
 
 bool CSystem::publishFileUtf8(const char* source, const char* destination, bool replace)
 {
-    if (source == nullptr || destination == nullptr || source[0] == 0 || destination[0] == 0 || std::strlen(source) > 4096 ||
-        std::strlen(destination) > 4096 || std::strcmp(source, destination) == 0)
+    return publishFileUtf8(source, destination, replace, nullptr);
+}
+
+bool CSystem::publishFileUtf8(const char* source, const char* destination, bool replace, uint32_t* error)
+{
+    if (error) { *error = 0; }
+    const size_t sourceSize = source ? std::strlen(source) : 0;
+    const size_t destinationSize = destination ? std::strlen(destination) : 0;
+    if (source && destination && sourceSize <= 4096 && destinationSize <= 4096 &&
+        (!hasFileNameUtf8(source, sourceSize) || !hasFileNameUtf8(destination, destinationSize)))
     {
-        return false;
+#ifdef _WIN32
+        return systemFileFailure(error, ERROR_INVALID_NAME);
+#else
+        return systemFileFailure(error, EINVAL);
+#endif
+    }
+    if (!source || !destination || sourceSize > 4096 || destinationSize > 4096 || std::strcmp(source, destination) == 0)
+    {
+#ifdef _WIN32
+        return systemFileFailure(error, ERROR_INVALID_PARAMETER);
+#else
+        return systemFileFailure(error, EINVAL);
+#endif
     }
 #ifdef _WIN32
     const std::wstring from = utf8PathToWide(source);
     const std::wstring to = utf8PathToWide(destination);
     if (from.empty() || to.empty())
     {
-        return false;
+        return systemFileFailure(error, ERROR_NO_UNICODE_TRANSLATION);
     }
     const DWORD attributes = GetFileAttributesW(from.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+    if (attributes == INVALID_FILE_ATTRIBUTES) { return systemFileFailure(error, GetLastError()); }
+    if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
     {
-        return false;
+        return systemFileFailure(error, ERROR_ACCESS_DENIED);
     }
-    return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)) != FALSE;
+    return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)) != FALSE ||
+        systemFileFailure(error, GetLastError());
 #else
     struct stat information = {};
-    if (lstat(source, &information) != 0 || !S_ISREG(information.st_mode))
+    if (lstat(source, &information) != 0) { return systemFileFailure(error, errno); }
+    if (!S_ISREG(information.st_mode))
     {
-        return false;
+        return systemFileFailure(error, EINVAL);
     }
     if (replace)
     {
         if (::rename(source, destination) != 0)
         {
-            return false;
+            return systemFileFailure(error, errno);
         }
     }
     else
     {
         if (::link(source, destination) != 0)
         {
-            return false;
+            return systemFileFailure(error, errno);
         }
         // 目标已经原子发布，残留临时链接交宿主恢复时清理，不伪装成没有发布。
         ::unlink(source);
     }
-    return syncParentDirectory(destination);
+    return syncParentDirectory(destination) || systemFileFailure(error, errno);
 #endif
 }
 
@@ -4104,20 +4333,40 @@ bool CSystem::setProcessLeaseReady(const std::vector<uint64_t>& state, bool read
 #endif
 }
 
-bool CSystem::processLeaseStopRequested(const std::vector<uint64_t>& state)
+int32_t CSystem::processLeaseStopState(const std::vector<uint64_t>& state)
 {
     if (state.size() != 3)
     {
-        return true;
+        return -1;
     }
 #ifdef _WIN32
-    return WaitForSingleObject(reinterpret_cast<HANDLE>(state[1]), 0) != WAIT_TIMEOUT;
+    const DWORD result = WaitForSingleObject(reinterpret_cast<HANDLE>(state[1]), 0);
+    if (result == WAIT_TIMEOUT)
+    {
+        return 0;
+    }
+    return result == WAIT_OBJECT_0 ? 1 : -1;
 #elif defined(__linux__) || defined(__APPLE__)
     uint32_t value = 0;
-    return pread(static_cast<int>(state[0]), &value, 4, 8) != 4 || value != 0;
+    ssize_t received;
+    do
+    {
+        received = pread(static_cast<int>(state[0]), &value, sizeof(value), 8);
+    }
+    while (received < 0 && errno == EINTR);
+    if (received != static_cast<ssize_t>(sizeof(value)))
+    {
+        return -1;
+    }
+    return value != 0 ? 1 : 0;
 #else
-    return true;
+    return -1;
 #endif
+}
+
+bool CSystem::processLeaseStopRequested(const std::vector<uint64_t>& state)
+{
+    return processLeaseStopState(state) != 0;
 }
 
 void CSystem::releaseProcessLease(std::vector<uint64_t>& state)
@@ -4505,7 +4754,10 @@ bool CSystem::plainDirectory(const std::string& path)
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 #elif defined(__linux__) || defined(__APPLE__) || defined(__ANDROID__)
     struct stat value;
-    return lstat(path.c_str(), &value) == 0 && S_ISDIR(value.st_mode);
+    if (lstat(path.c_str(), &value) != 0) { return false; }
+    if (S_ISDIR(value.st_mode)) { return true; }
+    errno = ENOTDIR;
+    return false;
 #else
     return false;
 #endif

@@ -143,9 +143,16 @@ public:
     */
     static bool setProcessLeaseReady(const std::vector<uint64_t>& state, bool ready);
 
+    /** 查询本进程租约的替换停止请求，区分等待和系统查询失败
+    @param [in] state 当前线程持有的有效租约，调用期间不能释放
+    @return 1 已请求停止，0 可继续，-1 租约无效或系统查询失败
+    @note 支持平台 Windows、Linux、macOS
+    */
+    static int32_t processLeaseStopState(const std::vector<uint64_t>& state);
+
     /** 查询替换请求，由主循环转换为正常关闭
     @param [in] state 已取得租约
-    @return 是否已收到停止请求；无效状态返回true
+    @return 已收到停止请求或无法查询时返回true
     @note 支持平台 Windows、Linux、macOS
     */
     static bool processLeaseStopRequested(const std::vector<uint64_t>& state);
@@ -832,12 +839,38 @@ public:
     */
     static std::string canonicalPathUtf8(const std::string& path, bool requireExisting = true);
 
+    /** 生成供展示或比较的规范绝对 UTF-8 路径，Windows 统一分隔符并省略扩展路径前缀
+    @param [in] path 非空 UTF-8 路径
+    @param [in] requireExisting true 时解析已存在的目标，false 时做词法规范化
+    @param [in] preserveCase true 时保留大小写；false 沿用 Windows 的 ASCII 比较键
+    @return 规范路径，失败返回空
+    @note 支持平台 Windows、Linux、macOS、Android、iOS
+    */
+    static std::string canonicalPathUtf8(const std::string& path, bool requireExisting, bool preserveCase);
+
+    /** 为普通文件保留末级原名，解析绝对父路径，可按原路径创建缺少的父目录
+    @param [in] path 最多4096字节的非空UTF-8路径，末级不能是分隔符、点或双点；Windows 显式扩展绝对路径保留前缀及反斜杠
+    @param [in] createParent true 时文件及各待建目录的直接父项都须为普通目录；false 时仅解析已有父目录
+    @param [out] error 可空，成功清零，失败为Windows系统错误或POSIX errno
+    @return 绝对文件路径；POSIX以内核解析已有父目录，末级不跟随符号链接，失败返回空串
+    @note 支持 Windows、Linux、Linux ARM、macOS、Android 和 iOS，调用者负责目录的可信性与稳定性
+    */
+    static std::string resolveFilePathUtf8(const std::string& path, bool createParent, uint32_t* error = nullptr);
+
     /** 按UTF8路径创建普通目录及父目录，拒绝最终链接/重解析点
     @param [in] path 非空UTF8路径
     @return 完整普通目录已存在或成功创建
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static bool createDirectoriesUtf8(const std::string& path);
+
+    /** 建立 UTF-8 普通目录并报告系统失败原因
+    @param [in] path 目录路径
+    @param [out] error 可空，成功写零，失败报告 Win32 错误码或 POSIX errno
+    @return 请求的目录已存在或创建成功
+    @note 支持平台 Windows、Linux、macOS、Android、iOS
+    */
+    static bool createDirectoriesUtf8(const std::string& path, uint32_t* error);
 
     /** 判断路径是否严格位于目录内，存在目标会解析链接
     @param [in] path 待核对路径
@@ -880,6 +913,13 @@ public:
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static bool deleteFile(const char* path);
+
+    /** 使用原生窄路径删除文件或空目录并取得 CRT 错误
+    @param [in] path 已准备的路径，Windows 采用本地窄编码，POSIX 采用原始路径字节
+    @param [out] error 可空，成功清零，失败为 errno
+    @return 删除成功返回 true
+    */
+    static bool deleteFile(const char* path, uint32_t* error);
 
     /** 创建或截断二进制输出文件
     @param [in] path 非空宽路径，不能含 NUL。打开成功时已有内容立即清空
@@ -950,6 +990,13 @@ public:
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static bool deleteFile(const std::wstring& path);
+
+    /** 使用宽路径删除文件并取得错误；Windows 直接使用已准备的路径，不再转换或分配
+    @param [in] path 宽字符路径，POSIX 转为 UTF-8 后亦可删除空目录
+    @param [out] error 可空，成功清零，失败为Windows系统错误或POSIX errno
+    @return 删除成功返回 true
+    */
+    static bool deleteFile(const std::wstring& path, uint32_t* error);
 
 #if CSYSTEM_HAS_DESKTOP_API
     /** 控制台带提示读取一行字符串
@@ -1063,7 +1110,7 @@ public:
     static intptr_t duplicateFileHandle(intptr_t native, uint32_t* error = nullptr);
 
     /** 指定位置有界读取，EOF可少于capacity
-    @param [in] handle 普通文件句柄
+    @param [in] handle 可读普通文件句柄，Windows 同时支持同步和 FILE_FLAG_OVERLAPPED 句柄
     @param [in] offset 字节位置，offset+capacity不超过INT64_MAX
     @param [out] output capacity非零时不可空
     @param [in] capacity 最大16MiB
@@ -1075,7 +1122,7 @@ public:
     static bool readFileHandle(intptr_t handle, uint64_t offset, uint8_t* output, uint32_t capacity, uint32_t* received, uint32_t* error = nullptr);
 
     /** 完整位置写；失败可能已写前缀，写完不等于持久化
-    @param [in] handle 可写普通文件句柄
+    @param [in] handle 可写普通文件句柄，Windows 同时支持同步和 FILE_FLAG_OVERLAPPED 句柄
     @param [in] offset 位置，offset+size不超过INT64_MAX
     @param [in] input size非零时不可空
     @param [in] size 最大16MiB
@@ -1120,13 +1167,23 @@ public:
     static bool closeFileHandle(intptr_t* handle, uint32_t* error = nullptr);
 
     /** 同文件系统发布已经持久化且关闭的普通临时文件
-    @param [in] source UTF8临时路径
-    @param [in] destination UTF8目标路径，根目录权限及包含关系由宿主验证
+    @param [in] source 以文件名结尾的 UTF8 临时路径
+    @param [in] destination 以文件名结尾的 UTF8 目标路径，根目录权限及包含关系由宿主验证
     @param [in] replace 是否允许覆盖既有目标，默认false
     @return 是否成功；失败时目标可能已发布但目录flush失败，宿主查验后恢复
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static bool publishFileUtf8(const char* source, const char* destination, bool replace = false);
+
+    /** 发布关闭后的普通文件，同时返回具体系统错误
+    @param [in] source 临时文件的 UTF8 路径，末级须为文件名
+    @param [in] destination 同文件系统的 UTF8 目标路径，末级须为文件名
+    @param [in] replace 是否覆盖已有目标
+    @param [out] error 可空，成功为零，失败为 Win32 错误或 POSIX errno
+    @return 发布及目录提交是否成功
+    @note 支持平台 Windows、Linux、macOS、Android、iOS
+    */
+    static bool publishFileUtf8(const char* source, const char* destination, bool replace, uint32_t* error);
 
     /** 读取操作系统密码学随机源，不创建网络、线程或文件，不做弱随机回退
     @param [out] output size非零时不可空，仅借用至返回
@@ -1202,6 +1259,30 @@ private:
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static size_t nativeFileNameOffset(const std::string& path, size_t* trimmedEnd = nullptr);
+
+    /** 检查 UTF-8 路径的末级，忽略目录标记和空末级；Windows 同时识别两种分隔符
+    @param [in] path 指向至少 size 个有效字节的路径
+    @param [in] size 有效字节数，不含结束零
+    @return 路径以文件名结尾时返回 true
+    */
+    static bool hasFileNameUtf8(const char* path, size_t size);
+
+#ifdef _WIN32
+    /** 生成供 Windows 文件调用使用的绝对路径，显式扩展路径保留原始命名空间和拼写
+    @param [in] path UTF-8 路径，显式扩展路径使用反斜杠
+    @param [out] rootLength 根路径的字节数，包含已有的根末尾分隔符，失败为零
+    @return 可用于系统 I/O 的绝对路径，常规路径沿用原大小写及正斜杠格式，失败返回空串
+    */
+    static std::string windowsIoPathUtf8(const std::string& path, size_t& rootLength);
+
+    /** 从 Windows 句柄检查已有目录，适用于盘符根和 UNC 共享根
+    @param [in] path 可直接打开的绝对宽路径
+    @param [in] followLinks 是否跟随末级目录链接；为 false 时拒绝重解析点
+    @param [out] error 可空，接收打开错误、查询错误或 ERROR_DIRECTORY
+    @return 找到符合要求的目录时返回 true
+    */
+    static bool checkWindowsDirectory(const std::wstring& path, bool followLinks, uint32_t* error);
+#endif
 
     /** 用本机分隔符规则连接目录与子项
     @param [in] directory 本机窄路径目录
@@ -1359,6 +1440,17 @@ private:
     static bool validateSystemFileHandle(intptr_t handle, uint32_t* error);
 
 #ifdef _WIN32
+
+    /** 在指定偏移完成一次有界文件读写，返回前收回全部 I/O，并保持宿主完成端口独立
+    @param [in] file 调用方持有的可定位文件句柄
+    @param [in] offset 起始字节位置，范围已经校验
+    @param [out] output 读取缓冲，写入时为空
+    @param [in] input 写入数据，读取时为空
+    @param [in] size 请求字节数，零表示仅定位
+    @param [out] transferred 实际完成字节数
+    @return ERROR_SUCCESS 或具体 Win32 错误码
+    */
+    static DWORD transferFileAt(HANDLE file, uint64_t offset, uint8_t* output, const uint8_t* input, uint32_t size, uint32_t& transferred);
 
     /** 为当前模块申请旧版 Windows 的毫秒计时精度，模块卸载时归还
     @param [in] once 系统的一次性初始化状态，本回调不保存
