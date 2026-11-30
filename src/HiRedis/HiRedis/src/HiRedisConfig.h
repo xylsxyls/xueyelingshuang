@@ -34,7 +34,7 @@ public:
     int32_t m_connectTimeoutMs;
     // 执行命令的读写超时时间，单位毫秒
     int32_t m_commandTimeoutMs;
-    // 是否启用TCP KeepAlive，Windows 和 Linux 均在连接时设置；设置失败则连接失败
+    // 是否启用TCP KeepAlive，Windows、Linux 和 macOS 均在连接时设置；设置失败则连接失败
     bool m_enableKeepAlive;
     // 初始化时预建、归还时保留的空闲连接数，默认 1；允许 0 以按需连接
     int32_t m_poolMinConnections;

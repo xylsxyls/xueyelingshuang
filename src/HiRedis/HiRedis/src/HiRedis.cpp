@@ -16,6 +16,8 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#elif defined(__APPLE__)
+#include <sys/socket.h>
 #endif
 
 HiRedis::HiRedis() :
@@ -85,6 +87,16 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
             return false;
         }
 
+#ifdef __APPLE__
+        // Darwin 的 send 在对端关闭后可能触发 SIGPIPE，仅在当前连接上抑制该信号。
+        const int suppressSigpipe = 1;
+        if (setsockopt(m_redis->fd, SOL_SOCKET, SO_NOSIGPIPE, &suppressSigpipe, sizeof(suppressSigpipe)) != 0)
+        {
+            setLastError("redis socket could not enable SO_NOSIGPIPE");
+            closeNoLock();
+            return false;
+        }
+#endif
         // hiredis 用 0 表示不按阈值回收缓冲或不限制聚合元素数。
         m_redis->reader->maxbuf = config.m_readerMaxUnusedBytes == -1 ? 0 : static_cast<size_t>(config.m_readerMaxUnusedBytes);
         m_redis->reader->maxelements = config.m_readerMaxElements == -1 ? 0 : config.m_readerMaxElements;

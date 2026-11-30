@@ -24,9 +24,9 @@ librariesrely+=($'project\tCStringManager\t'"$CStringManager_dlllib")
 
 thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
 platform=$(bash "$thirdparty" --target-platform "$1") || exit 1
-case "$platform" in
-    windows|linux|arm) ;;
-    *) echo "HiRedis supports Windows and Linux" >&2; exit 1 ;;
+case "$platform:$1" in
+    windows:*|linux:*|arm:*|mac-intel:mac-intel64|mac-apple-silicon:mac-apple-silicon64) ;;
+    *) echo "HiRedis requires Windows, Linux, or 64-bit macOS" >&2; exit 1 ;;
 esac
 
 records=$(THIRDPARTY_INCLUDE_NAME=hiredisinclude bash "$thirdparty" --print-rely hiredis "$1" lib "$3" "$4") || exit 1
