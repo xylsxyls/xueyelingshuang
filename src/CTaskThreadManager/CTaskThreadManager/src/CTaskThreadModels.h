@@ -235,6 +235,11 @@ public:
     */
     CTaskThreadConfig();
 
+    /** 检查任务数量、空闲检查周期、桶数、系统优先级和索引保护槽位的数值范围。
+    @return 这些启动参数均合法时返回 true；调用期间不建线程或物理池
+    */
+    bool validStartupParameters() const;
+
     /** 初始化前为一个正优先级指定独立 FIFO 配置，失败保留已有设置。
     @param [in] level 正任务优先级
     @param [in] config 该级的完整配置，成功时复制

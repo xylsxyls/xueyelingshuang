@@ -66,14 +66,27 @@ CTaskThreadResult CTaskThreadManager::configure(const CTaskThreadManagerConfig& 
 
 uint32_t CTaskThreadManager::init()
 {
+    uint32_t id = 0;
+    initialize(id);
+    return id;
+}
+
+CTaskThreadResult CTaskThreadManager::initialize(uint32_t& threadId)
+{
+    threadId = 0;
     try
     {
         CTaskManagerState* current = nullptr;
-        return prepareState(current, nullptr).m_status == CTaskThreadOk ? current->initializeDefault() : 0;
+        const CTaskThreadResult prepared = prepareState(current, nullptr);
+        return prepared.m_status == CTaskThreadOk ? current->initializeDefault(threadId) : prepared;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return CTaskThreadResult(CTaskThreadNoMemory);
     }
     catch (...)
     {
-        return 0;
+        return CTaskThreadResult(CTaskThreadPolicyFailure);
     }
 }
 

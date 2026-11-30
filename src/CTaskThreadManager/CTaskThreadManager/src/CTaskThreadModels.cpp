@@ -1,5 +1,6 @@
 ﻿#include "CTaskThreadModels.h"
 #include "CTaskPriorityBucket.h"
+#include "CTaskStorage.h"
 
 CTaskQueueConfig::CTaskQueueConfig() :
 m_maintenanceInterval(64),
@@ -123,6 +124,14 @@ m_idleCheckMilliseconds(32),
 m_systemPriority(CTaskPriorityInherited)
 {
     m_taskMap.lookupCacheCapacity = 0;
+}
+
+bool CTaskThreadConfig::validStartupParameters() const
+{
+    return m_maximumTasks >= -1 && m_idleCheckMilliseconds != 0 && m_idleCheckMilliseconds <= 60000 &&
+        m_taskBuckets != 0 && m_systemPriority >= CTaskPriorityInherited && m_systemPriority <= CTaskPriorityHighest &&
+        m_priorityMap.operationRecordLimit >= 4 && m_taskMap.protectionRecordCount >= 4 &&
+        CTaskStorage::validProtectionCount(m_taskMap.protectionRecordCount);
 }
 
 CTaskThreadResult CTaskThreadConfig::setPriorityQueueConfig(int32_t level, const CTaskQueueConfig& config)

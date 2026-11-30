@@ -22,9 +22,10 @@ public:
     CTaskThreadResult configure(const CTaskThreadManagerConfig& config);
 
     /** 使用静止期配置的默认线程参数创建线程。
-    @return 成功返回编号，失败返回 0
+    @param [out] threadId 成功为新编号，失败为0
+    @return 创建结果
     */
-    uint32_t initializeDefault();
+    CTaskThreadResult initializeDefault(uint32_t& threadId);
 
     /** 创建并登记线程
     @param [in] config 线程参数

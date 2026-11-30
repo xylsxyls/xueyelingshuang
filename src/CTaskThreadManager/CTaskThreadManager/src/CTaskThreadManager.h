@@ -35,6 +35,12 @@ public:
     */
     uint32_t init();
 
+    /** 使用管理器的默认线程配置创建线程并返回原始接纳状态
+    @param [out] threadId 成功为新编号，失败为0
+    @return 创建结果，包含容量、内存、策略和平台错误
+    */
+    CTaskThreadResult initialize(uint32_t& threadId);
+
     /** 使用指定参数创建线程
     @param [in] config 线程的 Map、Queue 及系统优先级配置
     @return 非零编号，失败为 0

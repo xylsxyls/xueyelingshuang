@@ -49,14 +49,10 @@ CTaskThreadResult CTaskManagerState::configure(const CTaskThreadManagerConfig& c
     }
 }
 
-uint32_t CTaskManagerState::initializeDefault()
+CTaskThreadResult CTaskManagerState::initializeDefault(uint32_t& threadId)
 {
-    uint32_t id = 0;
-    if (m_defaultThread)
-    {
-        initialize(*m_defaultThread, id);
-    }
-    return id;
+    threadId = 0;
+    return m_defaultThread ? initialize(*m_defaultThread, threadId) : CTaskThreadResult(CTaskThreadInvalid);
 }
 
 CTaskThreadResult CTaskManagerState::initialize(const CTaskThreadConfig& config, uint32_t& threadId)

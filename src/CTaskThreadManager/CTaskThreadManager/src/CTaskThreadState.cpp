@@ -111,11 +111,7 @@ CTaskThreadState::~CTaskThreadState()
 
 CTaskThreadResult CTaskThreadState::start()
 {
-    if (m_config.m_maximumTasks < -1 || m_config.m_idleCheckMilliseconds == 0 ||
-        m_config.m_idleCheckMilliseconds > 60000 || m_config.m_taskBuckets == 0 ||
-        m_config.m_systemPriority < CTaskPriorityInherited || m_config.m_systemPriority > CTaskPriorityHighest ||
-        m_config.m_priorityMap.operationRecordLimit < 4 || m_config.m_taskMap.protectionRecordCount < 4 ||
-        !CTaskStorage::validProtectionCount(m_config.m_taskMap.protectionRecordCount))
+    if (!m_config.validStartupParameters())
     {
         return CTaskThreadResult(CTaskThreadInvalid);
     }
