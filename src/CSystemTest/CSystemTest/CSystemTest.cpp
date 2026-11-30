@@ -7,6 +7,7 @@
 #include <cstring>
 #include <algorithm>
 #ifndef _WIN32
+#include <cerrno>
 #include <time.h>
 #endif
 #include <memory>
@@ -559,7 +560,13 @@ static int TestNative()
 #endif
     CSystem::saveFile("sentinel", path + std::string("\0suffix", 7));
     CHECK(CSystem::readFile(path) == blocks);
-    CHECK(CSystem::deleteFile(path.c_str()) && !CSystem::plainFileUtf8(utf8Path));
+    CHECK(CSystem::deleteFile(widePath, &error) && error == 0 && !CSystem::plainFileUtf8(utf8Path));
+    CHECK(!CSystem::deleteFile(widePath, &error));
+#ifdef _WIN32
+    CHECK(error == ERROR_FILE_NOT_FOUND);
+#else
+    CHECK(error == ENOENT);
+#endif
     file.m_path.clear();
     file.m_handle = CSystem::createObservedOutputFile(utf8Path.c_str(), &error);
     CHECK(file.m_handle != -1 && error == 0);

@@ -1,5 +1,6 @@
 ﻿#include "CSystemTest.h"
 #include <type_traits>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -328,6 +329,63 @@ int RunDurableFileTests()
 }
 
 #ifdef _WIN32
+/** 通过关联完成端口的普通文件句柄检查指定位置的读写、短读及 EOF
+@param [in] root 本用例独占的目录，使用系统窄字符编码
+@return 同步观察者读到预期数据，且异步句柄的本次调用未向宿主投递完成通知时为 true
+*/
+static bool CheckOverlappedFileAccess(const std::string& root)
+{
+    const std::string path = root + "/overlapped.bin";
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const HANDLE native = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, share, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (native == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    std::unique_ptr<void, decltype(&::CloseHandle)> file(native, &::CloseHandle);
+    std::unique_ptr<void, decltype(&::CloseHandle)> port(CreateIoCompletionPort(native, nullptr, 73, 1), &::CloseHandle);
+    if (!port)
+    {
+        return false;
+    }
+    const HANDLE reader = CreateFileA(path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (reader == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    std::unique_ptr<void, decltype(&::CloseHandle)> observer(reader, &::CloseHandle);
+    const intptr_t handle = reinterpret_cast<intptr_t>(native);
+    const uint8_t body[] = {0x51, 0, 0x83};
+    uint32_t error = 99, received = 99;
+    if (!CSystem::writeFileHandle(handle, 2, body, sizeof(body), &error) || error ||
+        !CSystem::writeFileHandle(handle, 10, nullptr, 0, &error) || error)
+    {
+        return false;
+    }
+    const uint8_t expected[] = {0, 0, 0x51, 0, 0x83};
+    uint8_t bytes[8] = {};
+    DWORD actual = 0;
+    if (!ReadFile(reader, bytes, sizeof(bytes), &actual, nullptr) || actual != sizeof(expected) ||
+        std::memcmp(bytes, expected, sizeof(expected)) != 0)
+    {
+        return false;
+    }
+    std::memset(bytes, 0xab, sizeof(bytes));
+    if (!CSystem::readFileHandle(handle, 3, bytes, sizeof(bytes), &received, &error) || error || received != 2 ||
+        bytes[0] != 0 || bytes[1] != 0x83 || bytes[2] != 0xab ||
+        !CSystem::readFileHandle(handle, sizeof(expected), bytes + 2, 1, &received, &error) || error || received || bytes[2] != 0xab ||
+        !CSystem::readFileHandle(handle, UINT64_C(0x100000003), bytes + 2, 1, &received, &error) || error || received || bytes[2] != 0xab ||
+        !CSystem::readFileHandle(handle, 2, nullptr, 0, &received, &error) || error || received)
+    {
+        return false;
+    }
+    ULONG_PTR key = 0;
+    OVERLAPPED* completion = nullptr;
+    return !GetQueuedCompletionStatus(port.get(), &actual, &key, &completion, 0) &&
+        GetLastError() == WAIT_TIMEOUT && completion == nullptr;
+}
+
 /** 以系统宽路径独立观察中文代码页中含 ASCII 尾字节的目录与文件。
 @param [in] root 本轮独占的测试根目录，使用活动 ANSI 代码页
 @return 实际文件内容、路径与筛选结果均正确时返回 true
@@ -484,15 +542,22 @@ int RunSystemInterfaceTests()
     }
     check(CSystem::DirOrFileExist(root), "CSystem DirOrFileExist dir");
 #ifdef _WIN32
+    check(CheckOverlappedFileAccess(root), "positioned read/write, EOF and private completion on an overlapped file");
     if (::GetACP() == 936)
     {
         check(CheckMultibytePaths(root), "ACP 936 multibyte path boundaries and migration");
     }
 #endif
     const std::string utf8Parent = CSystem::joinPath(root, "nested-dirs");
-    const std::string utf8Leaf = CSystem::joinPath(utf8Parent, "leaf");
+    const std::string utf8Leaf = CSystem::joinPath(utf8Parent, "CaseLeaf");
     check(CSystem::createDirectoriesUtf8(TestPathUtf8(utf8Leaf)) && CSystem::DirOrFileExist(utf8Leaf) &&
         CSystem::createDirectoriesUtf8(TestPathUtf8(utf8Leaf)), "UTF-8 nested directories exist and can be requested twice");
+    const std::string exactLeaf = CSystem::canonicalPathUtf8(TestPathUtf8(utf8Leaf), true, true);
+    check(exactLeaf.size() >= 9 && exactLeaf.compare(exactLeaf.size() - 9, 9, "/CaseLeaf") == 0,
+        "created directory and existing-path query preserve spelling");
+    uint32_t pathError = 1;
+    check(CSystem::resolveFilePathUtf8(TestPathUtf8(utf8Leaf) + "/NewName", false, &pathError) == exactLeaf + "/NewName" &&
+        pathError == 0 && !CSystem::DirOrFileExist(utf8Leaf + "/NewName"), "resolve preserves a new leaf name without creating it");
     check(CSystem::DestroyDir(utf8Leaf) && CSystem::DestroyDir(utf8Parent), "remove UTF-8 directory fixture");
     check(CheckCommonProgram(root), "current environment and versioned program with both root spellings");
     const std::string invalidRoot = root + std::string("\0tail", 5);
@@ -501,6 +566,70 @@ int RunSystemInterfaceTests()
     const std::string absent = CSystem::joinPath(root, "unexpected");
     check(!CSystem::CreateDir(absent + std::string("\0tail", 5)) && !CSystem::DirOrFileExist(absent),
         "embedded NUL never creates a prefix directory");
+#ifdef _WIN32
+    const uint32_t invalidName = ERROR_INVALID_NAME;
+    const uint32_t missingParent = ERROR_FILE_NOT_FOUND;
+    const uint32_t fileParent = ERROR_DIRECTORY;
+#else
+    const uint32_t invalidName = EINVAL;
+    const uint32_t missingParent = ENOENT;
+    const uint32_t fileParent = ENOTDIR;
+#endif
+    check(CSystem::resolveFilePathUtf8(TestPathUtf8(absent) + "/item", false, &pathError).empty() &&
+        pathError == missingParent && !CSystem::DirOrFileExist(absent), "resolve requires an existing parent without creating it");
+    const std::string invalidTarget = TestPathUtf8(absent) + "/item" + separator;
+    check(CSystem::resolveFilePathUtf8(invalidTarget, true, &pathError).empty() && pathError == invalidName &&
+        CSystem::resolveFilePathUtf8(TestPathUtf8(absent) + "/.", true, &pathError).empty() && pathError == invalidName &&
+        CSystem::resolveFilePathUtf8(TestPathUtf8(absent) + "/..", true, &pathError).empty() && pathError == invalidName &&
+        !CSystem::DirOrFileExist(absent), "invalid file names preserve missing parent");
+    const std::string sourceName = TestPathUtf8(filePath);
+    CSystem::saveFile("preserved", filePath);
+    check(CSystem::resolveFilePathUtf8(sourceName + "/item", false, &pathError).empty() &&
+        pathError == fileParent && CSystem::readFile(filePath) == "preserved", "resolve rejects a regular file as parent");
+#ifdef _WIN32
+    // 使用现存文件所在的独占目录构造扩展拼写，预期值不经过待测解析接口。
+    std::string extendedFile = sourceName;
+    std::replace(extendedFile.begin(), extendedFile.end(), '/', '\\');
+    if (extendedFile.compare(0, 4, "\\\\?\\") != 0)
+    {
+        extendedFile = extendedFile.compare(0, 2, "\\\\") == 0 ?
+            "\\\\?\\UNC\\" + extendedFile.substr(2) : "\\\\?\\" + extendedFile;
+    }
+    const std::string dotted = extendedFile + ".";
+    check(CSystem::resolveFilePathUtf8(dotted, false, &pathError) == dotted && pathError == 0 &&
+        !CSystem::plainFileUtf8(dotted), "extended resolution preserves the trailing dot without creating the leaf");
+    check(CSystem::resolveFilePathUtf8(extendedFile + ".missing\\Name.", false, &pathError).empty() &&
+        (pathError == ERROR_FILE_NOT_FOUND || pathError == ERROR_PATH_NOT_FOUND) && !CSystem::DirOrFileExist(filePath + ".missing"),
+        "extended resolution reports a missing parent without creating it");
+    check(CSystem::resolveFilePathUtf8(extendedFile + "\\child", false, &pathError).empty() &&
+        pathError == ERROR_DIRECTORY && CSystem::readFile(filePath) == "preserved", "extended resolution rejects a regular parent");
+    // 本机 IPC$ 的普通 UNC 拼写仅作词法规范化。实际共享根的子项仅解析父目录。
+    check(CSystem::canonicalPathUtf8("\\\\localhost\\IPC$\\Name", false, true) == "//localhost/IPC$/Name",
+        "ordinary UNC normalization retains host, share and mixed-case leaf");
+    std::string share = "\\\\?\\UNC\\localhost\\IPC$";
+    if (extendedFile.compare(0, 8, "\\\\?\\UNC\\") == 0)
+    {
+        const size_t hostEnd = extendedFile.find('\\', 8);
+        const size_t shareEnd = hostEnd == std::string::npos ? std::string::npos : extendedFile.find('\\', hostEnd + 1);
+        check(shareEnd != std::string::npos, "UNC fixture contains a directory below its share");
+        if (shareEnd != std::string::npos)
+        {
+            share = extendedFile.substr(0, shareEnd);
+            const std::string child = share + "\\Name.";
+            check(CSystem::resolveFilePathUtf8(child, false, &pathError) == child && pathError == 0,
+                "extended UNC resolution preserves a direct share child with trailing dot");
+        }
+    }
+    check(CSystem::resolveFilePathUtf8(share, false, &pathError).empty() && pathError == ERROR_INVALID_NAME,
+        "an extended UNC share root is not a file name");
+#endif
+    check(!CSystem::publishFileUtf8(sourceName.c_str(), invalidTarget.c_str(), false, &pathError) && pathError == invalidName &&
+        !CSystem::publishFileUtf8((sourceName + "/").c_str(), TestPathUtf8(absent).c_str(), false, &pathError) &&
+        pathError == invalidName && CSystem::readFile(filePath) == "preserved" && !CSystem::DirOrFileExist(absent),
+        "publish requires both original file names and preserves source bytes");
+    check(CSystem::deleteFile(filePath.c_str(), &pathError) && pathError == 0 &&
+        !CSystem::deleteFile(filePath.c_str(), &pathError) && pathError == ENOENT,
+        "narrow deletion reports success and missing file through the same output");
     check(CSystem::canonicalPath("").empty(), "CSystem canonicalPath empty");
     check(CSystem::canonicalPath(std::string("a\0b", 3), false).empty(), "CSystem canonicalPath embedded null");
     check(!CSystem::canonicalPath(root).empty(), "CSystem canonicalPath existing");
@@ -592,6 +721,18 @@ int RunSystemInterfaceTests()
     const std::string real = root + "/original";
     const std::string alias = root + "/alias";
     check(CSystem::CreateDir(real) && ::symlink(real.c_str(), alias.c_str()) == 0, "create migration alias");
+    const std::string linkedTarget = real + "/nested-parent";
+    const std::string linked = root + "/linked-parent";
+    check(CSystem::CreateDir(linkedTarget) && ::symlink(linkedTarget.c_str(), linked.c_str()) == 0, "create nested directory alias");
+    const std::string expectedParent = CSystem::canonicalPath(real) + "/created";
+    check(CSystem::resolveFilePathUtf8(linked + "/../created/file", true, &pathError) == expectedParent + "/file" &&
+        pathError == 0 && CSystem::DirOrFileExist(real + "/created") && !CSystem::DirOrFileExist(root + "/created"),
+        "missing parent is created where the kernel resolves the directory alias and dot-dot");
+    check(CSystem::resolveFilePathUtf8(root + "/alias", false, &pathError) == CSystem::canonicalPath(root) + "/alias" &&
+        pathError == 0, "resolving an existing leaf retains the symbolic link name");
+    CSystem::DestroyDir(real + "/created");
+    CSystem::DestroyDir(root + "/created");
+    check(::unlink(linked.c_str()) == 0 && CSystem::DestroyDir(linkedTarget), "remove nested directory alias");
     check(!CSystem::migrateDirectory(real, alias + "/nested/target", migrationError) &&
         !CSystem::DirOrFileExist(real + "/nested"), "physical overlap rejected before creating children");
     check(CSystem::DestroyDir(real) && !CSystem::migrateDirectory(alias, real, migrationError) &&
@@ -1136,11 +1277,14 @@ bool SystemLeaseAudit()
     CSystem::releaseProcessLease(duplicate);
     const int32_t repeated = CSystem::acquireProcessLease(contest, false, 0, duplicate);
     const bool kept = announced && repeated == 0 && duplicate.empty() &&
-        CSystem::isProcessLeaseReady(contest, ownerPid) && !CSystem::processLeaseStopRequested(owner);
+        CSystem::isProcessLeaseReady(contest, ownerPid) && CSystem::processLeaseStopState(owner) == 0 &&
+        !CSystem::processLeaseStopRequested(owner) && CSystem::processLeaseStopState(duplicate) == -1 &&
+        CSystem::processLeaseStopRequested(duplicate);
     CSystem::releaseProcessLease(duplicate);
     const int32_t replaced = CSystem::acquireProcessLease(contest, true, 0, duplicate);
     const bool stopped = replaced == -1 && duplicate.empty() &&
-        CSystem::isProcessLeaseReady(contest, ownerPid) && CSystem::processLeaseStopRequested(owner);
+        CSystem::isProcessLeaseReady(contest, ownerPid) && CSystem::processLeaseStopState(owner) == 1 &&
+        CSystem::processLeaseStopRequested(owner);
     CSystem::releaseProcessLease(duplicate);
     if (!kept || !stopped)
     {
