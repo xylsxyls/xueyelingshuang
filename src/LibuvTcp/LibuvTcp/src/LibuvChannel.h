@@ -98,6 +98,12 @@ public:
     */
     int32_t post(uint64_t peer, const uint8_t* data, uint32_t size);
 
+    /** 在独占拨号通道停止所有生产者提交后，由循环执行者查询最后一批写完成状态
+    @param [in] peer 本实例唯一的拨号连接
+    @return 0所有已接纳字节均完成本地写，1仍须驱动事件循环，负数表示连接不可用
+    */
+    int32_t dialOutputPending(uint64_t peer) const;
+
     /** 暂停/恢复读取，以连接窗口限制下游积压
     @param [in] peer 有效连接号
     @param [in] paused 是否暂停

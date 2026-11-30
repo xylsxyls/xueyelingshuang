@@ -6,6 +6,7 @@ LibuvChannelPeer::LibuvChannelPeer(LibuvChannelState* owner, uint64_t id) :
 m_storage(nullptr),
 m_postFirst(nullptr),
 m_postLast(nullptr),
+m_writesInFlight(0),
 m_readyPrevious(nullptr),
 m_readyNext(nullptr),
 m_readyQueued(false),

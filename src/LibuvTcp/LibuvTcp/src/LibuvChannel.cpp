@@ -344,6 +344,27 @@ int32_t LibuvChannel::post(uint64_t id, const uint8_t* data, uint32_t size)
     return 0;
 }
 
+int32_t LibuvChannel::dialOutputPending(uint64_t id) const
+{
+    const auto found = m_state->m_peers.find(id);
+    if (m_state->m_stopping || m_state->m_listenerInitialized || found == m_state->m_peers.end() ||
+        !found->second->m_connected || found->second->m_closing || m_state->m_submissionError.load() != 0)
+    {
+        return UV_ENOTCONN;
+    }
+    for (uint32_t index = 0; index < m_state->m_laneCount; ++index)
+    {
+        const LibuvChannelLane& lane = m_state->m_lanes[index];
+        if (lane.m_read != lane.m_published.load(std::memory_order_acquire))
+        {
+            return 1;
+        }
+    }
+    // 所有生产者已经停止，size 在静止时精确；段末的可读提示允许保守为真。
+    return m_state->m_incoming->size() != 0 || found->second->m_postFirst ||
+        found->second->m_writesInFlight ? 1 : 0;
+}
+
 int32_t LibuvChannel::pauseRead(uint64_t id, bool paused)
 {
     auto entry = m_state->m_peers.find(id);

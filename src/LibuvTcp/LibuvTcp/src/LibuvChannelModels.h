@@ -19,6 +19,8 @@ public:
     LibuvChannelWrite* m_postFirst;
     // 待提交FIFO尾，唯一loop执行者维护
     LibuvChannelWrite* m_postLast;
+    // 已获 uv_write 接纳、尚未执行完成回调的批次数，唯一执行者维护
+    uint32_t m_writesInFlight;
     // 就绪连接双向链前项，支持关闭时常数时间摘除
     LibuvChannelPeer* m_readyPrevious;
     // 就绪连接双向链后项，各连接轮流提交一个批次

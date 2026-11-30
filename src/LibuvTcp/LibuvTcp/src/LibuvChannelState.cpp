@@ -465,6 +465,10 @@ void LibuvChannelState::posted(uv_async_t* handle)
             owner->releaseBatch(first);
             owner->closePeer(peer, result);
         }
+        else
+        {
+            ++peer->m_writesInFlight;
+        }
     }
     // 段边界的possiblyReady允许假阳性；实际取空后只能等生产者发布唤醒。
     // 只有消费预算用尽才根据提示续调度，避免空队列反复uv_async_send。
@@ -693,6 +697,7 @@ void LibuvChannelState::written(uv_write_t* request, int status)
     LibuvChannelPeer* peer = write->m_peer;
     LibuvChannelState* owner = peer->m_owner;
     owner->activity();
+    --peer->m_writesInFlight;
     owner->releaseBatch(write);
     if (owner->m_laneCount != 0 && !owner->m_stopping)
     {

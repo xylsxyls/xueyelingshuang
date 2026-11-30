@@ -876,6 +876,12 @@ int32_t LibuvTcp::post(void* instance, uint64_t peer, const uint8_t* data, uint3
     }
 }
 
+int32_t LibuvTcp::hostDialOutputPending(void* instance, uint64_t peer)
+{
+    LibuvHostState* state = static_cast<LibuvHostState*>(instance);
+    return state && !state->m_stopping ? state->m_channel.dialOutputPending(peer) : UV_EINVAL;
+}
+
 int32_t LibuvTcp::hostPauseRead(void* instance, uint64_t peer, int32_t paused)
 {
     LibuvHostState* state = static_cast<LibuvHostState*>(instance);

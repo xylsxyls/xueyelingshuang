@@ -132,6 +132,13 @@ public:
     */
     static int32_t post(void* instance, uint64_t peer, const uint8_t* data, uint32_t size);
 
+    /** 查询独占拨号连接的写完成状态，调用前结束所有生产者提交，只在循环执行者调用
+    @param [in] instance 本提供方创建的实例
+    @param [in] peer 拨号连接号
+    @return 0本地写均已完成，1仍有积压，负数连接失效
+    */
+    static int32_t hostDialOutputPending(void* instance, uint64_t peer);
+
     /** 暂停或恢复输入，回调中可调用
     @param [in] instance 有效实例
     @param [in] peer 已连接的连接号
