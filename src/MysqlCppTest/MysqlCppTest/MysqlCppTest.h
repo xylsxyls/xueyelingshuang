@@ -38,6 +38,7 @@
 /** 运行
 Test 使用目标 SDK 中的 MysqlCpp 静态库、匹配 CRT 的 Connector/C++、C 客户端运行库和 PlatformTest。
 白盒用例的 Helper 声明由测试工程从同版本 MysqlCpp 源码暂存到构建目录，配置和驱动类型取自目标 SDK。
+macOS 11 及以上分别传入 mac-intel64 或 mac-apple-silicon64。用同一目标准备依赖并配置测试 CMake，在各自的 SDK 和构建目录运行。空环境测试在 macOS 上用 posix_spawnp 启动不带环境变量的本程序，再验证工具收到独立密码。
 Windows 使用 VS2013。Linux x86 和 ARM 使用相同 C++ 用例。BIT 可指定 32、64、arm32、arm64，每种 ABI 使用单独的构建目录和匹配的 SDK。
 依赖准备脚本 version_debug.sh、version_release.sh 以首个参数指定上述目标，省略时沿用 32。脚本为同一目标准备 MysqlCpp 静态库与 PlatformTest 动态库。
 MysqlCppTest 无参数或 --all 先运行全部瞬时用例，再运行全部压力用例。--instant 选 1、3、7，--stress 选 2、4、5、6、8，--cases 1,3 或 --cases 1-8 指定编号。
@@ -46,6 +47,11 @@ MYSQLCPP_TEST_ACCOUNT、MYSQLCPP_TEST_PASSWORD、MYSQLCPP_TEST_DB 指定端点�
 测试入口缺省连接 127.0.0.1:33841。可用 MYSQLCPP_TEST_CONNECT_TIMEOUT_SECONDS、MYSQLCPP_TEST_READ_TIMEOUT_SECONDS、
 MYSQLCPP_TEST_WRITE_TIMEOUT_SECONDS 覆盖测试的建连、读、写期限（默认 3、5、5 秒）。CTest 全量入口超时为 180 秒。
 需要建表、临时表、读写、建删及执行存储过程权限。文件建在测试工作目录。先验证服务端版本，再操作测试数据。
+*/
+
+/** 2026-11-30 平台验证
+Windows x64 Release 用 CloudRebuild 构建 DLL 与静态库。静态测试程序连接隔离的 MySQL 8.4.13，--all 八项全部返回 0。
+macOS 11 Intel 和 Apple Silicon 在 Windows 上交叉编译，并使用各自的真实 Connector/C++ 1.1.13 和 libmysqlclient 5.7.44 链接。两套 Release 静态库、动态库和测试程序均构建成功。测试程序包含全部八项，预期与上述用例一致。macOS 尚未实机运行，缺少性能测试数据。
 */
 
 /** 2026-11-23 功能实测

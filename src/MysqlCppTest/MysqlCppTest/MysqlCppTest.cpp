@@ -20,6 +20,10 @@
 #ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <spawn.h>
+#endif
 #endif
 
 #ifndef _WIN32
@@ -28,6 +32,16 @@
 */
 static bool CheckEmptyToolEnvironment()
 {
+#ifdef __APPLE__
+    char step[] = "--empty-tool-environment";
+    char* args[] = {(*_NSGetArgv())[0], step, nullptr};
+    char* empty[] = {nullptr};
+    pid_t child;
+    if (posix_spawnp(&child, args[0], nullptr, nullptr, args, empty) != 0)
+    {
+        return false;
+    }
+#else
     const std::vector<std::string> arguments = {"/bin/sh", "-c", R"(test "$MYSQL_PWD" = mysqlcpp_fixture)"};
     const pid_t child = fork();
     if (child < 0)
@@ -40,6 +54,7 @@ static bool CheckEmptyToolEnvironment()
         const bool passed = clearenv() == 0 && MysqlCppHelper::runTool(arguments, "/dev/null", true, "mysqlcpp_fixture") == 0;
         _exit(passed ? 0 : 1);
     }
+#endif
     int status = 0;
     pid_t waited;
     do
@@ -1636,6 +1651,13 @@ int main(int argc, char** argv)
 {
     try
     {
+#ifdef __APPLE__
+        if (argc == 2 && std::strcmp(argv[1], "--empty-tool-environment") == 0)
+        {
+            return MysqlCppHelper::runTool({"/bin/sh", "-c", R"(test "$MYSQL_PWD" = mysqlcpp_fixture)"},
+                "/dev/null", true, "mysqlcpp_fixture");
+        }
+#endif
         if (argc == 2 && std::strcmp(argv[1], "--prepare-tool-environment") == 0)
         {
             return CheckToolEnvironment(argv[0]);
