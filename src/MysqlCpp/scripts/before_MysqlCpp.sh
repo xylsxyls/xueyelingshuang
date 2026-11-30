@@ -26,7 +26,9 @@ thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
 platform=$(bash "$thirdparty" --target-platform "$1") || exit 1
 case "$platform" in
     windows|linux|arm) ;;
-    *) echo "MysqlCpp supports Windows and Linux" >&2; exit 1 ;;
+    mac-intel|mac-apple-silicon)
+        [[ $1 == *64 ]] || { echo "MysqlCpp requires a 64-bit macOS target" >&2; exit 1; } ;;
+    *) echo "MysqlCpp supports Windows, Linux and macOS" >&2; exit 1 ;;
 esac
 
 records=$(THIRDPARTY_INCLUDE_NAME=mysql-connector-cpp bash "$thirdparty" --print-rely mysqlcpp "$1" lib "$3" "$4") || exit 1
@@ -34,7 +36,7 @@ while IFS= read -r record; do
     if [[ -n $record ]]; then librariesrely+=("$record"); fi
 done <<< "$records"
 
-# Windows 的连接器在运行时加载客户端 DLL，仅发布；Linux 还需要链接客户端。
+# Windows 的连接器在运行时加载客户端 DLL，仅发布；Linux 和 macOS 还需要链接客户端。
 if [[ $platform == windows ]]; then
     THIRDPARTY_CRT=md bash "$thirdparty" mysqlclient "$1" dll "$3" "$4" || exit 1
 else

@@ -16,7 +16,11 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
 extern char** environ;
+#endif
 #endif
 
 #ifdef _MSC_VER
@@ -398,8 +402,13 @@ int MysqlCppHelper::runTool(const std::vector<std::string>& arguments, const std
     argv.push_back(nullptr);
     std::string credential = "MYSQL_PWD=" + password;
     std::vector<char*> environment;
-    // Linux 宿主清空环境后，environ 本身也可能为空。
-    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry)
+    // 宿主清空环境后，环境指针也可能为空。
+#ifdef __APPLE__
+    char** inherited = *_NSGetEnviron();
+#else
+    char** inherited = environ;
+#endif
+    for (char** entry = inherited; entry != nullptr && *entry != nullptr; ++entry)
     {
         if (std::strncmp(*entry, "MYSQL_PWD=", credentialPrefixLength) != 0)
         {
