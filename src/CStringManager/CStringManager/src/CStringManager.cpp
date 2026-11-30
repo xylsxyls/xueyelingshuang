@@ -49,6 +49,28 @@ double CStringManager::parseFiniteDouble(const std::wstring& text, double defaul
     return stream.eof() ? value : defaultValue;
 }
 
+size_t CStringManager::boundedLength(const char* value, size_t capacity)
+{
+    size_t length = 0;
+    if (value != nullptr)
+    {
+        while (length < capacity && value[length] != 0) { ++length; }
+    }
+    return length;
+}
+
+bool CStringManager::startsWith(const std::string& value, const char* prefix)
+{
+    if (prefix == nullptr) { return false; }
+    const size_t length = std::strlen(prefix);
+    return length <= value.size() && value.compare(0, length, prefix, length) == 0;
+}
+
+size_t CStringManager::findFirstNotOf(const std::string& value, const char* allowed, size_t offset)
+{
+    return value.find_first_not_of(allowed == nullptr ? "" : allowed, offset);
+}
+
 std::wstring CStringManager::formatFixedDouble(double value, int32_t precision)
 {
     if (!std::isfinite(value) || precision < 0 || precision > 17)
@@ -1098,6 +1120,11 @@ void CStringManager::formatWideArguments(std::wstring& output, const wchar_t* fo
 // {
 //     const std::string title = "Track(01)";
 //     const std::string label = CStringManager::GetMidString(title, "(", ")");
+//     if (!CStringManager::startsWith(title, "Track(") ||
+//         CStringManager::findFirstNotOf(label, "0123456789") != std::string::npos)
+//     {
+//         return 1;
+//     }
 //     if (CStringManager::FindOther(title, '(', ')', 5) != 8 || CStringManager::atoi64(label.c_str()) != 1)
 //     {
 //         return 1;

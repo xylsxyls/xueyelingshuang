@@ -27,6 +27,28 @@ Android、iOS和Wasm使用UTF8接口，ANSI转换仅在CSTRING_MANAGER_HAS_ANSI�
 class CStringManagerAPI CStringManager
 {
 public:
+    /** 在给定可读范围内查找窄字符串结尾，供有长度约束的接口在分配前检查
+    @param [in] value 可空；非空时必须可读至第一个NUL或capacity字节
+    @param [in] capacity 最多检查的字节数，0时不读取
+    @return NUL前的字节数；范围内无NUL时返回capacity，空指针返回0
+    */
+    static size_t boundedLength(const char* value, size_t capacity);
+
+    /** 按字节检查前缀，区分大小写
+    @param [in] value 待检查的字符串，允许含 NUL
+    @param [in] prefix 以 NUL 结束的前缀
+    @return 完整匹配前缀时返回 true；空串匹配所有输入，空指针返回 false
+    */
+    static bool startsWith(const std::string& value, const char* prefix);
+
+    /** 从指定下标查找首个不属于给定集合的字节，区分大小写
+    @param [in] value 按完整长度检查的字符串，其内嵌 NUL 视为集合外的一个字节
+    @param [in] allowed 以 NUL 结束的字节集合，空指针按空集合处理
+    @param [in] offset 首个待检查字节的下标
+    @return 首个集合外字节的下标，或 std::string::npos（全部符合或下标已到末尾、越界）
+    */
+    static size_t findFirstNotOf(const std::string& value, const char* allowed, size_t offset = 0);
+
     /** 按容量复制字符串并补NUL，支持先查询完整缓冲区大小
     @param [in] value 输入字节串，按字节截断，不保证截断后UTF-8字符完整
     @param [out] buffer 输出缓冲区，可空；允许与value重叠，调用方须保证目标范围可写
