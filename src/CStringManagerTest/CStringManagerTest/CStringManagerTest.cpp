@@ -648,6 +648,27 @@ static int TestParameterBounds()
         return 1;
     }
     const std::string binary("A\0B", 3);
+    if (!CStringManager::startsWith(binary, "A") || CStringManager::startsWith(binary, "AB") ||
+        CStringManager::startsWith(binary, "a") || CStringManager::startsWith("no", "node.") ||
+        !CStringManager::startsWith("node.", "node.") || !CStringManager::startsWith("", "") ||
+        !CStringManager::startsWith(binary, "") || CStringManager::startsWith(binary, nullptr))
+    {
+        std::cerr << "CStringManager byte prefix" << std::endl;
+        return 1;
+    }
+    const std::string highBytes("\x80\xff", 2);
+    if (CStringManager::findFirstNotOf(binary, "AB") != 1 ||
+        CStringManager::findFirstNotOf(binary, "B", 2) != std::string::npos ||
+        CStringManager::findFirstNotOf(binary, "", 1) != 1 || CStringManager::findFirstNotOf(binary, nullptr) != 0 ||
+        CStringManager::findFirstNotOf(binary, "", binary.size()) != std::string::npos ||
+        CStringManager::findFirstNotOf(binary, nullptr, std::string::npos) != std::string::npos ||
+        CStringManager::findFirstNotOf("", "") != std::string::npos ||
+        CStringManager::findFirstNotOf("afF", "abcdef") != 2 ||
+        CStringManager::findFirstNotOf(highBytes, "\x80") != 1)
+    {
+        std::cerr << "CStringManager byte set and offset" << std::endl;
+        return 1;
+    }
     char exact[] = {'?', '?', '?', '?', '!'};
     if (CStringManager::CopyToBuffer(binary, nullptr, sizeof(exact)) != 4 ||
         CStringManager::CopyToBuffer(binary, exact, 4) != 4 || std::memcmp(exact, "A\0B\0!", 5) != 0)
