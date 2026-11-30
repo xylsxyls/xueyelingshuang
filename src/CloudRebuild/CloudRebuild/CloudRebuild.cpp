@@ -952,7 +952,11 @@ static int RunMain(int argc, char** argv)
     }
 	
 	//xueyelingshuang路径
+#if defined(__APPLE__)
+    if (bit != "mac-intel64" && bit != "mac-apple-silicon64")
+#else
     if (platform != "windows" && platform != "linux" && platform != "arm")
+#endif
     {
         std::fprintf(stderr, "Build toolchain for %s is not integrated; use --before %s %s %s %s only to prepare dependencies.\n",
             platform.c_str(), projectName.c_str(), bit.c_str(), dlllib.c_str(), debugRelease.c_str());
@@ -1064,9 +1068,18 @@ static int RunMain(int argc, char** argv)
     }
     const char* configuredCmake = std::getenv("CMAKE_COMMAND");
     const std::string cmake(configuredCmake != nullptr && configuredCmake[0] != '\0' ? configuredCmake : "cmake");
+#if defined(__APPLE__)
+    // before 保留完整平台名；项目 CMake 用 BIT 选择编译器架构。
+    const std::string cmakeBit = bit == "mac-intel64" ? "64" : "arm64";
+#else
+    const std::string& cmakeBit = bit;
+#endif
     std::vector<std::string> command = { cmake, "-S", cmakelistsPath, "-B", buildPath,
-        "-DBIT=" + bit, "-DDLLLIB=" + dlllib, "-DDEBUGRELEASE=" + debugRelease,
+        "-DBIT=" + cmakeBit, "-DDLLLIB=" + dlllib, "-DDEBUGRELEASE=" + debugRelease,
         "-DLIBRARIESRELY=" + librariesRely, "-DSDK_ROOT:PATH=" + sdkRoot, "-DCLOUD_REBUILD_DEFER_AFTER=ON" };
+#if defined(__APPLE__)
+    command.push_back("-DEXPECTED_TARGET_SYSTEM=Darwin");
+#endif
     const char* settings[] = { "CMAKE_TOOLCHAIN_FILE", "CMAKE_SYSTEM_NAME", "CMAKE_SYSTEM_PROCESSOR", "CMAKE_OSX_ARCHITECTURES",
         "CMAKE_OSX_SYSROOT", "CMAKE_OSX_DEPLOYMENT_TARGET", "CMAKE_ANDROID_NDK", "CMAKE_ANDROID_ARCH_ABI",
         "ANDROID_ABI", "ANDROID_PLATFORM", "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_SYSROOT" };
