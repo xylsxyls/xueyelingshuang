@@ -467,6 +467,31 @@ public:
     static void formatV(std::wstring& output, const wchar_t* format, std::va_list arguments);
 
 private:
+    /** 用完整分隔符拆分文本，保存相邻分隔符和尾部产生的空字段
+    @param [in] text 输入文本，允许含零值字符
+    @param [in] separator 字符或同类型字符串分隔符
+    @param [in] width 分隔符的字符数，零表示整串作为一个字段
+    @return 按输入顺序排列的字段
+    */
+    template<class String, class Separator>
+    static std::vector<String> splitFields(const String& text, const Separator& separator, size_t width);
+
+    /** 按从左到右的顺序替换非重叠匹配，跳过刚写入的内容
+    @param [in,out] str 待编辑的窄或宽字符串
+    @param [in] oldstr 匹配文本，可借用 str；空串不匹配
+    @param [in] newstr 替换文本，可借用 str
+    @return 完成替换的次数
+    */
+    template<class String>
+    static size_t replaceMatches(String& str, const String& oldstr, const String& newstr);
+
+    /** 批量写入百分号转义结果，按入口选择允许原样保留的字节
+    @param [in] sIn 待编码的字节串
+    @return 使用大写十六进制数字的编码结果
+    */
+    template<bool preservePath>
+    static std::string encodeUrlBytes(const std::string& sIn);
+
     /** 将窄格式结果写入独立临时存储，由公开入口处理异常和别名
     @param [out] output 不与格式或实参重叠的临时结果
     @param [in] format 目标CRT支持的非空可信格式

@@ -245,14 +245,8 @@ size_t CStringManager::FindOther(const std::string& str, char cLeft, char cRight
     return std::string::npos;
 }
 
-/** 用完整分隔符拆分文本，保存相邻分隔符和尾部产生的空字段
-@param [in] text 输入文本，允许含零值字符
-@param [in] separator 字符或同类型字符串分隔符
-@param [in] width 分隔符的字符数，零表示整串作为一个字段
-@return 按输入顺序排列的字段
-*/
 template<class String, class Separator>
-static std::vector<String> SplitFields(const String& text, const Separator& separator, size_t width)
+std::vector<String> CStringManager::splitFields(const String& text, const Separator& separator, size_t width)
 {
     std::vector<String> fields;
     if (width == 0)
@@ -280,17 +274,17 @@ static std::vector<String> SplitFields(const String& text, const Separator& sepa
 
 std::vector<std::string> CStringManager::split(const std::string& splitString, const std::string& separate_character)
 {
-    return SplitFields(splitString, separate_character, separate_character.size());
+    return splitFields(splitString, separate_character, separate_character.size());
 }
 
 std::vector<std::wstring> CStringManager::split(const std::wstring& splitString, const std::wstring& separate_character)
 {
-    return SplitFields(splitString, separate_character, separate_character.size());
+    return splitFields(splitString, separate_character, separate_character.size());
 }
 
 void CStringManager::split(std::vector<std::string>& result, const std::string& splitString, char separate_character)
 {
-    SplitFields(splitString, separate_character, 1).swap(result);
+    splitFields(splitString, separate_character, 1).swap(result);
 }
 
 void CStringManager::ReplaceAll(std::string& str, const std::string& old_value, const std::string& new_value)
@@ -402,14 +396,8 @@ size_t CStringManager::Insert(std::string& str, size_t offset, char ch)
 	return str.insert(offset, &ch, 1).length();
 }
 
-/** 按从左到右的顺序替换非重叠匹配，跳过刚写入的内容
-@param [in,out] str 待编辑的窄或宽字符串
-@param [in] oldstr 匹配文本，可借用 str；空串不匹配
-@param [in] newstr 替换文本，可借用 str
-@return 完成替换的次数
-*/
 template<class String>
-static size_t ReplaceMatches(String& str, const String& oldstr, const String& newstr)
+size_t CStringManager::replaceMatches(String& str, const String& oldstr, const String& newstr)
 {
     if (oldstr.empty())
     {
@@ -423,7 +411,7 @@ static size_t ReplaceMatches(String& str, const String& oldstr, const String& ne
     if (&str == &newstr)
     {
         const String replacement(newstr);
-        return ReplaceMatches(str, oldstr, replacement);
+        return replaceMatches(str, oldstr, replacement);
     }
     size_t count = 0;
     size_t pos = str.find(oldstr);
@@ -438,7 +426,7 @@ static size_t ReplaceMatches(String& str, const String& oldstr, const String& ne
 
 size_t CStringManager::Replace(std::string& str, const std::string& oldstr, const std::string& newstr)
 {
-    return ReplaceMatches(str, oldstr, newstr);
+    return replaceMatches(str, oldstr, newstr);
 }
 
 std::string CStringManager::Replace(const char* str, const std::string& oldstr, const std::string& newstr)
@@ -454,7 +442,7 @@ std::string CStringManager::Replace(const char* str, const std::string& oldstr, 
 
 size_t CStringManager::Replace(std::wstring& str, const std::wstring& oldstr, const std::wstring& newstr)
 {
-    return ReplaceMatches(str, oldstr, newstr);
+    return replaceMatches(str, oldstr, newstr);
 }
 
 size_t CStringManager::Replace(std::string& str, char ch1, char ch2)
@@ -854,12 +842,8 @@ std::wstring CStringManager::Utf8ToUnicode(const std::string& strSrc)
 #endif
 }
 
-/** 批量写入百分号转义结果，按入口选择允许原样保留的字节
-@param [in] sIn 待编码的字节串
-@return 使用大写十六进制数字的编码结果
-*/
 template<bool preservePath>
-static std::string EncodeUrlBytes(const std::string& sIn)
+std::string CStringManager::encodeUrlBytes(const std::string& sIn)
 {
     std::string output;
     output.reserve(sIn.size());
@@ -892,12 +876,12 @@ static std::string EncodeUrlBytes(const std::string& sIn)
 
 std::string CStringManager::UrlEncode(const std::string& sIn)
 {
-    return EncodeUrlBytes<false>(sIn);
+    return encodeUrlBytes<false>(sIn);
 }
 
 std::string CStringManager::EncodeUrlPath(const std::string& path)
 {
-    return EncodeUrlBytes<true>(path);
+    return encodeUrlBytes<true>(path);
 }
 
 void CStringManager::EncodeUnicodeUrl(std::wstring& path)
