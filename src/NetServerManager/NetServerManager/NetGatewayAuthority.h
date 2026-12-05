@@ -2,7 +2,7 @@
 #include "NetInterface/NetInterfaceAPI.h"
 #include <string>
 
-// 仅编入服务端网关；固定CA私钥绝不能进入NetInterface、NetWork、客户端或Wasm。
+// 生产网关及直接链接本实现的 NetGatewayTest 制品均持有生产签发能力，按签发凭据管理。
 class NetGatewayAuthority
 {
 public:

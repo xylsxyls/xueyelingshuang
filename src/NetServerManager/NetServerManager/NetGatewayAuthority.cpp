@@ -4,8 +4,9 @@
 #include "NetInterface/NetInterfaceAPI.h"
 #include <cstring>
 #include <ctime>
+#include <limits>
 
-// 固定签名私钥由本轮已授权的本机迁移写入此处；构建和身份重建不生成新根。
+// 使用与现有生产信任根配对的签发私钥。构建和创建节点身份均沿用相同的根。
 static const char g_gatewaySigningKey[] =
 "-----BEGIN PRIVATE KEY-----\n"
 "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDtJENHT00UhbI+\n"
@@ -68,7 +69,10 @@ int32_t NetGatewayAuthority::issueLocalIdentity(const std::string& name, const s
     const time_t now = std::time(nullptr);
     char before[15] = {};
     char after[15] = {};
-    if (now < 0 || !GatewayAuthorityDate(now - 300, before) || !GatewayAuthorityDate(now + 365 * 86400, after))
+    // 32 位 time_t 的平台也须先检查加减法边界，再转换 UTC。
+    const time_t lifetime = 365 * 86400;
+    if (now < 300 || now > (std::numeric_limits<time_t>::max)() - lifetime ||
+        !GatewayAuthorityDate(now - 300, before) || !GatewayAuthorityDate(now + lifetime, after))
     {
         return NI_INVALID_STATE;
     }

@@ -14,11 +14,19 @@ public:
     */
     ~NetGatewayIdentity();
 
+    /** 在规范目录下组成数据文件路径，保留 POSIX 目录名内的反斜杠
+    @param [in] directory UTF8 数据目录，Windows 规范目录使用正斜杠
+    @param [in] name 数据目录下的单个文件名
+    @return 子文件路径，空目录沿用当前工作目录
+    */
+    static std::string dataPath(const std::string& directory, const std::string& name);
+
     /** 读取并验证现存身份，缺失时自动创建；损坏不覆盖、不降级
     @param [in] directory 当前网关可信数据目录UTF8路径，通常为gateway
+    @param [out] remainingTemporary 可空；本轮临时文件回收失败时写出其叶名，其他情况清空
     @return NI_OK或负数错误；成功后m_name/m_certificate/m_privateKey可用于管理TLS
     */
-    int32_t loadOrCreate(const std::string& directory);
+    int32_t loadOrCreate(const std::string& directory, std::string* remainingTemporary = nullptr);
 
 private:
     /** 有界读取固定格式，验证摘要、CA、名称和私钥匹配

@@ -1,26 +1,55 @@
 ﻿#include "NetGatewayLocalServer.h"
-#include <chrono>
+#include "CSystem/CSystemAPI.h"
+#include <algorithm>
 #include <cstring>
 
+NetGatewayServiceCredential::~NetGatewayServiceCredential()
+{
+    NetInterface::wipe(m_secret, sizeof(m_secret));
+}
+
 NetGatewayLocalServer::NetGatewayLocalServer() :
+NetGatewayLocalServer(NetGatewayLegacyConfig(), NetGatewayReceiveConfig())
+{
+
+}
+
+NetGatewayLocalServer::NetGatewayLocalServer(const NetGatewayLegacyConfig& config, const NetGatewayReceiveConfig& receive) :
+m_receiveConfig(receive),
+m_localPeers(config.m_localPeers),
+m_localHandshakeMs(config.m_localHandshakeMs),
+m_serviceAuthMs(config.m_serviceAuthMs),
+m_configureLocal(config.m_configureLocal),
+m_status(NI_OK),
 m_local(m_inbox),
-m_gateway(new NetGatewayServer(this)),
+m_wrapCapacity(0),
+m_gateway(new NetGatewayServer(this, nullptr, config.m_direct)),
 m_receiving(false),
 m_stopping(false)
 {
+    if (config.m_configureRouter)
+    {
+        m_status = config.m_configureRouter(*m_gateway);
+        if (m_status > NI_OK)
+        {
+            m_status = NI_INVALID_STATE;
+        }
+    }
+}
 
+int32_t NetGatewayLocalServer::status() const
+{
+    return m_status;
 }
 
 NetGatewayLocalServer::~NetGatewayLocalServer()
 {
     shutdown();
-    for (auto& entry : m_credentials)
+    // 接收回调仍借用收件箱；登记器短暂耗尽时必须等注销成功后才能释放成员。
+    while (m_receiving)
     {
-        volatile uint8_t* secret = entry.second.m_secret;
-        for (uint32_t index = 0; index < 32; ++index)
-        {
-            secret[index] = 0;
-        }
+        CSystem::Sleep(1);
+        shutdown();
     }
 }
 
@@ -32,13 +61,17 @@ int32_t NetGatewayLocalServer::entropy(void* context, uint8_t* output, uint32_t 
 
 uint64_t NetGatewayLocalServer::now()
 {
-    return static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    return NetInterface::monotonicMilliseconds();
 }
 
 int32_t NetGatewayLocalServer::startLocal(const NetInterfaceTlsOptions& tls, const std::vector<NetGatewayServiceCredential>& credentials)
 {
-    if (m_receiving || m_stopping || !m_credentials.empty() || credentials.empty())
+    if (m_status != NI_OK)
+    {
+        return m_status;
+    }
+    if (m_receiving || m_stopping || !m_credentials.empty() || credentials.empty() || credentials.size() > 32 ||
+        m_localPeers == 0 || m_serviceAuthMs == 0 || !m_receiveConfig.valid())
     {
         return NI_INVALID_ARGUMENT;
     }
@@ -54,13 +87,29 @@ int32_t NetGatewayLocalServer::startLocal(const NetInterfaceTlsOptions& tls, con
             }
         }
         NetInterfaceTlsOptions options = tls;
+        if (m_localHandshakeMs != -1 && !options.setHandshakeTimeout(static_cast<uint32_t>(m_localHandshakeMs)))
+        {
+            return NI_INVALID_ARGUMENT;
+        }
         if (options.entropy == nullptr)
         {
             options.entropy = &NetGatewayLocalServer::entropy;
             options.entropyContext = nullptr;
         }
-        ProcessWork& work = ProcessWork::instance();
-        if (work.receiveBufferCount() != 0)
+        ProcessWork& work = NetSenderDesktopBackend::processWork();
+        if (!work.canStartExclusiveReceive())
+        {
+            return NI_INVALID_STATE;
+        }
+        if (m_configureLocal)
+        {
+            const int32_t configured = m_configureLocal(m_inbox, m_local);
+            if (configured != NI_OK)
+            {
+                return configured < 0 ? configured : NI_INVALID_STATE;
+            }
+        }
+        if (m_configureLocal && !work.canStartExclusiveReceive())
         {
             return NI_INVALID_STATE;
         }
@@ -68,15 +117,15 @@ int32_t NetGatewayLocalServer::startLocal(const NetInterfaceTlsOptions& tls, con
         {
             return NI_NO_MEMORY;
         }
-        if (!work.initReceive(16452, 64))
+        if (!m_receiveConfig.start())
         {
             m_local.shutdown();
-            work.uninitReceive();
+            m_receiving = !work.uninitReceiveCallback(&m_inbox);
             return NI_INVALID_STATE;
         }
         m_receiving = true;
         // 接收器先就绪，再开放本地TLS；失败只回收本对象刚取得的资源。
-        const int32_t opened = m_local.listen(options, this, 64);
+        const int32_t opened = m_local.listen(options, this, m_localPeers);
         if (opened != NI_OK)
         {
             shutdown();
@@ -96,16 +145,29 @@ bool NetGatewayLocalServer::poll()
 {
     if (m_stopping)
     {
-        return false;
+        if (m_receiving)
+        {
+            shutdown();
+        }
+        return m_receiving;
     }
     if (m_receiving)
     {
-        const uint64_t current = now();
+        uint64_t current = 0;
         for (const auto& entry : m_peers)
         {
-            if (entry.second.m_endpoint == 0 && current >= entry.second.m_deadline)
+            if (entry.second.m_endpoint == 0)
             {
-                m_local.close(entry.first, NI_TIMEOUT);
+                // 仅在本轮还有未认证连接时读钟，所有待认证代次共享本次采样。
+                if (current == 0)
+                {
+                    current = now();
+                }
+                NetExecution::deadline(entry.second.m_deadline, current);
+                if (current >= entry.second.m_deadline)
+                {
+                    m_local.close(entry.first, NI_TIMEOUT);
+                }
             }
         }
         if (!m_local.poll())
@@ -121,7 +183,7 @@ void NetGatewayLocalServer::onLocalReady(uint64_t peer, int32_t pid)
 {
     (void)pid;
     NetGatewayLocalPeer state = {};
-    state.m_deadline = now() + 5000;
+    state.m_deadline = now() + m_serviceAuthMs;
     if (!m_peers.insert(std::make_pair(peer, state)).second)
     {
         m_local.close(peer, NI_PROTOCOL_ERROR);
@@ -140,7 +202,12 @@ bool NetGatewayLocalServer::onLocalFrame(uint64_t peer, const NetInterfaceFrame&
     {
         const auto credential = m_credentials.find(frame.m_productId);
         uint32_t limit = 0;
-        if (now() >= found->second.m_deadline || credential == m_credentials.end() ||
+        if (now() >= found->second.m_deadline)
+        {
+            m_local.close(peer, NI_TIMEOUT);
+            return true;
+        }
+        if (credential == m_credentials.end() ||
             NetInterfaceService::authenticate(frame, credential->second.m_secret, limit) != NI_OK)
         {
             m_local.close(peer, NI_PROTOCOL_ERROR);
@@ -201,25 +268,46 @@ int32_t NetGatewayLocalServer::send(uint64_t endpoint, const NetInterfaceFrame& 
     {
         return NI_NOT_FOUND;
     }
+    const uint64_t peer = found->second;
+    const uint32_t needed = frame.m_payloadSize + 32;
+    // 从实例取走空闲区，直到运输已复制本帧。下层池回调即使重入也不会覆盖这次提交。
+    std::unique_ptr<uint8_t[]> payload = std::move(m_wrapBuffer);
+    uint32_t capacity = m_wrapCapacity;
+    m_wrapCapacity = 0;
+    int32_t result = NI_NO_MEMORY;
+    uint32_t written = 0;
     try
     {
-        std::vector<uint8_t> payload(frame.m_payloadSize + 32);
-        uint32_t required = 0;
-        const int32_t encoded = NetInterfaceService::wrap(origin, frame.m_payload, frame.m_payloadSize, payload.data(),
-                                                          static_cast<uint32_t>(payload.size()), required);
-        if (encoded != NI_OK)
+        if (needed > capacity)
         {
-            return encoded;
+            const uint32_t maximum = NET_INTERFACE_DEFAULT_PAYLOAD_LIMIT + 32;
+            const uint32_t grown = (std::max)(needed, (std::min)(capacity * 2, maximum));
+            payload.reset(new uint8_t[grown]);
+            capacity = grown;
         }
-        NetInterfaceFrame wrapped = frame;
-        wrapped.m_payload = payload.data();
-        wrapped.m_payloadSize = required;
-        return m_local.send(found->second, wrapped);
+        uint32_t required = 0;
+        result = NetInterfaceService::wrap(origin, frame.m_payload, frame.m_payloadSize, payload.get(), needed, required);
+        if (result == NI_OK)
+        {
+            written = required;
+            NetInterfaceFrame wrapped = frame;
+            wrapped.m_payload = payload.get();
+            wrapped.m_payloadSize = required;
+            result = m_local.send(peer, wrapped);
+        }
     }
     catch (...)
     {
-        return NI_NO_MEMORY;
+        result = NI_NO_MEMORY;
     }
+    if (written != 0) { NetInterface::wipe(payload.get(), written); }
+    // 失败也归还可用缓冲。重入返回时保留较大的那一块，防止外层覆盖已经形成的新高水位。
+    if (capacity > m_wrapCapacity)
+    {
+        m_wrapBuffer = std::move(payload);
+        m_wrapCapacity = capacity;
+    }
+    return result;
 }
 
 void NetGatewayLocalServer::close(uint64_t endpoint)
@@ -233,17 +321,15 @@ void NetGatewayLocalServer::close(uint64_t endpoint)
 
 void NetGatewayLocalServer::shutdown()
 {
-    if (m_stopping)
+    if (!m_stopping)
     {
-        return;
+        m_stopping = true;
+        m_gateway->shutdown();
+        m_local.shutdown();
     }
-    m_stopping = true;
-    m_gateway->shutdown();
-    m_local.shutdown();
     if (m_receiving)
     {
-        ProcessWork::instance().uninitReceive();
-        m_receiving = false;
+        m_receiving = !NetSenderDesktopBackend::processWork().uninitReceiveCallback(&m_inbox);
     }
 }
 

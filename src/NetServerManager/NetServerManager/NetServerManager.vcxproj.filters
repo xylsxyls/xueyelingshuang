@@ -17,9 +17,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="NetGatewayServer.h" />
-    <ClInclude Include="NetGatewayServerState.h" />
     <ClInclude Include="NetGatewayTask.h" />
-    <ClCompile Include="NetGatewayServer.cpp" />
+    <ClInclude Include="NetGatewayTask.inl" />
+    <ClCompile Include="NetGatewayNodeConfig.cpp" />
     <ClCompile Include="NetGatewayTask.cpp" />
     <ClInclude Include="NetServerManager.h" />
     <ClCompile Include="NetServerManager.cpp" />
@@ -29,8 +29,6 @@
     <ClCompile Include="NetGatewayLocalServer.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="NetGatewayFileStream.h"><Filter>头文件</Filter></ClInclude>
-    <ClCompile Include="NetGatewayFiles.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="NetGatewayAuthority.cpp">
@@ -48,6 +46,8 @@
     <ClInclude Include="NetGatewayIdentity.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="NetGatewayNodeConfig.h" />
+    <ClInclude Include="NetGatewayNode.inl" />
     <ClInclude Include="NetGatewayNode.h">
       <Filter>头文件</Filter>
     </ClInclude>

@@ -2,7 +2,7 @@
 #include "NetInterface/NetInterfaceAPI.h"
 
 // 仅由服务器应用显式编译的注册凭证模块。不是公共SDK，不得加入客户端或Wasm。
-// 此凭证只授权本机服务注册，不具有CA签名能力；CA私钥仍只属于NetServerManager。
+// 此凭证授权本机服务注册。证书签发由 NetGatewayAuthority 提供，链接生产签发实现的制品均须受控。
 class NetServerEnrollment
 {
 public:

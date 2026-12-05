@@ -6,8 +6,14 @@
 #include <deque>
 #include <string>
 #include <vector>
+#include <utility>
 
-class NetGatewayNode;
+class NetSenderLink;
+
+// 本进程连接号的本机 IPC 标记，适配器和节点分派使用同一位。
+static const uint64_t kGatewayLocalPeer = UINT64_C(0x8000000000000000);
+// 主动连接标记，也是公网监听原始代次和线路中本机服务实例号的独占上界。
+static const uint64_t kGatewayOutboundPeer = UINT64_C(0x4000000000000000);
 
 // 一次选择只复制路由值，不保留容器迭代器或业务对象。
 struct NetGatewayNodeSelection
@@ -55,6 +61,8 @@ public:
     uint64_t m_seen;
     // 本条信息是否来自该节点自己的已认证连接
     bool m_verified;
+    // 当前认证启动代次已经采纳的最高修订，跨连接保留到成员过期。
+    uint64_t m_revision;
 
 public:
     /** 初始化未经本节点直接认证的成员提示，最后发现时间为0
@@ -68,6 +76,8 @@ struct NetGatewayNodeCandidate
 public:
     // 发现身份仅作为关联提示，仍验证实际节点的证书及挑战持有证明。
     std::string m_expectedName;
+    // 上次匹配的物理连接号；使用时从当前索引重新核对名称或端点。
+    uint64_t m_matchedPeer;
     // 单调重试截止，毫秒。
     uint64_t m_retryAt;
     // 当前退避预算，毫秒。
@@ -76,9 +86,10 @@ public:
     bool m_seed;
 
 public:
-    /** 初始化未固定的动态候选及首轮退避
+    /** 初始化未固定的动态候选及其所属节点的首轮退避
+    @param [in] initialDelayMs 首次重试的基数，毫秒，大于零
     */
-    NetGatewayNodeCandidate();
+    explicit NetGatewayNodeCandidate(uint32_t initialDelayMs);
 };
 
 // 一个主动NODE连接占有独立运输代次，回调映射为网关内唯一作用域。
@@ -87,23 +98,24 @@ class NetGatewayNodeConnection : private NetLinkTransportListener
 public:
     /** 保存主动节点连接参数，尚不发起网络连接
     @param [in] owner 借用父节点，须覆盖全部回调及析构
+    @param [in] config 主动管理运输独立的启动参数
     @param [in] id 父节点分配的唯一带作用域编号
     @param [in] address 数值IP，复制保存
     @param [in] port 管理端口
-    @param [in] expectedName 复制的身份提示，不能代替证书验证
     */
-    NetGatewayNodeConnection(NetGatewayNode& owner, uint64_t id, const std::string& address,
-        uint32_t port, const std::string& expectedName);
+    NetGatewayNodeConnection(NetLinkTransportListener& owner, const NetLinkTransportConfig& config, uint64_t id, const std::string& address,
+        uint32_t port);
 
     /** 停止拥有的运输适配；父节点仍须存活供关闭通知使用
     */
     virtual ~NetGatewayNodeConnection();
 
     /** 发起异步NODE管理连接
+    @param [in] address 本次启动上下文借用的数值地址，到返回时有效
     @param [in] options 本节点身份及信任配置，由下层复制必要凭据
     @return NI_OK已启动或负数错误，此时尚未认证就绪
     */
-    int32_t connect(const NetInterfaceLinkOptions& options);
+    int32_t connect(const char* address, const NetInterfaceLinkOptions& options);
 
     /** 由父节点唯一执行者推进连接、认证和关闭
     @return true仍有活动工作，false已停止
@@ -122,6 +134,11 @@ public:
     */
     int32_t sendRecord(const NetInterfaceTunnelRecord& record);
 
+    /** 检查本连接接纳的记录是否已排出运输队列
+    @return NI_OK 已排空，NI_READY 尚有输出，负数表示运输错误
+    */
+    int32_t outputState() const;
+
     /** 请求下层关闭本连接，父节点在终态回调后回收
     @param [in] reason 关闭原因
     */
@@ -131,14 +148,14 @@ public:
     */
     void shutdown();
 
+public:
     // 拥有的数值连接地址，连接期间保持稳定
     std::string m_address;
-    // 发现缓存提供的名称提示，最终信任以实际证书验证为准
-    std::string m_expectedName;
     // 节点管理入口端口，1至65535
     uint32_t m_port;
     // 下层已报告此连接终止，父节点随后删除连接对象
     bool m_closed;
+
 private:
     /** 处理管理握手确认的身份，不依据传输地址授予权限
     @param [in] peer 本适配器内的运输代次
@@ -165,8 +182,10 @@ private:
     @param [in] reason 下层关闭原因
     */
     virtual void onLinkClosed(uint64_t peer, int32_t reason);
+
+private:
     // 借用父节点，连接关闭及回调收敛前保持有效
-    NetGatewayNode* m_owner;
+    NetLinkTransportListener* m_owner;
     // 拥有的主动节点连接适配，不与其他主动连接共用代次域
     NetLinkTransport m_transport;
     // 父节点分配的带主动连接作用域的唯一编号
@@ -175,14 +194,21 @@ private:
     uint64_t m_peer;
 };
 
-// 将本机IPC代次转换为节点作用域的监听适配，借用父节点
-class NetGatewayNodeLocalListener : public NetLinkTransportListener
+// 在原始监听运输与节点之间检查编号域；所有回调都使用同一转换。
+class NetGatewayNodeListener : public NetLinkTransportListener
 {
 public:
     /** 为同一个节点标记本机IPC代次，避免与TCP代次冲突
     @param [in] owner 借用节点
+    @param [in] local 所属本地运输，从首次回调至最后一次回调结束均有效
     */
-    explicit NetGatewayNodeLocalListener(NetGatewayNode& owner);
+    NetGatewayNodeListener(NetLinkTransportListener& owner, NetSenderLink& local);
+
+    /** 创建公网监听适配器，保留合法的被动连接号
+    @param [in] owner 借用节点，存活至监听回调结束
+    @param [in] transport 所属公网运输，从首次回调至最后一次回调结束均有效
+    */
+    NetGatewayNodeListener(NetLinkTransportListener& owner, NetLinkTransport& transport);
 
     /** 处理管理握手确认的身份，不依据传输地址授予权限
     @param [in] peer 本适配器内的运输代次
@@ -211,8 +237,19 @@ public:
     virtual void onLinkClosed(uint64_t peer, int32_t reason);
 
 private:
-    // 借用父节点，本机监听停止并收敛后才释放父对象
-    NetGatewayNode* m_owner;
+    /** 检查监听编号并按运输来源映射为节点编号
+    @param [in] peer 原始运输连接号
+    @return 1 至 2^62-1 映射到所属域，其他值返回零
+    */
+    uint64_t scopedPeer(uint64_t peer) const;
+
+private:
+    // 借用父节点，监听停止并收敛后才释放父对象。
+    NetLinkTransportListener* m_owner;
+    // 本机适配器借用该运输直到回调收敛，公网适配器为空。
+    NetSenderLink* m_local;
+    // 公网适配器借用该运输直到回调收敛，本机适配器为空。
+    NetLinkTransport* m_public;
 };
 
 // 拥有正文的待发管理帧，发送时重新绑定正文指针
@@ -223,6 +260,8 @@ public:
     NetInterfaceFrame m_frame;
     // 自有管理正文，不借用调用方临时缓冲
     NetBufferLease m_payload;
+    // 非零标记使目标端得知新通道的管理帧，提交运输后该方向才能发业务记录
+    uint64_t m_openRoute;
 
 public:
     /** 创建尚未填充的控制记录
@@ -248,21 +287,35 @@ public:
     uint64_t m_highestChannel;
     // 本物理代次四个编号域的不可复用水位；不积累每条关闭记录。
     NetGatewayPeerHistory m_channelHistory;
-    // 本节点在此连接上已发出的最大管理请求号
+    // 本节点在此连接上已成功排队的最大管理请求号。
     uint64_t m_outRequest;
     // 本节点向对端申请的最大逻辑通道号，断开前不复用
     uint64_t m_outChannel;
-    // 当前等待的节点发现请求号，0表示无在途发现
+    // 当前已排队或已提交运输的发现请求号，0 表示无在途发现。
     uint64_t m_discoverRequest;
-    // 最近提交发现请求的单调毫秒，用于间隔及5秒超时
+    // 控制 FIFO 尚未向运输提交该请求；此时由控制背压期限约束。
+    bool m_discoverQueued;
+    // 曾向该连接发出发现请求，发送时钟可以为零。
+    bool m_discoverySent;
+    // 最近提交发现请求的单调毫秒，用于本节点配置的请求间隔和等待期限
     uint64_t m_discoverAt;
-    // 最近采纳有效远端服务快照的单调毫秒
+    // 最近一次向本连接成功排队的发现目录末项名称
+    std::string m_directoryAfter;
+    // 最近采纳有效远端服务快照的单调毫秒，零也是合法接收时刻
     uint64_t m_snapshotReceived;
-    // 最近采纳的远端服务快照版本，只允许递增
+    // 最近消费的远端快照版本，只允许递增；低于修订下限时不能用于选路
     uint64_t m_snapshotRevision;
     // 最近向此连接提交的本机快照版本
     uint64_t m_snapshotSent;
-    // 管理输出连续背压起点，单调毫秒；0表示未阻塞
+    // 最近一次接纳了快照，下次同时有两种待发帧时优先发现；接纳发现后切回快照。
+    bool m_discoveryFirst;
+    // 同名节点切代后固定本连接可报告的启动代次。
+    uint64_t m_knownBoot;
+    // 此连接可用于选择实例的最低快照修订。
+    uint64_t m_revisionFloor;
+    // 当前管理队首是否已经遇到背压；起点允许为零
+    bool m_controlBlocked;
+    // 管理输出连续背压起点，单调毫秒，仅在 m_controlBlocked 为 true 时有效
     uint64_t m_blockedSince;
     // 对端NODE自己的公开节点信息，须匹配已认证身份
     NetInterfaceDirectoryPoint m_node;
@@ -278,8 +331,6 @@ public:
     uint32_t m_weight;
     // 当前活跃或已预留的逻辑通道数
     uint32_t m_active;
-    // 此物理连接作为请求方已打开的逻辑通道数
-    uint32_t m_opened;
     // SERVICE角色完成注册，可以参与实例选择
     bool m_serviceReady;
     // 已请求关闭该物理连接，拒绝新的管理和路由工作
@@ -325,15 +376,27 @@ public:
     NetInterfaceFrame m_original;
     // 已预留目标容量但尚未收到远端OPEN成功回执
     bool m_pending;
+    // 发往请求方的业务记录须等待其 OPEN 成功回执提交运输
+    bool m_clientOpening;
+    // 发往服务端的业务记录须等待其 OPEN 通知提交运输
+    bool m_serviceOpening;
     // One credit window per direction. A blocked destination must not pin the
     // shared NODE input decoder and prevent unrelated channels from progressing.
     std::deque<NetObjectReference<NetGatewayNodeRecord>> m_forwardQueue;
     // 服务端到客户端的密文FIFO，记录持续占用节点的实际共享池
     std::deque<NetObjectReference<NetGatewayNodeRecord>> m_reverseQueue;
-    // 正向当前队头首次发送受阻的单调毫秒，0表示无阻塞
+    // 正向当前队头首次发送受阻的单调毫秒；队列非空时有效，允许为零
     uint64_t m_forwardBlocked;
-    // 反向当前队头首次发送受阻的单调毫秒，0表示无阻塞
+    // 反向当前队头首次发送受阻的单调毫秒；队列非空时有效，允许为零
     uint64_t m_reverseBlocked;
+    // 下一次访问从反向开始，防止整轮额度只能发一条时某个方向长期等待
+    bool m_reverseFirst;
+    // 首先报告结束的物理代次，0 表示仍开放；只排空它已提交给另一端的前缀
+    uint64_t m_closeSender;
+    // 开始排空的单调毫秒
+    uint64_t m_closeStarted;
+    // 业务端或源运输报告的原始结束原因
+    int32_t m_closeReason;
 
 public:
     /** 初始化无归属且未预留容量的空路由，两方向队列为空
