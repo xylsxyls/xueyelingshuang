@@ -5,10 +5,11 @@ chmod 777 ../ResourceFile/ResourceFile1.0
 chmod 777 ../MessageTest/MessageTest1.0
 chmod 777 ../FindText/FindText1.0
 chmod 777 ../Launch/Launch1.0
-chmod 777 ../NetServerManager/NetServerManager1.1
+chmod 777 ../NetServerManager/NetServerManager1.2
 chmod 777 ../LogTestServer/LogTestServer1.1
 chmod 777 ../DtwsServer/DtwsServer1.0
-chmod 777 ../NetClientManager/NetClientManager1.1
+chmod 777 ../NetClientManager/NetClientManager1.2
+chmod 777 ../NetClientManager/NetClientManagerGuard1.2
 chmod 777 ../LogTest/LogTest1.2
 chmod 777 ../LogSender/LogSendTest
 chmod 777 ./*.sh
@@ -16,8 +17,8 @@ chmod 777 ../../*/*/*.sh
 chmod 777 ../../*/*/*/*.sh
 chmod 777 ../../src/DllTest/DllProduce1.2
 chmod 777 ../../src/QtDllTest/DllProduce1.2
-chmod +x ../../tools/protobuf-3.3.0/bin/linux/x64/protoc ../../tools/protobuf-3.3.0/bin/arm/x86/protoc ../../tools/protobuf-3.3.0/bin/arm/x64/protoc
-chmod +x ../../tools/protobuf-3.19.3/bin/linux/x64/protoc ../../tools/protobuf-3.19.3/bin/arm/x86/protoc ../../tools/protobuf-3.19.3/bin/arm/x64/protoc
+chmod 777 ../../tools/protobuf-3.3.0/bin/linux/x64/protoc ../../tools/protobuf-3.3.0/bin/arm/x86/protoc ../../tools/protobuf-3.3.0/bin/arm/x64/protoc
+chmod 777 ../../tools/protobuf-3.19.3/bin/linux/x64/protoc ../../tools/protobuf-3.19.3/bin/arm/x86/protoc ../../tools/protobuf-3.19.3/bin/arm/x64/protoc
 chmod 777 ../../tools/git/git-diff.sh
 
 #sudo gedit /etc/profile
