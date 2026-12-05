@@ -229,10 +229,10 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(NetServerManager PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(NetServerManager PUBLIC rt)
-    include("${CMAKE_CURRENT_LIST_DIR}/../../../common/linux/LinuxArmAtomics.cmake")
-    target_linux_arm_atomics(NetServerManager PRIVATE)
+    netsender_link_arm_atomics(NetServerManager PRIVATE)
 endif()
 
 if(APPLE)
