@@ -152,16 +152,16 @@ static int Frame()
     const NetInterfaceFrame input = {7,0x0102030405060708ULL,9,NI_REQUEST,3,kFrame + 32};
     uint8_t out[sizeof(kFrame)] = {};
     uint32_t size = 0;
-    CHECK_TEST(NetInterface::encode(input, out, sizeof(out), size) == NI_OK && size == sizeof(out) &&
+    CHECK_TEST(NetInterface::fixedEncode(input, out, sizeof(out), size) == NI_OK && size == sizeof(out) &&
         !std::memcmp(out, kFrame, size));
     const uint32_t fields[] = {NI_REQUEST, 7, 0x05060708U, 0x01020304U, 9, 3};
     std::memset(out, 0xa5, sizeof(out));
     size = 0;
-    CHECK_TEST(NetInterface::encode(&input, out, sizeof(out), &size) == NI_OK && size == sizeof(kFrame) &&
+    CHECK_TEST(NetInterface::fixedEncode(&input, out, sizeof(out), &size) == NI_OK && size == sizeof(kFrame) &&
         std::memcmp(out, kFrame, sizeof(kFrame)) == 0);
     std::memset(out, 0xa5, sizeof(out));
     size = 0;
-    CHECK_TEST(NetInterface::encodeFields(fields, input.m_payload, out, sizeof(out), &size) == NI_OK && size == sizeof(kFrame) &&
+    CHECK_TEST(NetInterface::fixedEncodeFields(fields, input.m_payload, out, sizeof(out), &size) == NI_OK && size == sizeof(kFrame) &&
         std::memcmp(out, kFrame, sizeof(kFrame)) == 0);
     NetInterface decoder(3);
     CHECK_TEST(decoder.payloadLimit() == 3 && decoder.feed(kFrame, 28, size) == NI_NEED_MORE && size == 28);
@@ -191,9 +191,25 @@ static int Compact()
     CHECK_TEST(NetInterface::encodeCompact(input, buffer, sizeof(buffer), size) == NI_OK && size == sizeof(expected) &&
         !std::memcmp(buffer, expected, size));
     NetInterface plain;
+    plain.allowCompact(false);
     CHECK_TEST(plain.feed(expected, sizeof(expected), used) == NI_PROTOCOL_ERROR && plain.finish() == NI_PROTOCOL_ERROR);
     NetInterface compact;
-    compact.allowCompact(true);
+    CHECK_TEST(NetInterface::encode(input, buffer, sizeof(buffer), size) == NI_OK && !std::memcmp(buffer, expected, sizeof(expected)));
+    const uint32_t fields[] = {NI_REQUEST, 128, 0x05060708U, 0xf1020304U, 16384, 3};
+    std::memset(buffer, 0, sizeof(buffer));
+    CHECK_TEST(NetInterface::encode(&input, buffer, sizeof(buffer), &size) == NI_OK &&
+        size == sizeof(expected) && !std::memcmp(buffer, expected, size));
+    std::memset(buffer, 0, sizeof(buffer));
+    CHECK_TEST(NetInterface::encodeFields(fields, input.m_payload, buffer, sizeof(buffer), &size) == NI_OK &&
+        size == sizeof(expected) && !std::memcmp(buffer, expected, size));
+    NetInterfaceHandle legacy = nullptr;
+    CHECK_TEST(NetInterface::fixedCreate(0, &legacy) == NI_INVALID_ARGUMENT && legacy == nullptr);
+    CHECK_TEST(NetInterface::fixedCreate(8, &legacy) == NI_OK);
+    const bool fixedRead = NetInterface::feed(legacy, kFrame, sizeof(kFrame), &used) == NI_READY &&
+        used == sizeof(kFrame) && NetInterface::consume(legacy) == NI_OK &&
+        NetInterface::feed(legacy, expected, sizeof(expected), &used) == NI_PROTOCOL_ERROR;
+    NetInterface::destroy(legacy);
+    CHECK_TEST(fixedRead);
     CHECK_TEST(compact.feed(expected, sizeof(expected), used) == NI_READY && used == size);
     NetInterfaceFrame value = {};
     CHECK_TEST(compact.peek(value) == NI_READY && value.m_requestId == input.m_requestId && value.m_productId == 128 &&
@@ -335,7 +351,7 @@ static int Benchmark()
     {
         payload[i] = static_cast<uint8_t>(i);
     }
-    int32_t (*volatile encode)(const NetInterfaceFrame&, uint8_t*, uint32_t, uint32_t&) = &NetInterface::encode;
+    int32_t (*volatile encode)(const NetInterfaceFrame&, uint8_t*, uint32_t, uint32_t&) = &NetInterface::fixedEncode;
     const uint8_t header[] = {'N','I','F','2',0,2,0,3,0,0,0,7,0,0,0,0,0,0,0,1,0,0,4,0,0,0,0,9,0,0,0,0};
     uint32_t size = 0;
     CHECK_TEST(encode(frame, output, sizeof(output), size) == NI_OK && size == sizeof(output) &&
@@ -412,10 +428,10 @@ static int FrameBoundaries()
     stream[sizeof(stream) - 1] = 73;
     const NetInterfaceFrame input = {7,1,9,NI_REQUEST,3,kFrame + 32};
     uint32_t n = 0;
-    CHECK_TEST(NetInterface::encode(input, nullptr, 0, n) == NI_BUFFER_TOO_SMALL && n == sizeof(kFrame));
+    CHECK_TEST(NetInterface::fixedEncode(input, nullptr, 0, n) == NI_BUFFER_TOO_SMALL && n == sizeof(kFrame));
     uint8_t shortOutput[sizeof(kFrame) + 2];
     std::memset(shortOutput, 0xa5, sizeof(shortOutput));
-    CHECK_TEST(NetInterface::encode(input, shortOutput + 1, n - 1, n) == NI_BUFFER_TOO_SMALL && n == sizeof(kFrame));
+    CHECK_TEST(NetInterface::fixedEncode(input, shortOutput + 1, n - 1, n) == NI_BUFFER_TOO_SMALL && n == sizeof(kFrame));
     for (size_t i = 0; i < sizeof(shortOutput); ++i)
     {
         CHECK_TEST(shortOutput[i] == 0xa5);
@@ -435,15 +451,15 @@ static int FrameBoundaries()
             uint32_t& result = location == 0 ? body : (location == 1 ? slots[0] :
                 (form == 3 ? fields[1] : frame.m_productId));
             const uint32_t before = result;
-            const int32_t status = form == 0 ? NetInterface::encode(frame, target, sizeof(slots), result) :
-                form == 1 ? NetInterface::encode(&frame, target, sizeof(slots), &result) :
+            const int32_t status = form == 0 ? NetInterface::fixedEncode(frame, target, sizeof(slots), result) :
+                form == 1 ? NetInterface::fixedEncode(&frame, target, sizeof(slots), &result) :
                 form == 2 ? NetInterface::encodeCompact(frame, target, sizeof(slots), result) :
-                NetInterface::encodeFields(fields, frame.m_payload, target, sizeof(slots), &result);
+                NetInterface::fixedEncodeFields(fields, frame.m_payload, target, sizeof(slots), &result);
             CHECK_TEST(status == NI_INVALID_ARGUMENT && result == before && body == 0xa1b2c3d4);
             for (size_t i = 0; i < sizeof(slots); ++i) { CHECK_TEST(target[i] == 0x5a); }
         }
     }
-    CHECK_TEST(NetInterface::encode(input, target, 48, slots[12]) == NI_OK && slots[12] == sizeof(kFrame));
+    CHECK_TEST(NetInterface::fixedEncode(input, target, 48, slots[12]) == NI_OK && slots[12] == sizeof(kFrame));
     NetInterface decoder(3);
     const NetInterfaceFrame* view = nullptr;
     CHECK_TEST(decoder.feed(stream, sizeof(stream), n) == NI_READY && n == sizeof(kFrame));
@@ -1129,7 +1145,11 @@ static int CheckOutboundCompression(int32_t level, uint32_t threshold, bool reco
         const bool compressed = sample == 0 && size >= threshold;
         if (sample == 0) { CHECK_TEST(zipped + 8 <= size - size / 12); }
         if (sample == 2 || sample == 5) { CHECK_TEST(zipped + 8 > size - size / 12); }
-        const uint32_t wireSize = NET_INTERFACE_HEADER_SIZE + (compressed ? zipped + 8 : size);
+        const uint32_t bodyBytes = compressed ? zipped + 8 : size;
+        uint32_t headerBytes = 11; // 标记、种类、产品、八字节编号；类型和正文长度使用规范变长整数。
+        for (uint32_t value = messageType; ; value >>= 7) { ++headerBytes; if (value < 128) break; }
+        for (uint32_t value = bodyBytes; ; value >>= 7) { ++headerBytes; if (value < 128) break; }
+        const uint32_t wireSize = headerBytes + bodyBytes;
         std::vector<uint8_t> wire(wireSize + 1);
         uint32_t total = 0;
         CHECK_TEST(client->send(frame) == NI_OK);
@@ -1141,9 +1161,8 @@ static int CheckOutboundCompression(int32_t level, uint32_t threshold, bool reco
             CHECK_TEST(server.read(wire.data() + total, static_cast<uint32_t>(wire.size()) - total, received) >= 0);
             total += received;
         }
-        CHECK_TEST(total == wireSize && !std::memcmp(wire.data(), "NIF2", 4) &&
-            wire[31] == (compressed ? 1 : 0));
-        const uint8_t* payload = wire.data() + NET_INTERFACE_HEADER_SIZE;
+        CHECK_TEST(total == wireSize && wire[0] == (compressed ? 0xe5 : 0xe3) && wire[1] == kind);
+        const uint8_t* payload = wire.data() + headerBytes;
         if (compressed)
         {
             CHECK_TEST(!std::memcmp(payload, "NZC2", 4) && !std::memcmp(payload + 8, reference.data(), zipped));
@@ -4111,11 +4130,11 @@ static int GatewayTlsDrain(unsigned scenario, NetExecution& owner, const uint32_
     NetInterfaceFrame frame = {7, 5, 11, NI_DATA, sizeof(body), body};
     uint8_t plain[2 * (NET_INTERFACE_HEADER_SIZE + sizeof(body))];
     uint32_t frameSize = 0, accepted = 0;
-    CHECK_TEST(NetInterface::encode(frame, plain, sizeof(plain), frameSize) == NI_OK && frameSize == sizeof(plain) / 2);
+    CHECK_TEST(NetInterface::fixedEncode(frame, plain, sizeof(plain), frameSize) == NI_OK && frameSize == sizeof(plain) / 2);
     ++frame.m_requestId;
     ++body[1];
     uint32_t secondSize = 0;
-    CHECK_TEST(NetInterface::encode(frame, plain + frameSize, frameSize, secondSize) == NI_OK && secondSize == frameSize);
+    CHECK_TEST(NetInterface::fixedEncode(frame, plain + frameSize, frameSize, secondSize) == NI_OK && secondSize == frameSize);
     const uint32_t size = scenario == 6 ? frameSize - 1 : static_cast<uint32_t>(sizeof(plain));
     CHECK_TEST(server.write(plain, size, accepted) >= 0 && accepted == size && server.progress(now) >= 0);
     if (scenario != 1) { CHECK_TEST(server.close() == NET_INTERFACE_TLS_OK); }
