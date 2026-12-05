@@ -33,7 +33,7 @@ static int Run(const std::vector<std::string>& arguments, std::string& output, b
 {
     std::string program = CSystem::currentExecutablePathUtf8();
     program.erase(program.find_last_of("/\\") + 1);
-    program += isolated ? "NetServerLifetimeHost" : "NetServerManager1.1";
+    program += isolated ? "NetServerLifetimeHost" : "NetServerManager1.2";
 #ifdef _WIN32
     program += ".exe";
 #endif
