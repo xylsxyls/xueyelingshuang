@@ -1,0 +1,35 @@
+Cini 使用说明
+
+接入与后端
+通过 #include "Cini/CiniAPI.h" 引入 C++11 接口，链接目标 SDK 的 Cini。头文件、库、调用方必须匹配目标架构、编译器、C++ 标准库 ABI 和配置。当前 Cini 对象含独占状态，接入时用同一套头和库重新编译所有调用方。Windows 静态 Release 使用 /MT，DLL Release 的调用方使用 /MD，Debug 使用 /MDd。接口跨模块返回 std::string 和 std::vector，CRT 与迭代器调试级别必须匹配。Wasm32 和 Wasm64 分别使用相应的静态归档与 Emscripten C++ 宿主。
+Windows 上 Cini(path) 使用系统 Profile API；Cini(path, true) 使用 SimpleIni。Linux、Linux ARM、macOS、Android、iOS 和 Wasm 始终使用 SimpleIni。跨端需要一致的内存解析、键枚举与快照行为时，显式传 true。Windows Profile 使用绝对路径，避免系统对相对路径的特殊查找。Windows 两种后端均使用窄字符路径，路径须能以当前代码页表示；路径不可表示时，可由调用方读出字节后交给内存接口。
+本工程使用的解析器为 SimpleIni 4.17。SimpleIni 的内容使用 UTF-8，可带 BOM；分区名和键名对 ASCII 字母忽略大小写。输入应为不含内嵌零字符的单行文本字段。writeIni 要求键名非空且不含等号，首字符不能是 #、; 或 [。分区名不能含 ]，名称首尾不能是空格或制表符。键名、分区名和值都不能含 CR、LF 或零字节。违反这些约束时，内存和文件均保留原值。读取或删除时，名称中含零字节不会命中其前缀。SimpleIni 写入值时保留内存中的首尾空格或制表符，保存后重新解析会修剪它们。需要逐字节往返的值应选用没有首尾空白的表示。重复键保留最后一个值，无效行可以被跳过，loadData 成功不代表业务配置完整。必填项、容量限制和具体值域由调用方验证。
+
+内存读取示例
+    Cini ini("", true);
+    if (ini.loadData("[Section]\nport=8080\n[Log]\nlevel=info\n"))
+    {
+        std::string port = ini.readIni("port");
+        std::string level = ini.readIni("level", "Log");
+    }
+SimpleIni 使用空路径时只做内存操作。Windows Profile 使用空路径时读写无效。路径中含零字节会得到不可用实例，查询返回空，修改不生效，loadData 返回 false。data 在调用返回后即可释放。loadData(data) 在 SimpleIni 模式清除原配置再解析，空文本成功时配置为空。载入的字节数不含 C 字符串终止符，范围内有零字节会返回 false。解析失败后无法读取或保存部分快照，可用有效文本重新载入。Profile 模式返回 false，并保留文件状态。构造函数不报告文件读取状态；需要区分读文件失败、空配置和缺键时，可由调用方检查文件读取结果，再调用 loadData。
+
+接口速查与成本
+Cini(path, useSimpleIni = false) 复制路径。SimpleIni 有路径时同步读取并解析整份文件，文件不存在可从空配置开始首次写入。文件中含零字节或发生其他打开、读取错误时会阻止隐式覆盖；显式成功 loadData 后的写入仍使用构造路径。Profile 在每次操作时调用系统接口。
+readIni(key, section = "Section") 返回值的副本。缺键、空值和不可读均可返回空串。SimpleIni 查询只访问内存，成本取决于分区数、节内键数、名称比较和返回值长度；Profile 另有系统调用和缓冲区成本。
+SimpleIni 中省略 section 表示具名分区 "Section"，显式传 "" 表示首个节头之前的全局键。两处可以保存同名键；删除全局分区保留具名分区。UTF-8 分区名可含等号，键名可含右方括号。
+getAllSection() 返回分区名副本。getAllKey(section = "Section") 返回 SimpleIni 分区内的键名副本；Profile 固定返回空集合。SimpleIni 下可枚举并按其键名比较规则判断键是否存在，再区分空值。枚举访问多个条目且复制名称；反复查同一个已知键宜用 readIni。
+getFirstKey(section = "Section") 返回后端枚举顺序中的首键，缺节或空节返回空串。SimpleIni 直接取有序键表首项，不保证得到文件首行；Profile 通过系统键列表取第一项，受查询容量限制。
+setMaxLength(length) 和 setMaxSection(sectionNum) 只影响 Profile，默认各为 1024。length 是包含结尾零的字节预算，读取一个值最多返回 length−1 字节。首键列表需预留两个结尾零；容量不足时首键或值可能截断多字节字符。length 非正时读值、首键和分区枚举均为空。sectionNum 限制返回的分区数，非正时只停用分区枚举。枚举按两参数乘积计算总字节预算，受系统 DWORD 上限约束，只返回预算内的完整名称。只有扩大 sectionNum 才能提高返回的分区数量上限；增加 length 可提高值和首键的字节预算，也可容纳更长的分区名。系统查询从不超过 256 字节的缓冲区开始，接近容量时倍增并重新查询，直到读完或达到预算。
+writeIni(key, value, section = "Section") 新增或覆盖，deleteKey(key, section = "Section") 删除单键，deleteSection(section = "Section") 删除整节，包括空节。SimpleIni 删除最后一个键后仍保留空节。带路径时有效修改会尝试同步保存整份配置；空路径只改内存。载入内存数据后再向原路径写入会用当前快照覆盖文件内容。
+以上三个修改接口均返回 void，无法报告落盘错误。写盘失败时内存可能已有新值；需要确认持久化时应检查目标文件，必要时用新对象读回。整文件保存不提供事务或断电恢复。Wasm 在默认虚拟文件系统内读写，需要跨页面或进程保留配置时由宿主负责挂载和同步持久化存储。
+
+生命周期与使用选择
+解析器随对象析构释放，析构不写盘。对象不可复制或赋值，通过引用传递；返回的字符串和容器独立于对象寿命。SimpleIni 实例是独立快照，外部修改不会自动刷新。多个写入者使用同一路径时，应在加载、修改、保存全过程串行协调，以免旧快照覆盖新内容。调用方也应同步同一实例上的读取、修改和销毁。
+频繁读取时优先复用已经载入的 SimpleIni 对象。循环查询相同键时可复用键名和分区名字符串，避免每次从字面量构造临时对象；若值在业务阶段保持不变，也可保存 readIni 的返回副本。只需内存派生值时使用空路径。对有路径的 SimpleIni 连续调用 N 次 writeIni，可能产生 N 次整文件保存；对大配置应减少无变化的写入和重复枚举。Profile 调用成本受系统缓存影响，七端之间的绝对速度不能从这些调用路径推算。
+
+性能口径
+当前构建缺少性能测试数据。本次仅做功能验证，没有执行 --benchmark。Windows、Linux、Linux ARM、macOS、Android、iOS、Wasm 均无可归属于本次代码的延迟、吞吐或波动区间。
+CiniTest 的独立基准包含两个场景。第一个在同一对象上反复 loadData，输入为一个分区、64 个键、每个值均为 payload，包含清理上次解析结果的成本。第二个从已载入配置以固定键 k63 调用 readIni，包含查找、返回字符串副本和消费返回长度的成本。输入构造、文件读写、进程启动和首次预热在计时外。解析批次结束后在计时外核对 64 个键及全部值，再开始读取基准。
+复测时按平台、位宽、编译器、Release 配置、链接方式、CPU 和宿主版本分别记录。固定输入、CPU 亲和性及电源模式，关闭其他高负载任务；Node 保持相同 JIT 参数。PlatformTest 预热后以二倍步长校准批量，两次确认批耗时达到约 20 ms，最多 2^26 次。每进程取九批的单次耗时中位数、Q1、Q3 和原始值。需跨进程比较时先预热一次，再独立运行五次，报告五个中位数的中位数、四分位数和范围。遇到宽分布应记录环境及离散程度；本次没有验证重复运行的波动幅度。
+两个容量设置仅赋一个整数，无需单列性能数值。构造、枚举、文件写删和 Profile 查询依赖配置规模、路径及缓存状态，缺少分场景性能测试数据。

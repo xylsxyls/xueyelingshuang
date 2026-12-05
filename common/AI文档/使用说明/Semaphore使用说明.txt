@@ -1,0 +1,127 @@
+﻿Semaphore 使用说明
+更新日期 2026-11-22
+
+一、接入与生命周期
+
+六端共用 C++ 头文件 SemaphoreAPI.h。Windows 静态调用定义 STATIC_LIB；使用 DLL 时使用配套导入库。头文件、.inl、库、调用者的位宽、编译器、CRT、Wasm 线程模型均须匹配。Semaphore 和池配置都是按值布局的 C++ 类型，所有创建对象或传递配置的模块须使用同一批头库重新编译。Wasm 仅提供 C++ 接口。
+
+Linux ARM 构建：32 位 ARMv7 hard-float 选 BIT=arm32，64 位 AArch64 选 BIT=arm64。以下命令从仓库根目录构建 ARMv7 Release 静态库，头文件和库写入指定的私有 SDK 目录。
+    cmake -S src/Semaphore/scripts -B build/semaphore-arm32-lib -DBIT=arm32 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$PWD/build/sdk-arm32-lib"
+    cmake --build build/semaphore-arm32-lib
+构建 AArch64 时把命令中的 arm32 换成 arm64。构建共享库时指定 DLLLIB=dll，并使用单独的构建目录和 SDK 目录。目标架构与 Linux 宿主一致时使用本机编译器；在 x86 Linux 上交叉构建时，需要对应的 arm-linux-gnueabihf 或 aarch64-linux-gnu 工具链，也可以用 CMAKE_TOOLCHAIN_FILE 指定目标编译器和 sysroot。
+Linux ARM 的本地等待使用 futex，跨进程通知使用 POSIX 命名信号量。构造后检查 initializationResult()：目标 CPU、ABI 和 C++ 运行库须支持本库使用的无锁原子操作（含 64 位计数）。直接链接静态归档的调用者还需链接目标平台的线程库、rt，以及工具链需要时的 atomic。
+
+默认路径直接构造 Semaphore，检查 initializationResult().status == SEMAPHORE_OK，再将实例发布给线程。默认构造不会预建两个池，第一次需要相应记录时再建池。应用通过独立的 SemaphoreConfig 在构造前提供参数，每个实例单独生效；没有全局可变的本地等待配置。构造中申请资源或复制回调失败通过 initializationResult 报告，已成功预建的候选池在失败时清理。
+
+    SemaphoreConfig startup;
+    SemaphorePoolConfig& count = startup.configureCountPool();
+    count.initialCapacity = 8;
+    count.maxCapacity = 32;
+    SemaphoreWaitPolicy policy;
+    policy.m_promotionMilliseconds = 16;
+    if (startup.setWaitPolicy(policy).status != SEMAPHORE_OK) { return 1; }
+    Semaphore jobs(startup);
+    if (jobs.initializationResult().status != SEMAPHORE_OK) { return 1; }
+
+configureEventPool()/configureCountPool() 在配置对象上选中相应池并返回可写引用，只需预建其中一个时只调用对应函数。eventPool()/countPool() 返回配置持有的只读指针，空指针表示留给惰性创建。配置对象的 waitPolicy() 返回只读引用。构造会复制策略和回调，之后修改配置只影响后续构造。回调捕获的外部资源需要活到最后一次使用该池。给 std::function 赋值和复制调用方数据时，由调用方处理自身异常。
+
+给计数池设置增长和缩减回调时，用 startup.configureCountPool() 取得配置。在同一份配置上设 initialCapacity=0、maxCapacity=2、m_maintenanceBudget=1 时，若计数等待已升级并需要记录，即使 grow 请求 3 条也最多分配 2 条。缩减回调允许回收且满足空闲时间后，静止期每次 maintainCountPool 最多选 1 条记录缩减。检查返回状态、released 和 countPoolStatistics()。这组设置对事件池没有影响；事件等待使用自己的配置和维护入口。
+
+运行时可由多个线程对长寿命实例调用通知和等待。reset、换池、prepare、命名对象建连/关闭/撤名和析构要由所有者在外部静止期执行。先关闭业务入口、公布停止条件，按实际阻塞协议唤醒全部等待者，join 后关闭 IPC 并销毁实例。先发 eventAll 再让线程登记可能漏掉退出提示；将停止谓词与登记、确认或有限等待配合。计数等待需要足够的退出许可。进程之间各自构造对象并打开同名 IPC，进程内对象地址、池和原子成员不能直接放进共享内存传给另一个进程。
+
+二、三种通知的设计和接入陷阱
+
+计数通知用于任务或资源。先成功提交业务数据，再 signal/trySignal，wait 每次成功只消费一个许可。提前到达的许可积存，最大 UINT64_MAX，超过普通直接表示范围的极大计数需要池记录；满载时由调用者决定背压。先发通知再入队，或入队失败仍发通知，都会使许可与真实任务不匹配。
+事件通知用于状态变化。event 提示一个已经登记的等待者，eventAll 面向该次登记快照。没有登记者就没有后续可消费的事件。等待成功后重读业务状态或版本号。不要用事件统计任务数量。
+跨进程通知使用命名计数对象，创建者和打开者各自持有引用。结果不携带业务负载和请求编号。使用共享业务数据或其他 IPC 协议发送内容，用两个名称分别承担请求与响应，按业务代次核对回执。应答端先成功消费请求并完成对应工作，再发布回执；提前发送的命名或本地计数许可会积存，下一次组合等待可能直接消费它。
+本库以原子状态、等待记录和系统睡眠提示完成登记、重查和交付，库内不持有 mutex/condition_variable 协议。已有许可正常情况下直接 CAS；长时间未得许可的等待者升级为优先登记。计数等待者升级登记后，与事件等待者使用同一套记录检查和系统睡眠逻辑。两种登记仍各用自己的池，许可和事件不能互相消费。系统提前唤醒或单个等待片段结束时，线程会复查这条记录并沿用原调用的剩余时间。单次事件优先交给较早的合格登记者。OS 调度、分配器、回调和系统阻塞的进展及延迟受宿主影响。没有全局 FIFO 或硬实时保证。
+
+三、公开函数
+
+声明 | 参数、返回值与执行意图
+Semaphore(const SemaphoreConfig& config) | 构造时使用指定等待策略，只有显式配置的池才预建。初始化失败时通过initializationResult报告；对象只能清理。
+SemaphoreWaitPolicy waitPolicy() const | 按值返回本实例已生效的只读参数快照。
+Semaphore() | 无参数，初始化本地状态和等待后端；资源或原子能力失败记录在initializationResult中，不主动抛system_error。构造本身不打开命名对象。
+~Semaphore() | 无参数，外部静止后析构，释放自身资源；清理失败计入cleanupFailures，不通过析构唤醒仍在等待的线程。
+SemaphoreResult initializationResult() const | 查询本地后端初始化结果；非OK的对象不得交给工作线程使用。
+bool signal() | 内部无限重试竞争和满载；true已发布，提交后提示失败也返回true，其他错误false。
+SemaphoreResult trySignal(bool retryContention=false, bool retryCapacity=false) | 分别控制CAS与容量重试；committed=true表示已发布，即使提示失败也不可重投。
+bool wait() | 无限等待并消费本地许可；已消费返回true，即使交付同时遇到系统错误；未消费返回false。
+bool wait(uint32_t timeout) | 0立即探测，正数为总预算；按实际消费返回bool，与无参数版本一致。需要具体错误时用waitResult。
+SemaphoreResult waitResult() | 无限计数等待，成功为OK且committed=true；错误以结果返回。
+SemaphoreResult waitResult(uint32_t timeout) | 同上，0立即探测，正数为总预算；超时TIMEOUT且未消费。
+void reset() | 外部静止时清除本地计数，保留可复用池；不改变命名IPC，不是并发取消。
+bool event() | 提示一位已登记合格等待者；无目标也正常完成并返回true；已提交提示时返回true，即使系统提示失败，也不得重复发布。
+bool eventAll() | 提示本次快照中的全部合格等待者；正常完成或至少已提交一个提示时返回true，不包含未来登记者。true不保证所有系统提示调用均成功；需错误详情用tryEvent(true)，不能因部分错误重复广播。
+SemaphoreResult tryEvent(bool all=false, bool retryContention=false, bool retryCapacity=false) | 两项开关分别控制竞争和登记资源重试；无目标OK且committed=false。
+bool eventWait() | 无限等待事件；已消费提示true，包括交付同时遇到系统错误；未消费false。返回后仍须重查业务条件。
+bool eventWait(int32_t timeout) | 非正值立即false且不登记；正值为总预算，按实际消费返回bool，与无参数版本一致；详情用eventWaitResult。
+SemaphoreResult eventWaitResult() | 无限事件等待，结果报告提示或错误；不表示业务条件已经成立。
+SemaphoreResult eventWaitResult(int32_t timeout) | 非正值TIMEOUT且不登记，正值为总预算；得到提示后重查条件。
+SemaphoreResult configureEventPool(const SemaphorePoolConfig& config) | 输入容量/回调配置，外部静止时更换事件池；失败保留原池，配置字段见第四节。
+SemaphoreResult maintainEventPool(size_t& released) | 输出本次实际物理释放数，在工作预算内回收/缩容事件池；不是每次等待的配套动作。
+SemaphorePoolStats eventPoolStatistics() const | 返回事件池观测快照，不创建池、不充当登记屏障。
+SemaphoreResult configureCountPool(const SemaphorePoolConfig& config) | 外部静止且本地计数为0时配置独立计数池；失败保留原池，不影响事件池。
+SemaphoreResult maintainCountPool(size_t& released) | 输出本次计数池实际物理释放数，采用同样的工作预算及安全回收约束。
+SemaphorePoolStats countPoolStatistics() const | 返回计数池快照，包括优先登记及极大计数使用的记录，未创建时容量/字节为0。
+static bool setProcessDirectory(const std::string& directory) | 输入移动端已存在、当前UID拥有的绝对共享目录；进程启动静止期配置，首次使用后只接受同一路径。桌面/Wasm仅接受空路径。
+void createProcessSemaphore(const std::string& name, int32_t signalCount = 800000000) | 创建或加入命名计数；signalCount是正数最大许可数，不是初始值。兼容void不报告逐次失败，新代码优先Result版。
+SemaphoreResult createProcessResult(const std::string& name, int32_t signalCount = 800000000) | 参数同上；新建时初始计数0，已有对象不重置。Windows/移动端使用该上限，POSIX使用系统上限。仅独占创建取得撤名权。
+void openProcessSemaphore(const std::string& name) | 只打开已有名称，不创建；兼容void不报告逐次失败。
+bool tryOpenProcessSemaphore(const std::string& name) | 只打开已有对象，成功true，失败false；需要原因用Result版。
+SemaphoreResult openProcessResult(const std::string& name) | 打开已有名称并报告结果；已连接时保持当前连接，不借新name切换对象。
+void closeProcessSemaphore() | 外部静止后关闭本实例，失败记清理统计；可重复调用，不是其他线程的取消信号。
+SemaphoreResult closeProcessResult() | 同上并报告逐次结果；系统失败后仍尝试其他清理，未释放资源保留供后续重试。
+bool unlinkProcessName() | 仅POSIX/移动端独占创建者可撤销本代名称；成功消费撤名权，已有引用可继续使用。打开者/同名加入者以及Windows/Wasm返回false。
+bool processSignal() | 无限重试竞争及计数满，已发布true，其他错误false。
+int32_t tryProcessSignal(bool retryContention=false, bool retryCapacity=false) | 0已发布、1计数满、2未提交竞争、-1其他错误。详细结果用tryProcessSignalResult(相同两项参数)。
+SemaphoreResult tryProcessSignalResult(bool retryContention=false, bool retryCapacity=false) | 两开关分别控制竞争及容量重试；默认满载返回OVERFLOW、竞争未提交返回BUSY；committed为真实发布状态。
+SemaphoreResult processSignalResult() | 与普通processSignal相同重试策略，报告提交或实际错误。
+void processWait() | 无限命名等待，兼容void不报告逐次失败；不可以返回本身证明消费成功。
+bool processWait(int32_t timeout) | -1无限、0探测、正值总预算；成功true，超时或其他失败false，小于-1也为false。
+SemaphoreResult processWaitResult(int32_t timeout) | -1无限、0探测、正值总预算、小于-1为INVALID；成功消费一个命名许可。
+static uint32_t cleanupFailures() | 当前模块累计清理失败数，饱和不回绕；只观察，不清理，也不是每个对象的lastError。
+
+选择等待重载时要区分参数类型。无限本地计数等待用 wait() 或 waitResult()，有限版本的参数是 uint32_t，传 -1 会转成一个很长的有限超时。无限事件等待同样用无参重载，eventWaitResult(-1) 会立即返回 TIMEOUT。命名等待则约定 processWaitResult(-1) 表示无限等待。
+
+通知重试：开关按调用指定，均默认为false。允许容量重试时按实例配置先快速尝试，再睡眠退让；允许竞争重试时采用实例的处理器退避和让出时间片策略。
+
+第二个public（组合） | 参数、返回值与执行意图
+SemaphoreResult prepareSignalAndWait() | 外部静止时准备本地组合后端，两端对象分别调用；Windows影响对象以后所有等待，无恢复默认模式接口。IPC不需要此步骤。
+SemaphoreSignalWaitResult signalAndWaitResult(Semaphore& waitOn) | 当前对象发布本地许可后无限等待waitOn的本地许可；两对象须活到调用结束，允许同一对象，不保证两阶段原子完成。
+SemaphoreSignalWaitResult signalAndWaitResult(Semaphore& waitOn, uint32_t timeout) | waitOn含义同上；0尝试一次发送，成功后立即探测目标，空目标无需建计数池。正值将同一单调预算用于发送竞争重试和等待回执。发送已提交后等待超时不得重发整个组合。
+SemaphoreSignalWaitResult processSignalAndWaitResult(Semaphore& waitOn, int32_t timeout = -1) | 两个命名对象须已连接并活到返回，可为同一对象；-1无限、0发送后探测、正值总预算、小于-1拒绝且不发送。逐阶段读取signalState/waitState，UNKNOWN须按业务代次恢复。
+
+
+四、容量、等待和退让参数
+
+事件池与计数池各持有独立的 SemaphorePoolConfig。valid() 检查可寻址的初始容量、有限上限与维护预算，不创建记录或执行增长策略。initialCapacity 默认16，是预分配数及缩减下限，允许0。freeThreshold 默认0，仅用尽时评估增长；正值在取走一条现有记录、剩余空闲数小于或等于阈值时提前评估。例如初始容量2、上限4、默认增长策略，单个等待者占用一条记录后，阈值0时容量仍为2，阈值1时可提前增至4。提前增长失败时，已经取得这条记录的等待仍可继续；可从 lastGrowStatus 查看增长结果。maxCapacity 默认-1表示不设配置上限，仍受地址空间、分配和数值表示限制；有限值须不小于初始容量，0可禁止池分配。m_maintenanceBudget 默认64，允许1至64，约束一次整理的退役摘取工作量和维护的缩减候选数，实际释放数还取决于读者、空闲时间及安全回收。
+grow 为空使用 max(16, currentCapacity/2)，回调返回要增加的记录数。返回0表示拒绝增长。shrink 为空时关闭自动缩减评估；维护调用评估 shrink 回调的 shrinkCount 与 idleMilliseconds，后者为0表示禁用缩减。上层在空闲时择机 maintain，不需要每次等待后调用。回调可能并发、重复执行，保持短小、可重入其自身状态，避免递归调用同一池。统计的 capacity、freeCapacity、retiredCapacity、reservedCapacity、retainedBytes、successfulGrowCount、lastGrowStatus 均为观测，不构成下一次申请成功的保证。released 输出实际物理释放数。
+SemaphoreWaitPolicy 先默认构造，再修改字段并交给 setWaitPolicy；校验失败返回 INVALID 且保留先前策略。所有时间单位均为毫秒。
+m_promotionMilliseconds 默认32，允许0至UINT32_MAX-1，0使竞争等待立即转入优先登记。
+m_localSlice 默认32，1至UINT32_MAX-1，本地阻塞后最长补查间隔，单位毫秒，可跨秒。较大的值会延长兼容后端提示被其他等待者消费后再次核对谓词的时间；无限等待也按这个片段补查。有限调用以剩余总预算截短一次睡眠；本地消费或优先登记遭遇 CAS 失败时沿用本次调用期限。
+m_mobileSlice 默认1，m_posixSlice 默认2，范围均为1至999，分别用于移动映射和桌面 POSIX 有限 IPC 等待补查。Windows 原生命名等待由内核负责。
+m_capacityAttempts 默认4096，允许0至UINT32_MAX；m_capacitySleep 默认1，范围1至UINT32_MAX-1。容量重试耗尽快速次数后每轮睡眠，0次表示从第一次容量不足即退让。只有允许重试容量的调用会等待后续释放，满载且没有消费者时可能一直等。
+例如在构造前把 m_capacityAttempts 设为 3、m_capacitySleep 设为 7，调用 setWaitPolicy 并检查返回 OK，再用这份 SemaphoreConfig 构造实例。对已经满载的命名信号量调用 processSignal()，前三次发布失败后立即重试，第4次仍满载才请求休眠7毫秒；满载持续时后续每轮照此休眠。7毫秒是交给系统的休眠时长，线程实际恢复执行要看调度。需要立即处理背压时，使用 tryProcessSignalResult(true, false) 并检查 OVERFLOW 和 committed。
+m_contentionYieldInterval 默认16，至少1，CAS 连续竞争失败达到此轮数后让出时间片。m_initialPauses、m_maximumPauses 默认16、256；0≤初值≤上限≤1024。x86/x64 从初值倍增至上限，其他架构只执行周期退让。这些参数与等待许可的系统睡眠分别生效。
+每次调用的 timeout、try 重试开关和创建 IPC 的 signalCount 由对应接口传入。系统能力、协议布局、计数位宽与可用地址空间是实现边界。IPC 最大计数要求正数，不能用池的 -1 约定替代。
+
+五、结果、所有权与平台差异
+
+Result 的 status 说明完成、超时、容量/竞争、资源、系统或宿主结果，nativeError 保留平台错误码；committed 指本次已交付/积存或已消费。提示失败与提交可以同时发生，已提交不能重发。组合接口分别检查 signalState 与 waitState。发送竞争耗尽预算时可能返回 TIMEOUT、NONE、NONE，本次请求尚未提交。发送 DONE 且等待 NONE 的超时，只继续等待对应回执；UNKNOWN 要按业务代次对账，盲目重试整个组合会重复发布。prepareSignalAndWait 在并发启动前按需对两个本地对象分别调用，检查返回。对应的教学 main 位于 src/Semaphore/Semaphore/src/Semaphore.cpp 末尾，已逐行注释。
+Windows 使用命名内核信号量。新建时应用正的上限，加入同名既有对象时沿用既有上限。最后一个引用关闭后系统释放名称，不能显式撤名。Linux/macOS 使用 sem_open，容量服从系统的信号量上限；创建参数不产生独立的较小上限。仅独占创建者可以撤销本代名称，已有打开引用仍可使用，撤名后可以创建同名新代。所有参与者须遵守同一所有权协议；在创建者仍持有撤名权时从库外删除并重建同名对象，会让按名称清理的操作作用于新对象。
+Android/iOS 先由宿主设置当前 UID 拥有的已有绝对共享目录，两端使用同一路径。iOS 跨 App/扩展需要实际可访问的共享容器。首次尝试打开或创建移动 IPC 前必须成功设置目录；首次尝试就会锁定目录选择，即使建连失败也不能在同一进程中换目录。名称非空、不含 NUL 或斜杠，移动端最多30字节，桌面还受系统命名空间规则约束。共享计数使用8字节文件映射和有界睡眠。先让创建端完成初始化，再向加入端公布名称；并发打开可能看到文件尚未就绪，应按业务启动协议协调重试。建连失败报告错误；不要修复或截断未识别的文件。加入者只关闭自己的引用。部分关闭失败后停止使用该连接，调用 closeProcessResult 重试清理；确认创建者异常死亡后的遗留名称由上层按代次和所有权处理。
+Wasm 主线程或无 pthread 模块可以发布本地许可并消费现有许可，真正需要阻塞时报告 UNSUPPORTED。pthread 工作线程可阻塞等待本地计数或事件。Wasm 的命名 IPC 不受支持。名称和超时参数合法时，创建、打开、发布、等待及命名组合的 Result 接口都返回 UNSUPPORTED，发布和消费阶段均未提交。非法名称、非正创建上限、超时小于 -1 仍可先返回 INVALID。关闭空连接可重复成功。
+
+六、接口成本和性能选择
+
+已有许可的本地收发通常仅需原子操作。冷等待需要登记、系统睡眠和调度；广播还要遍历本批合格记录。Windows 准备本地组合等待会把相应对象切换到事件等待后端。仅在经常发送后立即等待回执的对象上启用，常规计数或事件广播建议先使用默认后端。已知峰值的长寿命实例可预建池，使第一次阻塞不必承担建池开销；预建和过高容量会增加启动成本与保留内存。阈值较高倾向提前增长，缩减预算较小会分摊维护工作，也可能推迟内存回落。外部等待业务条件时使用阻塞或有限等待，避免循环 wait(0)。
+固定的请求—回执流程优先使用相应的组合接口，可利用支持后端的系统组合通知/等待；需要分别处理发布与消费、跨调用穿插业务工作时使用分步接口。创建命名对象涉及系统调用或映射，复用连接。较小补查间隔有利于尽快观察谓词，但会增加周期性唤醒；较早升级优先登记提高长期等待者机会，也会更早使用池。
+
+2026-11-20 实测记录（Windows x64，VS2013/v120，Release）
+用例 43，空闲阻塞：没有发布者时调用 wait(1200)，实际经过 1206.495 ms 后超时；同期进程 CPU 时间增量为 0.000 ms（GetProcessTimes 的内核态与用户态时间之和）。这是一次空闲等待观测，CPU 读数受系统计时粒度限制。
+用例 43，资源回落：白盒构建完成 100 轮事件池构造、重新配置和析构，跟踪到的存活分配从 7 笔回到 7 笔，净增 0 笔。另做 1000 轮实例构造、signal()、wait(0) 和析构，进程句柄从 54 个回到 54 个，净增 0 个。
+用例 47，真实队列集成：静态库消费者通过多生产者、单消费者队列提交 8000 项，消费 8000 项，结束时剩余许可 0。该用例记录交付数量，未测量每秒吞吐量。
+
+专项性能数据：本轮未运行性能基准。当前版本缺少本地计数吞吐、竞争及冷/热唤醒延迟、事件广播、命名 IPC 往返、组合调用和池循环的专项测量，也缺少与基线同条件比较的增减百分比。Wasm 本轮仅验证功能。配置校验、只读快照、清理失败计数及撤名按正确性验收，无需逐函数测速。
+用例、预期、实际运行平台和未测范围见 src/SemaphoreTest/SemaphoreTest/SemaphoreTest.h。

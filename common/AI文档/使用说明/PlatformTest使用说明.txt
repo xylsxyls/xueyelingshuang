@@ -1,0 +1,31 @@
+PlatformTest 使用说明
+
+一、准备测试工程
+PlatformTest 提供 C++ 用例选择和批量性能计时。各测试工程登记自己的用例、断言和数据，生产库无需链接 PlatformTest。Windows 使用与调用方位数、配置及运行库匹配的 DLL 或静态库。测试 version 脚本示例为：
+"$CLOUD_REBUILD" Compress 32 dll debug same
+"$CLOUD_REBUILD" PlatformTest 32 dll debug same
+
+测试源码包含 "PlatformTest/PlatformTestAPI.h"。VS 工程沿用版本脚本准备的 SDK include 和 lib，CMake 工程包含 src/PlatformTest/PlatformTest/src/PlatformTest.cmake，在创建可执行目标后调用 platform_test_link(目标名 "${SDK_ROOT}")。运行动态版本时，须让加载器能从对应 SDK 的 lib 找到匹配的 DLL。测试非导出的生产函数时，准备被测库的静态版本。Wasm32 与 Wasm64 分别构建并链接 PlatformTest.a，Debug 使用 PlatformTestd.a；各自使用独立 SDK 目录。
+
+二、登记和运行用例
+用例编号从正整数开始，按递增顺序登记；回调返回 0 表示成功。普通 C++ 程序的入口示例：
+#include "PlatformTest/PlatformTestAPI.h"
+static int CheckSum() { return (2 + 2 == 4) ? 0 : 1; }
+int main(int argc, char** argv)
+{
+    const LibraryTestCase cases[] = {{1, false, CheckSum}};
+    return LibraryCaseSelection::run(argc, argv, cases);
+}
+默认或 --all 执行全部登记用例，--instant 执行常规用例，--stress 执行标为压力的用例，--cases 1,3-4 按编号选择。无效编号、包含未登记编号的范围或空的选择返回 2，有用例失败返回 1。库在调用线程执行用例；用例表和捕获的对象须存活到 run 返回。
+
+三、读取基准数据
+LibraryBenchmark::run 接收场景名、执行一批操作的回调和可选的每次迭代操作数。回调按给定次数执行真实接口并返回校验值。输入构造、数据库准备、校验数据的打印等应放在计时范围外，除非这些工作本身就是被测操作。输出的 median_ns、q1_ns、q3_ns 分别为每个操作耗时的中位数及上下四分位数；samples_ns 保存九个样本，checksum 可用来检查工作量。比较数据时保持目标架构、构建配置、工作负载与宿主相同。接口吞吐数据随工作负载而定，具体数值见被测工程的 Test 主头文件。
+
+四、运行平台
+Windows、Linux 和 macOS 的原生可执行文件可由 CTest 启动。Android 由宿主设备工具部署至设备，iOS 需要 Xcode、签名应用或模拟器。移动端设备运行器在宿主独立编译。HttpWorkTest 单独提供 HTTP 测试源站，按需用 src/PlatformTest/PlatformTest/src 编译。
+Wasm 将同一 C++ 测试入口分别编成两种位宽的模块。使用 Node 运行 src/PlatformTest/PlatformTest/src/package_library_test.js <测试工程名> --wasm32 <32位构建目录> --wasm64 <64位构建目录> --output <空目录>。HttpWorkTest 另传 --origin <可达的测试源站URL>。Node、浏览器和微信开发者工具分别通过宿主入口加载模块；实际可用位宽由宿主决定，指定不支持的位宽时会报告错误。
+浏览器本机复测可执行 node src/PlatformTest/PlatformTest/src/serve_library_tests.js <成对包的父目录> <端口>，打开 http://127.0.0.1:<端口>/<工程名>/LibraryTestHost.html?bits=32 或 bits=64。HttpRequestTest 默认从同源服务读取二进制媒体、回显 POST 正文并检查 404。微信可用打包时的 --origin 或页面的 origin 参数指向设备可达的测试源站。
+
+2026-11-22 配对包复现
+16 个基础库由 15 个 C++ 测试工程覆盖，HttpWorkTest 同时覆盖 HttpRequest 和 HttpService。Windows 的 x86、x64 均运行 Debug、Release 及各库 main 示例。12 个 Wasm 配对包分别在 Node、Chrome 运行 32 和 64 位模块，共 48/48；逐一核对 SHA-256 及实际内存位宽。项目负载及数值见对应库的使用说明。
+当次产物位于 src/temp/LibraryTestReview/wasm-pairs。进入包目录执行 node run-node.js 32 或 node run-node.js 64，浏览器通过 HTTP 打开 LibraryTestHost.html。临时目录仍在时，可从 src/temp/R12-core/验收汇总.json 查阅该次的运行结果。

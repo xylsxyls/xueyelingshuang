@@ -1,0 +1,100 @@
+﻿第三方库接入规范
+版本：1.6
+更新日期：2026-12-06
+阅读入口：仓库使用说明.txt
+
+一、保存一套可追溯的上游版本
+
+每个上游单独放在 tools/<库名>/。含预编译制品的库存放 LICENSE、可复现制品的源码包 <库名>-<版本>.tar.xz，以及有实际内容的 include、lib。纯头文件库直接把上游分发的完整头树存入 include，保留 LICENSE 和上游要求的归属声明。以 RapidJSON 为例，头文件本身就是编译输入，只需 include 和 LICENSE。存在构建宿主工具时才增加 bin。没有对应产物时不建空目录。
+从上游取得原始源码，核对发布签名或摘要。下载格式为 ZIP、gz、bz2 等时，先解包再以 tar 和 XZ 压缩。保留原始许可、NOTICE、所需第三方归属和实际应用的补丁。维护者在二次封装的 common/AI文档/使用说明 使用说明注明版本、来源、原始及仓内包校验值、必要构建参数和本地差异。构建过程中间文件、单独的构建脚本和 README 不放在此目录。
+仅源码接入的依赖在封装库中编译；单头文件 SDK 按官方用法接入。不同上游即使供同一封装库使用也分别保存。升级时先验证实际工具链、公开接口、许可证、真实调用和性能，再替换对应平台的交付物。
+使用预编译第三方库时，业务工程和测试工程的 scripts 只保留自身构建入口、before/after 和实际引用的链接配置。第三方制库、解包或安装脚本不放入这些目录。缺少可用配置时按第二节报告路径并暂停，宿主工具查询见第四、五节。维护所需的版本、编译选项和本地差异记录在封装库使用说明中。
+
+二、确定目标与目录
+
+platform 为 windows、linux、arm、android、wasm、mac-intel、mac-apple-silicon、iOS-arm、iOS-intel-simulator 或 iOS-apple-silicon-simulator。arm 表示 Linux ARM。Apple 平台名已经区分 CPU 和真机/模拟器。macOS、iOS 不能单独作为目标。x86、x64 在目录中分别表示该平台的32位、64位。 Android 同一位宽可能对应不同 CPU。手工发布前核对具体库使用说明；显式准备 Android SDK 时，应选与工具链 ANDROID_ABI 或 CMAKE_ANDROID_ARCH_ABI 一致的归档。例如 Mini-XML 的 android/static/x86 为 armeabi-v7a，android/static/x64 为 arm64-v8a。
+include 下先放公共头，再依次按 platform、static/dynamic、x86/x64、debug/release 存放差异。每一层都保留上游头的相对路径。相同路径、相同内容只存一份，文本头若仅 LF/CRLF 不同也可以共用一份。只在某目标存在的头留在该分支。只适用64位的头仍放 x64。只有差异才建对应的头目录。
+例如 include/google/protobuf/stubs/atomicops.h 是公共版本，include/wasm/google/protobuf/stubs/atomicops.h 是 Wasm 的版本。两者在目标 SDK 中都发布为 google/protobuf/stubs/atomicops.h。没有 windows 头目录时，Windows 仍可用公共头和匹配的 Windows 库。include/windows/x64/vendor.h 可省略链接方式和编译配置两层。
+个别目标必须整体采用另一套头时，在该变体目录放一个空的 .header-root，并存放这个目标的完整头树。从这里重新选择头，公共层独有的文件不进入目标 SDK。这个标记仅供 thirdparty.sh 读取。Protobuf 的 3.3.0 和 3.19.3 分别位于 tools/protobuf-3.3.0 和 tools/protobuf-3.19.3，各自维护完整头树、宿主工具、目标归档和源码包。
+lib 下固定为 lib/<platform>/<static或dynamic>/<x86或x64>/。Windows 在平台和链接方式之间再加编译器运行时 mt、md 或 mdd，分别表示 /MT、/MD、/MDd。只为实际交付的组合建目录。本批不分发 /MTd。库的静态或动态链接方式独立于 CRT，动态库的导入库和对应运行时放入同一动态分支。
+示例：lib/windows/mt/static/x64/libprotobuf-lite.lib、lib/windows/mdd/static/x86/libprotobuf-lited.lib、lib/wasm/static/x64/libprotobuf-lite.a、lib/iOS-apple-silicon-simulator/static/x64/libexample.a。
+第三方库必须交付 Release，Debug 可选。CloudRebuild 将调用方的 debug/release 原样传给 thirdparty.sh。release 只选择 Release，缺少时报告路径并暂停。debug 先选整组 Debug，只有整组没有可用库才退到整组 Release。两组均缺失时同样暂停。按一个键后跳过该包，继续后面的构建；标准输入关闭且未确认时返回失败。回退的库沿用实际文件名。
+库目录有两种排法，均位于选定位宽目录之下。
+1）平铺时，库名去掉扩展名和 ABI 版本后的 d 后缀表示 Debug，其余表示 Release。目录内有四个带 d 的库、五个不带 d 的库，debug 选这四个，release 选五个。没有带 d 的库时，debug 也选这五个。只有带 d 的库时，release 暂停。DLL、导入库及 PDB 随对应配置发布。
+2）上游正式库名本身以 d 结尾，或两种配置不能靠文件名区分时，必须增加小写 debug/、release/ 层，只建有交付物的目录。只要存在任一配置子目录，就按目录确定配置。子目录里的每个文件都保留原名，libd.lib 既可在 release/，也可在 debug/。例如 Zstandard 的 Release 归档存放在 lib/wasm/static/x86/release/libzstd.a。
+建包时由维护者按上游构建配置摆放文件。before 传递所需配置，thirdparty.sh 直接采用上述目录或后缀约定。脚本不根据包名、头文件或二进制内容猜测真实配置，也不逐个补齐另一配置的组件。
+例如上游交付的 zstd.lib 是 Release，应放入 x64/release/zstd.lib。若误将它平铺在 x64/，且没有配置子目录，实际选择结果如下：
+    只有 zstd.lib：请求 debug 复制并登记 zstd.lib；请求 release 找不到不带 d 的库，提示并暂停。
+    同时有 zstd.lib 和 helper.lib：请求 debug 只复制并登记 zstd.lib；请求 release 只复制并登记 helper.lib。Release 已选到库，不会因缺少 zstd.lib 暂停。
+运行时 DLL 同样按配置摆放。例如上游 Release 文件 onnxruntime_providers_shared.dll 的名称以 d 结尾，与之配套的 onnxruntime.dll、DirectML.dll 一起放入 release/。三者随配置复制，均不产生链接记录。
+有配置子目录时，和 debug/、release/ 同级的普通文件是两种配置共用的依赖，文件名不参与配置判断。发布时先取公共文件，再取选中子目录的文件，同名时选子目录文件。例：x64/libd.lib 是只提供 Release 的闭源依赖，x64/debug/libad.lib、x64/release/liba.lib 是本库。debug 复制并登记 libd.lib 和 libad.lib，release 复制并登记 libd.lib 和 liba.lib。缺 debug/ 时 debug 取公共文件和 release/；release/ 缺失时，公共依赖本身不能代替本库的 Release。
+脚本以 tools 实际交付的文件为准，不要求 before 列出应有的组件数。始终保持同一目标平台、位宽和静态或动态链接方式。Windows 默认 Debug 先找 mdd，必要时按 md、mt 顺序查同目标；先遍历可用 Debug，再查 Release。发布者须保证回退的二进制与调用方 ABI 兼容，尤其是 MSVC 静态库的 CRT 和迭代器调试配置。
+
+三、在 before 中发布
+
+脚本入口是 tools/thirdparty.sh。XUEYELINGSHUANG 是仓库根目录环境变量，值以 / 或反斜杠结尾。选项放在包名前，路径用双引号。手工发布示例
+    bash "${XUEYELINGSHUANG}tools/thirdparty.sh" zstandard windows mt static x64 release
+    bash "${XUEYELINGSHUANG}tools/thirdparty.sh" zstandard wasm static x86 release
+    bash "${XUEYELINGSHUANG}tools/thirdparty.sh" zstandard arm static x64 release
+纯头文件库在 before 中使用下列命令。它沿用同一套目标拆解、头文件选择和替换规则，只发布头文件，不登记 link 或 vendor 归档。使用这个选项的包只交付头和许可；脚本遇到 lib 目录、源码压缩包或显式 THIRDPARTY_FILES 会报错。也可加 --header-map 查看实际文件来源。含二进制的库（如 Mini-XML）必须按目标准备配套头和库。
+    bash "${XUEYELINGSHUANG}tools/thirdparty.sh" --headers-only rapidjson "$@" || exit 1
+发布后，C++ 实现可从 SDK 的 include 搜索路径包含 "rapidjson/document.h"。
+before 接收 CloudRebuild 的 BIT、dll/lib、debug/release、scope，可原样传入或覆盖上游配置：
+    bash "${XUEYELINGSHUANG}tools/thirdparty.sh" "$vendor" "$@" || exit 1
+    bash "${XUEYELINGSHUANG}tools/thirdparty.sh" "$vendor" "$1" lib release "$4" || exit 1
+后一种始终接静态 Release 依赖。before 原样传入 "$1"。CloudRebuild 的 BIT 可传 32、64，或将本节的平台前缀与 32、64 直接拼接。前缀为 arm、wasm、android、mac-intel、mac-apple-silicon、iOS-arm、iOS-intel-simulator、iOS-apple-silicon-simulator。例如 mac-intel32、mac-intel64、android64、iOS-arm64。arm32/arm64 始终选 Linux ARM 的 lib/arm，wasm32/wasm64 始终选 lib/wasm。只有 32/64 查询宿主系统：Windows 选 lib/windows，Linux 选 lib/linux，其他宿主使用显式平台形式。BIT 的选库规则独立于 THIRDPARTY_PLATFORM、CMake 系统名、工具链和 sysroot 环境变量。
+Android、Mac 和 iOS 的新 BIT 已接入 --before：平台前缀确定目录，32/64 分别对应 x86/x64 子目录。当前仅准备依赖，实际构建入口尚未接入目标工具链；目录缺件时沿用已有暂停规则。也可直接指定平台和位宽，适用于已知目标或跨宿主准备桌面库。例如：bash "$thirdparty" mxml android static x64 release。Apple 平台名见第二节。Windows 默认 Release 取 mt、Debug 取 mdd；可用 THIRDPARTY_CRT 选择其他 CRT。手工调用可按前例把平台、链接类型和位宽分开传递。
+各端使用同一个第三方包时，before 直接调用 --print-rely。仅当工程需要按平台改变依赖、链接类型或部署内容时，使用 platform=$(bash "$thirdparty" --target-platform "$1") || exit 1。查询只输出目标平台目录名，使用与复制相同的规则。
+发布到所选 SDK 的 include/<库名> 和单层 lib。版本包（如 protobuf-3.3.0）在原生 SDK 使用不含末尾版本号的头目录 protobuf；Wasm 用完整包名与回执对应。现有封装可用 THIRDPARTY_INCLUDE_NAME 指定专用头目录。CLOUD_REBUILD_SDK_ROOT 可设置独立 SDK。
+before 默认通过 --print-rely 接收实际选中的链接输入。只需其中部分文件或需要指定链接顺序的调用方可用 THIRDPARTY_FILES 逐行给出名称；Windows 可用 THIRDPARTY_WINDOWS_FILES。显式目录布局中的公共依赖仍一起交付。
+脚本先选公共头，再用匹配的变体覆盖同名路径。缺少某层差异目录时继续使用已选头；同级其他分支的文件不会参与。若某个路径并非所有继承公共层的目标都提供，应把它放回适用分支。含二进制的 SDK 发布须同时有有效头文件和匹配的目标库。
+--header-map 用同一选择规则，对每个最终文件只输出一对以 NUL 分隔的源路径和 SDK 相对路径。对含二进制的库，此模式要求目标库目录存在，可在该目录尚未交付所选 Debug/Release 制品时单独检查头。正式发布仍会核对库文件，缺件时失败。
+公共 lib 同时保留带 d 和不带 d 的库。在同一公共 SDK 上切换位宽或 CRT 时先完整运行 version，由 before 覆盖相应制品。需要并行构建不兼容目标时使用不同 SDK 根目录。目标缺件时脚本输出包名、配置和查找路径。before 必须传播未获确认的失败。无人值守构建不等待按键，也不从既有公共 SDK 取旧同名文件冒充成功。
+每次调用先在该 SDK 内暂存头库，并预检公共目录和库路径的类型。发布阶段用 .thirdparty-publish.lock 串行替换同一 SDK 的文件。遇到常规文件错误或可捕获的终止信号时，恢复本次调用已更换的旧制品，撤回新增项。若系统也阻止恢复，脚本保留锁和备份，错误输出给出备份路径。进程被强制终止或断电后如有残留锁，应先确认没有在运行的发布者并核对备份和 SDK 后再恢复。
+
+四、在 before 中查询宿主工具
+
+宿主是执行工具的电脑。目标是本次要生成库或程序的平台。例如 Windows x64 编译 wasm32，宿主查询得到 windows、x64，复制的归档取 lib/wasm/static/x86/。查询独立于 BIT、THIRDPARTY_PLATFORM 和 CMAKE_SYSTEM_NAME，只读取宿主信息或包内 bin。
+    thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
+    host_platform=$(bash "$thirdparty" --host-platform) || exit 1
+    host_bits=$(bash "$thirdparty" --host-bits) || exit 1
+--host-platform 输出一行目录名，支持 windows、linux、arm（Linux ARM）、mac-intel、mac-apple-silicon。--host-bits 输出宿主默认位数目录 x64 或 x86。只需要运行工具时直接使用 --host-tool，一次取得相对于包根目录的路径。
+    package=protobuf-3.3.0
+    tool=$(bash "$thirdparty" --host-tool "$package" protoc) || exit 1
+    src="${XUEYELINGSHUANG}src/ProtoMessageManager/ProtoMessageManager/src"
+    "${XUEYELINGSHUANG}tools/$package/$tool" -I="$src" --cpp_out="$src" "$src/ProtoMessage.proto" || exit 1
+--host-tool 接收包目录名和工具基名。Windows 自动补 .exe。64 位宿主依次检查同一个包、同一宿主平台的 bin/<平台>/x64/<工具>、bin/<平台>/x86/<工具>；32 位宿主只检查 x86。按工具文件是否存在选择，第一个存在的文件即为结果。例如 Windows x64 上当前 protobuf-3.3.0 返回 bin/windows/x86/protoc.exe。
+候选均缺失时向 stderr 列出实际检查的路径。默认返回非零；在 --host-tool 前加 --pause-missing 可按键跳过生成步骤，调用方收到空字符串。工具的执行权限、运行时及 32 位兼容环境由宿主提供。若封装支持显式提供外部生成器，应由其 before 校验外部工具版本。宿主工具查询、目标 SDK 发布使用同一个包名，运行工具、选择输入和输出目录由调用方负责。
+
+五、在 before 中接收链接记录
+
+before 的开头固定为 librariesrely=()，紧接 :<<!EOF! 至 !EOF! 的完整 DllRelyTest 示例。必须保留整个示例，包括四个参数赋值、only 判断、CloudRebuild 调用和 project 记录。随后写真实项目依赖块，再写第三方复制、宿主工具查询与生成命令；最后一行统一回传。完整开头见《仓库使用说明.txt》第四节。
+需要链接发布的第三方库时，加 --print-rely 并用命令替换接收字符串。普通复制调用保持原有输出。下面是兼容 Bash 3 的写法，适用于单个或多个链接输入。
+    thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
+    records=$(bash "$thirdparty" --print-rely "$vendor" "$1" lib "$3" "$4") || exit 1
+    while IFS= read -r record; do
+        if [[ -n $record ]]; then librariesrely+=("$record"); fi
+    done <<< "$records"
+ProtoMessageManager 的实际写法如下。切换包只改 version。复制、配置回退、链接记录和宿主工具定位都通过 thirdparty.sh 完成。
+    thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
+    version=3.3.0
+    package=protobuf
+    vendor="$package-$version"
+
+    records=$(bash "$thirdparty" --print-rely "$vendor" "$1" lib "$3" "$4") || exit 1
+    while IFS= read -r record; do
+        if [[ -n $record ]]; then librariesrely+=("$record"); fi
+    done <<< "$records"
+
+    src="${XUEYELINGSHUANG}src/ProtoMessageManager/ProtoMessageManager/src"
+    tool=$(bash "$thirdparty" --pause-missing --host-tool "$vendor" protoc) || exit 1
+    if [[ -n $tool ]]; then
+        "${XUEYELINGSHUANG}tools/$vendor/$tool" -I="$src" --cpp_out="$src" "$src/ProtoMessage.proto" || exit 1
+    fi
+--print-rely 在成功发布并清理后向 stdout 输出每行一条记录，字段之间是实际 Tab。原生库输出 link 和 SDK/lib 中的文件名；Wasm 的 .a 输出 vendor 和相对于仓库根的 tools/... 归档路径。链接文件按本次选择顺序返回，显式 THIRDPARTY_FILES 保持声明顺序。Windows 的 .dll、.pdb 随库复制，链接记录使用 .lib 或 MinGW 的 .dll.a。Linux、Android 的 .so（含版本号）和 Apple 的 .dylib 本身可以作为链接输入，Wasm 返回 .a 的 vendor 来源路径。多库维持每行一条，before 逐行接收。与 --headers-only 合用时返回空结果；--header-map 是独立的查询模式，与 --print-rely 互斥。错误写 stderr，调用方必须检查退出码。不可将多行合成一条数组记录，也不要在发布前单独扫描 SDK/lib 猜本次输入。
+正式发布含二进制的库时默认允许按键跳过缺件。宿主工具查询可在第一个参数位置加 --pause-missing 启用相同行为。缺少可发布的目标库、头文件或宿主工具时，脚本用 stderr 显示路径并等一个按键。按键后当前步骤返回成功，stdout 为空，before 继续执行。按 Ctrl+C 可取消。标准输入已关闭且未收到按键时，以非零状态结束。参数、复制或生成器执行出错仍按错误处理。
+跳过头库发布时，现有 SDK 保持原样，before 不登记本次链接记录。头库发布和宿主工具查询可分别跳过；只缺目标库时仍用同包的工具生成源码。version 只从 tools 取第三方输入。手工补齐同版本、同配置的依赖后可直接重编 VS 工程。
+only 仍执行复制、查询、生成和依赖收集。统一回传使用下面这行，只有 before 负责添加协议前缀及结束标记。
+    printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return
+
+整理头文件前记录各目标最终头的相对路径和内容。用空 SDK 对比整理前后文件清单和摘要，只有经确认的文本换行差别可以忽略，同时核对平台专有头在其他端确实缺席。手工和 CloudRebuild 两种输入应得到同一组头库。切换目标时复核旧文件已清除，并核对目标架构、CRT、链接和真实接口运行。未实测平台在使用说明中列出。

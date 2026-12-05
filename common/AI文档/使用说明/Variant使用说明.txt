@@ -1,0 +1,49 @@
+﻿Variant 使用说明
+2026-11-22
+
+接入和存储
+包含 "Variant/VariantAPI.h"，链接与目标平台、CPU、Debug/Release 和库类型匹配的 Variant SDK。Windows 使用配套的导入宏、运行库和 STL 配置；Wasm 使用对应 wasm32 或 wasm64 的头与静态归档。对象和 std::string 跨模块传递要求一致的 C++ ABI。
+Variant 独占一个值，默认构造为 INIT。类型号依次为 INIT=0、INT32=1、UINT64=2、DOUBLE=3、STRING=4、BLOB=5。数值和不超过 16 字节的字节串保存在对象内，超过 16 字节的 STRING/BLOB 拥有独立堆块。16 是内联阈值，使用方无需配置。各实例各自管理内存，同一对象的写入、读取和借用由调用方协调。
+
+构造、赋值与读取
+传入 int32_t、uint64_t 或 double，保存对应类型的原生值。读取时先查 type()，再用对应的 static_cast；异型或空数字读为零。static_cast<std::string> 只拷贝 STRING/BLOB，数值转十进制文本用 toString()。
+const char* 构造和赋值产生 STRING，遇首个 NUL 停止，nullptr 产生空 STRING。std::string 构造和赋值产生 BLOB，按 size() 完整复制。保存 A、NUL、B 三个字节可用 Variant v(std::string("A\0B", 3))。
+Variant(text, type) 按指定类型解释文本。INT32 使用十进制前缀，允许开头空白和符号，溢出饱和，无法转换时读为零。UINT64 按 strtoull 的十进制前缀规则处理符号和溢出；业务若禁止负号或尾随字符，应先完整校验。DOUBLE 可读标准点号及库所在 C 运行库的小数点；Windows 各模块独立静态链接 CRT 时，调用方修改区域设置只作用于该 CRT。文本构造按可识别的数字前缀读取；有严格输入格式要求时，应在调用前检查整个字符串。
+空文本构造数字会保留所选类型、size()==0，数值读取为零，toString()/toBlob() 为空。需要可原样反序列化的数值零时，用对应的数值构造函数。
+
+按长度写入、读取与传输
+assignBytes(data, size, type=BLOB) 从至少 size 个可读字节复制，可取当前对象的有效子区间。size 为零时允许空指针；空指针配非零长度、非法类型或错误数值宽度均返回 false。分配失败也返回 false，原值不变。常规构造及复制赋值的堆分配失败会抛出异常。
+isValidBlob(size, typeNumber) 和 isValidBlob(bytes, typeNumber) 仅校验类型与长度。INIT 只接受 0，INT32 接受 4，UINT64/DOUBLE 接受 8，STRING/BLOB 接受任意长度；调用方另设输入大小上限。Variant(bytes, type, true) 按同一规则恢复；非法输入得到 INIT，与合法空 INIT 的区分须在构造前做。
+data() 和 size() 返回原生字节的只读视图。空值 data()==nullptr；非空 STRING 也不附加 NUL。指针只在对象有效且内容未变期间借用，赋值、移动、交换、清理或析构后重新取。跨线程传递优先转移对象所有权，跨生命周期保存使用独立副本。
+toBlob() 拷贝完整原生字节，toString() 给整数输出十进制，给 DOUBLE 按 classic 区域输出 17 位有效数字，给 STRING/BLOB 原样返回字节。两者都有接收 std::string& 的重载，覆盖旧结果，空值清空结果。原始输出不带类型标签；跨架构传输须约定类型、宽度、浮点表示及字节序。
+
+赋值、比较与生命周期
+复制构造和复制赋值产生独立值，赋值表达式返回当前实例的引用。移动构造和移动赋值把源恢复为 INIT，自移动保持原值。swap 交换完整内容；clear 恢复 INIT，释放独占堆块。擦除限于本对象管理的字节，外部源数据、输出和副本拥有各自的生命周期。
+== 和 != 比较长度与原始字节，忽略类型号。空 INIT、空 STRING 和空 BLOB 字节相等；需要类型敏感比较时同时检查 type()。浮点也按位比较，正零和负零不同。
+Variant.cpp 末尾的注释 main 展示含 NUL 的负载、原始校验、数值与文本转换、复制、两种移动、交换和清理。示例把状态 STRING 与负载 BLOB 交换，随后可分别读回 sent 和 3 个原始字节。
+
+Linux ARM 构建
+在仓库根目录选择 BIT=arm32（ARMv7 GNU/Linux hard-float）或 BIT=arm64（AArch64 GNU/Linux）。库本身无需 protobuf。可在对应 ARM 机器使用本机 C++ 编译器；在 x86 Linux 上准备 arm-linux-gnueabihf 或 aarch64-linux-gnu 的 GCC/G++，或显式传入 Linux 交叉工具链。
+    abi=arm64
+    export CLOUD_REBUILD_SDK_ROOT="$PWD/src/temp/Variant/sdk-linux-$abi-lib-release"
+    build="$PWD/src/temp/Variant/build-linux-$abi-lib-release"
+    cmake -S src/Variant/scripts -B "$build" -DBIT="$abi" -DDLLLIB=lib -DDEBUGRELEASE=release
+    cmake --build "$build"
+共享库选 DLLLIB=dll，调试配置选 DEBUGRELEASE=debug；每种 ABI、配置和链接方式使用独立的 SDK 和构建目录。Variant 对象包含指针和与平台对齐规则相关的存储。跨架构传输应使用约定的类型、长度和字节序，不能传整个对象的内存镜像。
+
+接口成本与使用选择
+读取 type/size/data、匹配类型的数值读取、两种尺寸校验均无需扫描内容。短文本的 const char* 入口仍要寻找结束符；已知长度的原始输入用 assignBytes 可以省去长度扫描或临时 std::string。
+复制长值要复制所有字节。稳定长度反复赋值可复用现有堆块；在堆内缩短会擦除裁掉的尾部。之后增到超过当前有效长度仍会重新分配。长值转短值、clear、析构及覆盖旧长值均包含旧内容擦除成本。
+==/!= 先比较长度，长度不同即可返回；等长时按原始字节比较，最坏需要读完整数据。只需比较标签的分支可直接使用 type()。
+转交长值时移动构造与 swap 只转移固定大小的存储；移动赋值还要清理目的对象的旧值。只在当前作用域读字节时用 data()/size()。需要长期持有时选复制；连续取原始字节或整数文本时可重复使用同一输出 std::string，减少容量增长。DOUBLE 文本每次使用格式化流，二进制协议可直接读取原生位表示后按协议编码。
+
+性能数据与验证范围
+本次不做性能测试。六端均缺少对应当前工作负载的性能测试数据。上节给出的是实际拷贝、分配、擦除和借用的成本来源；没有实测 ns/次、吞吐及跨进程重复性数据。
+VariantTest 提供 13 个场景，分别覆盖 1024 字节复用赋值、标量构造/赋值、16/64/4096 字节赋值、内联/堆复制、整数文本、4 KiB 输出、含初始分配和最终擦除的移动链、显式长度写入及只读借用。字节赋值、复制和移动场景还读回类型和首字节；移动链包括最初的分配和最终析构。type、size 和长度校验无需为每个重载单列数字。等长比较、DOUBLE 文本、收缩擦除及异常路径缺少独立性能测试数据。
+功能验证覆盖 Windows x86/x64 和 Node wasm32/wasm64 的 Debug、Release；Windows 分别验证静态库和 DLL。Linux ARMv7 hard-float 和 AArch64 的 Debug/Release 已交叉构建，在 QEMU Debian 环境通过静态库功能测试及共享库消费示例。四个配置的场景检查各 41157 项、0 失败。Linux x86 系列、macOS、Android 和 iOS 已审查源码与构建入口。四个功能用例均可单独选择，其中用例 4 只验证基准校验和。测试选择、场景输入及预期见 src/VariantTest/VariantTest/VariantTest.h。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。
+Windows i9-14900HX，VS2013 v120，x64 Release。括号内是各独立进程中位数的最小值和最大值。
+Variant 重复赋入 1024 字节 25.364（25.084 至 29.529） ns/次。

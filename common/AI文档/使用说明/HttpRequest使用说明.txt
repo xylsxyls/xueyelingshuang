@@ -1,0 +1,50 @@
+﻿HttpRequest 使用说明
+更新日期　2026-11-22
+浏览器跨源请求媒体时，目标源站应在预检中允许使用的 Range、If-Range、If-None-Match，并在实际响应的 Access-Control-Expose-Headers 中公开 Content-Range 和 ETag，供回调读取。
+
+一、发起请求
+
+发送前可调用 HttpClientOptions::setTimeoutMs(毫秒)，范围为 1 至 2147483647。原生端还可调用 setMaxRedirects(次数)，使用正数、0 或 -1。超出范围时设置函数返回 false，原值保持有效。
+
+包含 HttpRequest/HttpRequestAPI.h，使用 HttpRequestClient::httpGet 或 httpPost 和一次完成回调。地址必须包含协议和非空主机；IPv6 字面量用方括号包围，显式非空端口仅接受 0 至 65535 的十进制数字。地址包含 ASCII 控制字符、空格或反斜线时立即拒绝。httpPost 按字节发送 std::string 正文，接纳后返回 MD5(url + body) 的 32 位小写文本，可用于业务关联。httpGet 接纳后返回 true。调用结束后可以释放传入的地址、正文和选项，回调捕获对象须保持有效。
+HttpClientOptions 默认总超时 30000 毫秒，响应上限 16 MiB。可在发送前用 setMaxResponseBytes 设置正数上限或 -1 采用接口可表示的最大容量。Wasm 单次交付的正文及选定响应头合计最多 2147483647 字节。原生 m_maxRedirects 默认为 8，0 禁止跟随，-1 可在超时预算内继续跟随。Wasm 的重定向次数由宿主决定。m_range 可填 bytes=0-1023，m_ifRange 可传原 ETag，保留引号。m_ifNoneMatch 支持缓存协商，m_contentType 指定请求内容类型。原生调用方更新库时需要使用同批公共头重新编译 HttpClientOptions。完整 HTTP 响应由 m_status、m_body、m_etag、m_contentRange 表示。调用方先检查 m_error，然后按 200、206、304、404 或 416 等状态处理。正文可含 NUL。
+默认最多同时保留 32 个不同的传输。在首个有效请求前调用 HttpRequestClient::setLimits(并发数, 可缓存的私有CA字节数) 可修改默认值。并发数接受正数或 -1，原生 CA 缓存大小默认 65536，设 0 仅允许缓存使用系统 CA 的连接，设 -1 取消大小限制。两项仅在参数全部合法时生效，首次请求已接纳后配置冻结。方法、URL、正文及全部选项完全相同的在途调用共用一次请求，每个调用方分别收到一次通知。原生完成回调在工作线程执行，Wasm 完成回调在宿主事件循环执行。响应引用的有效期到本次回调返回。五个原生端在进程内最多缓存一个空闲 easy，仅在协议、主机、端口和私有 CA PEM 完全相同时借用。服务器允许保活时可跨请求使用同一条 TCP/TLS 连接。完成一次传输后重置方法、正文、头、超时和回调。失败的句柄会关闭，超过当前缓存限额的 CA 只用于当前请求。原生所有者卸载库前从回调外调用 shutdown 并等待结束，此后该进程拒绝新请求。
+
+二、证书与运行环境
+
+五个原生端通过 libcurl 8.23.0 发送 HTTP/HTTPS。HTTPS 校验主机名和信任链，m_authorityPem 为空时使用系统信任源，访问使用自家 CA 的 HTTPS 服务时按请求传根证书 PEM。网关自定义 TLS 字节通道由 CEncodeDecode 提供。访问 /video/、/audio/ 等公开 HTTPS 媒体时可使用系统信任，不需要把网关根写入系统证书库。
+Windows 使用 Schannel。Linux x86-64 发布库静态包含供 curl 使用的独立 mbedTLS，读取目标机的 CA bundle，仓内构建默认 /etc/ssl/certs/ca-certificates.crt。Apple 原生构建使用带 Apple SecTrust 的 OpenSSL 后端，Android 使用支持系统 CA 的 wolfSSL。移动端启动实际 HTTPS 传输时检查 curl 的系统信任能力。
+Wasm 由 Node 和浏览器的 fetch 或微信小程序 wx.request 发起。m_authorityPem 在 Wasm 中必须为空，需要由宿主信任私有 CA。测试 Node 可以在启动前设置 NODE_EXTRA_CA_CERTS。浏览器跨域环境需要服务端开放相应来源并暴露 ETag、Content-Range。小程序正式部署需要后台的合法请求域名。微信已收到的无长度正文由平台自身缓存，调用方配置的上限控制交付给 Wasm 的字节数。
+
+三、依赖准备
+
+tools/libcurl 含 LICENSE、curl-8.23.0.tar.xz、公共头和目标归档。归档 SHA-256 为 8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5。before_HttpRequest.sh 使用 tools/thirdparty.sh 将头放入目标 SDK 的 include/curl，Windows 库名为 libcurl.lib 或 libcurld.lib。64 位 Release 静态 CRT 归档位于 tools/libcurl/lib/windows/mt/static/x64/libcurl.lib。Linux x86-64 共享库位于 tools/libcurl/lib/linux/dynamic/x64/libcurl.so.4，glibc 要求至少 2.34。Wasm 使用宿主传输，不需链接 curl。
+构建 HttpRequest 时，Windows 和 Linux 直接链接 before 从 tools/libcurl 选出的成品。当前 Windows 包使用 Schannel，Linux 包使用 mbedTLS 和目标系统的 CA 文件。缺少目标归档时，before 报错并指出需要补入的位置。
+
+Linux ARM32 对应 arm32（ARMv7-A、hard-float、32 位），ARM64 对应 arm64（AArch64、64 位）。before 按这两个目标分别使用 tools/libcurl/lib/arm/dynamic/x86、x64 下的 libcurl.so.4。两种架构均使用 curl 8.23.0，私有静态链接带文件系统支持的 mbedTLS 3.6.8，ELF 依赖 libc.so.6，最低符号版本要求 glibc 2.34。公开证书链从 /etc/ssl/certs/ca-certificates.crt 读取，目标镜像应提供 CA 证书包；私有 CA 通过请求选项中的 PEM 传入。部署时携带对应架构的 libcurl.so.4。HttpRequestTest 的 CMake 会将其放到测试程序同目录，并让 ELF 通过 $ORIGIN 查找。
+补充其他平台的预编译包时，Apple 需选用支持系统信任的 libcurl（OpenSSL 与 Apple SecTrust），Android 需同 ABI 的 libcurl 与启用系统 CA、证书及文件系统的 wolfSSL。按 common/AI文档/第三方库接入规范.txt 存放实际产物。
+Apple 与 Android 构建 HttpRequest 和 HttpWorkTest 时实际链接目标 SDK 的 lib/libcurl.a。CMake 从同次目标构建的 curl 8.23.0 导出项 CURL::libcurl_static 取得 TLS 库、平台框架和链接选项，并核对归档 SHA-256。默认在目标 SDK 的 lib/cmake/CURL 查找。包单独存放时传 -DCURL_DIR=<目标 curl 安装目录>/lib/cmake/CURL，并用 -DCMAKE_PREFIX_PATH=<目标 TLS SDK 路径> 提供所需依赖。
+
+四、功能测试与基准
+
+HttpWorkTest 的 --client、--reject、--limits、--reuse、--uncached-ca、--public 及 --benchmark 模式共用正式客户端接口，覆盖二进制正文、Range、ETag、重定向、响应限长、错误证书、主机名与合并在途请求。详见 src/HttpWorkTest/HttpWorkTest/HttpWorkTest.h。CMake 打开 LIBRARY_TEST_BENCHMARKS 后执行 ctest -V -L performance。端到端延迟从提交到开始处理完成回调，顺序请求回环源站，校验状态及 5 字节正文。预热 10 次后统计 90 次。
+客户端功能测试可以在源站地址及可选 CA 文件后加 --all、--instant、--stress 或 --cases 3,5-8。客户端的独立场景编号为 3–12，编号及各项预期见 HttpWorkTest.h。
+2026-11-22，i9-14900HX，Windows x64 VS2013 Release 及 Node 双位宽 Release 访问独立进程的回环源站。逻辑处理器 8、10，每次仅有一个在途请求。计时从提交 httpGet 至完成回调入口，每次校验 HTTP 200 和 5 字节二进制正文。各配置预热一个完整进程并采五个独立进程，每个进程每种场景另预热 10 次并测 90 次。以下为各进程中位数的中位数、[Q1, Q3] 及全距，单位 µs/请求。
+Windows x64 / 关闭连接的 /video/sample　481.500 [471.850, 497.800]，全距 456.850–538.450。
+Windows x64 / 允许复用的 /keep-media　112.250 [107.200, 113.150]，全距 103.000–116.500。
+Node Wasm32 / 关闭连接的 /video/sample　1063.000 [942.700, 1115.350]，全距 933.000–1278.450。
+Node Wasm64 / 关闭连接的 /video/sample　1110.650 [1108.500, 1159.800]，全距 1040.050–1183.400。
+原生复用场景对同一源站连续发送 GET；Wasm 的连接池由宿主管理。本次缺少外网传输、TLS 握手及多请求并发的性能数据。
+
+2026-11-22 独立接口基准，i9-14900HX，Release，固定逻辑处理器 6；Windows x64 使用 VS2013，Wasm 数据使用 Node 24.0.0（--no-liftoff）时采集。先预热一个进程，随后连续运行五个进程；每个进程从校准批量的九次测量取中位数。下列数值为五个中位数的中位数、[Q1, Q3] 和最小–最大值，均按每次调用计算。
+Windows x64　httpGet 同步拒绝 file 协议　7.963 ns　[7.953, 8.077]　7.538–8.190。
+Node Wasm32　httpGet 同步拒绝 file 协议　32.865 ns　[32.288, 33.397]　31.806–35.627。
+Node Wasm64　httpGet 同步拒绝 file 协议　77.363 ns　[71.216, 79.147]　67.607–104.690。
+缺少 Linux ARM 真机上的同步拒绝耗时。实时请求还包含 DNS、调度及传输；完整回环请求的基准见 HttpWorkTest.h。
+2026-11-22 功能实测。Windows x64、QEMU Linux ARMv7 hard-float、AArch64、Node Wasm32 和 Wasm64 各通过 1–3，均包含真实回环请求。另在独立 ARM Linux 来宾使用仅在测试期间有效的证书，正式 HttpRequest 通过系统 CA 和显式 PEM 请求均收到 200，错误签发者、错误域名均由 TLS 拒绝，其后再次使用系统 CA 仍收到 200。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+HttpRequest 检查 URL 的主机和端口，非法地址须在提交时被拒绝；另验证私有与系统 CA。公网 TLS 性能缺少该轮数据。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。
+本轮与 HttpService 共用 HttpWorkTest。Wasm 配对包使用 HttpWork 名称。

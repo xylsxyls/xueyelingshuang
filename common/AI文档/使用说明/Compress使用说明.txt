@@ -1,0 +1,69 @@
+Compress 使用说明
+2026-11-22
+
+一、选择数据格式
+业务代码包含 Compress/CompressAPI.h，所有操作同步完成。库使用 Zstandard 1.5.7。每次压缩生成一个带内容校验和的标准帧；解压也接受省略校验和或内容长度的标准帧。输入必须来自同一约定的帧格式。
+
+上层已保存原长（例如 NZC2）时使用 raw 接口。先用 rawCompressBound(n) 求容量，返回 0 表示上界无法表示。按上界准备输出，调用 rawCompress(dest, written, src, n, level)，其中 written 入参为容量，成功后为压缩帧长度。n 可以为 0，两个指针仍须有效。所有压缩重载的 level 范围均为 0 至 9，省略参数取 7，显式 0 选择 Zstandard 默认等级。
+解压用 rawUncompress(dest, plainBytes, src, frameBytes)。两个长度分别初始化为目标容量、可读输入长度，必须使用不同变量。成功后分别得到实际原长和首帧消费长度。按协议检查原长和业务上限；只接受一帧时还要核对消费量等于传入长度。连续帧按消费量推进输入，每次调用前把输出长度重新设为当前可写容量，把输入长度设为剩余字节数。
+返回 COMPRESS_OK 表示成功；COMPRESS_INVALID_ARGUMENT 表示指针、等级或长度参数用法错误，COMPRESS_BUFFER_TOO_SMALL 表示输出不足，COMPRESS_DATA_ERROR 表示帧无效，COMPRESS_NO_MEMORY 表示编解码器申请内存失败。失败时长度输出为 0，缓冲区中的字节不能交付。
+
+二、带四字节原长头的接口
+格式是本机字节序 uint32_t 原长加一个标准数据帧。跨字节序的协议宜自行编码长度并使用 raw 接口。uncompressBound(src) 仅读取原长，调用前须确保至少四个可读字节；空指针返回 0。声明长度来自输入，用它分配空间前应先检查业务预算。
+缓冲区压缩先用 compressBound(n) 求包括头在内的总容量，检查非零，再调 compress(dest, capacity, src, n, level)。n 必须大于 0。将成功返回的实际字节数传给 uncompress(dest, capacity, src, size)。解压检查外层原长、实际解码长度和整帧消费量，含尾随字节或第二帧即失败。失败后返回长度为 0，目标可能已有部分解码字节，须丢弃。封装帧的缓冲区接口无法用长度区分合法空明文与失败。
+字符串支持嵌入 NUL。compress(src, level)、uncompress(src) 按值返回；连续处理多个包可使用 compress(dest, src, level)、uncompress(dest, src) 复用目标容量。处理外部输入优先使用 uncompress(dest, src, maxOutputBytes)，传入可接受的最大明文字节数；-1 取消业务上限，0 仅接受空明文，其他负数或越限清空目标。空结果无法区分空明文和解码失败，需要明确状态码时使用 raw 接口。
+
+三、生命周期与成本
+调用方在同步调用期间持有输入、输出和长度变量。指针接口使用分离的有效缓冲区，容量为实际可写字节数；size_t 转为 uint32_t 之前须检查范围。不同线程可共享只读输入，分别持有长度和输出。无需创建、初始化或释放 Compress 实例。字符串分配可能抛出标准库异常，异常时调用方应丢弃本次结果。
+每次 raw 压缩都创建并释放编码上下文。调用方固定缓冲区可以复用存储；分离的目标字符串可复用容量，原地字符串操作需要临时对象保护输入。已知原长且目标容量足够或帧较小时直接解码；省略原长或需要较大扩容时分块解码，按实际输出增长。流式路径受 Zstandard 默认最大窗口限制。maxOutputBytes 约束明文字节数，编解码上下文和内部窗口还有独立内存开销。
+频繁调用时按真实载荷选择等级，连同压缩后字节数比较耗时。调用前准备输入、复用目标存储，把日志和数据生成放在测量区外。随机数据、小包和重复数据应分别测量，下面的固定输入只代表该场景。
+
+四、构建与示例
+先用 before_Compress.sh 经 tools/thirdparty.sh 准备目标 SDK 的 include/zstandard 和对应 lib。Windows 的默认 Release 使用 /MT，Debug 使用 /MDd；Release 测试使用静态库，Debug 测试使用 DLL。DLL 边界传递 std::string 需要一致的编译器、STL 配置及共享的动态 CRT；各模块分别静态链接 /MT 时应使用调用方缓冲区接口，或将 Compress 静态链接进同一模块。Wasm32 和 Wasm64 分别链接匹配的 Compress.a 和 libzstd.a。Zstandard 包名中的 zstd 自带 d，各位宽目录用 debug/、release/ 明确配置。Wasm Debug 缺少单独的 Debug 归档时，从同位宽 release/ 取 libzstd.a。仓内提供 Windows x86/x64、Wasm32/Wasm64、Linux x86-64 和下述两种 Linux ARM 归档。macOS、Android、iOS 需先准备对应 CPU、系统和设备或模拟器 ABI 的第三方归档。
+可运行示例在 src/Compress/Compress/src/Compress.cpp 末尾。将逐行注释的代码作为独立消费者编译，包含 SDK 公开头并链接同配置的库。示例使用 13 字节含 NUL 的输入，覆盖全部公开函数和重载。
+
+Linux ARM 接入
+arm32 对应小端 ARMv7-A、VFPv3-D16、GNU EABI hard-float，依赖位于 tools/zstandard/lib/arm/static/x86/release/libzstd.a。arm64 对应小端 AArch64 LP64（ARMv8-A），依赖位于同级 x64/release/libzstd.a。x86、x64 在这里表示归档位宽。为两个目标分别使用独立的 SDK 和构建目录。
+从仓库根目录构建 Linux arm64 Release 静态库的示例（Bash）：
+    bit=arm64
+    export CLOUD_REBUILD_SDK_ROOT="$PWD/src/temp/Compress/sdk-$bit"
+    bash src/Compress/scripts/before_Compress.sh "$bit" lib release only
+    cmake -S src/Compress/scripts -B "src/temp/Compress/build-$bit" -DBIT="$bit" -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$CLOUD_REBUILD_SDK_ROOT"
+    cmake --build "src/temp/Compress/build-$bit"
+设置 bit=arm32 即构建 32 位版本。在 x86-64 Linux 上分别使用 aarch64-linux-gnu-g++、arm-linux-gnueabihf-g++ 及配套 C 编译器；自选工具链时给 CMake 传 -DCMAKE_TOOLCHAIN_FILE。使用 CloudRebuild 时，在命令里直接写目标架构。例如：
+    "$CLOUD_REBUILD" Compress arm32 dll debug same
+    "$CLOUD_REBUILD" Compress arm64 dll release same
+应用包含 Compress/CompressAPI.h。Release 静态链接顺序为业务对象、-lCompress、-lzstd；动态库已链接该架构的 Zstandard，部署时让加载器能找到 libCompress.so。Debug 的 Compress 库名带 d。应用和动态库需要匹配的 C++ 标准库及 std::string ABI。
+ARM 归档使用 Clang 19.1.7、Debian 12 GNU sysroot 和上游 build/cmake 的 libzstd_static，开启位置无关代码。Release 选项为 -O3 -DNDEBUG -g0，ZSTD_BUILD_SHARED、ZSTD_BUILD_PROGRAMS、ZSTD_BUILD_TESTS、ZSTD_MULTITHREAD_SUPPORT、ZSTD_LEGACY_SUPPORT 均为 OFF。arm32 使用 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard，arm64 使用 aarch64-linux-gnu 的默认 ARMv8-A 基线。上游版本及许可见 https://github.com/facebook/zstd/releases/tag/v1.5.7 和 tools/zstandard/LICENSE。仓内包与官方发布包的 637 个普通文件逐文件相同。
+SHA-256 校验值：
+    上游 zstd-1.5.7.tar.gz    eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+    仓内 zstd-1.5.7.tar.xz    c80dffe427526cf96d008926aa66d2af7226ea19e7ed5471379901bc9c8bbcf7
+    Linux arm32 libzstd.a     0dce5cca8025a9e37d2a32463e1fd1195fcfff1d27ce180c03b67e618e7e2b84
+    Linux arm64 libzstd.a     fe09fa8b8133b766a8697701edeb59d6eab4ec2a5a4bcfc50af3beafa75eceb4
+两个 ABI 均在 QEMU 的 Debian 12 用户空间通过了功能测试。Linux ARM 真机缺少性能测试数据。
+
+五、性能与适用范围
+已有字符串接口测量（2026-11-22），本次未运行性能测试。以下是相同负载及公开接口的已有记录，本次重建的二进制缺少性能测试数据。
+输入为 65,536 字节，字节 i 取 (17×i + i/113 取整 + i/1024 取整) 对 127 的余数。Zstandard 3 级生成 1,845 字节，复用目标字符串容量，解压后逐字节检查。限额解压使用独立的10字节无内容长度RLE帧及4字节外层原长头，解为65537个Z。每次调用传入精确限额，批次验证总长并在计时外逐字节校验。前两项使用同一份原文及其压缩结果，限额解压使用另一份输入。容量估算与参数合法性无须单独计时。
+Windows x64 Release，Intel Core i9-14900HX，VS2013 v120 /MT。两组各先预热一个进程，再顺序运行七个独立进程。每个进程自行预热、校准批量并采九批，用各批操作数归一化。单位为微秒/次，两列是在同一逻辑 CPU 6 上依次执行的独立批次，各列给出七个进程中位数的中位数 [最小值, 最大值]。
+  compress（Zstandard 3 级）    36.830 [36.750, 38.406]    37.112 [36.292, 43.600]
+  uncompress（还原至 64 KiB）    18.996 [18.782, 19.974]    19.152 [18.819, 19.927]
+  限额解压（无原长 RLE，65537 字节）    3.721 [3.464, 4.307]    3.620 [3.348, 3.807]
+跨进程范围反映宿主调度与负载对该场景的影响。复测应使用同一输入、构建配置、宿主及 CPU 亲和性。
+Wasm Release 使用 Emscripten 3.1.74。Node 24.0.0、Chrome 157 和微信开发者工具基础库 3.17.4 分宿主顺序采样。每格为一次宿主运行内九批的中位数 [Q1, Q3]，单位微秒/次。各列依次为compress（Zstandard 3 级）、uncompress（还原至 64 KiB）、限额解压（无原长 RLE，65537 字节）。
+  Node wasm32    79.134 [77.796, 84.034]    20.556 [20.238, 21.416]    6.001 [5.889, 6.055]
+  Node wasm64    71.791 [71.248, 72.839]    24.004 [23.752, 24.352]    3.335 [3.222, 3.346]
+  Chrome wasm32    141.406 [126.172, 154.688]    42.969 [32.227, 46.094]    10.522 [9.351, 10.547]
+  Chrome wasm64    164.844 [155.469, 168.359]    54.492 [54.102, 54.883]    5.493 [5.469, 5.542]
+  微信开发者工具 wasm32    1,384.375 [851.562, 2,184.375]    122.266 [117.578, 386.719]    13.232 [13.037, 13.428]
+固定逻辑处理器 6，另用五个独立 Node 进程分别预热、校准并采九批。以下各列仍按上述接口顺序，单位微秒/次，报告进程中位数的中位数 [最小值, 最大值]。
+  Node wasm32    78.741 [76.460, 100.344]    19.832 [19.607, 22.327]    5.620 [5.219, 6.298]
+  Node wasm64    74.027 [72.304, 75.000]    23.969 [23.596, 24.388]    3.219 [2.930, 3.311]
+Chrome 和微信的数据缺少独立宿主进程复测。微信开发者工具强制 wasm64 时实例化失败。Linux、macOS、Android、iOS、微信手机及原生 Windows x86 缺少同口径的性能数据。
+在 Windows x64 的固定 64 KiB 输入上，3 级压缩每次约 37 微秒，解压约 19 微秒。限额解压的 RLE 帧与前两项的编码和内容不同，不能据此推导限额检查带来了加速。微信开发者工具的压缩样本分散，单次宿主结果不足以作为稳定预算。
+rawCompress、rawUncompress、char 缓冲区重载、按值返回、字符串原地操作、冷启动及其他等级和数据规模缺少单独的性能测试数据。三个容量接口只做常数规模的计算或读取，无须单列吞吐。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+Compress 使用自行构造的合法 Zstandard RLE 帧验证帧未声明解压长度时的行为，核对字符串与调用方缓冲区两个入口解出完整的 65,537 字节。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。

@@ -1,0 +1,176 @@
+﻿MysqlCpp 使用说明
+更新日期 2026-11-23
+
+一、从配置到可用会话
+
+包含 MysqlCpp/MysqlCppAPI.h。公共 include/MysqlCpp 提供业务接口及当前链接方式的 MysqlCppMacro.h。分发 SDK 时同时保留 include/mysql-connector-cpp，公开头从该目录引用驱动的类型声明。MysqlCppConfig 是可复制的值对象。每个单连接或池各自保存配置副本。
+所有调用方、插件和库须用同一目标 SDK 重新编译；配置及公开类按 C++ 布局跨模块传递。
+
+设置函数                              默认值与生效位置
+setEndpoint(host, port)                127.0.0.1、3306；端口 1～65535，传给驱动的 TCP 地址
+setCredentials(account, password)      两者均为空；建立连接时用于认证
+setDatabase(database)                  空串；非空时建连后选库
+setAutoCommit(enabled)                 false；建连后设置服务端会话的自动提交模式
+setAutoReconnect(enabled)              true；允许底层驱动尝试自动重连
+setTimeouts(connect, read, write)      5、10、10 秒；传入非正值时各自回退到该项默认值
+setPoolLimits(minimum, maximum)        1、1；预建数也是空闲保留数，可为 0。总上限为正且 ≥ 下限，-1 允许按需增长
+setPoolAcquireTimeout(milliseconds)    3000 毫秒；无参数 acquire 的名额等待时间，0 即时返回，负数持续等待
+
+host 单独填写非空 IP 或域名。IPv6 可写 ::1 或 [::1]。方括号如有，须恰好一对并包住整个地址。空主机、ASCII 空白和控制字符、斜杠、未配对方括号及括号后的文本均会被拒绝。端口用第二个参数传入，库名用 setDatabase 传入。localhost:3306、127.0.0.1:3306 或 [localhost:3306] 都会在本地校验时被拒绝；包含冒号的地址用系统 IPv6 解析器校验，支持压缩、嵌入 IPv4 和非空作用域（如 fe80::1%eth0）。主机名的解析、作用域可用性和认证仍在建连时判断。预检失败时 connect(config) 保留已有会话和预编译语句。本次 Windows x64 Release 在真实 IPv6 回环上验证了上述两种 IPv6 写法。
+端点、凭据、库名中的 NUL 会被拒绝。上述有 bool 返回的设置函数在输入非法时返回 false 并保留原值。
+MysqlCppConfig::validConnection() 可在建连前检查端口范围、上述主机格式及文本中的 NUL；账号权限、可达性和池容量分别在建连或池初始化时验证。
+数据库名按原名传入，包含空格或反引号时也无需添加引号或手工转义。建连、显式切库和重连均使用同一规则。
+也可直接填写配置的 m_ 字段。零预建的池也会在 init 时检查连接参数；
+认证、选库和真实可达性则要到实际建连时才能验证。固定池 init(config, count) 要求 count 为正，覆盖两个容量参数。
+
+    MysqlCppConfig config;
+    if (!config.setEndpoint(host, port) || !config.setCredentials(user, password) || !config.setDatabase(db))
+        return false;
+    config.setTimeouts(3, 8, 12);
+    config.setAutoReconnect(false);
+    MysqlCpp mysql;
+    if (!mysql.configure(config) || !mysql.init() || !mysql.connect())
+        return false;  // 在对象存活期间可读取 mysql.lastError()
+
+configure 可在 init 前多次调用，每次成功替换完整配置。非法配置返回 false，保留最近一次合法配置；之后修改原 config 不影响保存值。init 只取得驱动，isInit 表示驱动就绪。
+connect() 用保存的值建立连接，未配置则使用全部默认值；connect(config) 可直接建连并隐式 init。
+connect(ip, port, account, password) 使用给定端点和凭据，其余采用默认配置。合法的新连接尝试会关闭原会话。
+selectDb(db, autoCommit) 先选库再切换自动提交。第二步失败时，已选库仍生效。setAutoCommit 直接改变当前会话，
+检查 lastError 确认是否成功。ping、isConnected 都向驱动检查可用性。close 释放会话并保留配置；
+显式 reconnect 关闭原服务器会话并按保存配置重新建连；成功后连接 ID 改变，原会话的未提交事务随断开而回滚。uninit 同时恢复默认配置，再次 configure 可开始新生命周期。
+
+二、执行、绑定和资源归属
+
+每个 MysqlCpp 同时交给一个调用者使用。prepare(sql) 与 preparedStatementCreator(sql) 创建同一类语句；
+检查 isValid()，失败时通过语句或连接的 lastError() 取原因，statement->sql() 可取原始语句。用 ? 占位符绑定值。
+setInt、setUInt、setInt64、setUInt64、setBigInt、setDouble、setBoolean、setDateTime、setString、
+setNull、setBlob 的下标从 0 开始。setBigInt 接受十进制文本。setNull 的第二个参数是驱动 SQL 类型。
+绑定函数返回 void。下标越界、空 BLOB 流或驱动拒绝绑定会使语句失效。用 statement->lastError() 读取该语句的创建或绑定错误。
+后续执行会失败并把原因写入连接的 lastError()，executeUpdate 还会返回 m_errorMessage。纠正输入并重新 prepare，再绑定全部参数。
+成功复用时，未重绑的合法参数保留其值。跨业务请求复用须按本次输入设置全部参数。
+setBlob 借用输入流直到执行结束。同一语句再次执行时，如要重复发送同一段数据，应重置流的位置并重新绑定，或绑定新的可读流。任意字节使用二进制列，避免服务端文本转换。
+
+query 或 execute 执行语句，按驱动返回的列信息提供结果。没有行集的成功语句也返回无效行集，须结合 lastError 判断。
+用结果的 isValid() 判断是否取得行集，用 next 定位后按 0 基下标或列名读取；previous、rowsCount、columnCount、columnNames 可查询游标和元数据。
+getInt/UInt/Int64/UInt64、getBoolean、getDouble、getString 读取失败返回零值或空串，与合法值可能相同。
+按名读取使用完整的列名或别名。未知列名或含 NUL 的名称返回对应类型的失败值，游标位置不变。
+getBlob 成功时交付一个由调用方释放的流，可立即交给 unique_ptr<istream>。
+toVector、toMapVector 从当前游标继续消费剩余行并复制数据；按名转换时重复列名会覆盖，联表应取唯一别名。
+当前 Windows 客户端使用带缓冲的可滚动结果。rowsCount 不移动游标。previous 可从末尾回到最后一行，从首行继续后退则返回 false，下一次 next 会重新定位首行。
+结果持有创建它的语句。同一预编译语句共用一个驱动游标，再次执行前会关闭上一次的结果。需要保留旧数据时，先读取并复制所需行。使用不同语句可以分别保留游标。结果的 close() 提前释放游标，语句的 close() 同时关闭活动结果，两者均可重复调用。参数绑定失败也会使该语句的结果失效。显式关闭、销毁或重连使该会话的语句、结果和事务失效。即便仍持有这些对象，也不能继续读行或提交旧事务；可以安全释放它们。库内部用弱引用标识每次建连，并在执行前检查语句归属。调用方通过连接的 prepare、query、executeUpdate 和 MysqlCppTransaction 管理这些对象。
+
+executeUpdate 只用于不返回行的 SQL。预处理时已有结果列的 SELECT 会在执行前被拒绝，原游标仍可读。存储过程的返回列可能到运行时才确定，收到无法表示的影响行数时库关闭该语句并报告失败；过程可能已经执行，重试前须核对业务数据。读取返回行的过程时，使用 query(call, false)，读取第一组后调用结果的 close()。它消费后续结果和结束状态，成功后可在原连接提交或发下一条命令。close() 返回 false 表明后续响应出错，此时应处理错误并决定回滚。已经关闭的结果再次关闭返回 true。没有逐组遍历后续结果的接口。
+executeUpdate 返回 MysqlCppExecuteResult。检查 m_success 后再读影响行数 m_affectedRows 和插入 ID m_lastInsertId；失败时两者为零，
+m_errorMessage 保留该操作错误。INSERT/REPLACE 会另查本会话 LAST_INSERT_ID()；语句未生成新 ID 时可能仍是先前的值，
+读取 ID 失败返回 0。其他语句不查询该值。连接的 lastError 表示最近的操作，后续成功调用可能清除它。
+
+三、事务和连接池
+
+query、execute、executeUpdate 的 isCommit 默认 true，包括 SELECT。要在同一事务完成多个操作，每次显式传 false。
+MysqlCppTransaction 在构造时关闭自动提交，先检查 isActive，完成后 commit。也可直接 beginTransaction、commit、
+rollback。作用域事务未完成时析构尝试回滚；服务端拒绝回滚时事务保持活动，可检查错误后重试。事务完成后保持手动提交，
+需要自动提交时显式开启。同一连接不要嵌套事务。连接丢失时会话状态可能消失，依赖事务一致性时应关闭驱动自动重连，
+自行判断整笔事务的结果再决定是否重试。作用域内的语句应传 false，事务边界交给同一个 MysqlCppTransaction。直接在连接上提交、回滚或执行隐式提交的 DDL，都会改变服务端事务状态；作用域对象的 isActive() 只跟踪自身完成状态和会话有效性。作用域对象的 rollback() 返回 void，调用后可检查 isActive() 及连接的 lastError()；单连接的 rollback() 直接返回是否成功。
+
+MysqlCppConnectionPool::init(config) 建立初始连接，init() 使用默认配置。已初始化的池再次 init 会保留原池。
+acquire() 用池配置；acquire(ms) 只覆盖本次等待。等待期限只管名额，实际建连、ping 和重连还取决于驱动与网络。
+固定池预建时就检查认证。零预建池在首次借用时才认证。认证失败会释放预占名额，池不会自动采用调用方后来改写的配置。更新凭据后应关闭池，在旧借用结束后重新初始化。
+MysqlCpp 管理数据库连接池，封装层没有另设可配置的内存池。容量上限 -1 允许连接数按需增长；超时和等待参数各按上表解释。
+例如 setPoolLimits(0, 2) 不预建连接，六个调用方同时 acquire(0) 并持有成功的借用时，最多可借出两个。归还后空闲保留数为零，两条连接都关闭。频繁短请求若要复用连接，应设置正的预建数。总量上限包含正在建连的预占名额。availableCount 是空闲数，totalCount 是已创建数。获取失败时返回空指针，
+池的 lastError 为池级最近错误，并发调用可能覆盖它。-1 不限制配置总量，仍受数据库和系统资源限制。
+复制同一个借用的 shared_ptr 不会多占名额。释放其中一个副本后，连接仍属外借；最后一个引用释放时才归还或关闭。池关闭后 availableCount 为零，totalCount 仍包含未归还的外借会话。先释放语句和结果、结束事务、恢复改过的库和会话选项，再归还；
+健康连接再次外借时会携带保留的会话状态。若借用时发现连接已关闭或不可用，池使用初始化时保存的地址、凭据、库名、超时及自动提交设置重建。恢复失败时返回空指针并释放这个名额，下次可重新建连。池 close/uninit 唤醒等待者，关闭空闲会话；旧外借或正在建连的请求收敛后才可重建。
+析构前保证其他池成员调用已结束。已借出的连接可在池析构后释放；连接归还与池析构使用同一把锁，池已销毁时由最后一个借用者释放连接。
+
+四、导入与导出
+
+importSql(path, host, user, password, database) 和 exportSql 的整库、单表重载直接启动 mysql 或 mysqldump。
+MYSQL_ROOT 指向有 bin 子目录的安装根，也可以通过 PATH 找工具；端口取该对象保存的配置。仅将传入密码写入工具子进程的 MYSQL_PWD。其他名称相似的环境变量会继续传递，宿主密码不变。Linux 宿主也可在清空自身环境后启动工具，此时应保证 mysql 或 mysqldump 可按系统默认搜索路径找到。
+host 必须显式填写，格式与 setEndpoint 一致。IPv6 的 ::1 和 [::1] 都会以 ::1 交给工具。空主机或地址格式错误时直接返回，lastError 说明原因，既有导出文件保持原样。
+工具启动路径上的其他失败可能留下不完整的输出文件。接口阻塞至进程退出，以 lastError 判定成功。
+MysqlSqlString::importString / exportString 只生成含密码的命令展示文本，避免写入日志。真实操作用上述进程接口。
+
+五、成本与调优
+
+启动时准备好配置和池；按实际并发预建，峰值用有限上限约束。初始与最大都很小时会出现争用；
+预建为零可缩小闲置期开销，但每次突发需建连认证。复用连接和预编译语句，读取大结果优先逐行处理。
+对已经经过业务确认可以放在同一事务的多次操作，逐次传 false 并在边界提交。将提交、取自增 ID、借用时的 ping
+及导入导出启动子进程的成本计入端到端场景。远程网络、服务器负载和持久化策略都会影响往返耗时。
+
+本次未执行性能测试。当前构建缺少性能测试数据。以下为可复测场景及口径：
+本地 isQuerySql 轮换四个预先构造的输入，含带注释的 SELECT、INSERT、带注释的 SHOW 和近似关键字 select_count。计入样本选择、扫描、匹配及答案核对，不访问数据库。未加引号的标识符后缀、
+双连字符后的空白影响分类。此项只测首词分类。query 和 execute 根据驱动返回的行集工作，不调用 isQuerySql，其端到端耗时需单独测量。
+本机预处理只读往返在同一手动提交会话中重绑一个整数、执行、读取并核对唯一行及结果末尾。建连和 prepare 在计时外，每条查询不单独提交。
+两项均缺少当前实现的耗时数据。复测时固定构建配置、客户端与服务端、输入、CPU 亲和性和外部负载；
+独立进程预热后至少重复五次，每个进程报告九轮校准批次的中位数、四分位数和原始样本；
+同组汇总进程中位数及全距。遇到明显波动先检查系统争用和数据库负载，保留慢轮，避免只报最快的一次。
+冷启动、建连认证、池借还与扩容、独立提交和回滚、BLOB、大结果集、远程网络、导入导出及 Linux 两端缺少性能测试数据。
+配置赋值、默认值构造和错误文本访问属于初始化或诊断操作，本次无需单列微基准。
+
+六、依赖与部署
+
+Windows 封装使用 Oracle Connector/C++ 1.1.13（VS2013）和独立运行时加载的 Oracle C 客户端 libmysql.dll 5.7.44。验收服务端仅为 MySQL 8.4.13 LTS，使用 caching_sha2_password 与有密码的测试用户。5.7.44 是已结束常规支持的 5.7 最终版，选用它以兼容本工程的 Windows x86/x64 与 VS2013。Linux SDK 待补，before 遇到缺包会报错。
+
+tools/mysqlcpp 放置 C++ 静态库和头；tools/mysqlclient 放置 C 运行库、导入库、公开头。before 同时把前者暴露为 include/mysql-connector-cpp 并把同位数的 libmysql.dll 放到目标 SDK 的 lib。直接使用 cppconn/driver.h 的 C++ 工程应将本次 SDK/include/mysql-connector-cpp 加入搜索路径。部署时将此 DLL 放到使用方 EXE 所在目录，已携带私有副本的业务需独立更新。x86 文件 SHA-256 为 9e3238d94b43a0f90e98f7db0e1fad85e0ff27d261fa9f4939f991708de31273，x64 为 f861eec380c8d76e24df6565981b24db1845a732d60d4090eaf316a8ac4b72b4。
+
+源码来源为 Oracle MySQL Connector/C++ 和 MySQL Community Server。仓内源码包的 SHA-256 如下。
+tools/mysqlcpp/mysql-connector-cpp-1.1.13.tar.xz（包内目录 mysql-mysql-connector-cpp-7de1cd4）  9ebee0e7cfb61127b52416a8698cf16af59abdfa9d3bc75983544a0328e399e3
+tools/mysqlclient/mysql-5.7.44.tar.xz  6e7704c896681abd9a8c8c44de695a47d43b9055fee07da5670c2cf6ecd858af
+以上摘要针对仓内 tar.xz。上游原始下载件的摘要、签名校验记录及本地补丁清单在本工程中缺失，无法据此确认源码与上游逐字节一致。
+Windows 静态封装以 STATIC_LIB 和 CPPCONN_LIB_BUILD 编译，按位宽取对应归档，Debug 使用 /MDd 与 mysqlcppconnstaticd.lib，Release 使用 /MT 与 mysqlcppconnstatic.lib。两者在运行时均使用同位宽的独立 libmysql.dll。
+
+重新分发时须携带 tools/mysqlcpp 和 tools/mysqlclient 对应的许可证。Windows 客户端 DLL、Connector/C++ 归档、MysqlCpp 和业务程序应来自同一套目标 SDK，并匹配位宽与 CRT。Linux 构建使用目标 ABI 的原生库。
+
+Linux x86、Linux ARM 需分别准备目标位宽的 Connector/C++ 静态归档、libmysqlclient.so 以及本库、CStringManager 和
+PlatformTest（仅测试）。准备测试依赖时给 version_debug.sh 或 version_release.sh 传入目标（如 arm64），随后用相同的 BIT 和 SDK_ROOT 配置 MysqlCppTest 的 CMake 工程。仓内缺少这两端的匹配三方二进制，本次仅检查源码与构建入口。功能用例和实测配置见 MysqlCppTest.h。
+
+七、macOS 11 及以上的构建与部署
+
+Intel 使用 mac-intel64，Apple Silicon 使用 mac-apple-silicon64。两者分别发布单架构 SDK，不能混用归档。库和测试都使用 C++11 与 libc++。在装有 Xcode Command Line Tools、CMake 和 Bash 的 Mac 上，从仓库根目录执行。首次使用时先编译本机 CloudRebuild；若已使用本版 macOS 驱动，可直接指定 CLOUD_REBUILD。
+
+    set -e
+    case "$(uname -m)" in
+        x86_64) hostbit=64; target=mac-intel64 ;;
+        arm64) hostbit=arm64; target=mac-apple-silicon64 ;;
+        *) exit 1 ;;
+    esac
+    export XUEYELINGSHUANG="$PWD/"
+    out="$PWD/src/temp/MysqlCpp/$target/release"
+    export CLOUD_REBUILD_SDK_ROOT="$out/sdk"
+    export CMAKE_OSX_DEPLOYMENT_TARGET=11.0
+    cmake -G "Unix Makefiles" -S src/CloudRebuild/CloudRebuild -B "$out/driver" \
+        -DBIT="$hostbit" -DDEBUGRELEASE=release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$out/bin"
+    cmake --build "$out/driver"
+    export CLOUD_REBUILD="$out/bin/CloudRebuild1.2"
+    "$CLOUD_REBUILD" MysqlCpp "$target" lib release same
+
+动态库将 lib 换成 dll，并使用独立的 CLOUD_REBUILD_SDK_ROOT。静态接入链接 libMysqlCpp.a、libCStringManager.a、libmysqlcppconn-static.a 和 libmysqlclient.dylib。采用动态封装时，把 libMysqlCpp.dylib、libCStringManager.dylib、libmysqlclient.dylib 一起部署。两种方式都需随程序分发目标架构的 libmysqlclient.dylib。应用包可放到 Contents/Frameworks，并给可执行程序设置 -Wl,-rpath,@executable_path/../Frameworks。导入导出另需 mysql、mysqldump，通过 MYSQL_ROOT 或 PATH 指定工具。
+
+在同一终端验证静态 SDK，依赖和测试程序使用同一个 SDK 目录。
+    bash src/MysqlCppTest/version_release.sh "$target"
+    cmake -G "Unix Makefiles" -S src/MysqlCppTest/MysqlCppTest -B "$out/test" \
+        -DBIT="$target" -DSDK_ROOT="$CLOUD_REBUILD_SDK_ROOT" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$out/test"
+    "$out/test/MysqlCppTest" --instant
+准备独立的 MySQL 8.4.13 测试库后，按 MysqlCppTest.h 设置连接参数并执行 --all。
+
+macOS 制品和来源
+Connector/C++ 1.1.13 由仓内源码包和 Boost 1.58 头编译。使用 driver/CMakeLists.txt 的 MYSQLCPPCONN_SOURCES，按上游模板生成 config.h、version_info.h 和 binding_config.h，采用 5.7.44 客户端头、MYSQLCLIENT_STATIC_BINDING=1，C++ 静态归档在最终链接时引用 C 动态库。交叉构建使用 Zig 0.13.0 的 clang++、libc++，-std=c++11 -O2 -g0 -fPIC -DCPPCONN_LIB_BUILD，目标 x86_64-macos.11.0.0 和 aarch64-macos.11.0.0。归档用 zig ar rcs 生成。
+C 客户端和目标配置头取自 MacPorts 的 mysql57 5.7.44_0 Darwin 20 包。两个原包均已用 MacPorts 官方公钥验证 .rmd160 签名。保留同版本仓内 MySQL 源码与 LICENSE；MacPorts 的构建配方和补丁见 https://github.com/macports/macports-ports/tree/master/databases/mysql57 ，发布包见 https://packages.macports.org/mysql57/ 。
+取包内 libmysqlclient.20.dylib 命名为 libmysqlclient.dylib。使用 llvm-install-name-tool 将其安装名设为 @rpath/libmysqlclient.dylib，将 /opt/local/lib/libz.1.dylib 改为 /usr/lib/libz.1.dylib，并移除 /opt/local/lib 的 rpath。Apple Silicon 客户端的临时签名已按页校验。随正式应用分发时纳入应用的签名流程。
+SHA-256（原包、发布的 Connector/C++ 归档、发布的 C 动态库）
+    mac-intel64          81c4cf410219e856ec3a31c9fbde23ee7ae58de187b0a8da52e080971d9f84f3
+                         81028165792d4ff8b7e8f15fd3166fe8d10d7a4a1f2b3f66788777ee7312796c
+                         56a3ff5d21f2c358c2df073853e33fb33c4eff96f203c628b24b110c3e0ba1a6
+    mac-apple-silicon64  187939443c44056e388039459d58d06dd4c5c987ecc70b3ce20e1eafec0e9d85
+                         c9d524f4c875d50f330eaef61c142d06ce9c5ef19747c73fbc5ab0de69d29293
+                         efeac3f2c79de61cd3ac67b5ef6b961a7684f35867e665726ffd61e6a25974f4
+
+两种 macOS 架构均已交叉编译并链接静态库、动态库及功能测试程序。尚未在 macOS 上运行功能用例及真实数据库连接，缺少 macOS 性能测试数据。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+MySQL 8.4.13 四配置各 205/205。连接和选库配置含 NUL 时拒绝并保留有效会话，SQL 绑定参数按原长传递。
+该批次缺少 Linux 数据库 SDK，Linux 验证范围见本说明中各次实测记录。
+Windows i9-14900HX，VS2013 v120，x64 Release。括号内是各独立进程中位数的最小值和最大值。
+MysqlCpp.PreparedSelect 141.159（107.049 至 157.409） µs/操作。

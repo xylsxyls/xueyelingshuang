@@ -1,0 +1,84 @@
+﻿LockFreeQueue 使用说明
+更新日期 2026-11-23
+
+一、接入与生命周期
+
+这是进程内的多生产者、单消费者 FIFO。Windows、Linux、Linux ARM、macOS、Android、iOS 和 Wasm 共用 C++11 模板 API。容量等待的宿主差异见第二节；各端实际验证范围见测试工程头文件。源目录加入包含路径后 #include "LockFreeQueueAPI.h"；使用配套 SDK 时包含 "LockFreeQueue/LockFreeQueueAPI.h"。调用方须使用同一套 .h/.inl、位宽和兼容的 ABI，修改模板或配置结构后重新编译所有实例化该类型的模块。
+
+Linux ARM 的 SDK 构建。在仓库根目录执行下面的命令，示例构建 ARMv7-A hard-float Release 静态库：
+    cmake -S src/LockFreeQueue/scripts -B build/queue-arm32 -DBIT=arm32 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$PWD/sdk/queue-arm32"
+    cmake --build build/queue-arm32
+AArch64 使用 BIT=arm64。动态库使用 DLLLIB=dll。每种架构和库类型使用独立的构建目录及 SDK_ROOT。Linux ARM 本机可使用匹配的系统编译器；从 x86 Linux 交叉编译时，默认查找 arm-linux-gnueabihf-g++ 或 aarch64-linux-gnu-g++ 及配套 C 编译器，也可用 -DCMAKE_TOOLCHAIN_FILE 指定编译器和 sysroot。
+CMake 上层通过 target_link_libraries(app PRIVATE LockFreeQueue) 继承所需的线程和原子库依赖。单独使用发布的 SDK 时，编译和链接线程调用方应带 -pthread；如果工具链将 64 位原子操作降为外部调用，链接时在目标文件和静态库之后加 -latomic。tryInit() 在目标机上验证原子操作是否无锁；返回 LockFreeQueueAtomicUnavailable 时，调用方应停止使用该队列。ARMv7-A hard-float 和 AArch64 的运行验证见 LockFreeQueueTest.h。
+
+队列对象的对齐至少为 8 字节，具体取决于目标 ABI 和标准库。普通的局部对象、成员和 new 由编译器处理。自建内存池或使用 placement new 时，槽位大小取 sizeof(LockFreeQueue<T>)，起始地址满足 std::alignment_of<LockFreeQueue<T>>::value；在 Linux ARM64 的 Clang/libc++ 配置中该值为 16。
+
+默认构造会尝试建立节点池。需要检查初始化错误或提前调整参数时，使用 LockFreeQueue<T> queue(false)。先设置参数，再检查 tryInit()，成功后才把实例交给工作线程。示例：
+    LockFreeQueue<int> queue(false);
+    LockFreeQueuePoolConfig pool;
+    pool.initialCapacity = 750;
+    pool.maximumCapacity = 1500;
+    pool.maximumProducers = 16;
+    if (queue.configurePool(pool) != LockFreeQueueSuccess ||
+        queue.configureAutomaticMaintenance(64, 8) != LockFreeQueueSuccess ||
+        queue.tryInit() != LockFreeQueueSuccess)
+    {
+        return 1;
+    }
+    if (queue.tryPush(42, true, false) != LockFreeQueueSuccess) return 2;
+    int value = 0;
+    if (!queue.pop(&value) || value != 42) return 3;
+
+init() 返回 bool，tryInit() 返回具体结果。重新初始化会清空旧队列，失败后实例处于未初始化状态，已保存的配置可用于重试。clear() 由唯一消费者执行，逐项丢弃直到观察为空，持续生产时可能持续运行。destroy() 可重复调用，释放本实例存储并保留配置。换代、析构及重配的前提是所有调用结束、所有绑定的生产者释放、借用项的寿命得到保障。多个进程可以各建实例；对象含进程内指针，禁止通过共享内存直接跨进程使用。
+
+二、初始化前的设置
+
+池参数通过 configurePool(config) 整组校验和保存；每个队列保存自己的副本。可用同一个配置对象先创建固定池，再修改上限给另一个队列配置增长池；之后修改或销毁配置对象，不会影响已保存的两个上限。回调若按引用捕获业务对象，仍由调用方保证该对象的寿命。需要同时更改初始容量和上限时只提交一次。非法值及回调复制失败均保留原设置。下列配置在已初始化时返回 LockFreeQueueInvalidState，先停止所有使用者并 destroy() 后可重设。
+
+设置入口或字段                         默认值          有效范围与作用
+initialCapacity                        64              物理节点至少 1，也是缩容下限，基础块保留一个哨兵额度
+maximumCapacity                        -1              -1 取消配置上限；有限值须不小于初始容量，其他负数非法。仍受位宽、可寻址内存和系统分配约束
+growThreshold                          0               单位为可复用空闲节点。0 在实际领取失败时评估增长；正值允许提前增长，增长量由策略决定
+maximumProducers                       1024            至少 1，初始化时预留的固定登记数。普通调用和绑定上下文共用，没有 -1 自动增长语义
+producerYieldInterval                  4096            每个生产者登记的协作预算，1..65535。正常操作及部分内部推进都计费；批次跨阈值最多让步一次
+m_onGrowth                             空              成功发布增长块后通知实际新增槽数及成功增长计数快照，不含初始化。通知可能并发，抛异常不回滚增长
+configureProducerCounters(bool)        false           true 分散累计发布计数，可减少统一计数争用；size()/empty() 的读取可能扫描更多登记
+configureCancelableReservations(bool)  false           true 允许跳过未发布的预约，顺序见第三节
+configureEntryOnly(bool)               false           true 只接纳外部 Entry，获地址前缀时省去 T 的复制；要恢复值入队，先让所有使用者停止、释放绑定、destroy()，再 configureEntryOnly(false) 并 tryInit()。已初始化时变更会被拒绝，原模式保持有效
+configureCapacityWait(n,ms)            4096,1          n 为 0..UINT32_MAX 次重试，每 16 次让步。额度仍不足时，多线程宿主每次等待 ms 毫秒后由原线程重试；ms 为 1..UINT32_MAX。单线程 Wasm 达到 n 后返回 ResourceUnavailable。仅影响已开启的容量重试
+configureConsumerYieldInterval(n)      4096            1..65536，按消费者操作预算主动让步，含空轮询及批次记账；预约模式下尾部提示落后于消费游标时，空扫描不会额外扣减让步预算
+configureAutomaticMaintenance(n,work)  64,8            n 为 1..UINT32_MAX 个已消费项，work 为正 size_t 工作预算。单项、批量、Entry 共用累计量，每次归还至多触发一轮并保留余数
+
+setGrowPolicy 和 setShrinkPolicy 也可在初始化前调用，替换已运行实例的策略须保证外部静止。默认增长按当前容量、初始化容量和并发预留量决定增量，受剩余物理上限截断。自定义增长策略接收 initialCapacity、currentCapacity、successfulGrowCount，返回本次增加多少个节点，0 拒绝本次增长。阈值触发的提前增长失败不撤销已取得的节点。空增长策略恢复默认算法。
+默认无缩容策略。缩容回调返回 {shrinkCount, idleMilliseconds}；任一为 0 都不新退役块。唯一消费者按连续空闲时长、整个增长块是否可释放、生产者保护及当轮预算推进。先前已摘除的块仍需回收。策略捕获的对象要活到最后一次调用，增长回调须支持并发，两种策略均应短小且不可重入本队列。
+显式 maintain(workBudget=64) 只由唯一消费者串行执行。0 不做工作；返回 result、reclaimedNodes（归还缓存额度）和 releasedCapacity（实际释放节点容量）。预算按工作量计，不等于毫秒。自动维护在存在缩容策略或待释放块时计费；空闲时需要消费执行流主动安排 maintain。空 pop 的段回收有独立的有限扫描。库没有回收后台线程。
+
+三、生产、消费与所有权
+
+普通生产者可直接 queue.push(value) 或 tryPush(value, retryContention, retryCapacity)。普通 push 等同同时开启两种重试，true 表示已提交。容量长期不释放时可能持续等待，尤其不能由唯一消费者向已满的本队列阻塞提交。默认 tryPush 两个开关均为 false；(true,false) 由当前线程重试争用、遇到容量问题交还上层。容量重试涵盖 CapacityLimit、ResourceUnavailable、GrowthDeclined，按 configureCapacityWait 设置退避；默认先重试 4096 次，再以 1 毫秒为休眠请求时长，实际唤醒时刻由宿主调度。单线程 Wasm 无法等自身消费，此时返回 ResourceUnavailable。其他生产者不会代为执行本线程的载荷。
+长寿命生产线程可用 LockFreeQueueProducer<T> producer，先 queue.tryAcquireProducer(producer, retryContention, retryCapacity) 并检查成功，再循环调用 producer.push / tryPush / tryPushAndFence / tryPushEntry / tryPushEntryAndFence。attached() 查询绑定，release() 或上下文析构归还登记。每个上下文一次只给一个执行流，绑定数量占用 maximumProducers。再次将已绑定的上下文交给原队列或另一队列，会返回 InvalidState 并保留原绑定；目标队列即使尚未初始化，这种重复绑定仍返回 InvalidState；跨队列使用时先 release()，再对已初始化的目标队列重新绑定并检查返回码。低频、临时生产者可直接使用普通接口。
+默认模式先构造数据，再由槽位 CAS 完整发布；单个生产者的顺序提交按 FIFO 出队。并发重叠调用按成功发布排序，返回时刻会受调度影响。预约模式先取得逻辑位置，消费者可跳过尚未发布的位置，生产者自己重试；同线程顺序调用及已结束后才开始的调用保持先后，重叠调用可能按存活预约的位置出队。需要以成功发布顺序排列重叠调用时使用默认模式。
+成功提交后才通知上层。tryPushAndFence / tryPushEntryAndFence 在成功时额外保证发布先于本线程随后的原子读取；可与上层睡眠标志、消费者配对屏障和休眠前复查构成通知协议。队列不提供 OS 唤醒；通知失败不能重复投递已提交的项。合并通知时，要覆盖不足一批的尾部和停止唤醒。用计数信号量接入时分别核对已消费项数和实际取得的许可数；消费者的定时复查可能收齐数据并掩盖漏通知。
+tryPushEntry 及其 Fence 版本借用 LockFreeQueueEntry<T>。调用方保证对象地址稳定，发布前完全构造；消费返回或静止销毁前禁止修改、移动、释放或重复提交同一 Entry。成功发布后消费者可能在生产者函数返回前已取得对象。普通模式可混用 Entry 和值。首次初始化前、初始化失败或 destroy() 后，tryPush、tryPushAndFence 和 Entry 入队均返回 LockFreeQueueNotInitialized；初始化成功的 EntryOnly 队列拒绝值入队，返回 LockFreeQueueInvalidConfiguration。shared_ptr 值入队仍有引用计数成本；传裸指针仅复制指针，所指对象由业务管理。T 的析构不得抛异常。
+
+所有消费入口只能由一个执行流串行使用。pop(&out) 取一项，pop(nullptr) 丢弃；popReady(&out) 只消费已就绪项，空观察不主动扫描退役段。possiblyReady() 仅供消费者探测，可能需要跨段或取消预约才能发现后续项；不能据此决定永久休眠。
+popReadyBatch(out, maximum, consumed) 消费同段就绪前缀，至多 16 项；popReadyPrefix 至多 64 项，浅队列时会自适应逐项取。EntryOnly 下 popReadyEntryPrefix 和 probeReadyEntryPrefix 至多返回 64 个地址，后者显式扫描；probeReadyEntrySpan 固定外部额度池同段最多 256 项，动态池最多 64 项。两个 probe 接口都会移除返回的前缀并归还其池额度；看到 consumed > 0 时应直接处理这些地址，再次 pop 会从下一项开始。只想看看队首是否可能就绪时使用 possiblyReady()。各接口都受 maximum 和连续就绪项数限制，输出数组须能容纳返回项，nullptr 表示丢弃，maximum=0 不消费。按 consumed 使用数组。值赋值异常可能部分改变当前输出；失败项仍在队首，批量中此前成功输出的前缀已消费。Entry 地址接口不复制 T。值队列调用这三个 Entry 专用消费接口均返回 false、consumed 为 0，保持消费游标和未完成预约。
+
+四、失败与观察
+
+所有非 Success 入队结果表示该项未提交。Busy(枚举 LockFreeQueueBusy) 只用于允许竞争失败的 try 调用；CapacityLimit 表示节点、登记或元数据额度用满；ResourceUnavailable 表示暂不能安全复用或宿主不能继续容量等待。AllocationFailure、ConstructionFailure、GrowthDeclined、PolicyFailure 分别表示申请失败、元素构造失败、策略拒绝或策略异常。NotInitialized 表示实例未就绪或上下文未绑定；InvalidState 表示时机或模式不允许；InvalidConfiguration 表示参数非法。初始化可能报告 AtomicUnavailable，维护可能报告 ClockUnavailable，结构代次耗尽报告 SequenceExhausted，此时应安排静止换代。
+size()/empty() 并发时是弱观察，可能计入在途发布；静止时才精确。poolStatistics() 观察 currentCapacity、reusableFreeCapacity、usedNodes、reservedCapacity、retiringBlockCapacity、successfulGrowCount、allocationCalls、casRetries、retainedBytes 等。池统计含哨兵、私有缓存或在途预留，retainedBytes 不含 T 自有分配、系统分配器开销及回调捕获的外部资源。不能用快照代替入队结果、通知协议或销毁许可。
+节点领取和发布通过原子操作，消费者不会等某个生产者补链，也不整批反转。保护记录和代次防止尚在访问的段被重用。atomicsLockFree() 检查目标原子操作能力。系统内存申请、T 的操作、用户回调和操作系统调度均有独立成本；无法保证线程严格公平或操作在固定时间内完成。
+
+五、容量规划与性能
+
+按最大积压和并发余量预留容量。256 个物理节点含哨兵，不能保证同时存 256 个业务项；私有缓存和正在发布的节点还会占额度。阈值 1 表示剩余可复用额度至 1 时可评估增长。750 初始、峰值积压 1000、谷值 500 的示例可从上限 1500 和每次增长 128 起步，按真实空闲时长决定何时缩容。每秒到达率与队列积压量应分别测量。
+固定充足池能省去计时窗口内的节点增长；动态池能吸收突发但增长会申请并发布块。长期绑定可节省重复登记；批量消费合并额度归还，有积压时更容易形成长前缀。高频 size()、过密维护、频繁小步增长、过短缩容延迟或极小让步间隔都会增加工作。首项 pop 耗时和整段出队的 P50/P95/P99/最大值是不同指标；按各自积压规模、目标位宽和 Debug/Release 分开比较。单项延迟不能直接换算成多线程同时生产与消费的吞吐。合理比较应固定载荷、位宽、线程布局和维护口径，同时记录拒绝、池增长、成功项数和耗时。
+2026-11-20，i9-14900HX、Windows v120 Release；单消费者、2000 万个预建 shared_ptr、池容量给足，计时窗口内池分配与增长均为 0。每种配置取三轮中位数，以下单位为万项/秒。x64 普通 push/pop 的 1、4、8、16 生产者同时消费速度依次为 1510.47、1376.93、1306.90、1107.90；Win32 为 1426.93、1392.54、1174.37、918.91。绑定生产者、前缀消费、分散计数并开启可取消预约时，x64 分别为 1458.75、1994.61、1931.15、1896.72；Win32 为 1370.45、1907.85、1794.89、1688.72。单生产者不一定因组合接口获益，开启预约前先确认业务能接受第三节的跨线程顺序语义。
+750 初始、峰值积压 1000、谷值 500，4 生产者、阈值 0、含正常维护时，x64 当前为 635.64 万项/秒，Win32 为 643.80 万项/秒。这不是固定充足池的成绩，也不是单纯的整数入队速度。Node/Wasm32 pthread 单轮补测中，4 生产者的普通/上述预约组合消费分别为 890.08/2106.92 万项/秒；不作为微信宿主或移动设备保证。配置设置、attached() 及错误码不单设吞吐指标；独立 EntryOnly 地址消费及 Linux、Linux ARM、macOS、Android、iOS 原生性能缺少实测。详细指标和当前测试环境见 LockFreeQueueTest.h。
+
+2026-11-20 同批 Windows x64/Win32 数据。普通 push、256 个物理节点、阈值 1、16 个生产者和一个消费者，含额外维护的吞吐分别为 746.76/395.08 万项/秒；阈值 8、第八轮缩容后再增长分别为 955.21/831.81 万项/秒。默认池单登记空 pop 的循环均摊为 1.768/1.535 ns/次；积压 262144 个整数的单次 pop P99 两端均为 100 ns。均摊值与一次调用的尾延迟应分别使用。
+整数并发基准中，生产者全部就绪后才放行，生产速率按最后一个生产者结束提交的时刻计算，消费速率按唯一消费者处理完规定项数的时刻计算。ID 5、33、35 这一计时口径缺少性能测试数据，包括初始容量 64、阈值 8、上限 -1、4 个绑定生产者的 push 同时配一个消费者的场景。2000 万 shared_ptr 的计时边界独立，11 月 20 日 Windows 原始数据与本机当前 MSVC 队列生效代码一致。本次只重新验证正确性。
+同机跨轮比较要固定 CPU、配置、维护预算、计数开关和载荷所有权。先看生产和消费各自完成的项数、耗时、池增长及拒绝数，再看中位数和实测范围。只跑一轮无法判断重复性；两组观测范围交叠时，百分比只描述样本差异。四种生产者数下各接口组合的生产/消费数据详见 LockFreeQueueTest.h。
+
+完整可编译的 main 在 LockFreeQueue.cpp 的逐行注释中。测试用例、正确性结果和性能测量入口见 LockFreeQueueTest.h。Wasm 调用同一 C++ API；本工程的 Wasm 测试使用 -fexceptions，多线程模式另加 -pthread。微信小程序能否承载对应模块、共享内存及 Worker，须针对实际宿主验证。

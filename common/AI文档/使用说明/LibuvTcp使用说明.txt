@@ -1,0 +1,237 @@
+﻿LibuvTcp 使用说明
+
+网关接入使用原始字节模式。紧凑业务帧的头长由 NetInterface 编解码；直接使用 LibuvTcp 长度帧接口时，长度前缀属于另一层协议。库内收发和网关联测的测量边界见 src/LibuvTcpTest/LibuvTcpTest/LibuvTcpTest.h。
+
+一、库的职责和选择
+LibuvTcp只做原生TCP运输，不提供业务协议、TLS、加密、压缩、账号权限、服务发现或业务重试。
+外部统一包含：#include "LibuvTcp/LibuvTcpAPI.h"。不要包含LibuvBase等内部头文件，也不要操作内部队列或连接表。
+有两条独立接入路径，帧格式与线程契约不同：
+1. 原始字节路径：LibuvTcp::hostCreate及host系列静态函数，或LibuvChannel。适合已有协议编解码、自己驱动事件循环的网关运输适配器。线上完全按输入字节发送，不额外添加长度头。
+2. 长度帧路径：派生LibuvTcp，initClient/initServer后由一个执行者运行loop；业务线程调用post系列。库为每条正文添加4字节int32长度头，但receive仍提供原始TCP字节流，调用方负责拆包、粘包和消息上限检查。
+不要把两条路径直接互连而忽略帧差异，也不要把长度帧小消息性能当成网关TLS或host接口性能。
+
+二、长度帧路径的最小接入顺序
+创建派生实例 → 按需要调用configure函数并检查返回值 → initClient或initServer → 运行loop → 等待连接回调 → 提交数据 → 停止业务生产 → stop → 等待loop返回及生产任务退出 → 销毁派生实例。
+初始化不创建后台线程。需要异步运行时，用CTaskThreadManager托管一个持续执行loop的任务；任务捕获的对象必须存活到任务结束。不要用短周期重复启动loop，也不要让多个执行者同时运行同一个loop。
+initServer(address,port,backlog)可明确指定127.0.0.1；initServer(port,backlog)监听所有网卡，仅在业务确实需要时使用。该路径地址是数值IPv4，不提供域名解析。
+initClient返回成功表示资源和连接尝试已建立，不表示已连上服务器。客户端以uvServerConnected确认连接；服务端以uvClientConnected取得客户端。
+初始化失败应检查false，不启动loop或发送；串行修正配置后可重试。正在运行时不得再次初始化或改配置。
+
+连接目标target的来源：
+客户端取uvServerConnected(uv_tcp_t* server)的server；服务端取uvClientConnected(uv_tcp_t* client)的client；回复正在收到的数据可用receive(uv_tcp_t* sender,...)的sender。
+target不是IP、端口或业务ID，也不能自行new一个uv_tcp_t。它只属于当前实例的当前有效连接；跨线程交给业务需自行同步，断开后撤销业务缓存。
+内部代次用于隔离已经接纳的旧消息，不能把裸指针当成可永久保存的防复用句柄。需要外部稳定连接号时选host路径。
+
+示例（连接建立后，tcp是仍在运行的实例）：
+    bool accepted = tcp.post(target, "123456", 6);
+    int32_t status = tcp.tryPost(target, body, bodyBytes, true, false);
+accepted或status==0表示本地接纳。body只借用到返回，无论成功失败都由调用方拥有。字符串最后的零只有计入bodyBytes才会发送。
+
+三、post、try及批量的准确含义
+长度帧普通post返回bool，tryPost返回状态码；各有“数组”和“target+正文”两种重载，以及postBatch/tryPostBatch。
+post完成副本发布并保证已有或已安排libuv通知后返回，不等待uv_write、系统实际发送、对端接收或业务ACK。库中没有另一套send提交接口，也没有额外post线程。
+本地接纳后仍可能断线、取消或出现异步资源错误；需要送达/处理保证的业务自己定义ACK、超时和幂等重试。
+普通post会持续重试CAS竞争和可恢复的容量不足，不因重试次数多返回busy，也不是无条件立即返回的接口。
+try的两个参数按顺序是retryContention、waitForSpace，默认false,false：
+false,false：遇竞争或容量不足立即返回相应状态。
+true,false：竞争继续重试，容量不足立即返回。
+false,true：容量不足可以等，竞争仍可直接返回。
+true,true：竞争和容量均可等；接纳策略与普通函数相同，但数组失败时的归属仍按try规则。
+默认容量重试前4096次请求零时长调度让步，此后每轮请求休眠1毫秒再检查；操作系统实际延迟可能更长。停止、连接失效或实际错误会结束等待。较长的定时休眠分段检查停止状态。
+没有运行中的loop，或在本实例loop回调内需要等待容量时，会拒绝非法等待，防止自己等待自己释放空间。回调应使用waitForSpace=false的try接口，失败交由上层稍后处理，不在回调里无限重试。
+请求本身超出总预算无法通过等待解决，会直接拒绝；别把非法大请求当普通背压。
+
+主要try状态：
+0：完整接纳；UV_EAGAIN：未选择竞争重试时的竞争；UV_ENOBUFS：未选择等待时的容量不足；UV_ECANCELED：停止；UV_ENOTCONN：目标连接失效；UV_EINVAL：参数或单次预算非法；UV_EPERM：会阻塞本实例循环的非法等待上下文；UV_ENOMEM等：实际资源失败。
+必须按返回值处理，不能把所有负数都当“再试一次”。普通函数false也不能推断为某一个固定原因。
+
+四、正文、数组和批量的归属与成本
+优先选择正文重载：post(target,data,size)及对应try。返回前完成独立复制；size=0允许空data，非零必须提供足够有效内存。
+正文不超过12字节时，4字节长度头与正文存入队列项内部，不为正文单独申请数组。队列增长、写请求和网络端合并仍可能分配，不能理解成整条路径永远零分配。
+较大正文需要受控复制与分配；不要仅为了使用数组入口先把已有正文再拷贝一次。
+
+数组入口：memoryForSend(totalBytes)分配的布局依次是uv_tcp_t*、4字节int32正文长度、正文。totalBytes包含所有三部分；用memcpy写指针和长度，避免未对齐强转。指针部分不发送到网络。
+memoryForSend可能抛bad_alloc，必要时在调用边界捕获；更方便的正文重载由库处理分配失败。数组接口没有容量参数，无法检测调用方伪造的数组真实长度，必须保证分配范围足够。
+数组重载一次只表示一条消息，不能在正文后拼接更多长度帧并期待全部发送；多条消息使用postBatch/tryPostBatch。
+post(array)无论返回true还是false都接管数组，调用后不得访问或释放。
+tryPost(array)仅返回0才接管；任何失败仍归调用方，可保留重试或releaseSendMemory(array)。释放函数允许nullptr，必须与本库memoryForSend配对，不能跨DLL/CRT自行delete[]。
+数组小正文成功后可转存到内联项并释放原数组，但调用方的原数组分配成本仍存在。数组已接纳后不能再次提交或重复释放。
+长度头为本机int32表示，不是明确跨字节序的协议。需要异构字节序、验证头或协议演进时用host和上层协议。
+
+批量：LibuvSendBuffer每项只有m_data/m_size；postBatch(target,buffers,count)及tryPostBatch统一复制。输入数组和正文只借用到返回。
+count为1至4096；所有帧的4字节头加正文总和不超过1MiB。单项允许零字节；不允许空批次或非零长度的空指针。
+整批接纳或整批不接纳，不返回部分成功；失败不需要猜测已发到哪项。线上仍是一条条长度帧，不增加批次包装。
+已有多个待发小消息时，批量可摊薄连接检查、预算、入队、唤醒及分配成本。可从64/256条试起；不要为了凑批无限延迟低频消息。
+每个生产者线程混用post、try、数组/正文/批量仍保持已接纳数据的先后顺序，批内按数组顺序。不同线程不保证统一调用先后；对业务的全局顺序有要求时在上层指定序号或串行生产。
+跨不同连接的网络到达时刻不由单线程提交顺序保证；每连接接收方仍必须自行重组TCP流。
+
+五、回调、关闭和对象生命周期
+连接、接收、断开及清理回调由本实例loop执行者串行执行，回调输入内存只借用到返回。不要保存接收裸指针，也不要在回调执行慢磁盘操作、长计算、阻塞等待或delete this。
+uvServerNotFind表示客户端连接失败；相关Clear/DisconnectedClear回调用于派生业务清理，不是接收业务ACK。
+运行中post/try/batch、close、stop可以并发调用；configure、init、loop启动、loopPtr/isClient查询和析构必须遵守外部串行生命周期，不能边析构边调用。
+close是取消而非flush，优先处理，可能丢弃尚未写出的已接纳数据。若需要最后一条已被对端处理，应先等业务ACK再关闭。
+对于 LibuvChannel 独占的拨号连接，先结束所有生产者提交，再由所属循环执行者调用 dialOutputPending(peer)。返回 1 时继续 poll，0 表示生产者队列、连接待写队列和所有 uv_write 完成回调均已结算，负数表示连接失效。使用 LibuvTcp 提供的函数表时，相应入口为 hostDialOutputPending(instance, peer)。
+跨线程close遇取消队列满会等待并检查停止/连接失效；不因正常运行中的瞬时满载误停整个实例。无法驱动回收或不可恢复资源错误走停止收敛。
+stop仅请求停止，不能据此立即释放对象、配置或派生状态。先使业务不再提交，调用stop，等待loop返回和所有使用该对象的任务退出，再销毁；派生析构开始前必须完成这个顺序。
+取消或异常收尾时，先禁止业务发起新的提交，再调用stop解除正在post中等待容量的发送者，最后等待生产任务和loop退出。不要只设置业务取消标志就先join发送任务：任务可能尚未从post返回，读不到该标志；对端暂停读取或不再消费时，这种顺序可能永久等待。正常交付则先完成业务确认，再进入停止流程。
+loopPtr仅用于受控扩展。自行加到loop的定时器等句柄必须自行uv_close；外部活动句柄不关闭会阻止排空。本库不会替业务销毁未知句柄。
+配置可在整个实例静止且loop返回后重新设置，串行再init。不要将host实例一次启动契约与该重建方式混淆。
+
+六、初始化前按功能配置内存池
+配置结构由API.h提供。configure只验证并复制参数，init才创建队列、索引、缓存和socket；对象构造本身仍有固定管理分配。
+无需设置时使用默认值。设置非法返回UV_EINVAL且不覆盖原有效设置；已经初始化返回UV_EBUSY。init还验证各组组合约束，失败返回false且不开放发送。
+每组配置可单独调用，顺序不限；都必须在静止阶段进行。不能把单组valid()==true当跨组组合必然可初始化。
+
+configureSendQueue(LibuvQueuePoolConfig)：
+m_initialCapacity=128，m_maximumCapacity=8192，m_growThreshold=0，m_maximumProducers=1024。
+初始为2至16777216。有限最大值不小于初始且不超过16777216，阈值不超过有限最大值；m_maximumCapacity=-1取消配置上限；生产者登记1至65536。物理节点含哨兵和内部预约，不等于可排队的有效消息数。
+configureCloseQueue使用同类型，库默认初始32/最大256/阈值0/生产者1024；该结构默认构造值是发送队列的值，主动设置关闭队列应明确填写。
+
+需要设置增长回调或调度策略时，分别传入LibuvQueueSettings给configureSendQueue、configureCloseQueue，原始通道通过写池配置的m_submission设置。它继承LockFreeQueuePoolConfig，可设置initialCapacity、maximumCapacity、growThreshold、maximumProducers、producerYieldInterval和m_onGrowth。独立构造的完整结构默认使用基础库的64个初始节点、-1节点上限和1024个生产者登记；仅在要覆盖实例默认值时传入。
+LibuvQueueSettings(true)启用分散生产者计数和可取消预约，适合长度帧发送。默认构造关闭这两个选项。m_maintenanceInterval=64、m_maintenanceBudget=8、m_consumerInterval=4096控制队列消费与维护。m_capacityRetries=4096、m_sleepMilliseconds=1控制容量等待；原始四参数post满池时仍立即报告背压。m_growPolicy和m_shrinkPolicy接收基础库原生策略。
+节点不足时，增长策略返回0按容量不足处理。策略和增长观察器可在生产线程运行；配置保存在实例中并在下次初始化时复用。捕获对象须覆盖所有使用该配置的运行周期，或在再次初始化前替换策略。禁止在回调中重入同一池。队列保存实际消息值，Entry专用模式与此用途不相容。
+configureConnectionPool(LibuvConnectionPoolConfig)：
+m_initialCapacity=128，m_maximumCapacity=65536，m_growFreeThreshold=0，m_directoryCapacity=64，m_protectionRecordCount=128，m_lookupCacheCapacity=1024，m_bucketCount=1024。
+初始节点1至16777216，最大值可取-1或不小于初始的有限值；目录与保护记录1至65536。桶是1至16777216的2次幂；副本缓存0关闭，否则为不超过16777216的2次幂。
+目录须容纳初始节点，每块最多65535槽；目录不足可能早于节点最大值阻止增长。保护记录约束同时访问/重入，不能当最大业务线程数。
+节点包含候选和退役状态，不等同同时连接数。容量过小会导致登记/查询/撤销失败，不能指望无限扩容。
+
+需要完整索引设置时，向configureConnectionPool传LockFreeHashMapConfig。桶数、标量副本缓存、独立扩缩容策略和增长观察器均转给本实例的连接索引。未指定的字段使用该配置类型的默认值。
+
+configureSendPool(LibuvSendPoolConfig)：
+m_maximumPendingBytes默认64MiB，1至INT32_MAX或-1取消总预算，覆盖已接纳完整帧与写请求计费；不是整个进程内存上限。
+m_laneCapacity默认1024：主通道及附加通道单个容量上限；0关闭独占通道，否则为不超过1048576的2次幂。
+m_producerCacheCapacity默认16，0关闭，最多65536，必须小于发送队列m_maximumProducers，给普通路径留登记。
+发送节点上限为-1时，下式使用初始节点数作为预建预算。每个附加通道容量是不大于min(m_laneCapacity, 发送节点上限/生产者槽数)的最大2次幂，商为0或槽数为0不创建附加通道。附加槽合计不超过发送节点上限，但它们是独立描述符存储，不占用共享队列节点。
+默认主通道1024项、16条附加通道各512项，共9216项描述符，另加共享队列、索引和元数据。各通道不能互借空槽；通道满不能临时换路，否则破坏顺序。
+m_maximumActiveWrites默认256，1至65536；m_maximumCachedWrites默认256，0关闭缓存，最多65536。两项均接受-1，分别表示取消在途窗口或保留归还的写请求。
+字节预算、通道容量、共享节点及在途窗口都是独立限制，任何一个耗尽都会背压，不能只调大一个参数就判断已扩大全部容量。
+
+configureReadPool(LibuvReadPoolConfig)：
+m_bufferBytes默认65536，1至16777216；m_maximumCachedBuffers默认8，0关闭，最多65536；有限配置的两者乘积不超过INT32_MAX；m_maximumCachedBuffers=-1按需保留所有空闲读块。非常小的块实际至少分配一个指针大小，交给libuv的可读长度仍为所配长度。
+数量只限制空闲缓存，不包含正在回调借用的缓冲。不同在途借用不能复用同一块。
+
+配置例（其余组继续默认；tcp为派生实例）：
+    LibuvQueuePoolConfig queue;
+    queue.m_initialCapacity = 256;
+    queue.m_maximumCapacity = 16384;
+    queue.m_maximumProducers = 128;
+    LibuvSendPoolConfig send;
+    send.m_maximumPendingBytes = 32U * 1024U * 1024U;
+    send.m_laneCapacity = 2048;
+    send.m_producerCacheCapacity = 16;
+    if (tcp.configureSendQueue(queue) != 0 || tcp.configureSendPool(send) != 0 ||
+        !tcp.initClient("127.0.0.1", port)) { return false; }
+
+七、原始字节host路径
+事件驱动的接入顺序：hostLoopCreate → 在唯一执行者调用hostLoopExchange(loop)保存previous → hostCreate → 配置写池、连接池和读缓冲 → hostListen/hostConnect → 等待connected → post及回调处理 → 停止全部生产者和唤醒者 → hostShutdown/hostDestroy每个host → hostLoopExchange(previous) → hostLoopDestroy。
+一个共同loop可以驱动多个host，循环与host均不创建线程。hostCreate只创建宿主。第一次由hostListen或hostConnect初始化事件循环时，会借用当前执行线程经exchange选定的loop；此时未选定共同loop就创建独立loop。绑定完成后，exchange只影响后续初始化的通道。每个loop由一个执行者推进。
+提前返回或异常退出也要执行同样的收尾：停止生产者、在回调外销毁host、恢复previous，再销毁自己创建的loop。exchange设置的是线程局部借用，离开普通作用域不会自动恢复；漏掉恢复会使同线程后续启动的host错误借用该循环。回调上下文和自行创建的uv句柄存储必须覆盖最终关闭回调。
+外层事件循环先取得observed=hostLoopBegin(loop)，再检查应用工作及退出条件，最后hostLoopWait(loop,observed,timeoutMs)。如果检查期间已收到新通知，wait会非阻塞驱动一次循环，处理已就绪的网络事件后返回。代次相同且timeoutMs大于零时才等待事件或期限。持续有业务任务时仍应每轮调用wait，让连接、读写和关闭回调得到执行。不能先检查队列、后取observed，否则可能错过两者之间的通知。
+自有业务任务队列在发布任务之后调用hostLoopWake(loop)；四参数post已经负责唤醒，不要每条再补一次wake。hostLoopWake可跨线程，hostLoopBegin/Wait及网络控制操作由唯一执行者调用；wait不能在网络回调里重入。销毁共同loop之前，停止并等待所有可能调用wake的任务退出。
+hostPoll供已有外部事件调度器非阻塞推进；无外部调度需求优先使用hostLoopWait，避免固定毫秒轮询和空转。未exchange共同loop时，host自有循环只能由hostPoll驱动。
+
+hostCreate(providerContext,observerContext,connected,data,writable,closed,&instance)：四个回调不可空，创建成功返回0、失败负数并清空instance。providerContext保留不用，observerContext存活到hostDestroy成功。
+创建后、启动前可hostConfigureWritePool、hostConfigurePeerPool和hostConfigureReadBuffer；启动后拒绝更改。除原始post可并发外，其他操作和查询均由同一执行者串行调用；原始宿主不创建后台线程。
+两类配置接口的成本不同：派生LibuvTcp的configure只保存配置，init才建立池；hostConfigureWritePool会立即准备写记录池、提交队列和连接索引，hostConfigurePeerPool会立即准备连接池，可能因内存不足失败。hostConfigureReadBuffer只保存大小，实际读缓冲在建立连接时申请。配置失败后原有效配置仍可使用。连接索引桶数越界、目录或保护记录数无效返回UV_EINVAL，应修正参数；实际分配失败返回UV_ENOMEM。监听预留索引失败时可以调小预留数再启动。
+hostListen支持数值IPv4/IPv6，port=0让系统分配，hostLocalPort查询。监听句柄完成关闭后，只要实例尚未销毁，再查询即返回0。maxPeers必须非零，是索引桶的初始预留提示，不是固定256或其他连接上限，也不替调用方配置池。实际接纳由连接对象池和ID索引池容量决定；正在关闭的连接直到最终回调完成仍占有对象池槽。预留过大可能使启动分配失败，应与实际预计连接数匹配。
+hostConnect成功只是接纳，以connected确认。peer是本实例不复用的连接号，不能跨实例传。一个实例只能listen或connect启动一次，重新启动需新建实例。
+hostPoll非阻塞驱动，返回1仍有资源、0已收敛、负数错误。多个宿主共用一个循环时，任一宿主的回调中调用同组其他宿主的hostPoll也会返回负值。让回调返回，由最外层继续驱动循环。宿主必须持续驱动，空闲时合理等待；无限空转poll会白耗CPU。
+LibuvTcp::post(instance,peer,data,size)返回0完整复制接纳；1背压未接纳、没有部分副作用；负数参数/连接/资源错误。size=0无操作，非零需有效正文。
+遇1继续驱动poll，等待writable后再试；不能在唯一执行者上循环等待容量。writable是本地写进度或池容量恢复提示，不是对端业务ACK。
+data回调的bytes只借用到返回，输入可能拆分或合并，仍要上层组包。每次回调长度受配置的读缓冲限制，不固定为16384字节；调用方不得硬编码16KiB暂存数组后直接按收到的长度复制。
+hostPauseRead(instance,peer,0或1)恢复/暂停读取；hostClose允许回调中取消；hostPeerCount包含尚在关闭的已登记连接，不是立即关闭数量。
+回调中可post、pauseRead、close、shutdown；不能重入listen/connect/poll/destroy/wait，也不能长时间阻塞。
+hostShutdown请求停止；hostDestroy在回调外收敛并释放，成功后无后续回调。失败时上下文和instance仍不能当成已释放；nullptr销毁无操作。
+已发布连接最多一次closed；未向业务发布的接纳失败不会制造未知终态。关闭reason不代替业务结果。
+
+原始post可由多个生产者并发接纳副本，通过固定生产者通道或公共无锁提交队列及uv_async_send交给所属loop。专用通道把只读身份、生产者发布位置和消费者状态分开存放，降低不同线程间的缓存行争用。通知按通道合并：已经安排唤醒时不再逐条调用uv_async_send；loop先撤销通知再检查发布位置，双方的配对内存屏障防止空闲交界漏唤醒。此优化不等待凑批，不更改每次post的接纳语义。没有专用通道的loop线程可直接挂入待写链；用不复用的线程令牌识别所属线程，令牌耗尽才回退系统线程身份查询，外部线程仍走并发提交路径。小正文在消费时合并连续同目标字节，大正文转移已复制缓冲的所有权，避免再复制；最多64段交给一次uv_write，不额外增加长度头。每轮最多消费16384条专用通道记录、4096条公共队列记录及推进64个连接批次，随后让出loop；这些是公平调度量子，不是接纳上限。同一生产者的同一连接数据保持顺序，大小正文共用同一通道，不同生产者之间不规定先后。
+可写通知是“可以尝试继续投递”的提示，可以合并，不与每次post一一对应。不要用可写回调次数计消息数或认定对端已接收。实际写池满且本轮没有消费进展时，不反复自唤醒空转；由写完成、取消或生产者归还资源后重新唤醒。停止/close取消尚未提交的正文，已交libuv的批次在完成或取消回调之后才回收。
+原始post是非阻塞并发入口，支持与hostShutdown并发；返回0说明本库已复制并接纳，返回1说明实际资源不足且未接纳。返回1时保留未提交的正文。由事件循环处理可写提示，并在停止、断开或业务截止时结束等待。跨线程使用时先建立进度观察再调用post，可写回调可能在post返回前发生；不能在返回后才开始等待一条与本次调用配对的回调。按可写提示重试仍须检查返回值。创建、配置、连接、poll、关闭及最终销毁仍由唯一owner处理；hostDestroy之前必须停止并加入全部生产者，避免释放实例后仍传入旧指针。
+
+原始写池的m_connectionBuckets默认256。m_maximumLanes默认16，0关闭独占通道；m_maximumLaneSlots默认1048576，必须是正的2次幂且最多1048576。写记录初始不足64时只使用公共路径，达到64后按实际记录预算及生产者登记数量分配通道。通道数和单通道槽都是预建参数，按真实并发设置。
+host写池LibuvChannelWritePoolConfig：m_maximumWriteBytes是单次字节上限，默认32768；m_records控制实际在途写描述和正文池槽，默认初始2、最大256；m_submission控制跨线程提交队列池，m_connections控制活跃连接ID并发索引池。通过hostConfigureWritePool在连接启动前一并配置。小正文不超过256字节时直接保存在描述内，避免每条额外分配vector；大正文由描述拥有，完成或取消时归还。队列池、记录池或连接索引任一不足都是真实资源背压。使用方与库须使用相同头文件、位数、CRT及配置布局。
+预分配与快速通道：m_records.initialCapacity小于64时沿公共队列路径，默认初始2槽不会自动启用专用通道。初始至少64槽时，启动阶段从实际写池预留不超过初始槽数的一半，建立最多min(16,m_submission.maximumProducers)个固定生产者通道；槽数向下取2次幂，单通道最多1048576槽。首个生产者取得较大的主通道，其余按不复用令牌选择固定通道；碰撞者沿公共队列。没有额外创建不计入写池的消息存储，也不会限制实例总生产者数量。
+预留槽持续占用到销毁，空闲时不能借给其他通道。一个通道实际满槽时，即使另一个通道有空槽仍返回背压，不能临时切换公共路径而破坏本线程FIFO。持续运行时池的扩容服务于公共请求和网络在途请求，不会扩大已划分的专用通道；应在启动前按最大突发量预热并设置initialCapacity。频繁更换短命生产线程不适合这一优化，令牌不复用，后续线程可能走公共路径。
+高吞吐小包示例：创建host后设置m_records.initialCapacity=65536、maximumCapacity=65536，m_submission.initialCapacity=65536、maximumCapacity=65536，再调用hostConfigureWritePool，最后listen/connect。其余字段保留默认，单次正文仍不得超过m_maximumWriteBytes。在默认生产者配置下，主通道16384槽、另外15个各1024槽，共31744槽；剩余33792槽供合批、在途写及公共路径。该配置会增加内存和启动成本，不是所有业务都应照搬。正文不超过256字节用槽内存，超过256字节按实际长度额外申请；按maximumCapacity乘以描述大小及正文上限估算最坏内存，另外计入队列、索引、读缓冲和OS发送缓存。
+hostConfigurePeerPool(instance,config)在listen/connect前配置真实连接对象池；listen的maxPeers用于初始预留。需要限制活跃连接数时，在连接对象池的配置中指定最大容量。池满时关闭新接入连接，不影响已登记连接；拒绝句柄关闭后，由下一次异步事件继续消费已就绪的接纳，直到实际取空，不在关闭回调里递归重试，也不需要额外hostPoll才能恢复。释放完成后允许后续连接重新使用池槽，连接ID仍不复用。
+host读缓冲默认每连接16384，可设1至16777216，连接建立时分配、关闭后释放。连接池槽预算不自动包含调用方选择的全部读缓冲、索引或OS内存，须按并发连接数量估算整体内存。
+直接调用LibuvChannel::poll()时，bool返回值只表示通道是否仍有活动资源。同一循环的回调中再次调用会跳过驱动，即使返回true，本次也没有处理新的网络事件。需要明确区分非法重入时，使用返回整数状态的hostPoll。直接用LibuvChannel时，post同样可多线程，返回UV_ENOBUFS对应静态host入口返回1；其余生命周期和事件推进由同一owner执行。共享池释放时通知仍存活的连接重试，通知只是进度提示，回调重试仍须接受再次背压。关闭的连接ID不复用，已接纳但尚未写出的旧ID请求会被取消，不会误送给新连接。
+
+八、性能最大化的实际做法
+1. 先选对运输路径。已有网关帧使用原始host；需要并发逐条提交且协议是长度帧才用派生LibuvTcp。不能为比较数字重复封装一层长度头。
+2. 小正文优先正文重载，避免每条memoryForSend及调用方填写头。已有多条消息时使用batch摊薄开销；没有多条时直接提交，不加凑批等待。
+3. 保持稳定的生产线程与一个持续运行的loop，复用连接。不要每条消息创建线程或连接；频繁更换线程会增加令牌/登记与后备共享路径开销。
+4. 长度帧派生类应覆盖receive。默认实现会为每次接收写标准输出，控制台或日志重定向的耗时会占用网络循环。回调只做必要解析与投递；慢业务交给上层执行者。吞吐受接收速度、系统缓冲、loop调度和内存分配共同限制，发送端无限堆积不能提高端到端速度。
+5. 按活跃连接、并发线程和可接受排队延迟设置预算。增大窗口/池可吸收突发，也会提高内存和尾延迟；不能把最大参数全部拉满。
+6. 延迟敏感或调用线程不可阻塞时用try并由上层安排后续重试；不要while(try失败)无条件空转，需区分竞争、容量、停止和永久错误。
+7. 在相同Release配置、负载、预热和进程亲和条件下测量。保留各轮原值、中位数、四分位数及极值。吞吐和延迟分开观察，另记CPU和内存。Debug、固定CPU、系统调度、逐条和批量必须分列。
+8. 六字节循环测试不能替代业务负载。正文大时关注MiB/s，延迟敏感时关注尾延迟。实机跨网、TLS/压缩和业务处理另测，不承诺任意机器都达到固定吞吐。
+
+当前版本缺少性能测试数据。逐条正文、数组所有权转移和显式批量分别观察；比较post和tryPost时要报告两个重试选项，否则容量不足时返回和等待的成本不可直接比较。本轮未采集端到端吞吐、延迟分位数、CPU和内存，没有可用于本版本的百分比。建连、配置和销毁以正确性及资源回收为验收条件，无需单列吞吐。采用下述接口成本选择场景，正式性能数据由LibuvTcpTest的独立性能构建采集。
+比较六字节消息时应记录计时起点和终点。--rawbenchmark由一个线程驱动两端，计时包含按偏移生成正文、轮询和接收校验。--hostbenchmark的raw模式在独立生产者线程预先填好正文，预热后才开始计时，结束于接收端校验完最后一条。同样调用四参数post，这两组测量包含的工作不同。若要观察放开生产者至最后一次提交结束的墙钟耗时，看同一轮的submitSeconds；评估实际交付则看seconds。固定正文123456可核对总量和正文，需验证每个线程的交付量与顺序时选带生产者编号的ordered模式。延迟场景每个生产者每64帧采样一次；样本反映从发送时间戳到接收的延迟。进程CPU和峰值驻留内存包含收发双方及校验器。系统无法读取计数器的轮次将该字段记为-1；存在缺失时整组对应指标标为unavailable，保留已验证的交付量与耗时。
+
+接口成本选择：
+正文post(target,data,size)：借用正文到返回，库复制并添加4字节头，允许跨线程；普通post可等待容量，延迟不可预测时选择tryPost并处理返回值。
+数组post(buffer)：调用方先分配和填好指针、长度及正文，成功即转移数组所有权；最多12字节的正文会复制至队列内联项，较大正文可直接沿用原数组，内部合批时也可能复制。不能只比较接口函数耗时而漏算memoryForSend与填帧成本。
+postBatch：一次接纳多条长度帧，减少提交、登记和唤醒次数，但不适用于必须立即发出的尚未形成批次的消息；接收仍需逐帧解析。
+原始post(instance,peer,data,size)：只复制给定字节并发布，不增加长度头；256字节内可用描述符内联存储，大正文使用拥有缓冲。单次接纳与TCP写调用不一一对应，loop会把已经就绪的同目标连续数据合并，接收可能任意拆分。
+长度帧和原始字节的固定生产者通道都合并重复通知：消费者先撤销通知状态，再读取发布位置；配对内存屏障覆盖空闲交界。通知标志与消费位置同侧，避免loop撤销通知时改写生产者发布位置的缓存行。长度帧与原始字节都在每轮消费开始时统一处理通道通知，每轮共用一次内存屏障，不在每个通道或每次取消息前缀时重复执行。公共多生产者后备队列仍逐次通知，不把其他线程的唤醒依赖于某个暂停的生产者。
+长度帧路径中，单条消息在固定生产者通道合并通知；postBatch/tryPostBatch的显式批量提交直接通知libuv，避免重复合并的控制成本。数量、顺序和接纳以数据发布为准，不能以uv_async_send次数、可写回调次数或系统包数计消息数。
+1/2/4/8等发送线程的吞吐是全部发送线程合计，此外还有网络执行线程。先预分配并预热到稳定状态，保持收发两端相同配置；增加生产者数不保证线性增长，缓存争用、可用CPU与loop消费能力都会影响结果。
+
+九、内部设计及其成本边界
+封装收发结构不使用mutex、条件变量、读写锁或自旋锁。唯一loop负责网络对象；已确认单执行者的数据使用标准容器，跨线程提交使用有界单写通道、无锁队列和标量连接代次索引。
+并发索引只核对连接是否存在时使用标量查询，命中不创建Snapshot副本；仍可能发生首次线程登记或保护资源申请，不能把它描述为所有情况下都零分配。连接生存期和旧ID隔离仍由唯一loop维护，不向生产者借用内部连接对象。
+队列possiblyReady只是消费方提示，在段边界可能为真但实际无消息。网络循环以实际消费结果为准：取空就等待后续发布通知；只有用完本轮消费预算才依据提示继续调度。不得由调用方反复查询内部提示来代替hostLoopWait，也不能用提示值断言剩余消息数量。
+生产者固定路由：主通道、附加通道或共享后备队列；同线程混用各种入口不换路。槽位冲突或令牌不足走共享路径，通道已满则留在原路按策略等待/失败。
+线程局部存储只存整数，不保存已销毁实例地址。生产者槽不随线程退出重新换主，缓存登记在实例静止后释放；线程频繁更换不保证与稳定线程相同吞吐。
+loop交替处理主通道与并行组，并行组轮转各附加通道及共享队列，跳过空通道；每轮处理量受限，不让一个持续繁忙来源独占消费。
+这减少长期饥饿，但不是严格wait-free或操作系统等待期限保证。CAS让步、4096次容量退避、关闭等待借用都可能让调用耗时增加；基础库、libuv、分配器和系统内部也不承诺无锁。
+每次只取就绪前缀；同连接同代次的已就绪小帧可自动合并，不增加凑批定时器，也不跨连接/代次合并。小前缀先uv_try_write；未写/部分写按实际字节续写，不能从头重复发送。
+同步写使用固定大小栈缓冲，其地址不交给异步写；异步写持有自己的副本。优化辅助分配失败按安全路径回退或收敛，不能以损坏数据继续运行。
+全局字节预算不包括所有元数据、尚未提交正文、临时复制、接收缓存、libuv/系统socket缓冲及分配器开销。空闲缓存不是泄漏，最终销毁要全部回收。
+正常错误优先状态码/false；容器和用户回调的异常由边界捕获并收敛，不能让异常穿过libuv C回调。构造与memoryForSend仍可能bad_alloc，不应把整个C++接口视为noexcept。
+
+十、构建、平台和学习入口
+Windows库按before+rebuild或VS构建，进程工程version只准备依赖；不用CMake代替Windows正式流程。libuv、基础库、导入库、头文件、CRT和位数配套，不混用SDK。
+Linux/macOS/Android/iOS采用目标工具链、匹配SDK及CMake；源码跨平台分支不等于这四个平台已经实机验证。移动端仍需相应网络权限与生命周期宿主。
+升级基础库时，同步重编LibuvTcp与调用程序，确保配置结构布局、模板实现、队列单消费者约束及池节点的构造/回收协议匹配。只替换二进制或只替换一部分头文件都不是完整升级。CTaskThreadManager只用于调用方托管loop，不是本库强制的运行时依赖；接入任务时须按当前线程库的提交结果确认已接纳，并在销毁网络对象前等待任务退出。线程库waitForEnd成功只代表线程生命周期已收敛，不代表任务执行未出错；需要判断执行成功时同时检查任务结果或线程statistics().m_errors。任务及停止回调捕获的对象必须晚于线程结束释放，包括异常退出路径。
+本库是原生TCP，当前不声明Wasm可用；微信小程序使用NetPeer配上层TCPSocket，不在LibuvTcp中模拟浏览器网络。
+完整main用法位于LibuvTcp.cpp末尾，默认逐行注释。仅演示时去掉外层逐行注释，编译为单独EXE，不把main留进正式库。
+demo无参数演示host原始字节自连接，包括共同事件循环、通知代次、事件等待、三组池/缓冲配置、四参数post、暂停恢复及销毁顺序；两进程--server PORT、--client PORT演示五组初始化配置、连接回调、六种post入口、拆包、关闭和停止。程序只监听本机回环并有截止保护。
+单文件demo的局部类型用于集中展示，实际应用将派生类按.h/.cpp组织。正式应用只包含API.h；库内demo已有主头文件，不重复包含消费入口。
+所有测试与白盒代码在LibuvTcpTest，测试目录、判定、构建及性能命令详见src/LibuvTcpTest/LibuvTcpTest/LibuvTcpTest.h开头的注释文档。测试结果不作为使用前置文件。
+
+第三方 libuv 的准备与复核
+
+业务只包含 LibuvTcp/LibuvTcpAPI.h。Windows 构建环境的 PATH 需要能直接找到 Git Bash 的 bash.exe，CloudRebuild 发布收尾时会调用它。version 调用 CloudRebuild 后，LibuvTcp 的 before 用 tools/thirdparty.sh 将上游头发布到当前 SDK 的 include/libuv，将选中的静态归档发布到 lib，并在末行回传归档基名。LibuvTcp 本身编成 DLL 或静态库时均用这套规则。直接使用上游类型的封装实现和白盒测试将 SDK/include/libuv 放在 SDK/include 之前，并从 SDK/include 引用 "libuv/uv.h"，让 uv.h 内部的 uv/*.h 也来自同一版本。
+
+交付目标
+    Windows x86、x64 用 1.45.0。Release 读 windows/mt/static/<位宽>/libuv.lib，Debug 读 windows/mdd/static/<位宽>/libuvd.lib。Debug 使用 /MDd，Release 使用 /MT。Windows ARM、/MTd、/MD Release 暂无制品。
+    Linux x86、x64 取 linux/static/<位宽>/libuv.a。Linux ARM32 取 arm/static/x86/libuv.a，ARM64 取 arm/static/x64/libuv.a。arm 目录下的 x86、x64 分别表示 32 位、64 位。四个目标均使用 libuv 1.45.0，封装的 Debug 和 Release 共用相应架构的 Release 归档。
+    Android、macOS、iOS 暂无仓内目标归档，发布会报告缺件。补包时按《第三方库接入规范》区分工具链、ABI、真机和模拟器。LibuvTcp 当前支持范围为五个原生平台。
+    LibuvTcp 自带的 version_debug.sh 和 version_release.sh 各用一条 CloudRebuild 命令构建本库，固定使用 32 dll debug same 和 32 dll release same。本库的依赖由 before_LibuvTcp.sh 声明。
+    在 Linux 构建环境中，直接调用 CloudRebuild 选择 ARM 目标。下列两条分别构建 ARM32 和 ARM64 的 Debug 动态库，按目标选择一条执行。
+        "$CLOUD_REBUILD" LibuvTcp arm32 dll debug same
+        "$CLOUD_REBUILD" LibuvTcp arm64 dll debug same
+    生成 Release 时将 debug 换为 release，生成静态库时将 dll 换为 lib。交叉构建须导出 CMAKE_SYSTEM_NAME=Linux，并将 CMAKE_TOOLCHAIN_FILE 指向目标工具链。并行构建不同架构时，分别设置 CLOUD_REBUILD_SDK_ROOT，以免同名头文件和库互相覆盖。
+    手工准备上游归档的示例如下。
+        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" libuv windows mdd static x64 debug
+        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" libuv arm static x86 release
+        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" libuv arm static x64 release
+
+上游来源与 SHA-256
+    1.45.0 官方原包 https://dist.libuv.org/dist/v1.45.0/libuv-v1.45.0.tar.gz
+        原包 f5b07f65a1e8166e47983a7ed1f42fae0bee08f7458142170c37332fc676a748
+        仓内 tools/libuv/libuv-1.45.0.tar.xz  0430bd9464edbd48a2626de75ed724bb00f7b11e95ae1f3d3bf058c888dbdace
+        发布签名指纹 612F0EAD9401622379DF4402F28C3C8DA33C03BE
+    官方原包已核验发布签名。仓内包换用 XZ 压缩，解压后的 tar 字节与官方原包一致。LICENSE、LICENSE-extra 和 LICENSE-docs 保留上游原件。
+
+构建与头文件
+    1.45.0 Windows 的上游静态目标为 uv_a。按 Win32 或 x64 生成工程，Release 取 /MT。Debug 按上游 CMakeLists.txt 的公共及 Windows 源列表（37 个 C 文件）使用 MSVC v120、/MDd、/Od、/Z7、_WIN32_WINNT=0x0602、WIN32_LEAN_AND_MEAN、_CRT_SECURE_NO_WARNINGS 和 _DEBUG，包含源码的 include 和 src，归档目标名设为 libuvd。调试符号在对象内。若编写直接调用 uv_* 的独立 MSVC 命令行程序，除所选归档外，还需链接上游要求的 psapi、user32、advapi32、iphlpapi、userenv、ws2_32、dbghelp、ole32 和 uuid 系统库。编译应用时保持架构、CRT 和导入库一致。
+    Linux Intel 归档由 GCC 7.5.0 构建，上游 CMake 静态目标 uv_a，x86、x64 分别使用 -m32、-m64。完整的原始构建命令未留档。
+    Linux ARM 归档使用仓内源码及上游 CMake 目标 uv_a，以 CMake 3.31.6、Ninja 和 Zig 0.13.0 构建。选择 Release，启用 CMAKE_POSITION_INDEPENDENT_CODE，关闭 LIBUV_BUILD_SHARED、BUILD_TESTING、LIBUV_BUILD_TESTS 和 LIBUV_BUILD_BENCH，并用 -ffile-prefix-map 将构建目录映射到 .。
+    ARM32 选 Linux/armv7，编译参数 -target arm-linux-gnueabihf.2.17 -mcpu=cortex_a8-neon-vfp3-vfp4-vfp3sp-d32+vfp3d16。适用于小端 ARMv7-A、VFPv3-D16、硬浮点调用约定的 glibc 系统，无需 NEON。该包的 SHA-256 为 b5ec7151f8d06da662b21e1d7e77605cb030558bf14cb885dc47310ca6ec738c。
+    ARM64 选 Linux/aarch64，编译参数 -target aarch64-linux-gnu.2.17，适用于小端 AArch64 的 glibc 系统。该包的 SHA-256 为 ccb299770858a7e55bb920cc1b026d227d35031932729f2201857def6909ed04。两种目标都应使用与应用匹配的 C++ 工具链重编封装及其 C++ 依赖。ARM32 软浮点、ARMv6 以及 musl 系统需要另备匹配的归档和工具链。
+    所有已交付目标共用上游 include 的 14 个头。手工发布与 before 发布的头文件清单和内容一致。在同一 SDK 内切换目标时会清除残留头。Linux ARM32、ARM64 两份归档各有 35 个对象，已逐一核对架构。两种架构已交叉链接 LibuvTcpTest 以及使用公开 API 的客户端。Linux 上的 64 位原子操作由构建时试链接确定是否需要额外链接 libatomic。自行用归档路径链接静态 SDK 时，若工具链要求 libatomic，将 -latomic 放在使用它的归档之后。各平台的运行验证范围见 LibuvTcpTest.h。

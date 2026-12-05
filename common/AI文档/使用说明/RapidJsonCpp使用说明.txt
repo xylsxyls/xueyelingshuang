@@ -1,0 +1,42 @@
+RapidJsonCpp 使用说明
+更新日期 2026-11-22
+
+接入与平台
+包含 "RapidJsonCpp/RapidJsonCppAPI.h"。业务只需 RapidJsonCpp。生产库直接使用 tools/rapidjson 中的 36 份上游头文件和 C++ 标准库。仓内版本宏为 1.1.0，未记录上游提交号，document.h 的 SHA-256 为 f8f8f91f8cada0a6a2f50ec614d56b158cba308d9c1edcd31ae7c083da59c1b0。before_RapidJsonCpp.sh 调用 thirdparty.sh --headers-only，把目标头发布到 SDK 的 include/rapidjson；没有 RapidJSON 二进制需要链接。RapidJsonCppTest 使用 PlatformTest 选择用例和计时。
+CloudRebuild 使用 RapidJsonCpp 32/64 dll|lib debug|release same，Wasm C++ 调用方使用同位宽、同配置的 RapidJsonCpp 静态 .a 和 SDK 的 include/wasm/RapidJsonCpp。Windows 下 Debug 对应 RapidJsonCppd.lib，Release 对应 RapidJsonCpp.lib。跨 DLL 传递 STL 对象时，所有模块须匹配编译器、CRT、位宽及 Debug/Release 设置。
+目标为 Windows、Linux、macOS、Android、iOS、Wasm。解析和写入在调用线程同步完成，完全处理内存字符串，调用方负责文件、网络和线程调度。
+
+文档、节点及生命周期
+RapidJsonDocument 表示一份独立文档，默认根为 {}。parse(std::string) 接受完整 UTF-8 JSON，可解析对象、数组或标量。两个 parse 入口均使用双精度完整精度转换。空输入、尾随非空白、原始 NUL、错误语法、孤立 UTF-16 代理转义和畸形 UTF-8 返回 false，释放原有内存池并将文档重置为 {}。JSON 的转义形式 \u0000 是合法内容，取回的 std::string 保留内嵌 NUL。成功解析也会释放上一棵树的内存池。
+addString、addInt、addBool、addValue、addStringArray 新增或替换根对象字段，根不是对象时先转为对象。键名为 const char*，nullptr 键被忽略；nullptr C 字符串值按空串处理。getStringOrDefault、getIntOrDefault、getBoolOrDefault 对缺键或类型不符返回调用方默认值，不做数值或字符串转换。getIntOrDefault 仅接受 int32 范围内的整数。getValue 返回独立节点副本，缺键返回空对象。getArrayValueOrEmpty 拷贝数组全部节点；getStringArrayOrEmpty 只返回其中的字符串，保留顺序。setObject、setArray 用于显式重置根。
+RapidJsonValue 可独立构造。setString、setInt、setBool、setObject、setArray 改变根类型。pushString、pushInt、pushBool、pushValue 将值追加至数组，原值不是数组时先转为数组。setArray 后可用 reserve 预留预期元素个数。reserve 在非数组上无操作，超出 RapidJSON SizeType 或本机可寻址数组范围时抛 std::length_error。size 对象返回成员数，数组返回元素数，其他类型返回零。addValue/pushValue 拷贝调用时的节点，允许自引用快照。文档和值均支持深拷贝，移动后的源可作为空对象再次使用。
+RapidJsonCpp 提供下标风格入口，默认根文档可写。operator[] 选择一个键，缺键时当前选中值为 null，下一次赋值写入选中的字段；没有待写键时赋值替换根。可赋整数、字符串、RapidJsonCpp、对象向量或底层 Value 指针。hasMember 在根对象按键查找；isInt、isNull、toIntOrDefault、toStringOrDefault、toArray 读取当前选中值；toString 序列化整个根文档。下标会改变选择状态，同一表达式只选择一个键。toRapidJsonValue 返回对象内部借用，仅在所有者仍存活且未再次操作时读取；跨所有者或跨线程传递请先深拷贝。
+三个类的 toString 均输出紧凑 JSON。写入无效 UTF-8 字符串、无效键或从底层导入 NaN、正负无穷时，返回长度为零的 std::string。表示合法 JSON 空字符串的输出长度为两字节，内容为 ""。同一只读文档可由多个线程并行读取，修改、下标选择和析构由调用方互斥管理。数据规模须适合内存预算和线程栈，底层序列化与节点深拷贝会递归访问嵌套节点，上层按业务约束限制输入长度与嵌套深度。
+
+示例
+    RapidJsonDocument doc;
+    if (!doc.parse("{\"items\":[\"a\",\"b\"],\"count\":2}")) return 1;
+    const int32_t count = doc.getIntOrDefault("count", -1);
+    std::vector<std::string> items = doc.getStringArrayOrEmpty("items");
+    RapidJsonValue state;
+    state.addBool("ready", true);
+    doc.addValue("state", state);
+    const std::string payload = doc.toString();
+
+性能选择
+只读一个标量用对应类型的 getter。对象按成员顺序查找，靠后的键通常需要更多比较。getValue 和 getArrayValueOrEmpty 会复制子树，遍历大数组时取得一次结果后复用。RapidJsonCpp 解析时还会保存一个当前选中值快照。首次选择或切换键时拷贝目标子树，切换时释放旧快照的内存，连续选择同一键会复用当前快照。Windows x64 交替读取两个 256 KiB 字符串，预热 4 次后再读取 128 次，测量窗口内进程 PrivateUsage 增量为 0 字节。该观测覆盖交替选择场景，进程内存统计会受分配器影响。写入多个类型一致的字符串时可用 addStringArray，数组长度已知时先 reserve。保留独立 std::string 输出，避免多次序列化同一文档。
+
+功能验证（2026-11-22）
+Windows 使用 VS2013 从空 SDK 重建，x86 和 x64 Release 静态库、x86 Debug DLL 的四组用例均通过。Windows x64 另核对了 --instant、--stress、--cases 1,3-4 和非法编号的退出码。
+Node 24 和 Chrome 157.0.8103.80 通过 Wasm32、Wasm64 的三组用例。第四组使用原生线程。微信开发者工具基础库 3.17.4 自动选中和显式指定 Wasm32 均通过；强制 Wasm64 时宿主在实例化模块时失败。微信手机尚未实测。
+Windows x64 对两个 JSON 解析入口分别执行 281 项独立对照，覆盖浮点数舍入、Unicode、嵌套值和非法输入，全部符合预期。CookServer 的 CookRecipeDelta 以本轮生成的 SDK 重新链接，差异生成、应用、读回及非法补丁保留输出均通过。主类注释中的 main 单独编译，在 Windows x64 Release 和 Node Wasm32、Wasm64 上运行通过。
+Linux、macOS、Android、iOS 此次仅检查源码和对应构建分支，缺少当前代码在这些系统上的运行数据。
+
+当前性能实测（2026-11-22，Release，微秒/次）
+固定 397 字节的紧凑 JSON，含 field0 至 field31 共 32 个整数字段。parse 反复替换同一 RapidJsonDocument；toString 返回整份紧凑 JSON；getIntOrDefault 每次命中最后一个字段。输入在计时前准备，每批核对成功次数、输出字节数或结果校验和。
+结束并行构建及模拟器测试后，固定 Windows 逻辑 CPU 6。每个目标预热一个进程，再串行运行五个独立进程，每个进程自动预热、校准并采九批。表内为五个进程中位数的中位数 [最小值, 最大值]，保留全部样本。
+平台                         parse                      toString                   查找末字段
+Windows x64 VS2013 /MT      4.251 [4.187, 4.360]    1.557 [1.549, 1.591]    0.133 [0.129, 0.137]
+Node 24 Wasm32              4.182 [4.125, 4.247]    1.437 [1.414, 1.453]    0.104 [0.103, 0.107]
+Node 24 Wasm64              8.811 [8.686, 9.721]    1.729 [1.703, 1.799]    0.180 [0.178, 0.197]
+Wasm 使用 Emscripten 3.1.74 Release 归档。字段数量、字段位置、字符串占比和嵌套深度会影响结果。构造、类型判断和简单 setter 本次不单独计时。Windows x86、其余原生系统、浏览器和微信缺少同口径性能数据。

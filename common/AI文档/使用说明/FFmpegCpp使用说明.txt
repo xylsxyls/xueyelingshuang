@@ -1,0 +1,47 @@
+FFmpegCpp 使用说明
+版本 2026-11-22
+
+一、读取与预览
+包含 FFmpegCpp/FFmpegCppAPI.h。FFmpegCpp::open 在当前线程打开媒体并读流信息，失败可读 lastError。isOpen、filePath、durationMilliseconds、hasVideo、hasAudio 用于查询打开状态。getMediaInfo 写入调用方对象，mediaInfo 返回副本，getMainVideoStreamInfo 和 getMainAudioStreamInfo 可进一步读取主轨。裸 MJPEG 之类的输入可有视频轨而无可用总时长。reloadMediaInfo 可重新读取元信息，close 结束本次操作。
+extractFirstFrameToMemory／extractFrameToMemory 将 JPEG 等压缩图像存入 FFmpegCppImageData；extractFirstFrameToFile／extractFrameToFile 将图片保存到指定路径。FFmpegCppFrameExtractOption 可限制尺寸、旋转和输出格式。需要大量连续帧时，FFmpegCppPlaybackReader::open 后循环 read，区分帧、流结束和错误；seek 与 readVideoFrameAt 用于跳转和预览。BGRA 数据的 stride 以字节计。fitBgraFrame 把 BGRA 像素按比例放入指定画布，空余像素清零。输入输出可用同一 vector，此时转换期间会额外保留一份目标画布；独立输出可复用已有容量。仅查询帧身份和时间时用 readVideoFrameInfoAt 避免分配像素；移动一帧用 readAdjacentVideoFrameEx 复用帧缓存，起点传当前帧的非负展示时间。失败或取消会重置输出帧，可读取 lastError 判断原因。FFmpegCppPlaybackPreviewOption::maxReadFrameCount 为0时单次允许解码8192张新帧，正数显式限额，static_cast<size_t>(-1)不限制数量；取消回调仍生效。setAdjacentCacheLimits(maxFrames, maxBytes) 调整单个读取器的相邻帧缓存，默认16帧、64 MiB，打开前设置有效，关闭重开后保留。帧数至少3，字节数须为正，任一项传 -1 可解除该项限制。变小的预算立即淘汰最早帧；算法至少保留最近3帧以确定相邻展示边界。字节数按图像有效像素估算，解码器参考帧、行对齐与这3帧可能使实际占用超过目标。两项同时解除后缓存可随连续预览时长增长。配置接口无须单独计时；长序列相邻检索缺少单项性能数据。
+实时播放可调用 setVideoPresentationFloor，以 100 ns 为单位设置最早显示位置。结束时间等于门限的帧会被跳过，跨过门限的帧保留。读取已预取的画面时同样应用最新门限。零或负值关闭过滤。seek、open 会恢复默认。
+播放读取到 EOF 前会交付重采样滤波器剩余的 PCM，返回的时间戳对应本块首个输出样本。定位到新位置会清空原位置的滤波历史。
+extractFrameToMemory 与 extractFrameToFile 的毫秒偏移以视频流起点为零，返回目标时刻正在显示的帧和该帧的实际时间戳。以 25 fps 素材为例，30 ms 仍对应 0 ms 的画面。跳转需要从关键帧向后解码，耗时随目标距离关键帧的帧数增长。
+Windows 普通 SDK 文件路径为 UTF-8。服务端私有构建如为库定义 FFMPEGCPP_WINDOWS_ANSI_PATH，文件路径按 Windows 当前系统代码页传入，仅能表示该代码页可编码的名称。截图保存、重开及文件大小查询使用一致的Unicode路径。截图默认 JPEG、质量85、保持宽高比、按元数据旋转、10秒超时。宽高或超时为负数（含-1）或零时，对应维度不限制。发布的实现使用软件编解码。转码默认 MP4/H.264、复制音频、fastStart 和禁止覆盖，默认无超时。maxFrameRate、maxVideoBitRateKbps、keyFrameSeconds、codecThreads 为0时分别保留源帧率或采用编码器默认；有效正数上限依次为240、1000000、60、64。复制视频轨时仅支持复制或移除音频；CRF及preset取决于选定编码器是否实现相关选项。
+src/FFmpegCpp/FFmpegCpp/src/FFmpegCpp.cpp 末尾是可独立编译的消费者 main。传入有视频的输入路径、JPEG 输出路径和未占用的 MP4 输出路径。Windows x64 Release 已用三帧 16×16 MJPEG 实测，生成了 JPEG 和仅含视频轨的 MP4。
+
+二、转封装、编码和变速
+transcode 配合 FFmpegCppTranscodeOption 设置目标容器和音视频编码；选择 Copy 时保留已有编码，见示例的 MP4 转封装。转码前可通过 FFmpegCppHelper 查询运行库实际可用的编码器。在调用线程同步执行进度回调；回调返回 false 取消任务。活动任务执行期间可从另一线程调用 cancelCurrentTask 请求取消。其余操作由调用方串行访问，必须等操作退出后再销毁对象。转封装和截图拒绝将同一个已有文件作为目标，包括目录别名。取消与写入失败时可能留下部分输出，调用方可丢弃该路径。
+流式编码时用 FFmpegCppMediaWriter::open 指定输出路径、尺寸和轨道，video 提交 BGRA 与 100 ns 单位的时间戳，audio 提交交错 PCM 帧，finish 排空编码器、写完容器尾并关闭当前会话。逐帧录制会保留最后一帧的展示时长。已开始录制时再次 open 返回 false，原录制可继续。目标路径不可写时可直接用原对象指定新路径重试；finish 返回后也可用该对象新建另一份录制。编码器是否可用受编译配置影响。
+FFmpegCppAudioTempo::init 支持 1000 至 500000 Hz 和 1 至 32 个声道，当前 SoundTouch 为 2.4.1。init(sampleRate, channels, ratePermille, semitones) 可在首个样本前配置速度和音高。两参数重载采用原速原调。setRate 接收千分比，1000 表示原速，setPitchSemitones 接收 -7 至 +7 半音。write / read 的长度按每声道帧数计，缓冲区按声道交错。持续输入时可读取 available() 返回的已准备帧，流末尾只调用一次 finish 再排空，uninit 可重复调用。
+
+三、构建与测试
+封装使用 FFmpeg 6.1.6、OpenH264 2.6.0、SoundTouch 2.4.1。Windows FFmpeg 使用 DLL 和匹配的导入库，OpenH264 静态编入 FFmpeg。Windows MT/MD 为 Release，MDd 为带 d 后缀的 Debug。Wasm 和 Linux x64 使用静态归档。所有依赖由 before_FFmpegCpp.sh 调用 tools/thirdparty.sh 部署到目标 SDK。SoundTouch 原生头目录为 include/soundtouch，Wasm 头目录为 include/soundtouch-2.4.1。仓内源码包 soundtouch-2.4.1.tar.xz 对应 Debian 源包 soundtouch_2.4.1+ds.orig.tar.xz，两者 SHA-256 均为 423f0034b05953d68904237b91ed24d8c6c1579dfae3e592ffd84bc0e2022599。
+构建入口使用 tools/ffmpeg、tools/soundtouch-2.4.1 和 tools/openh264 中已发布的目标 SDK。Windows x86/x64、Linux x64 和 Wasm 两种位宽已提供产物。before 将当前目标的 FFmpeg 头发布到 SDK/include/ffmpeg。使用 ffmpeg/libavcodec/avcodec.h 的 C++ 工程需要将 SDK/include 和 SDK/include/ffmpeg 都加入搜索路径，后者供 FFmpeg 头之间的 libavutil 等引用使用。缺少目标包时，before 会报出所选目录。按 common/AI文档/第三方库接入规范.txt 补齐该目标的头文件与库，再执行构建。Wasm 输入和产物使用宿主可读写的虚拟文件系统。
+维护第三方包时，FFmpeg 启用 avformat、avcodec、avutil、swscale、swresample 和 libopenh264 编码器，保留 file、pipe 协议。现有 Wasm 包用 Emscripten 3.1.74 按位宽分别构建，关闭汇编、线程与网络。SoundTouch 使用浮点样本和 SOUNDTOUCH_PREVENT_CLICK_AT_RATE_CROSSOVER=1。使用 VS2013 编译同版 SoundTouch 时，PeakFinder.cpp 和 SoundTouchDLL.cpp 中的 [[maybe_unused]] 需移除。Windows 调试库在编译时生成 d 后缀。
+FFmpegCppTest 默认建立并清理测试素材，核验截图、转封装、播放、音视频编码、双声道及 32 声道处理。可传实际媒体文件路径进行额外检测。--benchmark 单独测完整的流式 PCM 变速与缩略图生成。
+
+当前实现已有性能数据（采集于2026-11-22）
+音频场景向 SoundTouch 写入 256 块、每块 256 帧的 48 kHz 双声道 int16 PCM，含配置、读回、排空及释放，验证 65,536 帧。截图场景每次重新打开三帧 16×16 MJPEG 并提取首帧到内存，检查 JPEG 起止标记。播放采样率转换、长 GOP 随机跳转和音视频转码缺少单项性能数据。时间文本格式和路径合法性无需单独计时。
+Windows x64 Release，Intel Core i9-14900HX，VS2013 v120 /MT。两组各先预热一个进程，再顺序运行七个独立进程。每个进程自行预热、校准批量并采九批，用各批操作数归一化。单位为微秒/次，两列是在同一逻辑 CPU 6 上依次执行的独立批次，各列给出七个进程中位数的中位数 [最小值, 最大值]。
+  双声道 PCM 变速并排空    3,044.363 [2,917.475, 3,215.250]    2,992.688 [2,965.525, 3,110.463]
+  open + MJPEG 首帧截图    327.472 [305.648, 340.645]    319.592 [299.692, 339.316]
+跨进程范围反映宿主调度与负载对该场景的影响。复测应使用同一输入、构建配置、宿主及 CPU 亲和性。截图包含打开文件和初始化解码器，进程范围含宿主调度与文件缓存成本。
+Wasm Release 使用 Emscripten 3.1.74。Node 24.0.0、Chrome 157 和微信开发者工具基础库 3.17.4 分宿主顺序采样。每格为一次宿主运行内九批的中位数 [Q1, Q3]，单位微秒/次。各列依次为双声道 PCM 变速并排空、open + MJPEG 首帧截图。
+  Node wasm32    10,340.750 [10,142.200, 10,575.900]    286.225 [272.523, 289.116]
+  Node wasm64    11,145.450 [10,901.950, 11,682.250]    300.641 [273.633, 365.869]
+  Chrome wasm32    10,150.000 [10,050.000, 10,350.000]    214.844 [207.031, 274.219]
+  Chrome wasm64    12,950.000 [12,650.000, 13,800.000]    351.562 [334.375, 450.000]
+  微信开发者工具 wasm32    29,500.000 [29,300.000, 29,800.000]    896.875 [871.875, 928.125]
+固定逻辑处理器 6，另用五个独立 Node 进程分别预热、校准并采九批。以下各列仍按上述接口顺序，单位微秒/次，报告进程中位数的中位数 [最小值, 最大值]。
+  Node wasm32    9,179.500 [8,987.000, 10,562.650]    385.634 [363.784, 473.147]
+  Node wasm64    9,904.100 [9,812.300, 12,674.600]    608.700 [588.378, 1,314.206]
+Chrome 和微信的数据缺少独立宿主进程复测。微信开发者工具强制 wasm64 时实例化失败。Linux、macOS、Android、iOS、微信手机及原生 Windows x86 缺少同口径的性能数据。
+FFmpegCppTest 和发布 runtime 均给 Wasm 媒体调用预留 1 MiB 栈。Windows MDd 名称示例为 avcodecd.lib 和 avcodec-60d.dll。FFmpeg 源码包 configure 的 win32/win64 分支生成带结尾 d 的版本化 DLL，release 名称为 avcodec-60.dll。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+FFmpegCpp 验证相邻预览失败时输出不残留上一次成功的像素。Windows 的 COM 指针守卫和媒体写入器状态拥有底层引用，已禁止浅复制，并通过编译期类型检查核对。 长 GOP 随机寻帧缺少该轮数据。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。
+Windows i9-14900HX，VS2013 v120，x64 Release。斜线两侧分别为两组独立测量的中位数。
+FFmpegCpp　双声道 PCM 变速并排空 3044.363 / 2992.688 µs，open + MJPEG 首帧截图 327.472 / 319.592 µs。两组独立测量分别列中位数。

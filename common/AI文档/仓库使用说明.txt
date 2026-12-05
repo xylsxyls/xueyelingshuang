@@ -1,0 +1,388 @@
+﻿仓库使用说明
+版本：2.47
+更新日期：2026-12-06
+职责：说明如何生成、构建、链接、运行和交付工程；代码、架构、线程、测试和窗口规则归各自规范，阶段和口令归工作流。
+阅读顺序：入口与分工 → 目录 → 工具及version → before/after → CMake → 第三方及链接 → 新建与构建 → 增量发布 → 产品交接。
+书写约定：短标题 → 确认 → 步骤/规则 → 完成/检查 → 详细说明。字段定义见第一节第3条，八份规范及工作流沿用此写法。
+
+一、新会话入口与文档写法
+
+1. 先读本说明，再依次读八份规范。
+确认：无需口令；阅读不自动启动工作流。
+步骤：
+1) 新对话首先完整阅读本文件，确认仓库根目录。
+2) 依次完整阅读同目录《代码开发规范.txt》《工程开发规范.txt》《工程测试规范.txt》《线程池接入规范.txt》《界面开发规范.txt》《网关体系接入规范.txt》《进程通信接入规范.txt》《第三方库接入规范.txt》（Wasm接口见《工程开发规范.txt》第九节，构建步骤见本说明第五节）。
+3) 阅读目标产品已有的需求文档.txt、开发文档.txt 和对应测试文档。基础库的接口说明在 common/AI文档/使用说明，独立 Test 的用例、运行方法和当版实测写在同名 Test.h 注释中；产品级测试按产品约定读取测试文档.txt。结合源码、调用方、脚本、环境和用户已有修改核实。
+4) 用户使用工作流时，执行《工程软件开发工作流.txt》，读取对应工作笔记并核实阶段和授权；缺失正式文档的补写也按工作流执行。未启用工作流时，不因此强制建笔记或补写全部产品文档。
+完成：知道代码写法、工程分工、任务库用法、界面开发方式、测试要求、网络和进程通信接入方式、Wasm接入及构建入口。
+详细说明：新会话不能只读摘要就声称读过规范；同会话恢复可核对版本变化再补读。工作流只引用本入口，不维护第二套阅读清单。
+详细说明：小步执行时用既有方案/笔记定位当前任务，再核对相关真实源码、API及调用方；摘要不代替原文，文件数不代表改动风险。单代理执行及前期/开发期/正式批次的时机和授权只由工作流规定，不再维护Luna或其他模型的平行版本。
+
+2. 十篇文档分工明确，一条规则只维护一份正文。
+确认：已有规则直接遵守；改变约定按用户明确要求处理。
+规则：
+代码开发规范：代码怎么写，包括命名、排版、声明、注释、类型写法和编码。
+工程开发规范：逻辑与SDK放在哪里，包括架构、类职责、依赖、接口、状态、配置、生命周期及Wasm接口接入。
+第三方库接入规范：上游源码和许可证、目标ABI、工具和二进制布局，以及before调用thirdparty.sh的规则。
+工程测试规范：怎样验证，包括用例设计、判定、规模选择、执行和报告。
+线程池接入规范（简称线程规范）：怎样使用CTaskThreadManager，包括任务拆分、分派、同步、取消和回收。
+界面开发规范：窗口界面怎么开发，包括QtControls控件/QSS、DialogManager弹窗、标题/阴影、GUI交互及窗口生命周期。
+网关体系接入规范：怎样接入桌面、手机与小程序网络框架，包括消息、转发、文件传输、安全、背压和生命周期。
+进程通信接入规范：怎样接入本机ProcessWork，包括接口、并发顺序、扩缩容、满载、异常恢复及SharedMemory/Semaphore跨平台边界。
+仓库使用说明：如何生成、构建、链接、运行和交付工程。
+工程软件开发工作流：按什么顺序工作，包括先后步骤、确认节点、记录、恢复及清理。
+检查：新增条款放入唯一归属文档；其他文档引用，不维护另一份会逐渐分歧的正文。
+详细说明：产品参数、历史授权、实际验证情况留在产品文档和笔记。其他文档引用归属章节，不复制会逐渐漂移的全文。用户最新明确要求优先，仍有效约束保留；真实冲突需列明。
+
+3. 后续文档迭代统一按短标题和固定字段书写。
+确认：已授权的整理直接执行，不逐条增加确认。
+规则：
+标题：一句短话说明本条做什么，一条只处理一类问题。
+确认：写无需口令、对应工作流确认点或需补的事实；规范里的“无需口令”不代表可越过工作流阶段。
+步骤：有先后顺序时按执行顺序列动作；规则：没有先后顺序时按职责或场景分项。长句拆开，两者不重复叙述。
+完成：流程条目写进入下一步的条件；检查：技术条目写可核对结果。简单规则可省略结果字段。
+详细说明：例外、原因、易错点和示例另起一行，不把主线埋在解释里，也不在解释中写与正文相反的要求。
+检查：修订时更新版本、日期及引用，保留有效约束，归并重复，替换失效句；未验证能力明确标记。
+详细说明：新增内容归位修改，不在末尾堆补丁；产品现状不是通用规则。文档编码及末尾格式按代码开发规范。
+
+二、目录和修改源头
+
+1. 分清源码、公共输出、第三方和交付目录。
+确认：无需口令。
+规则：
+SDK的CMake入口维护在既有src/库名/scripts/CMakeLists.txt，不在scripts同级新增另一份根CMakeLists.txt。
+src/库名/库名/src通常是二次开发库源码；src/应用名/应用名通常是应用源码。
+include/库名是构建复制结果；公开头必须改src源头，不能只改include。编译本工程以外的仓库头文件时只使用对应目标 SDK 的 include。第三方库由 before 调用 tools/thirdparty.sh 准备，源码、强制包含、编译器搜索目录均遵守同一约定。
+lib保存EXE、DLL、导入库、静态库及符号，是共享构建输出；不同位数、配置和链接组合可能覆盖同名文件及Macro。
+tools存第三方原件；common存产品文档与正式程序，默认64位Release。二次开发库不单独发布到common；产品运行所必需的库DLL仍随产品分发。产品Test共用common/产品名，不再新增common/产品Test。
+src/temp/任务名存一次性脚本、临时验证、备份、日志和中间产物，不成为正式编译依赖。
+工作笔记、本轮方案和效果图放工作流专属目录；长期有效设计整理到目录外的开发文档。
+测试报告及素材在运行期按测试规范保存；启用工作流后的结束清理按工作流执行，目录外临时项同样登记。
+检查：保留用户已有修改，不清理不明文件；不在仓库根落obj、vc120.pdb或临时EXE。
+详细说明：Git报dubious ownership时不擅改全局safe.directory；核实仓库归属后可采用仅当前命令有效的配置。
+
+三、工具与入口
+
+1. 核对真实工具和目标组合。
+确认：已有约定直接沿用；新增目标和工具升级须有明确范围。
+规则：C++11；Windows现有VS2013/MSBuild12，Qt 5.5.1；Linux以Ubuntu 20.04为主要既有目标，兼顾22.04。其他平台逐端验证。
+XUEYELINGSHUANG为仓库根；Windows现有约定带尾反斜杠，如D:\xueyelingshuang\。
+CLOUD_REBUILD为common/CloudRebuild/CloudRebuild1.2.exe或对应平台工具；QTDIR须与编译器、位数匹配。
+检查Python真实解释器、Git shell、MSBuild和依赖；python可能指向WindowsApps占位程序。
+详细说明：通用脚本不硬编码本机路径。Windows外部shell入口用Git的bin/sh.exe；CloudRebuild内部调用bash，须核对PATH命中Git Bash而非WSL。VS2013对C++11支持有限，不能只凭语言标准判断可编译。
+
+2. 库version构建自身，应用version只准备依赖。
+确认：本条只说明入口用法，不授予提前构建权限；项目例外按产品文档。
+规则：库有version_debug.sh、version_release.sh、scripts中的before/after/rebuild/CMake及DLL/LIB两套工程。
+库自身每个version恰好一条命令，默认固定32 dll：
+"$CLOUD_REBUILD" SqlString 32 dll debug same
+release文件仅换为release。依赖只能写before，不将库version变成依赖清单；应用需要64位等组合时直接传参。
+应用和Test为可执行工程，version集中准备依赖，本体另用sln/MSBuild或对应CMake编译；不增加库式scripts/rebuild，不用CloudRebuild编应用。
+本轮维护及以后新增的应用工程，VS生成前事件、导入props和ProjectReference不得暗中触发库依赖编译；依赖缺失时明确提示先运行对应version脚本。共同部署的守护EXE独立构建，不因部署关系成为主EXE的构建引用；生成解决方案时按用户选中的应用工程执行。EXE输出名沿用$(ProjectName)加本工程版本，例如$(ProjectName)1.1，不能重复拼接工程名中已有的Guard等后缀；CMake输出名、启动查找和发布清单保持一致。
+常规应用Debug为32 dll，Release优先64 lib，明确32位目标则32 lib；Qt等例外服从实际工程。Windows正式Release的两个网关及Account服务在各自工程配置独立静态SDK和CRT，Debug配置依具体产品文档；Cook保留两个既有外部DLL。具体例外及构建入口见各自开发文档，不改客户端动态SDK或受保护rebuild。
+详细说明：LumaPlayer及LumaPlayerTest按已确认version使用64 dll，保留原11条媒体/界面依赖命令及顺序，末尾补充NetSender和Account的same构建，由各库before准备传递依赖；不再使用播放器私有scripts构建桥接DLL或从common反查导入库。version不复制打包入口、不自动编译应用或生成安装包。setup.sh、配置和产品资源由本体VS生成后事件或CMake POST_BUILD同步到实际输出目录，具体入口见common/LumaPlayer/开发文档.txt；通用规则统一见工程开发规范第八节，不按通用示例改写原依赖链。
+
+3. 按参数和依赖链准备正确产物。
+确认：无需口令。
+规则：参数顺序为ProjectName Bit DllLib DebugRelease AllSame。
+BIT：32、64 按 Windows/Linux 宿主选择；其他 BIT 由平台前缀与 32 或 64 拼接。前缀为 arm、wasm、android、mac-intel、mac-apple-silicon、iOS-arm、iOS-intel-simulator、iOS-apple-silicon-simulator。macOS 宿主可使用 mac-intel64 或 mac-apple-silicon64 构建已适配的库。before 保留完整目标名，CloudRebuild 向原生 CMake 分别传 BIT=64 或 arm64。其他宿主可用 --before 准备 macOS 依赖；Android、iOS 目前仅接入 --before <工程> <BIT> lib|dll debug|release only。
+DllLib：dll/lib；Wasm的lib生成.a，dll生成.wasm与配套JS。DebugRelease：debug/release。Debug通常带d，具体Wasm构建契约见本说明第五节；JS接口设计见工程开发规范第九节。
+same：执行当前before后构建。
+only：仍执行before的依赖声明、第三方复制和头文件准备，只跳过CloudRebuild编译依赖的调用；项目依赖必须预先编好。
+librely：当前库按指定方式构建，before中的依赖强制lib并按same继续；历史dllrely没有特殊支持。
+步骤：展开before的直接及传递依赖 → 核对顺序和位数/配置/dll-lib/CRT → 只补未被链路覆盖的库 → 构建调用方。
+详细说明：旧文件存在不等于本次依赖已覆盖。共享lib/include会互相覆盖的构建必须串行；only不得破坏干净构建。
+
+四、脚本维护
+
+1. 按DllTest同步框架，保留本库专属配置。
+确认：按用户明确授权的工程范围同步模板，不顺带改动其他库的实现。迁移前备份并逐库核对原配置。
+规则：
+Windows链：before → rebuild_库名.py选择DLL/LIB并调用MSBuild → 复制.h/.inl到include → 由MacroDll/MacroLib生成输出Macro.h → after。CloudRebuild显式使用CLOUD_REBUILD_PYTHON指定的解释器，未设置时从PATH查找python，不依赖.py系统文件关联。
+纯模板库按LockFreeQueue的API.h写法保留_WIN32下的_库名API定义及主头包含，Debug/Release自动链接pragma整段保留为注释。模板由调用方按实际类型实例化，不加dllimport/dllexport，不增加空导出类，也不为生成导入.lib制造无业务用途的导出符号。已有DLL/LIB工程及构建脚本保留；无导出符号的Windows DLL没有导入.lib是正常结果，模板调用方不依赖该.lib。实际有非模板实现需要链接的库仍按DllTest正常导入导出及自动链接。
+本库静态构建沿用STATIC_LIB；依赖库的导入导出由本次准备的Macro.h决定。DLL链接静态依赖时使用dll librely等明确的依赖选择，不另加库名_STATIC或库名_DLL_STATIC_DEPENDENCIES来强行覆盖依赖类型。调用方即使因其他依赖定义了STATIC_LIB，也须使用匹配的已发布DLL头，不能直接复制源码Macro.h替代MacroDll。已有BUILD宏用于区分DLL自身实现和调用方，NO_AUTOLINK用于显式控制自动链接，第三方自己的静态链接宏按实际契约保留。
+非Windows链：before声明并准备 → CloudRebuild展开LIBRARIESRELY → src/temp内隔离目录configure及cmake --build → 同步include/Macro → after；保留构建日志。
+各平台库的正式构建和发布统一从 CloudRebuild 进入。库的 version 脚本调用 CloudRebuild，由它选择内部编译工具。Windows 原生库通过 rebuild 调用 MSBuild，Windows 上的 Wasm 使用 rebuild；其他宿主使用 CMakeLists。直接用 IDE 编译可用于开发，发布 SDK 时走完整入口。
+检查：Windows仍不依赖CMake；非Windows包括Wasm不读取或执行rebuild。scripts不新增编译助手，工程不新增自定义.props。
+详细说明：Wasm入口、目标、工具链、失败传播及SDK输出见本说明第五节第4至9条；使用同一个before的目标分支准备第三方SDK，不进入原生Macro选择流程。CloudRebuild传播before、编译、原生头复制、Macro切换及after失败。无.inl可跳过；已存在的.inl复制失败、必需.h复制失败或选定Macro准备失败时立即返回失败，不执行after。失败不等于整套原生SDK已事务回滚，仍须核对匹配的头、Macro和产物。
+
+2. before沿用独立参数块，所有准备完成后在末行回传。
+确认：无需口令。
+每个 before 的第一行都是 librariesrely=()，随后保留以下完整 EOF 示例。即使本库没有项目依赖，也保留这段。宿主查询、版本选择和第三方复制写在真实依赖块之后。
+librariesrely=()
+
+:<<!EOF!
+#--------------------------------------------------------------------
+DllRelyTest_bit=$1
+DllRelyTest_dlllib=$2
+DllRelyTest_debugRelease=$3
+DllRelyTest_allSame=$4
+if [[ $4 != only ]]; then
+    "$CLOUD_REBUILD" DllRelyTest "$DllRelyTest_bit" "$DllRelyTest_dlllib" "$DllRelyTest_debugRelease" "$DllRelyTest_allSame"
+fi
+librariesrely+=($'project\tDllRelyTest\t'"$DllRelyTest_dlllib")
+!EOF!
+
+CStringManager_bit=$1
+CStringManager_dlllib=$2
+CStringManager_debugRelease=$3
+CStringManager_allSame=$4
+if [[ $4 != only ]]; then
+    "$CLOUD_REBUILD" CStringManager "$CStringManager_bit" "$CStringManager_dlllib" "$CStringManager_debugRelease" "$CStringManager_allSame"
+fi
+librariesrely+=($'project\tCStringManager\t'"$CStringManager_dlllib")
+# 第三方库示例。vendor 为本库选定的包名，按该包实际制品配置参数。
+thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
+records=$(bash "$thirdparty" --print-rely "$vendor" "$1" lib "$3" "$4") || exit 1
+while IFS= read -r record; do
+    if [[ -n $record ]]; then librariesrely+=("$record"); fi
+done <<< "$records"
+# 需要宿主工具的项目在此查询并运行。回传保持物理最后一行。
+printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return
+before 把 "$1" 直接传给 thirdparty.sh。带前缀的 BIT 始终选前缀对应的平台（例如 arm64 选 arm，mac-intel64 选 mac-intel）；只有 32/64 查询宿主，在 windows 和 linux 之间选择。仅当本工程的依赖随目标变化时，用 platform=$(bash "$thirdparty" --target-platform "$1") || exit 1 查询平台目录名。
+before 传入调用方的 "$3"（debug/release），thirdparty.sh 统一选择第三方配置。release 只取 Release，缺少就暂停；debug 优先整组 Debug，缺少再取整组 Release。平铺目录按 d 后缀分组。上游 Release 名称本身以 d 结尾时，由维护者在 tools 内建 release/ 并放好文件。before 只消费实际返回的记录。有任一配置子目录时，先取父目录共用文件，再取目标子目录，子目录名决定配置。多库用上例逐行登记。文件实例、按键跳过和 Windows CRT 选择见《第三方库接入规范.txt》第二、五节。
+XUEYELINGSHUANG 的值包含末尾目录分隔符。宿主工具可用 tool=$(bash "$thirdparty" --host-tool "$vendor" protoc) || exit 1 取得包内相对路径，拼到 "${XUEYELINGSHUANG}tools/$vendor/$tool" 后执行。64 位先查 x64，再查同平台的 x86；查不到时停止。发布含二进制的库默认在缺件时暂停；需要允许跳过缺失宿主工具时，在 --host-tool 前加 --pause-missing。发现缺件时显示路径，收到一个按键后返回空字符串。before 只登记非空链接记录、只执行非空工具路径，再继续下一步。标准输入已关闭时返回失败。Windows 版 CloudRebuild 在键盘输入来自控制台时将该控制台传给 before，stdout、stderr 仍分别传递链接记录和诊断。宿主查询、单条和多条记录及完整示例见《第三方库接入规范.txt》。
+规则：项目依赖的dlllib必须透传；只有调用者显式选择librely时，由CloudRebuild改变传给依赖的类型。保留DllTest模板中 :<<!EOF! 至 !EOF! 的完整 DllRelyTest 示例，包含 DllRelyTest_dlllib=$2。only只跳过编译调用，其余复制、准备和数组收集放在判断外。version 和 before 中调用 CloudRebuild 编译工程的命令独占一行，不追加 || exit $?。第三方复制失败可在复制命令处退出。before 不添加 set -e、开头 begin 回传或末尾显式 exit。
+详细说明：before按实际分支收集依赖，最后一个printf通过stdout管道统一回传；CloudRebuild不自动登记执行过的库，也不解析新脚本的shell文本猜分支。调用方记录普通命令失败，末行回传成功不会覆盖此前编译/复制错误。原生旧脚本仅保留字面量调用兼容；已授权迁移的库使用本协议，ProcessWork和CTaskThreadManager的实现保护不禁止本次脚本同步。完整协议、Wasm参数和兼容边界见本说明第五节第4至9条。
+
+3. after 逐个删除本库不对外提供的文件。
+发布前由调用者清理目标 include，只准备当前版本。头文件及配套文件由 CloudRebuild 的发布链统一复制。各平台需要的 after 统一由 CloudRebuild 在发布末尾调用一次。原生发布的顺序是复制文件、选定消费端 Macro.h、执行本库 scripts/after_<库名>.sh。after 失败时构建返回失败。项目 CMakeLists、version 和 before 不重复调用 after。
+after 无位置参数。清理范围是本次发布的 "$xueyelingshuang/include/<库名>/"。CloudRebuild 指定独立 SDK 根目录时，脚本中的 xueyelingshuang 取该发布根目录。路径加双引号，兼容带空格的目录。没有私有文件要清理时，after 留空即可。
+每个待删文件写一条 rm -f 命令，一行一个完整文件名。按当前源码列出确定为私有的 .h、.inl、.hpp 或其他已复制文件。保留公开入口间接包含的头和内联实现。不要遍历目录、按通配符删除、比对保留清单、清理历史版本，或删除其他库和配套二进制。
+例如 CTaskThreadManager 的 after 可以这样写：
+#!/bin/bash
+set -e
+xueyelingshuang="${CLOUD_REBUILD_SDK_ROOT:-${xueyelingshuang:-${XUEYELINGSHUANG:?}}}"
+rm -f -- "$xueyelingshuang/include/CTaskThreadManager/CTaskAdmission.h"
+rm -f -- "$xueyelingshuang/include/CTaskThreadManager/CTaskAdmission.inl"
+白盒测试所需的私有文件由对应 Test 工程准备。可在 Test 的 version 脚本末尾、全部依赖库构建及 after 成功后，从与被测库匹配的源码复制到本次测试使用的 include/<库名>/。公开文件及已按链接方式选定的 Macro.h 沿用 SDK。库的 after 不为测试保留私有文件。
+平台边界：Wasm 同样从 CloudRebuild 进入，现有 Wasm 发布分支在其 SDK 事务中完成头文件与产物发布，未调用原生 after。Wasm 产物位置和校验规则见第五节。原生驱动显式复制 .h 和 .inl；.hpp 等其他文件是否已复制，按对应平台发布步骤核对。
+NetPeer、NetWork 和桌面 NetSender 共用 include/NetSender/NetSenderAPI.h 作为调用方入口，构建时选择一种提供方。入口映射、平台选择及配套产物见《网关体系接入规范.txt》。
+详细说明：version为UTF-8无BOM、LF，末条命令后无换行、空格或Tab。shell及CMake无BOM；其他编码按代码规范。已有脚本不批量格式化。
+
+五、非Windows与CMake
+
+1. 手动CMake由VS Code参数提供仓库库文件列表。
+确认：无需口令。
+步骤：
+1) 先准备include/lib的正确平台、位数、配置和链接组合。
+2) 库的cmake.sourceDirectory通常为${workspaceFolder}/scripts/，应用为${workspaceFolder}/应用名/。
+3) 在.vscode/settings.json的cmake.configureArgs中传BIT、DLLLIB（库工程）、DEBUGRELEASE和LIBRARIESRELY。
+4) 依赖用分号分隔实际文件名，例如"-DLIBRARIESRELY=libCStringManagerd.so;libSemaphored.so"；静态组合使用对应.a。
+5) CMake按LIBRARIESRELY链接所选SDK/lib中的已有文件；检查实际链接命令和运行时加载。
+完成：手动构建的依赖来自configureArgs，CloudRebuild构建库的依赖来自before；不能把两条入口混用。
+详细说明：src/SqlString/.vscode/settings.json当前依赖字段为空，只表示这条手动入口没有传入，不表示业务没有依赖。
+详细说明：CloudRebuild构建库时从before自动生成该参数，不读取VS Code设置。按before声明的lib/dll和目标平台选择实际文件，不能因遗留.so存在而改变静态依赖类型。
+
+2. 保留CMake的真实工程差异。
+确认：按本次授权同步通用模板；库专属配置逐项核对，不机械覆盖。
+规则：仓库库依赖优先改before或手动configureArgs；直接第三方、系统库确需增加时最小补充相关包含和链接设置。
+例子：src/DllTest/scripts/CMakeLists.txt展示LIBRARIESRELY解析和链接；src/FFmpegCpp/scripts/CMakeLists.txt展示第三方与pthread/dl/m链接。
+详细说明：Qt的模块、moc/ui/qrc，第三方编译定义和平台链接，嵌套公开头目录均须保留；编码转换不得改变正文。工程可能使用AUX_SOURCE_DIRECTORY，也可能显式列文件，新增源码按实际清单登记。LumaPlayer Linux CMake已由用户验证，后续macOS适配由用户自行处理的约定保留。
+
+3. DllTest作为五端及Wasm构建模板。
+确认：本轮按用户列出的常用库及网关库同步脚本和静态PDB设置；后续其他工程仍按明确任务范围处理。ProcessWork、CTaskThreadManager的实现不随脚本迁移而改动。
+规则：Windows原生库先before再rebuild或VS，两者使用同一vcxproj；Windows应用先version准备依赖，再用VS编当前应用。Windows Wasm走rebuild。Linux/macOS/Android/iOS的当前库由既有CMakeLists编译，应用由对应IDE编译；依赖仍由version/before准备，CMake不add_subdirectory重编依赖，不读取或调用rebuild。
+规则：DllTest静态工程通过每个Configuration/Platform的ClCompile.ProgramDataBaseFileName=$(OutDir)$(TargetName).pdb设置PDB，后续库工程沿用VS设置方式，不增加另一个复制PDB的Target或自定义props；Debug/Release及CRT仍按原工程配置。
+步骤：为每个目标准备独立include/lib → 在CMake3.15以上传BIT、DLLLIB、DEBUGRELEASE、SDK_ROOT及LIBRARIESRELY → 配置并构建当前库。库输出到该SDK的lib，成功后只复制本库公开头及匹配Macro；依赖仍归before/version。切换目标/配置/链接类型须更换构建目录并准备匹配SDK。
+规则：BIT=32/64表示x86/x86_64，BIT=arm32/arm64表示ARM；除指针宽度外还编译检查真实CPU宏。NDK/Apple/Linux显式工具链拥有编译器、sysroot和目标参数，不能另加桌面-m64覆盖它。Apple只选64或arm64，Android分别核对x86/x86_64/armeabi-v7a/arm64-v8a；Xcode每个构建目录只选择当前依赖SDK的Debug或Release配置。
+示例：Linux手工库构建使用cmake -S src/DllTest/scripts -B src/temp/DllTest/linux/lib/release -DBIT=64 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT=/work/sdk-linux-x64；再cmake --build同一目录。Android增加-DCMAKE_TOOLCHAIN_FILE=<NDK目录>/build/cmake/android.toolchain.cmake及-DANDROID_ABI=arm64-v8a，并选择BIT=arm64。macOS使用BIT=64或arm64及匹配CMAKE_OSX_ARCHITECTURES；iOS增加-DCMAKE_SYSTEM_NAME=iOS和对应CMAKE_OSX_SYSROOT，设备与模拟器分别准备SDK。
+检查：缺库、错误配置、错误指针宽度或CPU、Android/Apple ABI冲突必须明确失败。LIBRARIESRELY只指向已准备文件；ELF静态闭包以链接组处理次序，动态库拒绝未解析符号。不用宿主机器位数或产物文件名冒充目标ABI。
+规则：非Windows CloudRebuild使用cmake --build并显式传配置和有界并行度，不固定make；CMAKE_COMMAND可选择实际cmake程序。version调用前可通过同名环境变量传CMAKE_TOOLCHAIN_FILE、CMAKE_SYSTEM_NAME、CMAKE_SYSTEM_PROCESSOR、CMAKE_OSX_ARCHITECTURES／SYSROOT／DEPLOYMENT_TARGET、CMAKE_ANDROID_NDK／ARCH_ABI、ANDROID_ABI／PLATFORM、CMAKE_C_COMPILER／CXX_COMPILER及CMAKE_SYSROOT，目标库的CMake继续核对实际ABI。
+规则：原生静态.a不包含其依赖.a。CloudRebuild从before的显式声明展开项目及第三方静态闭包，传给已有LIBRARIESRELY；不再生成native-sdk-links.cmake和产物旁.links，不消费遗留.links。仅手工原生CMake构建时由调用者提供完整LIBRARIESRELY。Wasm同样由CloudRebuild管道提供列表，rebuild的可选参数写为--librariesrely="库1.a;库2.a"，CMake复用-DLIBRARIESRELY；省略时按before，不维护第二份依赖清单。
+规则：跨Android/iOS/macOS时，mbedtls、protobuf、Zstandard、libuv必须是目标ABI的已准备SDK。若tools尚无对应目标，先在目标SDK_ROOT的include/lib放入匹配头及本库要求的静态归档；before验证存在，不能复制宿主Windows/Linux库冒充。网关不自动重编或升级这些第三方。未提供目标SDK时明确失败。
+详细说明：模板具备分支不等于工具链、第三方SDK、CloudRebuild宿主和产品代码均已在五端验证。Windows交叉编译或配置模拟结果单列；Apple/Android仍须各自SDK及实际目标验证。Wasm的位数、依赖回执和输出规则统一见本节第4至9条。
+参考：CMake工具链职责见https://cmake.org/cmake/help/latest/manual/cmake-toolchains.7.html；Apple架构变量见https://cmake.org/cmake/help/latest/variable/CMAKE_OSX_ARCHITECTURES.html。
+
+4. 编译代码写进已有的CMakeLists.txt和rebuild脚本。
+确认：按用户授权修改构建脚本，保留原生Windows、Linux等已有编译方式。
+规则：给已有库增加Wasm支持时，修改下面两个已有文件，不在scripts目录新增文件：
+Windows编译：src/<库名>/scripts/rebuild_<库名>.py。
+其他平台编译：src/<库名>/scripts/CMakeLists.txt。
+例如，Compress的Wasm编译代码写进src/Compress/scripts/rebuild_Compress.py和src/Compress/scripts/CMakeLists.txt。
+按src/DllTest/scripts下的CMakeLists.txt和rebuild_DllTest.py同步通用构建框架，替换工程名；原生与Wasm两条分支均使用模板。迁移前核对并保留本库专属的编译宏、源文件集合、Qt生成步骤、第三方及系统链接、CRT、位数、输出名和必要后处理，不能直接覆盖丢失这些差异。
+Windows的编译宏、C接口标记、ABI头和内存设置写在本工程rebuild的WASM_SDK_SETTINGS中；其他平台的对应设置写在本工程CMakeLists.txt的Wasm分支开头。两边保持ABI和产物约定一致，各自读取本平台入口，不跨读另一平台的构建文件。没有实际用途的配置不添加。
+每个平台入口的配置只声明一次；处理默认值时使用局部变量，避免重复声明同名配置。
+需要调整依赖时，修改已有的before_<库名>.sh；确有后处理时修改已有的after_<库名>.sh。
+不要新增wasm_build.py、Wasm.cmake或其他Wasm辅助.py/.cmake/.sh/.js文件。需要的函数和步骤直接写进上述已有文件；不能换个文件名或目录继续拆出编译助手。
+不要创建、恢复或使用src/CloudRebuild/scripts。CloudRebuild只读取参数并启动对应库已有的编译入口。
+不要创建tools/wasm或其他公共Wasm脚本目录。Windows的工具链定位、编译参数、SDK校验和输出处理写在本工程rebuild_<库名>.py中；其他平台的对应步骤直接写在本工程CMakeLists.txt中，不执行、导入或读取rebuild脚本。CMake需要Python标准库处理二进制校验时，代码保存在CMakeLists.txt内，生成的临时脚本只放在本库src/temp目录。
+编译前先安装并激活Emscripten，编译脚本不负责安装工具链。
+其他入口检查Wasm产物时，Windows读取对应rebuild的SDK信息，其他平台读取对应CMakeLists.txt中的SDK校验步骤，不跨平台调用另一种构建入口。读取SDK信息不能开始编译。
+
+Windows的rebuild_<库名>.py在顶部增加完整Wasm分支，直接调用Emscripten的emcc/em++编译，调用emar生成.a或调用链接器生成.wasm和JS；这条路径不使用CMake、Make或NMake。
+Wasm分支结束后退出，模板的Windows原生MSBuild/IncrediBuild分支放在下面。Windows原生日志用ANSI颜色标记随文本输出、及时flush并复原颜色，不能让嵌套子进程直接修改共享控制台的颜色或光标。最外层按实际终端决定颜色，通过CLOUD_REBUILD_COLOR=0/1传给原生子构建；NO_COLOR禁用颜色，普通文件重定向默认纯文本。CloudRebuild隐藏启动before，独立管道持续读取stdout和stderr；仅stdout中的依赖协议行参与解析，普通日志交给外层输出，stderr中类似协议的诊断不作声明。转发保留原始换行，不逐层累加CR；两条流都要及时读取，不能等一条流结束才读另一条而造成阻塞。保存完整构建输出时合并stdout/stderr，例如>build.log 2>&1。Wasm路径不加载winreg或原生构建控制台初始化，也不调用MSBuild/IncrediBuild；仅终端彩色输出允许检测和启用Windows虚拟终端颜色。
+原生MSBuild的Clean、指定目标和最终构建必须使用同一Configuration及platform，不能在64位构建时默认清理Win32。修改日志实现后，除颜色和返回码外，还要在窄终端核对真实依赖构建的完整首行、长命令、换行和结束信息，不能只检测颜色属性就认定排版正确。
+支持新Wasm参数的Python脚本声明CLOUD_REBUILD_WASM_ENTRY = True；尚未支持的脚本收到Wasm参数时明确报错，不能继续编译原生库。
+Wasm实际执行要求Python 3.8以上。不为此添加from __future__ import print_function；需要兼容旧Python解析的错误输出使用sys.stderr.write。
+
+CMakeLists.txt沿当前DllTest模板使用CMake3.15及C++11，Wasm分支前置，分支结束使用return；原生目标分支保留本库必要的专属配置。
+Wasm分支按使用的功能设置最低CMake版本，并在第一次project或enable_language之前选择Emscripten工具链。不要把Wasm步骤和原生步骤交错穿插。
+CMake负责其他平台的准备、实际编译、输入校验、编译用头文件准备和成品复制，整个过程不使用rebuild脚本。Windows的原生库自身可用VS或rebuild编译；Windows Wasm只用rebuild，不使用CMakeLists。
+依赖仍由version及既有before/CloudRebuild链准备，不在VS工程中另起依赖编译流程。使用WASM_SDK_PUBLISH=ON时，在CMake编译成功后执行本CMakeLists内的发布步骤，把验证通过的文件复制到SDK目录。
+单独运行Windows Wasm rebuild而未传scope时，默认only；单独配置Wasm CMake且未传ALLSAME/WASM_BUILD_SCOPE时，同样默认only，仍运行before的声明和准备步骤，但不重编依赖。version/CloudRebuild显式传入same或librely时，仍按既有before链执行依赖准备。
+Windows Wasm rebuild在终端中将编译/归档/链接步骤、实际命令及PASS显示为绿色，FAILED摘要为红色；每行立即flush并复原颜色，编译器诊断保持原有内容。依赖日志实时转发，不等before结束才显示；协议stdout单独收集，不加颜色，不与日志混合。依赖继承最外层终端颜色选择，普通文件重定向默认纯文本；NO_COLOR禁用颜色，内部CLOUD_WASM_COLOR=0/1用于向子构建传递选择。进度为源文件及归档/链接步骤，不代表耗时百分比。
+检查：scripts只保留已有的正式脚本；编译命令可以直接从这两个已有文件中找到，没有另加Wasm编译入口或编译助手。
+
+头文件搜索：Wasm的rebuild和CMake入口均只把本项目源码目录加入-iquote，供#include "xxx.h"查找；SDK和第三方需要支持#include <xxx.h>的目录继续使用-I。不得把所有-I机械替换为-iquote，也不得把本项目源码目录重新混入-I。Windows宿主文件名不区分大小写，-I源码目录会使<semaphore.h>误选本项目Semaphore.h；-iquote可隔离这两类查找。Windows原生仍按VS工程设置编译，不向MSVC传-iquote。
+
+5. 所有Wasm编译中间文件放到src/temp/<库名>/。
+规则：正在编译哪个库，就把为这个库生成的中间文件放到src/temp/<库名>/下面。Compress使用src/temp/Compress/，DllTest使用src/temp/DllTest/。
+下面这些都是中间文件，必须放在这个目录下面：
+.o等目标文件、尚未发布的.a/.wasm/.js、自动生成的JS初始化片段、签名转换JSON、依赖记录、会话记录、日志、缓存、临时脚本、验证程序、备份、待复制的SDK以及编译时需要的C/C++头文件副本。
+CMake生成的CMakeCache.txt、CMakeFiles、Makefile、NMake文件和其他构建文件，也必须放在这个目录下面。
+不要把这些文件生成到src/<库名>/scripts/、src/<库名>/<库名>/src/或仓库根目录。不要使用scripts/build、src/temp/WasmBuild或其他共享目录代替src/temp/<库名>/。
+
+在src/temp/<库名>/下面按wasm32/wasm64、lib/dll、debug/release分开，再为每次编译建立不重名的子目录。不同任务不能共用一套中间文件。
+例如，Compress的一次构建可以使用src/temp/Compress/wasm32/lib/release/<本次编号>/；<本次编号>由时间或随机编号生成。
+CMake的-S指定src/Compress/scripts，-B必须指定src/temp/Compress/下面的构建目录；-B不是scripts目录。
+Python的工作目录、临时目录和WASM_BUILD_ROOT等路径设置，也必须保证中间文件生成在src/temp/<库名>/下面。脚本从哪个目录启动，都不能改变这一要求。
+临时文件可以由已有脚本自动生成，但只能生成到上述临时目录。正式C/C++代码和手工维护的接口代码仍写在src/<库名>/<库名>/src，不把临时代码当成永久依赖。
+检查：完成或失败后，scripts没有新增文件，正式源码目录没有生成物；正式程序运行时不读取src/temp中的文件。
+
+6. 用wasm32/wasm64选择位数，用dll/lib选择输出形式。
+规则：命令格式为CloudRebuild <库名> <wasm32|wasm64> <dll|lib> <debug|release> <same|only|librely>。
+wasm32和wasm64放在原来的位数参数位置，不再使用“32 wasm”或“64 wasm”。dll/lib只表示下面两种Wasm输出形式：
+lib：生成<库名>.a，Debug生成<库名>d.a，不生成加载JS。
+dll：生成<库名>.wasm，Debug生成<库名>d.wasm，并生成配套加载JS。这里的dll不表示Windows DLL。
+输出名称不额外加wasm后缀。JS统一发布为include/<库名>/<库名>API.js；实际加载的Wasm文件名必须与当前Debug/Release产物一致。
+例子：CloudRebuild Compress wasm32 lib release same生成Compress.a；CloudRebuild Compress wasm64 dll debug librely生成Compressd.wasm和CompressAPI.js。
+
+same：执行before并构建依赖；依赖类型默认继承。DllTest的DllRelyTest_dlllib=$2保持透传，wasm32/wasm64下也不自动改为lib；dll same会生成独立.wasm。禁止在before中把依赖的dlllib偷偷改成lib或dll，也不能通过隐藏改变下层scope达到同样目的。需要直接链接C++依赖时使用librely；跨Wasm动态模块调用须另外实现运行时桥接。没有跨模块引用的独立模块允许正常生成；存在未解决符号仍必须链接失败。
+librely：正在编译的库仍按命令指定的dll或lib生成，所有依赖都编成lib。通常用于把依赖的.a链接进最后一个.wasm。
+only：执行before，只跳过其中调用CloudRebuild编译项目依赖的部分；继续声明依赖、复制第三方库、准备头文件及其他必要输入。项目依赖仍须预先编好且位数、配置、类型和身份匹配；缺失或不匹配明确失败，不偷偷重编。
+依赖也明确选择dll时会产生多个模块。模块之间怎样调用必须由接口实现，编译脚本不能自动让任意C++库跨模块共享对象或内存。
+一个.a不会自动包含它依赖的其他.a；生成最终.wasm时，要把需要的所有依赖库一并交给链接器。不能留下未解决的符号，也不能把应当链接进去的库留成运行时导入。
+用header记录声明的纯头文件依赖只准备公开头，不为依赖关系伪造.a或.wasm。已有C/C++工程仍按其正式源文件实际编译；模板类在消费者侧实例化，产物存在不代表提供了JS业务接口。不支持的参数组合明确报错，不能改扩展名冒充另一种产物。
+检查：wasm64必须实际使用Memory64编译，不能用宿主64位CPU、-m64或目录名称当作证明。编译器或运行环境不支持时明确报错，不自动改成wasm32。
+
+7. 依赖只写进已有的before脚本。
+规则：项目库、只有头文件的依赖和第三方库，都由src/<库名>/scripts/before_<库名>.sh声明和准备；新增依赖时修改这个已有文件。
+before通过既有的"$CLOUD_REBUILD"命令编译依赖，位数、dll/lib、Debug/Release和same/only/librely参数逐层传递。
+before不添加set -e、开头begin回传或显式exit。CloudRebuild调用方观察普通命令失败，等脚本执行完后统一判定，不能因末行printf成功就吞掉前面的编译/复制失败；业务准备动作仍在回传前完成。only只围住依赖编译调用，依赖收集和其他准备放在判断外。正式构建通过CloudRebuild及其后端入口执行；单独运行bash before不具备调用方的失败汇总。
+使用librely时，传给before的依赖类型改为lib，继续处理依赖时使用same；正在编译的库仍保留用户指定的dll/lib。
+第三方库按《第三方库接入规范.txt》通过 before 准备公共头、Wasm 专用头和目标位宽的 .a，分别发布到 include/<第三方库名>/ 和 lib。Wasm依赖不能使用宿主平台的头文件或原生库。
+不在before中仅因目标为wasm32/wasm64就打印“不支持”并用false或exit预先中断。库的实现、头文件或第三方包尚未适配时，由实际依赖准备、编译或链接报告错误；保留必要的参数、文件存在性和SDK身份校验。仅供原生使用的第三方复制分支仍限定原生目标，不能为让Wasm构建继续而复制原生库。各库当前已验证的平台、接口与运行环境见对应使用说明及 Test.h。
+Python和CMake只编译正在处理的库的源文件，使用before准备好的依赖。不要再写一份依赖库名清单，不直接调用依赖的rebuild脚本，也不通过add_subdirectory编译依赖。
+不要扫描lib下的所有库来猜链接输入，也不要解析before脚本文本来猜哪些分支实际执行了。
+
+依赖由before在实际变量和条件分支中显式声明，不依靠观察CloudRebuild被调用了多少次来登记。通过stdout匿名管道回传，无共享内存、回执临时文件或native-sdk-links.cmake/.links。普通日志转到stderr，带CLOUD_REBUILD_LIBRARIESRELY前缀的行才作为协议；脚本失败或记录错误时整次准备失败。
+before开头初始化：librariesrely=()
+各依赖块只收集记录，不在调用CloudRebuild的位置打印回传：
+if [[ $4 != only ]]; then "$CLOUD_REBUILD" "$Dependency" "$1" "$Dependency_dlllib" "$3" "$4"; fi
+librariesrely+=($'project\t'"$Dependency"$'\t'"$Dependency_dlllib")
+第三方Wasm归档：librariesrely+=($'vendor\ttools/第三方/lib/wasm/static/x64/真实归档.a')
+只有头文件的依赖：librariesrely+=($'header\tCorrespondParam')
+原生第三方链接文件：librariesrely+=($'link\t'"$thirdpartyarchive")
+编译、复制及其他准备全部写在回传前；before的物理最后一行统一输出：
+printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return
+return是管道记录的结束标记，不是shell退出命令；无依赖时也输出它。新增依赖块或第三方复制须插在这行之前，不使用结束钩子代替末行。CloudRebuild保留旧begin格式兼容，但新模板只用末行回传。
+CloudRebuild按这些声明递归展开静态依赖和第三方归档，去重并拒绝循环/类型冲突；展开阶段只运行下层before的only准备，不编译。独立Wasm动态模块的静态闭包不混入上层模块。Wasm子构建失败后，CloudRebuild清理该子树未完成的会话登记，后续兄弟依赖仍可执行；不能清理祖先或已完成的兄弟节点。before整体仍返回失败，不能因为后续依赖成功而发布半成品。rebuild和CMake错误摘要保留依赖的具体错误，完整日志照常输出。CloudRebuild把最终librariesrely列表经同一管道交给Wasm入口，在原生非Windows入口直接传-DLIBRARIESRELY；不读取旧.links。
+Windows rebuild可选参数固定写为--librariesrely="库1.a;库2.a"，中间没有连字符；CloudRebuild的Wasm命令也接受并转交这个可选参数。CMake复用-DLIBRARIESRELY="库1.a;库2.a"。省略时Wasm入口使用CloudRebuild回传的列表；显式传入时必须与before展开的完整静态闭包一致，缺项、多项、缺文件都拒绝。相对文件名按本次SDK/lib解析，建议使用这种写法；参数用于链接和校验，不把依赖.a合进本库.a，也不直接触发依赖编译。
+当前库及需要直接静态链接的项目，其本次依赖选择来自实际before声明。已编译的独立Wasm模块须先校验SDK身份，其内部已打包依赖沿模块自己的preparedInputs，不再运行内部before，也不能把调用方的dll选择套给它原来的静态依赖。这不改变调用方传入的dlllib，不会偷偷重编模块。only允许正常复制同内容的SDK文件，因此修改时间变化本身不代表发生重编；应结合编译日志和实际构建目录判断。Wasm隔离SDK、写锁、编译后校验及失败回滚保留；会话JSON是自动生成的构建数据，不是第二份手工依赖配置。
+兼容边界：未迁移的原生基础库暂沿用原有字面量CloudRebuild调用解析；复杂变量/分支必须迁移成显式声明，不能声称旧解析器能执行任意shell语义。only通过继承的内部标记禁止旧before中的嵌套编译。ProcessWork和CTaskThreadManager的构建脚本及工程配置可在明确授权的模板同步中维护；其实现仍不因脚本迁移而随意修改。非Windows宿主使用新协议前，须从本版源码重编CloudRebuild；不替换现存Linux/ARM工具为Windows EXE。
+检查：只改before即可改变依赖，不在rebuild/CMake另写工程依赖名单；新增库从最新DllTest生成，三个层级、共享依赖、only、错误声明、缺库和循环依赖都要实际验证。DllProduce仅调整依赖块插入位置：放在末行回传之前；复制工程、名称替换及原有固定块处理不变。使用与新模板配套的DllProduce，固定模板位置要求见仓库使用说明第七节。
+
+8. 验证成功后，再把正式文件复制到include和lib。
+规则：编译过程先在本节第5条规定的src/temp/<库名>/下面完成，检查成功后再更新公共SDK；include和lib不作为编译工作目录。
+lib/<库名>.a或lib/<库名>d.a：Wasm静态库。
+lib/<库名>.wasm或lib/<库名>d.wasm：最终Wasm模块。
+include/<库名>/<库名>API.js：编译器生成、供调用方加载的JS。
+include/<库名>/<库名>WasmSDK.json：静态库的SDK记录；模块的SDK记录保存在生成的API.js中。这些是交付记录，不是中间文件。
+SDK记录保存位数、Debug/Release、编译器、文件哈希、依赖类型及依赖哈希。检查.a内部目标文件和.wasm的真实位数，不能只看扩展名。
+32位和64位可能覆盖同名输出，必须让调用方使用同一批配套文件。静态库和模块可以同时保留，但不能把旧Release JS与新Debug Wasm混用。
+原生工程头发布到include/<库名>/。采用Wasm C++ SDK发布流程的工程将本次构建使用的工程头、内联文件和对应Macro发布到include/wasm/<库名>/，与归档一起校验。其余工程以各自实际SDK交付内容为准。
+编译Wasm C++调用方时先查目标SDK的include/wasm，再查该SDK的include。第三方头由before按《第三方库接入规范.txt》准备到include/<第三方库名>/。缺少目标库的Wasm头或归档时，先用相应位数、配置重新执行CloudRebuild。
+
+写入公共SDK前取得SDK写锁，检查编译期间依赖没有变化，再一起更新配套文件并核验。全部成功后，调用方才能使用新SDK。
+失败时保留旧产物，并恢复这次已经替换的依赖SDK；记录不匹配或有其他任务的写锁时拒绝使用。发现残留锁先核对对应进程，不擅自删除其他任务的锁。
+Wasm编译和SDK复制不自动汇总、生成或复制独立许可证文件，不生成<库名>WasmLICENSE.txt。tools和编译器原有LICENSE保留，最终应用自行整理需要随产品交付的许可材料；不删除编译器在JS中自带的版权注释。
+只更新用户要求的输出，不顺带覆盖common程序或用户数据，不因增加Wasm而修改原生默认库屏蔽或CRT设置。确需修改原生链接设置时，用实际链接结果说明原因。
+
+9. 按实际验证范围报告结果。
+确认：测试规模按用户要求和工程测试规范；只要求编译时，不自动扩大到业务函数、产品或真机测试。
+规则：按修改内容检查正常编译、位数/配置/类型切换、非法参数、缺工具或依赖、only、失败恢复、循环依赖及最终静态链接。
+.a、.wasm、生成JS和公开导出分别检查；原生编译、Linux、Node、微信开发工具、Android/iOS真机的结果分别记录。
+打印实际Python和编译器路径。工具环境只传给子进程，不修改系统PATH；默认使用已明确安装的长期工具链。使用临时显式工具链验证时单独说明，不能当成默认环境也验证通过。
+构建日志、验证程序和报告按本节第5条放在src/temp/<库名>/下面。只证明编译成功时，不宣称业务逻辑、微信网络/文件或Memory64运行环境已经通过。
+正式源码和调用方接线由src中的工程维护；version准备依赖；调用方使用公共SDK；common保存可运行交付，不另存一套手工维护的库源码。发布后的程序不能依赖tools源码、src/temp或其他产品目录。
+实际运行、复制到common及平台上传分别说明，没做的写明未验证。只有体积确实减小且功能/性能验证成立时才宣称编译优化；ZIP、Brotli、去空白或改扩展名不能作为编译优化证据。
+
+六、第三方和链接
+
+1. 第三方 SDK 接入。
+规则：新增或更新第三方依赖、在 before 中准备头库与宿主工具，按《第三方库接入规范.txt》执行。
+
+2. 分清自动链接、CRT和运行时依赖。
+确认：无需口令。
+规则：
+封装库链接：Windows API.h通过#pragma comment(lib,...)选择Debug/Release，vcxproj不重复列封装库及其传递依赖。静态库的调用方也必须记录这些链接指令，不得仅因STATIC_LIB等静态选择宏而禁用自动链接；导入导出修饰与自动链接是两件事。已有BUILD及NO_AUTOLINK宏仍按本库契约使用。验证时增加一层静态中间库，最终应用不包含SDK头、不手工列出底层库，检查传递依赖是否完整。
+直接依赖：AdditionalDependencies只列直接第三方或系统库，搜索目录通常只需仓库lib。独立静态服务在各自vcxproj直接登记配套私有SDK、CRT及链接闭包，不再使用NetStandaloneApplications.props；依赖由version准备，VS缺件明确失败，不隐式重编，也不改普通SDK的库类型。
+CRT组合：dll/lib与MD/MT独立。Qt应用使用匹配MD/MDd，不为方便链接把基础库Release MT批量改MD；冲突先查配置，不用/NODEFAULTLIB掩盖。
+跨模块资源：分配模块负责释放；STL ABI不兼容时用C接口隔离，静态依赖传播仍须核对最终链接。
+详细说明：LockFreeQueue由头及.inl提供运行功能，即使构建生成DLL，产品/Test的Release/Debug包不附带其DLL；仍保留必要构建依赖。
+
+七、新建与构建
+
+1. 从同类模板生成并检查登记。
+确认：按已确认工程方案。
+步骤：
+1) 普通库参考src/DllTest，Qt库参考src/QtDllTest；核对目录内DllProduce和FILE_REPLACE实际存在。
+2) 在模板目录运行生成器，输入新库名、英文逗号分隔依赖；无依赖填none。
+3) 核对API/Macro、两套vcxproj及filters、before/after、CMake和各一行32 dll的version；生成的rebuild不手改。DllProduce继续复制DllTest、替换工程名和文件名，将完整9行依赖块插到最终回传语句前。before_DllTest.sh保持15行：0基第0行为数组初始化，第1行空行，第2行与第12行分别为:<<!EOF!及!EOF!，第3～11行为9行依赖模板，第13行空行，第14行为最终回传。if、编译调用及fi各占一行，登记语句放在fi下一行，因此only仍然登记。生成器配套复制和替换区间随模板行数调整，旧固定行数模板不能与本版生成器直接混用。使用DllTest目录随附的配套DllProduce；none不生成依赖块。生成结果在!EOF!后、各依赖块之间和最终printf之前各保留一个空行；检验时直接比较空行及整块名称，不能去掉空行再判断排版正确。生成后实际核对0/1/多个及间接依赖，不能手工补改生成结果冒充模板通过。
+4) 控制台、Qt、MFC应用分别参考ConsoleTest、QtTest、MFCTest；核对资源、预编译头、输出名及入口，不误带库式scripts。
+5) 新增文件同步工程登记；库同步DLL/LIB两套vcxproj及filters，复杂应用按模块组织filter，简单库不过度细分。Qt的.ui/.qml/.qrc及生成项保留，删除需用户明确授权。
+检查：生成成功不代表编译或运行通过。
+
+2. 使用正式入口，检查真实结果。
+确认：启用工作流时须处于已放行阶段；普通任务按用户授权和目标配置。
+PowerShell示例：分别展示库构建、应用依赖准备和应用构建，不是要求重复执行的固定批次。
+& $env:CLOUD_REBUILD LumaPlayerCore 64 dll debug same
+& 'C:\Program Files\Git\bin\sh.exe' src/LumaPlayer/version_debug.sh
+& 'C:\Program Files (x86)\MSBuild\12.0\Bin\amd64\MSBuild.exe' src/LumaPlayer/LumaPlayer.sln /p:Configuration=Debug /p:Platform=x64 /m /nologo /clp:ErrorsOnly
+步骤：依赖准备 → 构建 → 核对错误/警告/退出码/时间戳/输出组合 → 核对include与Macro → 执行约定验证。
+检查：记录源码版本及本轮差异、真实命令/工作目录/配置、内部构建结果和目标产物哈希；相关调用方及实际运行依赖一并核对。构建返回成功、存在同名文件或时间戳较新都不能单独证明本轮产物正确。
+详细说明：'/p:Configuration=Debug;Platform=x64'须整体引用；日志写任务目录。手工cl显式/Fo /Fd /Fe。保留同名.cpp末尾逐行//测试main，临时启用优先动态库工程转EXE并在结束恢复；长期回归放Test。C ABI加入纯C编译核对，配置切换结束恢复最终组合。
+
+3. 固定可复用的检查入口，明确失败含义。
+确认：复用已有入口不新增口令；创建或改造脚本须在已授权方案内，不修改受保护构建框架。
+规则：产品开发/测试文档记录已验证入口的实际路径、参数、环境、输出、成功判定和失败处理，AI按入口执行并读取结果，不每轮临时发明另一套命令。脚本缺失或能力未实现时如实说明，不能引用虚构工具。
+检查：检查入口能识别构建失败、缺失或错误组合产物、无效/空测试选择、报告缺项等适用异常；外层退出码失真时继续核对内部日志和产物，不能静默放行。
+详细说明：在现有工具可可靠核验时复用，不为简单检查另造框架。能机械检查的文件清单、哈希、模块/符号身份优先程序核验；脚本只证明所检查事实，不能证明未覆盖行为正确，也不能替代用户授权。工作流控制及口令规则只见工作流文档。
+
+八、增量发布与符号
+
+1. 只发布实际改变且需要同步的文件。
+确认：按工作流明确发布范围；历史授权不自动覆盖新轮次。
+步骤：列出变化产物与目标 → 检查依赖/ABI/资源兼容 → 核对验证证据对应本次实际部署组合 → 备份清单内旧文件 → 部署 → 核对哈希与启动/健康结果。
+规则：已有common部署未变DLL、资源和配置保持原文件；首次部署、新增依赖、缺文件或ABI变化补齐必要配套。测试重编不自动授权发布Test。不得覆盖用户数据、日志。
+详细说明：只改LumaPlayer且Core兼容未变时，只更新LumaPlayer1.0.exe；验证应覆盖它与保留依赖的实际组合，不能只测全新DLL组合。
+详细说明：common默认64位Release。Qt官方库/插件的common部署及安装包规则统一见工程开发规范第八节；安装包与开发机运行目录的文件集分别核对。MSVC/Windows再发行依赖按产品实际需要处理，不将某个项目的版本要求推广到所有项目。QtControls、DialogManager和其他仓库必要依赖仍按实际需要分发。不生成package-manifest-*.json，测试不得依赖历史清单。
+
+2. 只保留对应当前部署组合的最新完整符号包。
+确认：随已授权发布执行，不增加符号确认轮次。
+步骤：
+1) Release保持优化，并用/Zi与/DEBUG分别生成源码调试信息、链接PDB。
+2) 核对部署EXE/DLL的PE RSDS与PDB GUID/Age，记录哈希。
+3) 解压旧包到本轮临时目录，按当前实际部署EXE/DLL合并匹配PDB；只换EXE时仅替换其PDB，未变DLL的匹配PDB原字节保留，移除已不再部署模块的PDB。
+4) 默认用7z -t7z -mx=9 -m0=lzma2 -ms=on压缩；已有专项规范明确其他格式时按其格式和最高压缩级别。执行完整性、解压原字节及全部模块GUID/Age检查。
+5) 新包全部核验通过后，common/产品名仅保留这一份最新完整符号包，删除该目录全部旧符号包，不继续让新包关联旧包。App/Test共用产品目录时一并包含其当前符号；确有多个当前平台/架构/配置时在包内分目录隔离。
+完成：每个实际部署模块能定位到自身匹配符号；缺失项如实列出，不用同名新PDB冒充。
+详细说明：运行文件可以增量发布，最新符号包不能只含变化模块而丢失未变模块的匹配PDB；先合并和核验，再删旧包，执行器不得沿用只打增量包后直接清理的旧路径。同名、较新、接口兼容均不证明匹配；“同批”指模块与自身PDB匹配，不要求未变库重编。缺旧符号须找实际版本并明确缺口，不能用本次其他DLL的新PDB冒充。第三方原本没有符号时如实记录，不伪造完整。旧版本dump所需旧符号不再默认留在common；用户另有归档要求时才按明确目标处理。LNK4099可不阻止链接，但不能宣称符号完整。
+详细说明：数据迁移另列备份和回退限制，换回程序不一定恢复数据；回退只撤销授权范围，文档、调用方和产物一并核对。
+
+九、产品入口与交接
+
+1. 通用规则集中维护，产品约定引用实际文档。
+确认：已有效约束沿用，本轮操作授权按工作流。
+规则：
+LumaPlayer：需求文档.txt、开发文档.txt和测试文档.txt均在common/LumaPlayer；正式LumaPlayer1.0.exe与LumaPlayerTest1.0.exe也共用该目录及一套DLL、res、karaoke模型/运行库/许可，不再创建common/LumaPlayerTest。源码工程及构建目标仍为src/LumaPlayer和src/LumaPlayerTest，各自符号身份保留；公共依赖变化需验证两个调用方兼容。打包源头为src/LumaPlayer/LumaPlayer/setup.sh及LumaPlayer.iss，本体构建成功后由VS生成后事件/CMake POST_BUILD准备输出目录副本，发布同步到common/LumaPlayer。在lib或common执行sh setup.sh，安装包生成在脚本同级；Windows从已安装Qt/VS2013 SDK及tools/平台库/v14/x64读取外部运行DLL，不复制到common、不运行系统v14安装器，不将Test或符号打入安装包。Linux调用linuxdeployqt/dpkg-deb，macOS调用macdeployqt，均要求本平台产物和工具；验证限制见产品开发文档。Test是Qt工程，桌面经LUMAPLAYERCORE_USE_C_API及LumaPlayerCoreAPI.h调用共用实现。基础日志不以debug开关，Windows接入CDump。
+SplitViewer：正式App/Test共用common/SplitViewer中的SplitViewer1.0.exe、SplitViewerTest1.0.exe及一套DLL/res；需求文档、开发文档、测试文档和匹配符号包同目录保存，不再创建common/SplitViewerTest。源码工程及构建目标仍独立。打包源头为src/SplitViewer/SplitViewer/setup.sh及SplitViewer.iss，VS生成后事件/CMake POST_BUILD同步到产物目录，发布副本位于common/SplitViewer；在输出目录执行sh setup.sh，成品位于脚本同级。Windows从匹配Qt/VS2013 SDK读取官方运行库/图片插件和CRT，QTSOURCEDIR提供对应许可；不复制到common，安装包不包含Test或符号。Linux/macOS分别要求本平台产物和工具；实际核验与限制见产品开发文档。
+CookServer：version准备依赖、sln构建，64位Release到common/CookServer。EXE、ini/res按实际变化同步；服务本体及FFmpeg/CRT采用私有静态构建，保留HiRedis.dll及运行时加载的libmysql.dll；必要DLL按实际PE依赖及明确LoadLibrary调用核对，保留数据库及资源；Test以后与服务共用common/CookServer；既有common/CookServerTest本轮不迁移。Debug/临时程序留lib或任务目录，先验证后发布。
+详细说明：既有实例不是新任务已授权或五端已验证的证据。
+
+2. 交接说明实际范围及证据。
+确认：无需新增口令。
+规则：区分源码已改、构建通过、指定测试通过、实机验收和正式发布。记录命令/组合、输入/报告、符号/回退、未测平台和下一步；恢复前核对文件及进程，不重复有副作用脚本，不拿旧报告证明新版本。
+
+网络与Account服务补充：Windows正式NetServerManager/NetClientManager程序在各自common目录，为静态独立EXE，仅依赖系统DLL。CookServer与AccountServer分别部署到common/CookServer和common/AccountServer，互不夹带EXE，通过网关进行内部服务调用。AccountServer及AccountServerTest静态正式程序与测试文档共用common/AccountServer，源码工程仍分开。网络集成测试统一在用户建立的src/NetGatewayTest，整体验证入口为src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。各库单独的接口测试位于src/库名Test，其中NetWorkTest只测NetWork。公共网络库不新建common文档目录；网关需求、架构、开发接入和使用统一归common/AI文档/网关体系接入规范.txt，网关测试设计和运行入口归NetGatewayTest.h，测试产物使用独立临时目录，LibuvTcp 本库结果归 LibuvTcpTest.h，两个网关目录及NetGatewayTest不重复建立需求/开发文档；Account业务及公共库说明归AccountServer，业务服务保留需求/开发/测试文档。CookWx正式项目、源码、宿主及工程文档在src/CookWx；prepare_network.py从公共include/lib校验并同步生成SDK到src/CookWx/network；CookWx及其配套SDK均不发布到common，不建立common/CookWx目录。测试整项目副本仅在src下独占临时目录，使用同一入口的--project选项。CookServer两个服务及CookServerTest统一发布common/CookServer；version只准备依赖，VS只编当前应用。

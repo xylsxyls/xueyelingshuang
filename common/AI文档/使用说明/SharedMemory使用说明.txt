@@ -1,0 +1,52 @@
+﻿SharedMemory 使用说明
+2026-11-23
+
+接入和容量选择
+包含 SharedMemory/SharedMemoryAPI.h，链接同一目标 SDK 的 SharedMemory。Windows 的位数、Debug/Release、CRT 与 DLL/静态库头须匹配。SharedMemory 持有原生资源，实例不可复制。
+SharedMemory(name, bytes, false) 排他创建，重名失败。SharedMemory(name, bytes, true)（默认允许重名）创建或加入，加入时要求读写权限且后备能容纳请求范围。两个非零容量不必相等。size() 始终返回本次请求的字节数。传空名且 bytes > 0 创建匿名映射。
+SharedMemory(name) 等价于 bytes = 0，只按名打开。构造后第一次 realSize、readWithoutLock 或 writeWithoutLock 才尝试取得资源。isFailed() 反映是否已取得后备，单看它不能判断首次映射一定成功。成功查询容量后，实例已经持有该对象的后备引用，memory() 仍为空。即使 POSIX 创建者此后撤名、其他进程重建了同名对象，该实例首次映射时仍访问原对象。只打开端遇到缺名或创建者尚未扩容时可在创建者发出就绪信号后重试；非零请求失败后须新建实例。空名加零容量无效。
+realSize() 返回实际后备容量，失败或超出 uint32_t 表示范围时返回 0。Windows 按页取整；macOS 默认 shm_open 后备也可能按页取整。Linux 默认后备和普通目录文件按实际文件长度。Windows 读写视图覆盖整个对象，因此小前缀加入成功后，映射较大对象仍受进程可用连续地址空间限制。应用另存有效数据长度和布局版本，读取前同时核对头部、偏移和容量。不要把补齐的页尾当作协议载荷。
+
+读写与生命周期
+1. 创建端取得 writeWithoutLock()，检查非空后填写数据，再通过调用方的进程间同步机制发布就绪状态。
+2. 加入端取得 readWithoutLock()。此地址只作读取，修改请先取得 writeWithoutLock()。Windows 对读、写视图分别缓存；只授予 FILE_MAP_WRITE 也可取得系统允许的读写视图。POSIX 尽量以读写模式打开，退回只读描述符后，这个实例只能读取。若随后授权写入，可新建实例。
+3. memory() 只返回最近一次成功取得的视图；获取另一种权限失败时原指针仍有效。clear() 对非零容量实例从偏移零清除 size() 字节，包括短前缀加入；只打开端直接返回。Windows 清除前检查整个请求范围，含只读、保护或未提交页时整段保留。clear() 无返回值。进程间交接要另外同步。
+4. 同一实例的映射、切换、清零、close 和析构由调用方串行化。close() 可重复，释放本实例的视图，所有借出的旧指针失效。命名对象的句柄或描述符由实例持有，仍可重新映射。匿名对象在 Windows 上保留原数据，POSIX 上解除视图后丢弃，再映射得到全零页。
+5. Windows 在最后的系统引用释放后回收名称，unlinkName() 返回 false。POSIX 创建者默认在析构时撤名；已取得后备的对端仍可用，新的按名打开失败。同名重建得到独立对象。需让名称跨过创建者寿命时，创建者先 preserveName()，指定一个生命周期所有者最终调用 unlinkName()。它对已不存在的名称也可成功，同一实例成功后重复调用安全。失败的非零容量实例无权撤名。只打开实例可按名清理已确认归自己的对象；外部先撤名、重用旧名时，旧创建者须提前协调 preserveName，避免析构撤销新对象。匿名映射不支持撤名。
+
+Linux ARM 构建
+32 位 ARMv7 硬浮点使用 BIT=arm32，64 位 AArch64 使用 BIT=arm64。两种 ABI 使用独立构建目录和 SDK。以下命令从仓库根目录执行，在 Linux ARM64 本机以 Release 配置生成动态库：
+cmake -S src/SharedMemory/scripts -B build/shm-arm64 -DBIT=arm64 -DDLLLIB=dll -DDEBUGRELEASE=release -DSDK_ROOT="$PWD/sdk-arm64"
+cmake --build build/shm-arm64
+构建 ARMv7 时将命令中的 arm64 全部替换为 arm32；静态库使用 -DDLLLIB=lib，并选择独立的构建目录和 SDK。Linux x86_64 宿主交叉编译时分别使用 arm-linux-gnueabihf 或 aarch64-linux-gnu 的 GCC/G++。使用板厂 SDK 时传入 -DCMAKE_TOOLCHAIN_FILE=<工具链文件>，调用方使用相同的目标 ABI、C++ 运行库和配套头文件。
+
+六端后备与名称
+Windows 使用命名页文件映射，setProcessDirectory 只接受空字符串。Linux、Linux ARM 和 macOS 默认使用 shm_open，也可选普通文件目录。Android 由宿主选择同一权限域的应用目录，iOS 应用与扩展需使用同一 App Group 的专用子目录。
+POSIX 上各参与进程在启动期串行调用 setProcessDirectory(path)。目录必须已存在，路径绝对且无 NUL，最后一项须为目录且归有效用户所有。调用者还需具备后续实际文件操作的权限。封存前可切换到另一个有效目录。尝试配置无效路径会返回 false，原有配置继续生效。首次有效命名请求封存配置，即使该名称当时不存在。此后只接受同一配置字符串；改名或在旧路径新建目录不会改变已持有的目录描述符。匿名对象省略此配置。命名对象尽量只在初始化时建立，Linux 后备和移动端目录文件还要为请求长度预留存储。Linux 在预留存储或设置长度被信号中断时，会在原描述符上重试；空间不足或文件长度超过限制会导致创建失败，失败后可重新按名创建。目录文件名以 m_ 开头，创建模式 0600。禁止外部截短在用文件。
+跨端建议使用 1 至 30 字节的 ASCII 字母数字名称。POSIX 拒绝斜杠、单点和双点；显式目录允许至多 128 字节逻辑名。Windows 使用 A 版系统接口，非 ASCII 名称受代码页影响。所有端拒绝内嵌 NUL。独占创建可用来检测名称碰撞。
+
+接口成本和使用方法
+共享区内保存偏移和长度，避免写入只在本进程有效的指针。首次取得视图后，先查询容量并核对边界，再访问共享数据。热循环中复用这次取得的地址和已验证的长度。首次映射和关闭涉及内核操作；Windows 上未持有视图时，realSize 还要临时建立和解除视图，持有视图时仍须查询区域。POSIX 已打开后可读取缓存容量。clear 的工作量随请求字节数增长，Windows 的预检还受保护区域数影响。只清需要的范围，在视图释放前结束所有访问。完整的双实例读写示例在 SharedMemory.cpp 末尾。
+
+验证范围
+Windows Win32、x64 的 Debug/Release × DLL/静态库共 8 种构建组合，每种 9 项功能用例均通过。注释 demo 在两种位数、两种配置均通过。
+Linux x86_64 已在 Windows 上交叉编译和链接。Linux ARM 已核对 ARMv7 硬浮点和 AArch64 分支，以及测试工程对编译器 ABI 的检查。本机缺少 ARM 机器码后端。macOS、Android、iOS 已核对平台分支。五个非 Windows 目标本次均未执行功能用例。
+
+当前版本性能数据与测量范围
+本次未运行性能测试。Windows、Linux、Linux ARM、macOS、Android、iOS 均缺少可与当前构建对应的性能测试数据。现有汇总缺少与当前产物的对应记录。对比两次测量时应使用同一硬件、构建配置和处理器。正式汇总会记录容量与处理器，Windows 采样进程更换处理器或任一场景的采样波动超出 10% 判定门槛时，整批无法作为稳定基线。
+
+可计时场景                         计时边界与成本
+writeWithoutLock，已持有写视图      复用现有地址，每次调用核对返回地址；不含首次打开与映射。
+realSize，已持有视图                Windows 逐区域查询，区域越多查询次数越多。POSIX 已打开后读取缓存容量。
+realSize，尚无视图                  对已创建的匿名对象反复查询。Windows 每次临时映射、查询并解除；POSIX 读取容量，不需要映射。此场景不测按名首次打开。
+clear，4 KiB 已映射可写区           每次写一个标记、清零并读回；包含这两次校验访问。清零工作量随字节数增长，Windows 还检查整段页面保护。
+
+创建、按名加入、首次读写映射、权限升级、close 后重映射及其他长度的 clear 均缺少性能测试数据。跨进程传输延迟还取决于调用方的同步协议，库内的地址获取耗时不能用于推算该延迟。
+size、isFailed、memory 仅读取实例状态，preserveName 只设置回收策略，无需单列耗时。mapName 按值返回名称，复制成本随名称长度变化，本次无需单列。setProcessDirectory、unlinkName、close 和析构属于配置或资源回收操作，本次无需单列性能数据。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+SharedMemory 在 Windows 上支持对象仅授予 FILE_MAP_WRITE 的情形。系统 API 实测该权限可建立读写视图，额外索取 FILE_MAP_READ 会被拒绝。第 9 项校验独立加入、首次读、首次写、查询实际容量、清零和重新映射。Windows 静态和动态库四种位宽／配置组合均通过。
+Windows i9-14900HX，VS2013 v120，x64 Release。括号内是各独立进程中位数的最小值和最大值。
+SharedMemory　SharedMemory.writeWithoutLock.warm 1.051（0.947 至 1.227），SharedMemory.realSize.mapped 390.758（319.014 至 451.135），SharedMemory.realSize.unmapped 1977.368（1719.745 至 2279.669），SharedMemory.clear.4KiB 254.041（233.223 至 301.161） ns/次。
+尚未保留视图的 Windows realSize 每次需临时映射和解除。三组测得的耗时分别为已持有视图时的 6.42、5.06 和 5.55 倍。

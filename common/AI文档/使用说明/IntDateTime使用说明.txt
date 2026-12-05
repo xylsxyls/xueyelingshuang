@@ -1,0 +1,40 @@
+﻿IntDateTime 使用说明
+更新日期 2026-11-22
+
+接入与接口
+
+包含 IntDateTime/IntDateTimeAPI.h。日期编码为 YYYYMMDD，时间编码为 HHMMSSmmm；二者均为零时 empty() 为真。整数构造按原样保存，字符串支持 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS。解析接口保留现有宽松分隔符处理，业务需要校验真实日历日期时应另行校验。
+
+setTime(time_t) 和时间戳构造都使用当前系统本地时区，毫秒清零。getYear 至 getSeconds 分别返回组成字段。dateToString、dateNumToString 和 timeToString 适合显示，toString 输出完整本地日期时间。秒级计算受本地时区和夏令时影响，跨时区传输宜显式传时间戳及单位。
+
+示例：IntDateTime value("2026-08-09 03:41:22") 可读到日期整数 20260809 和时间整数 34122000。不同线程写同一个对象时由调用方同步，转换过程不使用共享的 localtime 缓冲区。
+
+平台与验证
+
+Windows、Linux、macOS、Android、iOS 和 Wasm 属于本库目标。已实跑 Windows x86/x64 与 Node Wasm32/64 的 Debug、Release。 具体运行条件、配置变量与覆盖范围见 IntDateTimeTest.h。
+
+性能实测（2026-11-22）
+从 time_t 转本地时间，同时读取一个 HHMMSSmmm 整数。批内时间戳从 1704067200 开始逐秒递增。
+时间戳经过一次线程安全的 localtime 转换，直接以整数合成日期、时刻。构造、赋值和 setTime 复用同一实现。
+运行 IntDateTimeTest --benchmark。固定逻辑处理器 4，预热一个独立进程，再独立启动七次。每个进程校准后计时九轮，并用独立生成的时刻序列核对校验和。以下为七个进程各自批次中位数的中位数（最小～最大）。
+Windows x64 / VS2013 Release / MT，52.069（50.139～55.169） ns/次。
+Node 主组通过 --no-liftoff 直接编译优化代码，然后在计时区内调用接口。正常功能验证使用默认 JIT。
+Node wasm32 / Emscripten 3.1.74 Release，636.746（444.347～786.179） ns/次。
+Node wasm64 / Emscripten 3.1.74 Release，612.186（587.273～1141.321） ns/次。
+Chrome 157 与微信开发者工具 3.17.4 通过正式宿主入口顺序新建四个模块实例。首个预热，其余三个各自校准并采九轮，核对校验和。按 Chrome wasm32、Chrome wasm64、微信 wasm32 的顺序，实例中位数及全距分别为 668.335（611.877～747.681） ns/次、796.509（677.490～845.337） ns/次、3845.215（3808.594～4003.906） ns/次。宿主共享线程调度及即时编译开销会影响数值，微信真机缺少性能数据。
+本次同一处理器上，Node wasm32 的 IntDateTime，Node wasm64 的 IntDateTime 的最大进程中位数超过最小值的 1.5 倍，这些场景缺少可用的稳定性能基线。上列值仅记录本机观测范围。
+Linux、macOS、Android、iOS，以及格式化、负年份解析缺少本次专项性能数据。
+
+功能验证（2026-11-22）
+Windows x86/x64 Debug、Release 及 Node wasm32/64 Debug、Release 均运行成功。 Chrome 157 的自动选择使用 wasm64，强制 wasm32、wasm64 也均通过。微信开发者工具（基础库 3.17.4）自动选择与强制 wasm32 均通过；强制 wasm64 时宿主在实例化阶段返回 CompileError。微信真机尚未运行。
+
+
+配置与成本
+数值用例按已知公历检查 2024 闰日到三月一日的加、减、秒差和比较；同时检查文本、对象及时间戳赋值。值只存两个 int32_t，没有池和容量配置。无参构造取当前本地时间，显式 (0,0) 构造空值。日期或 HHMMSS 缩放越出 int32_t 时保留已有值；文本仍接受既有十进制前缀规则。不可转换的日期加减返回空值，无效日期之间的秒差返回 0；超出 int32_t 的有效秒差饱和到边界。时间戳转换与秒运算使用系统时区。
+
+
+负年份采用整个 YYYYMMDD 整数带符号的编码，例如 -10203 表示 -1 年 2 月 3 日。getMonth、getDay 和显示文本中的月日始终为正。秒运算依赖宿主能否表示该年代。比较仍按两个原始整数进行。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。

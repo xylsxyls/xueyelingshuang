@@ -1,0 +1,188 @@
+NetInterface 使用说明
+
+一、选入口与运行环境
+
+网关组件在 C++ 中包含 "NetInterface/NetInterfaceAPI.h"。本库负责表示和解析线上记录、推进会话、管理请求和文件传输状态，通过宿主适配网络、时钟、随机源和文件。业务程序通常通过 NetSender 发送，编写网关协议组件或运输适配器时才需要直接使用本库。Wasm C++ 可链接同位宽的 NetInterface 静态归档；小程序 JS 通过 NetPeer 的公开入口接入。同一进程内，使用配套 SDK 的调用者可保存不透明句柄，将其传回创建方提供的接口，并通过该库的销毁函数归还。借用指针只在对应接口约定的有效期内读取。独立 Wasm 内存实例之间传递序列化字节。
+
+对外接口的产品号、请求号、长度和文件偏移传入本机整数值，由编码器按协议生成线路字节。NIF2 固定帧、NRP2 的父请求号、NTW3 通道号和文件协议的固定宽度整数字段按高字节在前编码。紧凑帧的变长整数字段按每组七位、低组在前编码；protobuf 消息体交给 protobuf 序列化。宿主按编码返回的地址与字节数发送，接收时传入原始字节；对这些字段额外调用 htonl 或直接发送 C++ 结构体都会破坏线格式。摘要、令牌、证书和业务正文按字节传递。协议接收缓冲可从非对齐地址开始。
+
+Windows 用对应位宽和配置的 SDK。为 VS 工程指定 CLOUD_REBUILD_SDK_ROOT 后，从该 SDK 读取依赖头文件和库，默认把产物写入其 lib 子目录。NetSenderSubmissionOptions、NetConnectionPoolConfig、NetInterfaceConnection、NetInterfaceTls、NetEndpointPools、NetExecution 和 NetExecutionScope 是调用方可按值创建的 C++ 类型，编译调用方与依赖模块时须使用与链接库配套的头文件。Linux x86、Linux ARM（arm32 使用 armv7 hard-float、arm64 使用 AArch64）、macOS、Android、iOS 和 Wasm 各自需要目标 ABI 的依赖。CStringManager 按字段的字节上限读取地址和身份名称，NetChannel 提供外层通道，Compress 提供压缩，ProtoMessageManager 与 Variant 提供业务字段编码，CEncodeDecode 提供密码算法与 TLS。源码包含相应平台的公共路径；macOS、Android、iOS 构建还需准备目标架构的 protobuf-lite、zstd、mbedTLS 等归档。Node 或浏览器的 Wasm 回归也需要同位宽宿主和可用的强随机源。
+提交调度成本：稳定在途请求不会在每个next中重复全表扫描；owner以取消通知和最近本地期限更新终态就绪链。取消或期限变化仍可能扫描，请求表及同步回执也有各自成本，不承诺所有动作恒定时间。当前缺少性能测试数据。
+
+协议内部使用 NetInterface::monotonicMilliseconds() 取得64位单调毫秒；VS2013及更早MSVC使用GetTickCount64，其他工具链使用steady_clock。时钟起点由平台决定，读数不能解释为UTC或跨主机比较。调用方显式传入now的接口仍须从开始到结束使用同一单调时钟；与库内绝对时刻比较时使用本入口。缓存保存时间、证书有效期及文件授权的UTC字段继续使用墙钟。
+
+二、编码、拆包与借用
+
+发送端用 NetInterfaceFrame 填写产品号、完整 64 位请求号、消息类型、帧种类、正文长度及指针。encode(frame, nullptr, 0, required) 返回 NI_BUFFER_TOO_SMALL 并给出所需长度。默认 encode 和 encodeFields 输出完整紧凑帧，按返回的 required 或实际写入长度发送。只有 fixedEncode 和 fixedEncodeFields 输出 32 字节固定头。正文是二进制，按长度传递，允许中间含 NUL。固定及紧凑编码的长度输出须独立于帧元数据、正文和输出缓冲。若长度与这些区域重叠，调用返回 NI_INVALID_ARGUMENT 并保留输入和输出原值。输入正文不能与实际输出字节重叠。RPC 的 rpcEncode 使用同一约束，输出空间不足可查询重试；缓冲别名导致 NI_INVALID_ARGUMENT。
+
+每条输入流独占一个 NetInterface 解码器。构造参数以字节计，默认 1 MiB，可选 1 字节至 16 MiB。feed(data, size, used) 每次最多交付一帧，按 used 前移输入；同一网络回调可以有半帧、一帧或多帧。NI_NEED_MORE 表示继续提供输入，NI_READY 时 peek 取得借用帧，处理后 consume，再交付当前缓冲的余下部分。used 必须使用独立的 uint32_t，与输入区重叠时返回 NI_INVALID_ARGUMENT，输入和长度均保持原值，可用独立变量在同一解码器上重试。READY 时再次 feed 仍可返回 READY 且 used 为零，必须先取走待消费帧。循环内同时检查状态和实际消费长度，防止空转。
+
+peek 的正文由解码器拥有，接纳后宿主可复用原始输入。跨回调、跨线程排队或推迟处理前，应在 consume 前复制所需部分。干净帧边界 finish 返回 NI_OK，尚有待消费完整帧时返回 NI_READY，半帧结束为 NI_TRUNCATED。格式错误或截断后 reset 才能重新开始。解码器消费、复位、解码失败和销毁时擦除有效正文；压缩帧还会擦除被替换的压缩内容。reset 清理存储和增量编号基线，保留已设置的紧凑和压缩许可；实例用于新连接前应 reset，在该连接完成压缩协商前将 allowCompression 设为 false。默认连接保持 allowCompact(true)，仅固定头兼容连接使用 allowCompact(false)。默认 consume 后最多保留 4 KiB 正文缓冲。可在首次喂入前或两帧之间调用 configureDecoderRetention(bytes)，对象与句柄入口均可用。0 表示消费即释放，-1 表示保留到本实例的单帧上限，正数按单帧上限裁剪。缩小预算会立即释放超过预算的空闲缓存。半帧和 READY 借用期间重设返回 NI_INVALID_STATE。decoderBufferCapacity() 可观察实际分配字节，reset 释放存储并保留设置。突发的大帧很少重复时宜采用小预算，大小相近的大帧连续到达时可提高预算以减少重新分配；总常驻量还取决于同时存活的连接数。
+
+TLS 连接从 NetConnectionPoolConfig::m_decoderRetentionBytes 取得独立的接收解码预算，在构造时传入或首次推进前 configurePools。管理链路使用 m_controlConnection 中的值，业务连接使用其自身配置。NetInterfaceConnection::decoderBufferCapacity() 只统计解码正文。涉及这些公开 C++ 类型时，SDK 头文件、库及按值使用它们的调用方应配套重编。
+
+三、紧凑格式、压缩与 TLS
+
+新接入优先使用默认紧凑帧头。两端配套升级后，从首个 HELLO、HELLO_REPLY 到业务、心跳和重连均可全程使用紧凑帧，无需调用 fixed 接口。encode、encodeFields 和 encodeCompact 可生成可独立解释的完整紧凑帧。新建解码器默认允许紧凑格式。
+兼容只认识 NIF2 的端点时，在该连接首次驱动前由两端对 NetConnectionPoolConfig 调用 fixedUseFrameHeaders()，将配置交给对应的连接构造函数或 configureConnectionPools。原始字节接口使用 fixedEncode（引用或指针重载）或 fixedEncodeFields；固定头压缩 RPC 使用 NetInterfaceCompression::fixedEncode。仅接收固定头的解码句柄用 fixedCreate 创建，按原有的 feed、peek、consume 流程读取。选择按连接生效，已运行或重连的业务应沿用同一份配置。同一条流中产品和类型相同、请求号递增的 DATA 可由 NetInterfaceConnection 使用增量头。双方的编号基线只属于该流。重复调用 allowCompact(true) 保留基线；关闭后再开启，发送方须先发送一条带完整编号的紧凑 DATA，才能再次使用增量头。此时如果接收端已有一条头部完整的旧帧，可以收完正文、读取并 consume；消费它不会恢复旧基线。直接提交增量帧会返回 NI_PROTOCOL_ERROR。连接中的编号是 64 位，使用字段数组时按低、高两个 uint32_t 传递。
+
+完整紧凑头以 E3 开始；采用压缩正文时以 E5 开始，其余头字段相同，随后为 NZC2 载荷；未达到压缩门槛或节省不足时仍输出普通紧凑帧。固定头兼容模式继续使用原有标志。压缩扩展由接收端 allowCompression 放行；连接发送方使用 configureCompression 的消息类型白名单。用 NetConnectionPoolConfig::m_compressionMinPayload 按连接设置最小正文长度，默认 1024 字节，0 允许尝试任何非空正文。m_compressionLevel 原样传给 Compress，范围 0 至 9，默认 1，0 使用 Zstandard 默认等级。配置可在构造时传入，或在首次驱动前用 configurePools 设置。等级越界时原配置仍有效。双方协商后，发送方仅对白名单内的非文件 REQUEST/RESPONSE 尝试压缩。接收方在相应格式的完整头收齐时检查种类和消息类型。60001 至 60006 是文件协议保留类型，即使已协商压缩，也必须用未压缩帧发送。压缩的文件消息返回 NI_PROTOCOL_ERROR，正文仍在调用方输入中，当前解码器保持错误状态。压缩结果加 8 字节描述头，须至少节省原正文长度整除 12 所得的字节数才发送压缩帧。接收方无需使用相同的压缩等级或门槛。DATA 可以与白名单内的 RPC 共用消息类型号，仍然采用本连接为 DATA 协商的帧格式。正文上限也约束解压后的字节数。频繁小消息优先复用缓冲和紧凑 DATA；压缩增加编码、解码及临时存储成本，是否启用要根据真实正文分布决定。
+
+可选层级有三种。仅需明密文字节转换时使用 NetInterfaceTls；需 TLS 加完整业务帧时使用 NetInterfaceConnection；只转交既有 TLS 密文时使用 tunnelEncode/tunnelFeed 或 NetInterfaceTunnel。NTW3 外层记录头为 24 字节，单记录载荷最多 16384 字节。编码时单独存放长度，避免它覆盖头字段、正文或目标缓冲。解码时 consumed 也须独立于本次输入。读取借用视图时，为各字段数组、长度和正文指针分别提供存储；输出相交会返回参数错误，保留原值。若两端 TLS 实例同时存活，在小栈宿主（尤其是 Wasm）用工厂句柄或堆对象持有连接。外层运输记录、TLS 记录和业务帧的边界可以不同。不要在同一传输字节流上重复添加这几层的长度头。
+
+TLS 客户端校验信任根及域名，PEM 长度包含末尾 NUL。connectionCreateServiceClient 根据产品号生成 service.<十进制编号> 并使用内置信任根。随机回调必须填满请求长度，成功返回 0，回调及其 context 的生命周期覆盖连接。NetInterface.cpp 的示例回调在 Windows 使用 BCryptGenRandom，在 Linux、Linux ARM 和 Android 使用 getrandom 系统调用，在 macOS 和 iOS 使用 arc4random_buf，在 Wasm 使用宿主支持的 getentropy（每次最多 256 字节）。用单调毫秒驱动 progress，再在 TLS 就绪后完成应用 HELLO、能力协商和业务鉴权。读取握手结果时，为 peerInfo 的四项能力字段、16 字节对端随机数和 16 字节设备标识提供互不重叠的存储。用 handshakePeerInfo 时，后两项依次放在同一个 32 字节身份区，能力字段仍单独存放。输出相交时返回 NI_INVALID_ARGUMENT 且不写入。发现表中的地址、收到的产品号、TLS 握手完成均不能单独证明用户权限。
+
+NetInterface::entropyBytes 将一次 1 至 8192 字节的请求交给宿主。长度为零时直接成功；非零合法长度下，缺少回调、回调返回非零或抛出异常时，接口返回 NI_INVALID_STATE，并擦除请求的整个输出区，包括回调已经写入的字节。输出缓冲由调用方提供，随机源的耗时取决于宿主。NetInterface::pbkdf2Sha256 通过 CEncodeDecode 派生固定 32 字节，密码为 1 至 1024 字节，盐为 1 至 128 字节，均按显式长度传入，可以含 NUL。迭代次数为 1 至 2000000。输出容量不足会保留原内容。该计算的主要成本随迭代次数增加，应放在服务端工作线程。本版本缺少这两个入口的专项耗时数据。
+
+接收密文时调用 feed 并保留尚未接纳的后缀。发送时 send 接纳帧，progress 推进 TLS，peekOutput 借用密文，下层实际接纳多少就 consumeOutput 多少。出现背压时保留尚未接纳的业务数据，等到网络可写或输入、定时事件后再推进。传输收尾时调用 finishInput，分别处理认证关闭与截断。向本地会话提交成功、密文交给下层和对端业务确认是三个不同的完成时点。
+
+四、池配置、并发与成本
+
+NetObjectPool<T> 应比它创建的所有引用活得更久。create 只接受空的 NetObjectReference<T>，构造失败会归还槽。复制引用会保留对象，移动会清空源引用，最后一个引用归还时才析构对象。可以将父对象持有的子引用复制或转交给根引用。需要手动转移所有权时，先保存 storage()，再调用 release()，最后由原池 release(保存的槽) 一次。普通调用用 reset() 或作用域析构即可。
+
+NetInterface、单个 TLS 会话、NetInterfaceConnection、请求表、文件流均按单执行者使用。并发生产者可通过 NetSenderSubmission 的提交接口转交任务，由所属执行者串行驱动协议对象；宿主回调的借用数据在回调内处理或复制。NetBufferPool 支持多生产者，独占 NetBufferLease 必须先于所属池释放。NetExecutionScope 可以嵌套。所属执行者在 begin、poll 之后调用 remainingWaitMs(maximumMs)，可获得本轮本地等待上限。已有进展时返回 0，已登记的协议期限会缩短等待，没有期限时返回传入上限。宿主事件循环失效后，可在每轮用 beginLocal() 重置提示，再推进协议并计算本地等待。退出时恢复进入前的协议执行者和宿主实际绑定的事件循环，宿主独立绑定的循环也会恢复。手动管理归属时，先保存 current()，再用实例的 bind(previousHost) 接管当前线程；失败返回 false 并清空 previousHost，不改变协议归属。也可用 exchange 保存原协议执行者及宿主循环。退出时用静态 bind(previousExecution, previousHost, displacedHost) 按原配对恢复，参数涉及的对象必须仍存活；不要传入任意宿主地址。恢复异常返回 false，保留当前协议归属并记录错误；NetExecutionScope 还会在退出失败时解除对即将离开的协议执行者的借用。NetExecution 的宿主函数在创建执行者前一次登记，六个回调须全部提供，或全部留空。执行者在 NetExecutionScope 内先 begin，再检查工作。提交方发布后可 wake；本轮有进展可调用 progress，已到期或已有进展时 wait 传给宿主的最长等待为零。无宿主时 wait 返回 NI_NEED_MORE，外层需自行安排调度。configureGate 可在 NetSenderSubmission 启动前登记一次唤醒或回收提示回调；调用方保持上下文存活直到执行者和提交者均已退出。
+
+为不同用途预留物理槽时，分别修改所属配置对象的成员。NetRequestTablePools 的 m_requests、m_endpoints、m_cancellations 分别保存请求、端点、提前取消记录。NetEndpointPools 的 m_requests 是嵌套的请求表配置，m_endpoints、m_files 分别供路由端点及文件流使用。NetSenderSubmissionPools 的 m_fronts、m_requests、m_controls、m_receipts 分别保存并发请求身份、请求记录、控制记录和同步回执。异步 DATA 的正文至多 64 字节时内联在 m_queue 节点中；超过 64 字节时，m_frames 中的记录直接持有从 m_bodies 租用的正文。两种异步 DATA 均不占 m_inputs 或 m_payloads。m_frames 还用于同步流。m_inputs 保存 RPC、同步及控制提交记录，m_payloads 保存 RPC 和同步正文的所有权记录。m_controlPayloads 和 m_controlBodies 单独保存控制正文的所有权记录及正文。m_requestIndex、m_receiptIndex 分别供请求和回执索引使用。每个提交实例保存自己的配置，普通数据满载时仍需为控制记录及其正文保留容量。
+
+NetResourceStatus::queue 和 index 将底层队列或哈希表结果转换为网络状态码。配置非法返回 NI_INVALID_ARGUMENT，资源额度或索引保护记录耗尽返回 NI_LIMIT_EXCEEDED，分配失败返回 NI_NO_MEMORY，原子能力不满足返回 NI_NOT_SUPPORTED，索引查无记录返回 NI_NOT_FOUND。索引写操作应先检查结果的 m_committed，已提交的操作不能按维护阶段的错误重试。
+
+独立使用 NetBufferPool 时，在构造前按 NetBufferPoolConfig::m_classes[0..4] 分级设置。每槽可容纳的正文依次是 64、1024、16448、131072、1048704 字节。各级可分别调用 setInitialCapacity、setMaximumCapacity、setGrowPolicy、setGrowthObserver 等基础池接口。maximumCapacity 的单位是槽；-1 取消该级的配置上限，固定块目录和可用内存仍会约束增长。构造后先检查 status()。allocate 选择能容纳请求的最小级，该级满时返回 NI_LIMIT_EXCEEDED，即使更大级还有空槽。可在构造前给请求集中的大小级增加预算。statistics(index) 适合观察实际容量、占用和增长，多个线程同时工作时该快照只能用于诊断。归还租约前由正文拥有者按需擦除有效字节，所有租约归还后再析构池。
+
+使用 NetConnectionPoolConfig 分开设置 m_dataRecords、m_controlRecords、m_dataBytes、m_controlBytes。已知容量时直接用 NetInterfaceConnection(tls, payloadLimit, pools) 创建。使用句柄时，把 &pools 作为 connectionCreate 或 connectionCreateServiceClient 的明文池参数；后面还可传密文预算。也可在构造后、第一次 feed、progress 或 send 前调用 configurePools。设置失败保留原配置，开始驱动后返回 NI_INVALID_STATE。省略配置时使用构造默认值。普通帧和控制帧的物理预算独立，控制优先但不会抢占已经开始的半帧。pending 数量受实际存储限制；NI_LIMIT_EXCEEDED 要结合上下文区分临时池满和永远超出协议或单帧上限，后者重试相同输入没有意义。
+
+两条出站队列都积压时，m_controlBurst 指定可连续优先交付的控制帧数，默认32，达到后轮到一个普通帧。m_controlPayloadLimit 按正文字节决定控制类消息能否进入优先队列，默认4096，0只让空正文进入，-1允许所有合规长度。超出该值的消息仍可走普通队列；当下层仅接纳部分数据时，先完成已开始的帧。
+
+m_progressFrameBudget 默认512，限制一次 progress 完整交给 TLS 的排队帧数。m_progressStepBudget 默认64，限制同一次调用内部推进 TLS 读写的轮数。这两个预算与 m_controlBurst 均须至少为1。预算较小可让其他连接较早获得执行机会，但同样一批帧可能需要更多次 progress。宿主应遵循 NetExecution 的等待提示，预算用尽仍有可推进工作时继续调度，遇实际 I/O 背压时等待运输事件。以上设置均属于一条连接，使用 configurePools(config) 在首次驱动前设置，或在构造时传入。业务连接与管理连接可分别选择。缺少这四项在不同负载下的专项性能数据。
+
+TLS 密文缓存直接采用 CEncodeDecodeTlsQueueLimits。默认输入、输出各 32768 字节。创建实例前调用 limits.set(inputBytes, outputBytes)，两个参数分别接受正数或 -1（按实际字节需求增长）；任一无效时返回 false 并保留原值。创建时给句柄与可选诊断码分别分配输出变量，两者须独立于本次使用的配置、证书、密钥及含终止符的主机名。输出重叠会使 tlsCreate、tlsCreateClient 返回 NET_INTERFACE_TLS_ARGUMENT，使 connectionCreate、connectionCreateServiceClient 返回 NI_INVALID_ARGUMENT，原值均保留。handshakeCreate 要求句柄独立于六项选项和 32 字节身份。requestsCreate 和 linkCreate 也要求句柄独立于其池配置；链路的角色名称、声明和实际使用的证书及密钥同样须与句柄分开。重叠时这些接口返回 NI_INVALID_ARGUMENT，保留原存储。随机回调的上下文由宿主持有，须与输出独立并存活至销毁。tlsCreate 和 tlsCreateClient 可在最后传 limits，connectionCreate 和 connectionCreateServiceClient 在明文池参数后传 &limits。直接使用 C++ 类时可用 NetInterfaceTls(tls, limits) 或 NetInterfaceConnection(tls, payloadLimit, pools, limits)。feed、read、write、append 的计数输出必须独立于本次字节缓冲，peekOutput 的指针和长度也各需独立存储。原始 TLS 遇到这类重叠时返回 NET_INTERFACE_TLS_ARGUMENT，保持调用前的内容。输入背压按 feed 的 consumed 保留后缀，输出背压按 peek 与 consume 循环交付；很小的输出上限会拆分一次 ClientHello，也会增加运输调用次数。握手期限可以用 tls.setHandshakeTimeout 设置；0 采用 10000 毫秒，显式范围为 100 至 60000 毫秒。
+
+connectService 通过 NetClientSession::configureServiceTlsQueueLimits 设置本会话创建的业务 TLS，或者在直接使用 NetGatewayClientChannel 时于 connect 前调用 configureTlsQueueLimits。直接绑定的外部运输由其拥有者配置。在管理链路创建处，NetInterfaceLinkPools::m_controlCiphertext 单独控制管理 TLS 的密文；m_controlConnection 中配置的是它的帧记录和明文。各上限只约束对应组件，不能用来计算整个进程的内存上限。业务或管理 TLS 输入预算小于单段密文时，对应通道暂存尚未交给 TLS 的后缀。业务通道先推进 TLS，再搬运暂存字节。管理链路在输入满时先推进 TLS，再检查一次可用容量。暂存后缀可以继续搬运时，NetExecution 提示零等待，宿主应继续推进，即使此时没有新运输事件。
+
+创建管理链路时，NetInterfaceLinkOptions::m_claims 按 m_claimsSize 复制，长度为0至4096字节，允许包含 NUL；非零长度必须提供可读缓冲。角色认证返回 NI_READY 后，linkPeerInfo 输出角色、名称长度、证书长度和声明长度。声明按给出的长度读取，在链路销毁前复制需要保留的数据。
+
+管理链路创建后，外层 HELLO 立即可发。outputState 返回 NI_READY，直到下层接纳该记录并调用 consumeOutput。交付后暂时排空时返回 NI_OK。实现自定义运输时，NetClientChannel 和 NetGatewayTransport 的基类 outputState 均返回 NI_NOT_SUPPORTED；需要按实际待发队列实现该查询，NI_OK 只表示本层已交给下层。随后由 progress 推进 TLS，新的密文会再次使输出状态返回 NI_READY。sendRecord 成功接纳外层业务记录后，本轮执行者的 wait 得到零等待，调用方可通过 peekOutput 取得队首；正文池或记录池背压时仍使用原等待预算。管理链路通过 NetInterfaceLinkPools 独立配置三部分。m_outputRecords 和 m_outputBodies 用于外层业务密文记录，m_controlConnection 用于管理 TLS 内部的控制帧、数据帧和各自的正文。把配置交给 NetInterfaceLink(options, pools) 或 linkCreate(&options, &handle, &pools)。要在驱动前只替换外层输出池，调用 configureOutputPools。每条链路独立持有池；管理连接握手期间也需要足够的控制记录和正文空间。
+
+请求表可用 requestsCreate(pools, &handle) 独立配置 NetRequestTablePools 的请求、端点、提前取消三项。requestsCreate(capacity, &handle) 适合请求与提前取消共用同一个容量数值的场景，两者仍使用独立存储。端点路由器在接入第一个端点前用 NetEndpointRouter::configurePools 指定自己的文件池、端点池以及嵌套请求表。NetEndpointPools::m_payloadRetentionBytes 控制一条转发完成后可保留的缓冲容量，单位为字节，默认4096。0每次释放，-1保留分配过的容量，小于-1返回 NI_INVALID_ARGUMENT。缓冲会先擦除已用的明文。该值只决定复用，单帧大小仍由协议约束。大帧持续转发时可提高预算以复用分配，偶发大帧宜保留有限值。所属执行者可用 payloadCapacity() 查询实际容量。shutdown 会释放暂存空间。
+
+NetSession::negotiatedCapabilities() 在所属执行线程读取当前连接最终协商的能力位。会话未就绪或已关闭时返回 0；转发方须同时核对另一段连接的能力。
+转发入站请求时，NetSession::beginForwardedRequest 接收原始单调起点和总期限，分配新会话编号；入站期限已到时返回 NI_TIMEOUT 并将输出编号置零。
+NetSession 与 NetClientSession 的 beginRequest 返回状态码。成功时返回 NI_OK，并将本地业务号写入第四个参数 requestId。失败时将 requestId 置零。先预留 A、B 后可以先发送 B 再发送 A。每代连接的线路请求号按运输接纳顺序严格递增，sendRequest 遇到 NI_LIMIT_EXCEEDED 可在原期限内用同一业务号重试。cancel 和 onSessionResult 始终使用预留时的业务号；对端可按任意顺序应答。beginRequestAt 保留提交方指定的业务号和原始起算时间。在本轮 poll 之后预留成功，也会按请求剩余期限缩短当前执行者的等待；失败预留保留此前等待预算。按号顺序提交且线路尚未使用该号时，会话沿用原号发送。
+
+使用 bindGateway(factory, discovery) 绑定发现器后，停机状态下可调用 configureGateways(seeds, cachePath)。seeds 是逗号分隔的数值地址及端口，IPv6 使用方括号。等价地址和端口去重，保留首次出现的顺序。cachePath 为空时仅用内存，非空时最多 4096 字节且不能含 NUL。两项都按值保存，设置失败保留原配置。会话已报告关闭而发现器仍在异步收尾时，configureGateways 和 configureCompression 返回 NI_INVALID_STATE；由宿主推进至 quiescent() 为真后再重配。connectService 启动发现时，空种子列表使用本次调用提供的数值地址和端口。主机名、通配地址等不能作为默认发现种子，此时返回 NI_INVALID_ARGUMENT，发现器不会启动。直接传入显式 IPC 工厂时，地址可使用该宿主能解释的本地标识。
+NetClientSession::connectService 的目标号标识逻辑服务。beginRequest、beginRequestAt 和 sendData 的产品号标识业务产品，须非零。普通服务连接仅接纳与固定目标相同的产品；内部目标 0 可承载已验证根请求的业务产品。参数通过后仍需会话就绪；beginRequest 失败时输出编号为 0。网关只允许已认证服务打开内部目标。受管子调用通过服务 SDK 传递可信来源及父路由号，并由路由器核对根请求的产品和实际目标。
+
+直连和服务连接均按传入的 NetInterfaceHandshakeOptions::m_capabilities 发送 HELLO，自动恢复沿用首次接纳的配置副本。服务端回送双方能力的交集。7 声明多路请求、数据块和业务 SDK；需要公开白名单 RPC 压缩时再包含 8。16 可显式声明紧凑能力；内置连接的基础线格式已经是紧凑帧，能力值 1 或 7 也可全程紧凑运行。configureCompression 在会话及发现器收敛后复制类型数组，每项必须非零，计数非零时指针不可空。失败保留原配置，成功后调用者可以修改或释放原数组。
+
+NetSession 与 NetClientSession 可在首次连接前用 configureRequestPool 设置各自的等待记录池。NetClientSession::connectService 启动服务发现并取得非零代次时，此配置即固定。即使尚无候选地址、尚未建立物理连接，shutdown 后再次配置也返回 NI_INVALID_STATE；需要使用另一套池参数时应创建新的会话实例。
+
+NetClientSession::configureConnectionPools 保存业务 TLS 连接的独立配置副本，调用者之后可修改原对象。直连时会话先校验连接参数、TLS 时限和 HELLO，再把配置传给绑定通道。参数非法或随机源失败时，通道的配置和 connect 回调均不会执行。外部通道需要支持配置操作。显式直连时，通道返回的配置错误会传给 connect。通道配置抛出 std::bad_alloc 时返回 NI_NO_MEMORY，其他异常返回 NI_INVALID_STATE。通道拒绝 connect、抛异常或报告接纳却返回零连接号，同样保留最近一次接纳的代次。零连接号返回 NI_PROTOCOL_ERROR。首次接纳前仍可调整请求池、心跳、超时预算及缓存。参数、握手或前置池配置拒绝不停止通道，修正后可沿原绑定重试。调用通道 connect 后发生拒绝、异常或零连接号时，会话调用通道 shutdown 收敛可能存在的部分资源；只有支持停止后复用的适配器才能再次使用原绑定。NetTransport 等一次性通道须重新创建并通过 bindChannel 绑定后重试。显式 shutdown 或成功调用 bindGateway（包括传空解除默认工厂）会解除直连绑定，下一次直连须重新 bindChannel。池配置和握手随机回调期间，会话拒绝重绑通道。服务连接终止后如需切换到直连，请先 bindChannel 显式绑定直连适配器。直连与服务连接都接受 0（默认 10000 毫秒）或 100 至 60000 毫秒的 TLS 握手期限。
+
+已绑定通道且可发起新连接时，直连地址必须指向非空字符串。传空指针或空字符串会在调用随机源、提交连接池配置之前返回 NI_INVALID_ARGUMENT。
+直接使用底层 NetSession 时可调用 connectWithPools(address, port, tls, handshake, listener, pools)。最后一个参数只借用到本次调用返回。传 nullptr 或使用原五参数 connect，均沿用通道自身的配置。
+接入自定义运输时，poll() 返回 false 表示该运输已无资源。已接纳的直连如果没有收到关闭回调，会在这一轮报告 NI_TRUNCATED，待办请求各收到一次 NI_RPC_UNAVAILABLE。本地以 0 或 NI_CANCELLED 主动关闭时，待办请求收到 NI_RPC_CANCELLED；远端关闭即使原因码为 0 或 NI_CANCELLED，也报告 NI_RPC_UNAVAILABLE。NetSenderDispatch 的 started 只接受当前会话刚接纳的非零新代次；未 prepare、未接纳连接、代次不匹配、同代重复调用或回调重入均返回 NI_INVALID_STATE，保留原提交状态。NetSenderDispatch 对已进入协议层和仍在提交队列的同代请求使用同一关闭终态，结果回调中再次调用 close 不会改写已确定的请求终态和关闭原因。自行维护提交队列的调用方，可在 NetClientSession 的 onSessionClosed 回调中调用 requestCloseStatus() 取得该终态；不要在其他时刻把返回值当作关闭通知。直接使用 NetSession 时，closedRequestStatus(status) 仅在关闭期间的结果或关闭回调中返回 true，返回 false 时输出不是最终结果。这两项查询均由会话 owner 调用，不执行 I/O，也不分配内存，属于状态查询，无需单列吞吐。重复 close 只向运输发出一次关闭请求，已经排队的就绪通知和输入帧不再触发握手或业务交付。如果运输的 close 抛出异常，当前会话立即停止接纳业务；继续调用 poll 或 shutdown，使执行者在运输回调退出后停止适配器。运输未报告终态时，底层 NetSession 保留首次关闭请求的原因，主动正常关闭仍返回 0。待办 RPC 的结果先于唯一关闭通知。网关管理运输先交付关闭原因再返回 false 时，会话保留该原因。运输在直连或网关连接入口抛出 std::bad_alloc 时返回 NI_NO_MEMORY，其他异常返回 NI_INVALID_STATE。直连 poll 遇到分配异常时在本轮停止通道并结算 NI_NO_MEMORY，其他异常结算 NI_INVALID_STATE。如果已经请求主动关闭且运输未报告终态，则沿用首次关闭原因。在途请求各收到一次终态。网关推进期间的异常也通过关闭通知交付。
+
+创建物理连接时才会实际分配池并校验其容量，应同时检查连接结果。池最大容量以物理槽计，支持 maximumCapacity = -1 的基础池会按实际需求增长，仍受目标地址空间和分配器约束。
+
+并发提交可先准备 NetSenderSubmissionPools 和 NetSenderSubmissionOptions，再构造 NetSenderSubmission(pools, options)，检查 start 的返回值。也可在首次 start 前调用 configurePools(pools, options)，失败后仍可使用此前成功配置。池的增长回调会被复制，请保持其捕获的对象存活至所有生产者退出及实例销毁。若依赖外部回调统计增长次数，多生产者访问的统计量也须支持并发。
+
+取得 begin 返回的本地编号后，业务线程可以提交正文或取消请求。请求索引的保护记录全部占用时，send 和 cancel 可返回 NI_LIMIT_EXCEEDED，调用方可稍后用原号重试。已经接纳的发送正文由执行线程通过对应请求身份导入。执行者导入 BEGIN 后，complete(generation, id, command) 才能取出该请求的终态元数据。尚未导入、代次不符、已结算的编号都会返回 false 并清空输出命令。complete 不会推进队列。发送端应在协议终态回调中调用 complete，并按成功返回的元数据通知一次业务方。
+
+执行者以 beginPoll 开始一轮。next 返回 NI_READY 或 nextData 返回非空视图后，处理完该条再调用 finish。持有视图期间再次 beginPoll 或 next 会返回 NI_INVALID_STATE，当前正文和入口队列的可用容量保持原状。drainData 的借用由回调返回时自动结束。运输在处理某条 DATA 时断线，可以在当前回调中调用 disconnected 并用 takeClosed 收尽待结算请求。此时已入队的同步票据也能取得终态，当前 DATA 的正文保持有效到借用结束；结束借用并用 takeClosed 取完旧请求后再调用 ready，即使沿用相同代号也要遵守这个顺序。断线清理耗时随已接纳的积压项数增长。
+
+NetSenderSubmission::state(generation, ready) 可与 owner 的 start、ready 或 disconnected 并发。两个输出属于同一次状态快照。切换代次时，读者可能短暂重读；调用返回后状态仍可能继续变化，提交是否成功以该次提交的返回值为准。
+
+每个 NetSenderSubmission 都有独立的生产者等待配置。首次 start 前可调用 configureProducerWait(wait)，也可调用 producerWait() 取得当前值的副本。m_yieldInterval 默认64，入口计数或编号 CAS 连续失败达到该次数时在原生系统上让出时间片。m_quiesceSleepMs 默认1毫秒，是原生 owner 封闭入口后等待在途提交者退出时的休眠间隔。m_syncPollSleepMs 单独控制原生同步发送每次推进后的最大休眠，默认1毫秒，票据可读时也受其剩余期限约束。三个值均须大于0。sendSynchronous 和 dataSynchronous 的票据须使用独立变量。票据覆盖正文或 DATA 帧字段时返回 NI_INVALID_ARGUMENT，保留原输入，也不占用票据或队列容量。换用独立票据可重试。synchronousResult(ticket, consume, &remainingMs) 在票据可读时给出剩余毫秒，已结束、已到期或确认无效时写0。回执索引的保护记录暂不可用时，查询返回 NI_READY，remainingMs 给出 m_syncPollSleepMs 作为重试间隔；consume 为 true 时同样保留票据。零号或大于当前已分配最大编号的票据直接返回 NI_NOT_FOUND。observeSynchronous 在保护记录暂不可用时返回 NI_LIMIT_EXCEEDED，稍后可用同一票据重试；如果此时已经完成，登记成功后也会收到一次通知。宿主提供 m_pause 时优先执行回调；回调抛异常时原生路径使用上述休眠值。单线程 Wasm 无其他生产者，多线程 Wasm 需要提供可推进等待的宿主 pause。配置失败或重新配置物理池均保留已生效的值。降低让步间隔可让竞争线程更早获得调度，提高回收休眠间隔可能延长关闭时间。这三项设置缺少当前版本的性能测试数据。
+m_requestBuckets 和 m_receiptBuckets 分别控制两个哈希索引，默认各 128 桶；桶数影响碰撞和常驻内存，池槽上限决定可接纳的记录数。入口池 m_queue 含哨兵，initialCapacity 不等于可同时排入的消息数。m_distributedCounters 默认开启，m_cancelableReservations 默认关闭。m_consumerYieldInterval 默认 4096，m_maintenanceInterval 和 m_maintenanceBudget 默认 64 和 8。owner 每轮对队列、请求索引和回执索引的维护预算分别由 m_queuePollBudget、m_requestPollBudget、m_receiptPollBudget 控制，默认各 16。m_growPolicy 和 m_shrinkPolicy 使用 LockFreeQueue 的策略签名，留空采用基础队列默认策略。m_capacityRetriesBeforeSleep、m_capacitySleepMilliseconds 在建池时原样传给基础队列，默认分别为4096次和1毫秒。前者可设0，后者必须为正。网关的提交操作遇满池就返回背压，所以调这两个值不会改变提交的等待时间。入口使用队列内部节点存放值，底层的 configureEntryOnly(true) 会禁用本库使用的值入队。m_inputBatchBudget 控制执行者单次从入口预取的批数，默认8，至少1。m_inputBatchSize 控制每批项数，默认32，范围1至32，对应可复用的32个工作位。把这两项写入 NetSenderSubmissionOptions，在 start 前传给 configurePools 或构造函数。积压足够时一次预取最多领取两项配置的乘积，底层队列可能只交付一个短前缀，短正文工作位仍被借用时也会提早返回。它们与入口池总容量、分派器每轮实际交付预算分别设置。同步 DATA 的本地交付期限 m_deliveryTimeoutMs 默认 5000 毫秒，须为正数；业务 RPC 的应答期限由 begin 的 timeoutMs 指定。owner 可把本轮 NetSenderSubmission::now() 的单调时间样本传给 advanceSynchronous(outputState, current)，也可用单参数版本自动取时。
+
+正文池按 64、1024、16448、131072、1048704 字节五级分配。m_classes 的 initialCapacity 和 maximumCapacity 以实际槽数计，一个槽还含管理信息。默认小类预分配 128 槽，大类按需增长，每类最大槽数按约 8 MiB 槽存储折算。独立大小类之间不借用彼此预算。短消息突发占主导时优先预热对应小类及记录池；配置所有大类同时预热会增加常驻内存。NetRequestTablePools 区分请求、端点和提前取消，NetEndpointPools 区分路由、端点及文件流，NetSenderSubmissionPools 另分并发输入队列、索引、普通和控制正文。按实际实例和角色配置，端点数乘以每实例预算才是总成本的一部分。
+
+路由端点池和请求表的端点池分别计数。请求表预占端点号 1，预算只有一槽时不能接纳外部端点。首次登记失败时输出号为零，仍可重新配置池并重试。成功登记后配置固定。
+bindTransport 只借用服务端运输。listen 接纳后，路由器的 poll 才会驱动物理运输。首次监听前，以及监听失败且回滚完成后，仍可 poll 路由器处理本地工作，也可重试 listen。
+直接监听要求非空地址、服务端 TLS 角色、有效随机源以及默认或 100 至 60000 毫秒的 TLS 时限。运输启动及失败回滚期间不可重绑或重配；宿主可以请求关闭，由执行者下一轮 poll 收敛。等待这次停止期间，配置函数及通道重绑均返回 NI_INVALID_STATE。运输启动抛出分配异常时返回 NI_NO_MEMORY，并对部分启动的资源调用 shutdown。
+直接监听业务客户端时，在首次 listen 或登记端点前调用 NetEndpointRouter::configureClientHandshake(capabilities, requests, chunk, timeoutMs)。默认依次为 7、32、65536 字节、5000 毫秒。位0必选，位1和位2可选，直接监听器只声明它实际支持的能力。requests 为非零协议能力值，实际可接纳的请求数由请求池控制。chunk 为1024至65536字节，协商取双方较小值。timeoutMs 为100至60000毫秒，从TLS就绪开始。该设置与 configurePools 可按任意顺序调用，非法参数保留上次成功设置。附加客户端调用 addClient 时，negotiated 数组依次为平台、能力位、请求能力声明、最大块字节数。例如 {1, 3, 32, 1024} 表示平台 1、能力位 3、32 项请求能力和 1024 字节的最大块。
+
+单轮推进预算按实例配置。它们控制其他连接多久能轮到执行，按正数填写。内存增长上限中的 -1 只适用于明确支持它的存储参数。
+（1）NetSenderDispatch::configurePollBudgets(commands, bytes) 在 prepare 登记监听者前调用。先 prepare，再把 listener() 交给会话的连接入口。连接接纳后用 started 记录代次，然后推进 poll。只调用 begin 预留请求而未提交正文时，分派器也会把最近的预留截止时间登记给当前 NetExecution。宿主在同一作用域 begin、poll、wait 即可按时收到本地 NI_RPC_TIMEOUT。缺少业务监听者时 started 返回 NI_INVALID_STATE 并保持原代次。若宿主仍交来就绪，分派器记录 NI_INVALID_STATE 并关闭该会话。默认2304条命令、2097152字节正文，任一预算用尽就让出。字节数是软边界，一条完整命令可跨过剩余额度。
+（2）NetSession 或 NetClientSession 在首次连接前调用 configureExpiryBudget(count)，默认每轮最多结算128个到期请求。减小该值可分摊超时回调工作，但大量请求同时过期时最后几个回调会延后数轮。
+（3）路由器接入首个端点前设置 NetEndpointPools，再调用 configurePools。m_expiredRequestBudget、m_closingEndpointBudget、m_expiredFileBudget 分别控制每轮到期请求数、关闭处理步数、到期文件数，默认各64。子请求的到期时间不晚于父请求，按条占用到期请求预算；同刻到期的父子请求可能在不同轮次收到超时终态。无需等待超时的主动取消会在当次收回关联子请求。关闭步骤可能只清理一个关联请求，同一端点可跨多轮收尾。必须交付的心跳、回复或文件通知一旦投递失败，路由器按实际错误关闭目标端点。运输返回的断线或背压原因可区分；宿主分配异常映射为 NI_NO_MEMORY，其他异常映射为 NI_INVALID_STATE。
+（4）客户端在 connectService 前调用 configureServicePollBudgets(readFrames, writeRecords)，或在直接使用的 NetGatewayClientChannel 上于 connect 前调用同名函数。默认一次交付32个解密业务帧、32段外发密文。任一值为0时两项均保持原值。接收者拒收、发送额度用尽或运输背压都会提前结束对应方向的交付。
+（5）创建管理链路前设置 NetInterfaceLinkPools::m_controlStepBudget，默认每次最多处理64步内部认证与心跳控制。业务连接的帧预算仍单独配置。调小预算可减少其他会话等待，调大可减少重复调度，当前缺少各档位的专项性能测试数据。公开配置结构和分派器按值使用时，SDK头文件、库和调用方应配套重编。
+
+使用事件宿主时，每次 begin 后由所属执行者 poll 或 progress，再 wait。直接监听路由器会登记握手、心跳、请求及文件有效期中最早需要处理的时间。管理链路在构造或 linkCreate 前通过 NetInterfaceLinkPools 设置 m_pingIntervalMs、m_pongTimeoutMs 和 m_drainTimeoutMs，分别是空闲到 PING、等待对应 PONG、EOF 后排空的毫秒数。三个值必须大于零，默认分别为15000、10000、5000。宿主应按 wait 回调收到的剩余时间安排唤醒，持续可读或可写时继续正常推进。NetInterfaceConnection::send 成功接纳一帧后会提示当前 NetExecution 零等待，包括直接写入 TLS 明文缓冲的紧凑 DATA。业务会话在通道本轮推进结束后排队的 PING，也会让事件循环立即继续推进，生成密文；参数错误和队列背压保留当前等待预算。原始 TLS 和帧连接成功接纳非空密文前缀后会提示零等待。首次提交尚待处理的 EOF 也会提示零等待；NetInterfaceTls::finishInput(first) 用 first 返回这一状态。空输入、输入队列满且接纳零字节、重复 EOF 均维持原等待预算。网关首次暂存业务密文和管理链路成功接纳 HELLO、CONTROL、BYTES 或 CLOSE 后，也会提示当前执行者继续处理。
+
+直接使用 NetInterfaceTls 时，由宿主在 NetExecutionScope 内 begin，调用 progress 推进握手及加密，并在同一轮用 peekOutput 交付密文、用 read 读取应用明文，然后才调用 wait。NetInterfaceTls 和 NetInterfaceConnection 都在首次 progress 时开始计算 TLS 握手期限。返回 HANDSHAKE 时，每轮把剩余毫秒数登记到当前执行者；例如配置 100 毫秒、已过 25 毫秒，即便 wait(60000) 也最多等待 75 毫秒。期限配置为 0 时采用 10000 毫秒。握手成功、超时或遇到持续错误后，下一轮等待由其余工作决定。宿主按本轮实际可取的字节数处理数据。调用 write、append 或 appendExact，接纳非空明文后本轮 wait 的等待上限为 0。consumeOutput 移除非零密文前缀、read 交付非空明文时也会登记进展。appendExact 若因容量不足返回 WANT_IO，输入仍完整属于调用方；若它推进旧记录并使此前为空的密文队列有数据可取，宿主可立即 peekOutput，交付后再用原输入重试。首次 close 被接纳后应继续排空密文；返回 WANT_IO 时，释放输出空间后再调用 close。无新进展的重试、空操作及纯查询保留原等待预算。
+
+若在路由器 poll 返回后调用 receiveClient 或 receiveService，成功转发 RPC 会在当前执行者登记请求的剩余时限，内部查询沿用自身与父请求中较早的期限。服务应答建立或更新文件流后也会登记实际租约。单轮等待采用已登记的最早期限，撤销或续长后的等待从下次 begin、poll 起按在册期限计算。首次 closeEndpoint 或在挂接端点交付、监听回滚期间请求 shutdown 会提示当前执行者立即推进回收，单独添加服务和已握手的挂接客户端可继续按原预算等待。
+
+五、消息、路由与文件
+
+转发 RPC 需要扩大暂存缓冲时，若分配失败，接收入口返回 NI_NO_MEMORY 并关闭来源。本次请求立即从在途表移除。回收该来源时，已交付且仍在途的请求各向目标发送一次取消。
+
+用 messageCreate 创建消息句柄，由一个执行者读写，结束时调用 messageDestroy。messageSetValue 按 group/key 设置字段，同一 key 在不同组中独立。数字按小端定宽字节传入，INT32 占 4 字节，UINT64 和 DOUBLE 各占 8 字节。网关 OPEN、CREDIT、关闭原因和发现目录也按小端存放通用 protobuf 的数字字段。自定义对端应按此约定构造字段正文，例如窗口 65536 的 INT32 字节依次为 00 00 01 00。帧头、握手头和文件协议的定宽整数使用各自规定的大端线序。STRING 和 BLOB 均按显式长度写入，可含 NUL。写入成功后调用方即可复用源缓冲。
+
+messageEncode、messageGetValue 和 messageGetCode 的字节缓冲按传入的 capacity 计算范围。长度、类型或业务码分别使用独立变量，可紧邻字节缓冲。输出区域重叠时返回 NI_INVALID_ARGUMENT，所有输出保持原值。
+用 messageGetValue 读取时传入 type 和 required。要查长度，传 output=nullptr、capacity=0。非空字段返回 NI_BUFFER_TOO_SMALL 并交付类型和长度，空字段返回 NI_OK 且长度为 0，缺键返回 NI_NOT_FOUND。长度查询只查表，容量不足时输出缓冲保持原样。容量够时从字段直接拷贝一次，调用方持有自己的结果。若已知常见字段大小，先传入可复用缓冲，只在容量不足时扩容再读。
+
+单个句柄默认累计修改预算为 1 MiB，可在创建或 messageClear 后用 messageConfigureLimits(handle, modificationBytes, errorTextBytes) 配置。两个参数的单位都是字节。累计预算设为 -1 可反复覆盖字段，0 会拒绝一切需要记账的修改；错误文本上限设为 0 仅允许空文本，-1 可放宽到线路的 1 MiB 上限。成功写入或解析非空输入后再配置会返回 NI_INVALID_STATE。messageClear 恢复全部可用预算并保留设置，messageParse 同时检查线路上限和本句柄累计预算。每次成功写入字段计 64 字节加字段长度，替换已有键也计入。messageSetCode 存业务码，默认允许最多 4096 字节错误文本，每次成功计 32 字节加文本长度。两种写入遇到 NI_NO_MEMORY 时保留原字段、业务码、错误文本和剩余预算。达到预算会返回 NI_LIMIT_EXCEEDED。用 messageClear 开始下一条并重置预算。messageParse 先清空旧消息，再从输入字节解析；成功后按输入长度开始计费。需要在解析失败时保留原消息，应使用另一个句柄接收。messageEncode 即使只查容量也会序列化整条消息；高频调用可直接传入复用缓冲，收到 NI_BUFFER_TOO_SMALL 后扩容重试。
+
+sha256 用于一次性正文。分片时调用 hashCreate，按正文顺序调用 hashUpdate，最后调用 hashFinish 和 hashDestroy。每次更新最多 16 MiB，空片可传 nullptr 和 0。若误传空指针和非零长度，该片未计入，修正后只需重送这一片。hashFinish 需要非空输出和至少 32 字节空间。空间不足时返回 NI_BUFFER_TOO_SMALL，输出和摘要状态都保留，扩容后直接重试 hashFinish。成功结束后再次更新或结束均返回 NI_INVALID_STATE。无论流成功或失败，均须调用 hashDestroy。wipe 只擦除指定区间。
+
+rpcEncode 在业务正文前写入 16 字节 NRP2 信封。rpcParse 返回正文偏移和长度，默认借用原帧；PING 可通过 rpcControl 原地生成 PONG。requestsBegin 绑定已登记的来源和目标端点，requestsComplete 和 requestsTake 可取走已登记请求的唯一终态。requestsCancel 取消在途请求时返回 NI_READY 并交出记录；取消先于对应请求到达时，返回 NI_OK，登记提前取消并清零输出，对应请求到达时 requestsBegin 返回 NI_CANCELLED。时间必须单调，后续请求沿用相同时间基准。容量拒绝也可能推进来源请求号，重试时按接口约定分配新编号。requestsCreate(capacity) 的非零参数分别约束请求池和提前取消池。不同来源的原请求号可以相同，网关分配独立路由号。回复时需匹配目标、产品、消息类型；错误匹配不消耗记录，重复完成返回 NI_NOT_FOUND。requestsComplete 在截止时刻返回 NI_TIMEOUT 并取走记录；requestsTake 的到期分支在同一时刻返回 NI_READY 并交出失效记录，两种终态由先处理者取走。requestsCount 返回非负计数，在 INT32_MAX 饱和。停止端点时先取走关联请求，再 removeEndpoint。RPC 传输状态和 protobuf 业务状态应分别处理。rpcParse 可将字段结果写回输入的元数据数组。结果数组应与 RPC 正文字节分开存放。C++ RPC 和 NVE2 事件解析返回借用视图，视图对象应放在帧描述和正文之外，使用完视图再释放或复用正文。
+NetSession::sendRequest和路由器转发在请求记录/索引分配、正文复制之后复核原始单调截止；
+等于或超过截止时不发送。会话返回NI_TIMEOUT，已预留请求仍由cancel或poll交付唯一终态；
+路由器回收未转发请求并向来源回复NI_RPC_TIMEOUT。未到期时只刷新16字节NRP2头里的
+剩余预算，保持正文只复制一次；该检查增加一次取时和固定头处理，不增加正文复制或堆分配。
+宿主运输send不得把“接纳”视为对端完成；下层排队仍应沿用剩余预算，不重新开始计时。
+NVE2 事件编码支持先查所需长度，再复用足够大的输出缓冲区。长度输出应与事件正文及目标缓冲区分开存放。解析只读取信封并借用正文。网关向本地业务服务添加 NOI2 来源前缀时，NetInterfaceService::wrap 要求来源记录、业务正文、输出和长度输出占用独立存储。unwrap 可将剥去前缀的帧描述写回原描述，来源记录与结果帧描述应分别存放，均应避开输入正文字节。authenticate 的协商上限输出也须避开输入帧、正文字节和认证密钥。上述解析接口遇到不兼容的存储重叠会在写入前返回 NI_INVALID_ARGUMENT。
+
+creditConfigure 在首次记账前设置窗口，默认 64 KiB，范围 64 KiB 至 1 MiB，按 16 KiB 对齐。creditSent 与 creditGrant 记录和归还发送额度，creditReceived 与 creditConsume 记录和归还接收额度。第一次成功记入发送或接收字节后，即使额度全部归还，再次配置合法窗口仍返回 NI_INVALID_STATE。
+
+业务会话首次连接前，NetSession 和 NetClientSession 均可调用 configureHeartbeat(config)。NetHeartbeatConfig 默认在最后一次接收后30000毫秒发 PING，等待 PONG 最长60000毫秒，总无输入期限为90000毫秒。三个字段依次为 m_pingIntervalMs、m_pongTimeoutMs、m_receiveTimeoutMs。各值必须为正，总无输入期限须大于 PING 间隔。NetHeartbeatConfig::expired(idleMs, pongWaitMs) 使用这两个经过时间判断是否到期，没有在途 PING 时传入 0 作为第二个参数。相等即到期。应用握手完成后，执行者收到一帧时先检查已有期限，逾期的匹配 PONG 和新业务帧都不能延长连接。直接监听的路由器在 configurePools 前设置 NetEndpointPools::m_heartbeat，每个路由器独立保存一份。路由器从运输成功接纳 HELLO 应答时开始计算首个心跳间隔。应答因背压等待交付的时间计入握手期限。没有在途 PING 时，接纳新的合法入站帧会更新空闲起点。PING 已交付时，匹配 PONG 的期限从 sendFrame 成功返回后的单调时间计起；发送过程耗时不侵占应答预算。总无输入期限仍以最后一次接收为起点，不能因交付 PING 而延长。业务会话在没有待处理请求时也会登记心跳期限。收到 PING 但回复遇到背压、或应用拒收业务帧时，反复交付该帧不会重置空闲期限。路由器端点的 close 回调可请求整体 shutdown；由 owner 在回调返回后调用 poll 完成其他端点的关闭。
+
+NetSession 和 NetClientSession 的 configurePayloadRetention(bytes) 设置 RPC 发送暂存的保留预算。默认4096字节，0表示每次释放，-1表示保留已经分配的容量，低于-1无效。无论是否保留容量，交付后都擦除本次暂存的已用字节。payloadCapacity() 供本执行者查看实际容量，shutdown 释放缓存。接收解码器、客户端发送和路由转发都有独立预算，按每处的大帧频率和同时活跃实例数分别选择。
+
+NetEndpointRouter 通过文件授权绑定端点和流号，接收的 DATA、DATA_ACK 只支持文件消息类型 60005。已退役文件流的迟到记录返回 NI_OK 并忽略；其他 DATA 或 DATA_ACK 类型返回 NI_NOT_SUPPORTED 并关闭提交该帧的端点。使用通用无回复 DATA 流时，请在协商了 DATA 能力的业务会话上使用处理该消息类型的宿主。发送端入队成功只表示本地已接纳。
+
+路由器首次登记端点或监听前可用 configureFileLeaseLimit(seconds) 缩短文件流租约，范围1至1800秒，默认1800。成功应答的 expiresUtc 是服务授权到期秒与“当前 UTC 整秒加路由上限”中的较早值。首次授权与续约均按距离该 UTC 整秒的剩余毫秒设置本地单调期限。例如 UTC 时间为第101秒875毫秒，到期秒为102，路由只再保留该流125毫秒。重新配置存储池保留租约上限。此设置仅在绑定文件应答时使用，无需独立吞吐指标。
+发现器每次进入 choose 时都会收到预填 m_structSize 和 m_version=1 的独立候选。返回 false 后可丢弃此次输出，下一次尝试重新填写。返回 true 时须写入合法数值地址和端口；通过校验后会话才采用该候选。发现器启动抛出 std::bad_alloc 返回 NI_NO_MEMORY，其他异常返回 NI_INVALID_STATE，启动尚未接纳时可在发现器收敛后重试。推进、选择或通知候选失败时抛出异常，已接纳会话通过关闭回调交付相应错误。发现器异步停止期间，即使其 poll 持续抛异常，会话仍会推进运输收尾；须保持本轮发现器有效直至 quiescent() 为真。通过 bindGateway 登记的默认工厂和发现器跨连接保留。只绑定默认工厂而没有发现器时，种子与缓存路径必须都为空，否则 connectService 返回 NI_NOT_SUPPORTED。显式传入工厂时跳过默认发现配置。释放它们前，先让会话收敛，再调用 bindGateway(nullptr, nullptr) 并确认返回 NI_OK；也可以让它们存活到会话对象析构完成。
+使用 connectService 的客户端在首次连接前可调用 configureRecovery(timeoutMs, initialDelayMs, maxDelayMs)，默认分别为30000、250、5000毫秒。总期限和初始延时必须为正，最大退避基数至少等于初始值。尚无发现候选时按初始延时再选；一次可恢复的失败后，基础延时倍增并在 maxDelayMs 封顶，实际等待为基础延时的一半（向下取整）加一个小于该基数的随机值。恢复总期限始终优先。一次握手成功会重置退避。经 NetSenderDispatch 接入时，握手尚未就绪的重试也有独立代次。业务监听者每代最多收到一次关闭通知，总恢复期限耗尽时报告 NI_TIMEOUT。可用 configureServiceTimeouts(startupMs, backpressureMs) 单独设置一次物理连接从管理认证、OPEN到业务 TLS 就绪的总时限，以及业务回调持续拒收同一帧的时限。前者默认0，取有效 TLS 握手时限的三倍；后者必须为正，默认5000毫秒。直接使用 NetGatewayClientChannel 时在 connect 前调用同名接口。宿主在业务重新可接纳时也应主动唤醒。会话的自动重连沿用上述配置。
+
+创建业务连接前可调用 NetClientSession::configureServiceWindow(bytes)，直接使用 NetGatewayClientChannel 时也可在 connect 前调用同名接口。客户端默认申请 1 MiB，下次恢复连接沿用会话的配置。服务端可选较小窗口，省略窗口字段时采用 64 KiB，回应超过本次申请值时客户端报告 NI_PROTOCOL_ERROR 并结束本次通道。
+
+从 OPEN 消息设置窗口时，creditConfigureMessage 接受 1 至 16384 字节的 protobuf 输入，读取第 0 组的 NI_GATEWAY_WINDOW。只有该组缺少字段时才使用默认 64 KiB。字段存在时必须是符合范围和对齐要求的 INT32，否则返回 NI_PROTOCOL_ERROR，保留已配置的额度。调用方须先判定返回码，再使用协商结果。若已经持有解析好的 ProtoMessage，可用 NetInterfaceCredit::window 读取指定组。该查询直接借用字段检查类型，不复制正文；传序列化字节的入口仍有整条消息的解析和内存分配成本。
+
+解析启动入口列表用 NetClientDiscovery::parseSeeds。格式如 127.0.0.1:8000,[2001:db8::1]:8000。单个数值地址最多39字节，端口范围1至65535。等价地址和相同端口只保留第一次出现的记录，端口不同则分别保留。跨模块调用选值数组重载，先以空数组和容量0查询独立项数，再为每个槽填写 m_structSize 和 m_version=1。返回 NI_BUFFER_TOO_SMALL 时尚未写入部分结果。该文本列表与下面的线上发现表使用不同的容量规则。
+
+NetInterfaceDirectory::address 校验可供公布或拨号的地址。校验监听参数可调用 listenAddress(address, wildcard)，它另接受 0.0.0.0 及 IPv6 全零地址的合法写法，并通过 wildcard 报告是否为通配监听。
+调用 directoryCreateNodes 时，填写每个值记录的 m_structSize、m_version（1）、node.<32位小写十六进制>、数值 IP、端口、容量及 boot。节点数量由整表 protobuf 的 16384 字节预算决定。节点名必须唯一，同一数值地址与端口也必须唯一（不同写法的 IPv6 可指向同一地址）。超预算返回 NI_LIMIT_EXCEEDED，调用方应缩小目录，整表不会被截断。从线上数据创建目录时，通用 protobuf 拒绝解包会返回 NI_PROTOCOL_ERROR。解包成功后，节点表或节点文本分配失败返回 NI_NO_MEMORY，输出句柄为空，此时可以用原数据重试。对成功句柄使用 directoryCopyNodes 时，可先传 nullptr 和容量0取得所需项数，再为每个输出项预填结构大小和版本；容量不足或有一项版本错误都不会复制半张表。
+
+发送发现表时，directoryEncodeNodes 将同一格式的 v1 节点数组直接编码到调用方提供的缓冲。可提供 16384 字节一次完成，也可用空输出查询完整长度，再分配所需空间。NI_BUFFER_TOO_SMALL 返回所需长度并保留原缓冲；输入节点、输出缓冲和长度字段须各自独立。接收端用 directoryCreate 解析这些字节，再用 directoryCopyNodes 复制值记录。使用此入口须同时更新配套 SDK 头文件和库。
+
+directoryCache 保存 UTC 毫秒。directoryCreateCache 要求传入非零的当前 UTC 毫秒，传0会返回 NI_INVALID_ARGUMENT 并清空独立的输出句柄。该接口接受不超过30天的缓存及最多5分钟的未来时钟偏差；恰好到界仍有效，超出1毫秒返回 NI_TIMEOUT。缓存头内的长度和实际内容不符，或摘要不符，返回 NI_PROTOCOL_ERROR。SHA-256 摘要用于识别内容损坏，缓存中的候选节点仍需 TLS 身份验证。请求和握手使用单调毫秒，不能与缓存的 UTC 时间混用。
+
+文件协议把读取、持久写入、提交和确认分开。发送端以 fileFlowRead 给出的偏移和长度读取后调用 fileFlowProduced。接收端 fileFlowWrite 提供借用字节，异步写盘前先复制；实际写入完成才 fileFlowWritten，完成提交才 fileFlowCommitted。背压时保留 fileFlowPeek 的当前输出，下层完整接纳后再 fileFlowConsume。流失败（包括超时或取消）或销毁会使借用失效。恢复时从偏移零顺序调用 fileFlowPrime，每片 1 字节至 16 MiB，且不超过尚缺的前缀长度。空数据、错误偏移或无效长度返回 NI_INVALID_ARGUMENT，已接纳的前缀仍有效。用正确数据从下一待补偏移重试即可。退出时配对销毁句柄。令牌、私钥和文件恢复秘密不写入日志。
+
+文件流协商的 chunk 为 1024 至 65536 字节，window 为 1 至 8 个未确认块。接收端默认每块写一次。需要减少宿主写入次数时，在接收首块前调用 fileFlowSetWriteBatchChunks，传 1 至已协商窗口的块数。宿主要能一次持久写入 chunk × chunks 字节，末批在文件末尾即可交付。批次越大，每个流保留的内存越多，首块等到写盘的时间也可能越长。接收新块只更新无进度期限，文件偏移和累计 ACK 在实际持久写入成功后才前移。用同一单调时钟定期调用 fileFlowProgress，超时范围为 1000 至 60000 毫秒，C++ 文件流构造默认 15000 毫秒。重复块不会刷新期限。
+
+空文件同样需要处理 END、宿主提交和最终 ACK。fileFlowCommitted 成功表示本地提交完成。随后若 fileFlowPeek 返回 NI_NO_MEMORY，本次没有可发送的帧；释放内存后重试 fileFlowPeek 即可。只有 NI_READY 才可转交输出，下层接纳后再消费。此时重新提交文件会重复业务操作。
+
+执行宿主的六个回调应在启动前成组登记。create 交回的非空实例，即使随后报告失败，仍须允许 destroy 回收一次。begin、wait、wake 或绑定切换抛出异常后，status() 报 NI_INVALID_STATE。原生调用者应停止推进该执行者并退出作用域。wait 正常返回非零仅使当次等待失败。作用域构造拒绝绑定创建失败的执行者；退出时即使宿主拒绝恢复，current() 也恢复为进入前的协议执行者。宿主应使 exchange 在抛出之前保持原绑定，destroy 自行负责宿主资源的收尾。
+
+证书申请和挑战签名
+
+certificateCreateRequest 接收 1 至 96 字节的名称。名称、私钥输出区、CSR 输出区和两个长度输出必须各自独立，缓冲区可以首尾相邻。发生重叠时返回 NI_INVALID_ARGUMENT，保留缓冲内容和两个长度值。容量不足时通过长度返回本次所需空间，其中包含 PEM 的终止字符。重试会生成新的密钥和申请，应使用同一次成功调用的两个输出。同模块的 std::string 入口 NetInterfaceCertificate::createRequest 要求名称、私钥和 CSR 使用三个不同对象。任意两者为同一对象时返回 NI_INVALID_ARGUMENT，两个输出均保留原值。
+在同一模块中，NetInterfaceCertificate::signProof 允许把挑战存放在接收签名的向量中，也可以只传其中一段。成功后向量包含签名，失败时清空。调用后需要再次使用原挑战时，先单独保存它。
+
+管理链路由同一执行者串行调用。controlInputNeedsProgress() 用于保持管理帧和独立业务记录的交付顺序。返回 true 时先消费已就绪的管理帧，或按原预算再推进控制输入；半帧已读尽且 TLS 正等待下一批密文时可处理业务记录。该查询不会消费输入。直接使用 NetInterfaceConnection 时，可用 inputNeedsProgress() 查看连接是否仍有可消费的帧、未处理明文或尚待尝试的 TLS 读取。两项均为执行者上的只读状态查询，无需单列性能数据。随机、服务证明和服务验证回调仅同步计算本次结果，不得重入所属 TLS、连接或链路的修改、推进及销毁操作。证明或验证拒绝时返回非 NI_OK，由外层认证流程终止；如需 finishInput、drainInput 或销毁，宿主先记录意图，等外层调用返回后再执行。
+
+嵌入式路由器的 revokeFileScope 接收服务代次、完整的 NI_FILE_REVOKE_SCOPE 帧和批接纳回调。回调一次收到所有匹配流的两端和取消正文，只能在本次调用期间借用。即使没有匹配流也会调用一次。回调应将全部相关输出一起接纳，失败时自行撤回暂存，且不得重入、修改或销毁路由。仅在回调返回 NI_OK 后路由才移除本批文件授权。
+
+已认证管理链路只向上层交付产品号为零的 REQUEST、RESPONSE、EVENT、CANCEL，正文最多 16 KiB。管理握手与心跳的保留消息号由库处理。业务 DATA 和 DATA_ACK 使用业务通道。OPEN 回应必须显式携带响应状态块；缺少状态块时报告 NI_PROTOCOL_ERROR，不进入业务 TLS 握手。网关客户端在首次推进业务 TLS 时启动独立的握手时钟。总启动期限和该握手期限取先到者安排宿主等待。总启动先到报告 NI_TIMEOUT，业务握手先到报告 NET_INTERFACE_TLS_TIMEOUT。网关发送 CHANNEL_CLOSE 时必须附带 INT32 原因。收到关闭事件或管理运输结束后，网关先交付已接纳密文中完整的业务帧。外层明确的负数原因保留到最终通知；外层正常结束且内层 TLS 已认证关闭时报告 NI_OK，缺少认证关闭或只剩半帧时报告 NI_TRUNCATED。排空从外层结束起最多等待 configureServiceTimeouts 设置的 backpressureMs，持续拒收至到期且无外层明确失败时报告 NI_TIMEOUT。缺少原因、类型错误或正值会报告 NI_PROTOCOL_ERROR。网关通道的 outputState 在收到密文、仍有 CREDIT 待运输接纳时返回 NI_READY；运输接纳 CREDIT 且各层输出均排空时返回 NI_OK。自定义管理运输可在相邻两次通道 poll 之间，由同一执行者投递监听回调。管理节点就绪和 OPEN 成功会提示执行者零等待。已接纳的连接若在 poll 之外首次失败，下一轮仍需收尾及交付关闭通知，也会提示零等待。未接纳的连接失败和同步完成的 shutdown 保留原等待预算。对端授予 CREDIT 时，原先额度为零且有待发输出才需要立即继续发送。
+
+六、性能数据与复现口径
+
+固定帧接口会检查输入、输出和长度参数是否重叠，当前版本缺少性能测试数据。NetInterfaceTest --benchmark 单测固定帧 encode，每次复用 1056 字节输出编码 1024 字节正文，并抽样读取结果。比较时应固定机器、编译配置、宿主和逻辑核，先预热并校准批量，再记录每次进程运行的 9 个样本、中位数及上下四分位数。跨进程比较时一并记录各中位数的范围。该数值只覆盖本地编码。
+
+NetGatewayTest保留本地RPC/DATA提交与NIF2解码短基准；当前实现未重新采样，缺少性能测试数据。
+紧凑帧、RPC、NVE2 事件、NOI2 本地服务信封、不同等级的压缩、TLS、文件流、发现表、路由、并发提交目前缺少可比的接口独立耗时。默认紧凑头在 2000 万条 6 字节 DATA 的四会话直连实测中，端到端中位数为 10719975 包/秒。测量包含 TLS、网关转发和业务进程收包校验；逐轮结果及计时边界见 NetGatewayTest.h。热路径上，固定帧将正文直接复制一次。紧凑 DATA 减少线上头字节。白名单 RPC 达到门槛会先分配临时缓冲并尝试压缩，即使最后回退也承担这次开销。小消息或低可压缩性正文宜提高门槛或移出白名单。用 decode 缓存和已知输出容量减少重复分配。证书申请、挑战签名与验签的主要成本来自密钥生成和椭圆曲线运算，当前版本缺少这些接口的独立耗时数据。配置、创建、销毁、单调时钟及状态查询按功能正确性验收，无需单列吞吐。
+NetInterfaceHandshake::deadlineMs 返回握手创建时确定的单调截止时间。宿主在握手回复已接纳、业务端点仍未就绪的准备阶段，可据此检查是否还能发布就绪通知。

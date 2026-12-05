@@ -1,0 +1,253 @@
+网关体系接入规范
+版本：5.3
+更新日期：2026-12-06
+职责：说明当前网关的模块边界、接入流程、线程与所有权、消息和文件语义、部署安全及性能使用方法。业务授权规则由对应业务服务负责。
+阅读入口：仓库使用说明.txt。代码组织遵循工程开发规范.txt、代码开发规范.txt；基础库接口以同批源码为准，common/AI文档/使用说明中的说明用于配合理解。
+验证入口：src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h中的测试文档。当前使用说明不保存性能历史或测试批次结果；未在目标环境实际执行的项目不能写成已经通过。
+
+一、架构与职责
+
+1. 协议、运输和业务分别拥有状态。
+NetChannel：NTW3外层记录的编解码、校验和通道字节信用，不持有业务密钥，不依赖NetInterface、ProcessWork或具体网络库。
+CEncodeDecode：密码与TLS实现，使用mbedTLS；网关通过此库调用加解密、摘要和证书能力。外层不直接调用mbedTLS。它不负责socket、线程、路由或产品授权。
+Compress：压缩入口；NZC2压缩载荷使用Zstandard，网关经Compress调用。ProtoMessageManager：业务和管理消息的protobuf序列化入口；Variant承载字段值，STRING和BLOB均可能包含NUL，按显式长度处理。
+NetInterface：帧、TLS连接、会话、RPC、发现、文件协议和公共参数。仅提供C++接口，不直接向JS暴露协议内部对象，也不把NetSender门面放入本层。
+NetPeer：单执行者通信核心，组合NetInterface/NetChannel，通过注入的宿主表使用原始字节运输；不创建后台线程，不依赖ProcessWork、CTaskThreadManager或LibuvTcp。
+NetWork：NetPeer加CTaskThreadManager调度。不同会话分配到可配置数量的工作者，同一会话的握手、加解密、序号、关闭和回调由一个工作者串行处理。它不依赖ProcessWork或固定网络实现。
+src/NetSender：桌面安全IPC提供方，核心为NetSenderIpc，依赖NetInterface、NetChannel、ProcessWork、ProtoMessageManager，不依赖NetWork、NetPeer或LibuvTcp。
+LibuvTcp：独立运输库。原生宿主把它接到NetPeer/NetWork；微信宿主接wx.TCPSocket。网络实例通过回调表及不透明context表示，协议层不解释实例的真实类型。
+NetClientManager：桌面入口、IPC路由、节点发现及不透明转发。NetClientManagerGuard独占客户端体系的启动、覆盖、恢复与退出协调，Manager只接受本代Guard的初始化许可。NetServerManager负责服务注册、认证发现、负载选择、节点互联及服务故障收敛。
+检查：业务TLS在业务端公共库内完成，Manager不解密、压缩或解释业务正文。Manager有独立的管理TLS和路由协议，这不等于重复加密业务正文。网关也不替代AccountServer作用户/VIP授权。
+
+2. 接入路径。
+桌面默认：业务 → src/NetSender → ProcessWork → NetClientManager → LibuvTcp → NetServerManager → ProcessWork → 业务服务。
+桌面进程内及手机：业务 → NetWork提供的NetSender → 注入的LibuvTcp宿主 → NetServerManager → 业务服务。
+微信小程序：业务JS → NetPeer提供的NetSender → wx.TCPSocket宿主 → NetServerManager → 业务服务。
+服务间调用：业务服务 → NetSenderService/Proxy → 网关选择已认证服务实例；业务不用做服务发现或负载均衡，不自行连接另一个服务的私有TCP口。
+同一服务器可以运行多个业务服务；同一逻辑服务可有多个实例。目标服务号由业务统一分配，0保留给受认证服务访问的内部依赖，普通客户端不能选0。
+Windows模拟platform=2/3不等于手机或微信实机测试。NetWork也适用于桌面进程内，不限制为手机专用。
+
+3. 对外入口与分层。
+普通调用方仅包含#include "NetSender/NetSenderAPI.h"。构建时选择src/NetSender、NetPeer、NetWork中的一种，不能让多个提供方同时覆盖同一个SDK入口。
+三者public方法名称、参数、返回值、默认值及static/const一致。真实C++类型分别为NetSender、NetPeerNetSender、NetWorkNetSender，后两者在选定入口中别名为NetSender；对象和二进制不能跨提供方交换。
+NetSender是无业务成员、不可复制、不可直接构造的单例门面。createClient创建独立工作对象；门面只透传到NetSenderIpc、NetPeer或NetWork主类，不额外增加锁、线程、队列或正文复制。不同client拥有独立目标、TLS、代次、请求和回调。
+NetSenderAPI.h只选择门面的声明；NetPeerAPI.h/NetWorkAPI.h只组织本核心的声明。高级宿主可以直接使用核心C++接口，但不能由核心反向调用NetSender。每个库的主头和主cpp同名，API.h不配API.cpp，库实现不包含自身消费API入口。
+跨库只包含“库名/库名API.h”，QtControls除外。需要的公开参数、返回值和回调由入口汇总；不要深入依赖库私有头。NetSender头中提供NetInterface公共参数类型，不意味着业务必须另外包含它的内部文件。
+C接口只由NetPeer和NetWork的上层NetSender包装提供。纯C自动选择C分支，C++调用方在首次包含前定义NET_SENDER_USE_C选择C分支。C包装 → C++ NetSender → 核心；移除C包装后C++核心仍独立运行。桌面IPC提供方不提供C入口。
+Wasm从构建产物的NetSenderAPI.js或NetPeerAPI.js接入，二者引用同一模块实例，不能各加载一份。不要另外手写协议或加载内部辅助JS。
+
+二、统一客户端接口
+
+1. 创建、配置、连接和释放。
+规则：同一个提供方的创建、准备、配置、连接及销毁统一由一个生命周期执行者串行完成，包括不同client之间；不要理解为每个client各找一个线程同时连接。桌面 NetSender 的所有 client 还由这个执行者调用 pollGateway 和 pollGatewayControl，共用启动辅助进程的回收状态。业务提交的并发能力见第三节。
+顺序：首次取得instance → 配置宿主/工作线程 → createClient → prepareGateway → 配置实际池、压缩、调度及备用节点 → connectServiceGateway → 等onSessionReady → 提交业务 → 停止生产者 → closeGateway → 观察停止 → destroyClient。
+NetSenderClient*必须先置nullptr。createClient只创建静止对象，不证明接收器、运输、TLS或业务服务已就绪。prepareGateway和connect返回NI_OK只表示本步成功/接纳，不是业务登录成功。
+NetSenderGatewayOptions清零，网络配置填写structSize、version=1、platform、capabilities、maxRequests、maxChunk、handshakeTimeoutMs及tls.handshakeTimeoutMs。合法数值IPv4/IPv6及1～65535端口用于进程内路径。device为强随机生成并在产品安装范围持久保存的16字节非零标识；每次TLS随机数另由库生成。
+configureWorkers(count)在首次连接之前调用，NetWork默认4个并行send工作者，按需创建；post另用一个共享工作者。Peer和桌面提供方仅支持count=1，不能借这个入口创建线程。
+NetWork在prepare之后首次连接前调用configureDispatch(client,true)选择send，false选择post；默认true。同一client整个活动代次不能混用send/post，跨业务线程也必须保持此约定。
+请求流程：beginRequest(client,PRODUCT,TYPE,totalTimeoutMs,id) → 在业务侧登记id上下文 → 编码正文 → sendRequest或postRequest。编码时间也消耗原总期限。beginRequest只是预留编号，不代表已经发送，也不占发送顺序。
+所有结果都检查。NI_READY表示仍在运行/等待，NI_OK是否表示停止、接纳或交付取决于具体方法；gatewayReady查询业务就绪，不能用pollGateway返回NI_READY替代握手成功。
+退出时先停止并加入本宿主的生产者，再closeGateway/uninitGateway；持续推进或观察到pollGateway==NI_OK、回调收敛后，检查destroyClient成功且client被置空。失败时保留句柄、listener及宿主context，不提前释放。不能在自身回调中等待、销毁或停止公共任务管理器。
+
+2. 常用方法及成本。
+instance、backend：取得借用的无状态入口，不拥有连接。createClient/prepareGateway：创建上下文和池，包含分配，不放在消息热路径。
+configureConnectionPools、configureRequestPool、configureSubmissionPools：prepare后首次连接前复制真实组件池配置，运行中不热换。configureCompression只登记公开RPC类型白名单。
+beginRequest：申请请求身份和截止时间；sendRequest/postRequest复制正文并提交，异步错误仍需观察回调。cancelRequest停止对应未完成请求，不回滚已经发生的业务副作用。
+sendData/postData：提交已获授权的 DATA、DATA_ACK 或文件取消帧。其他帧类型返回 NI_INVALID_ARGUMENT。这两个接口不建立普通 RPC 应答等待。文件DATA_ACK等协议控制仍须按其协议处理。
+beginSendRequest/beginSendData、sendResult：显式交付票据，另占回执池槽。NI_READY继续等待，终态读取一次消耗票据；不查询会占用资源。
+gatewayReady/gatewayGeneration/gatewayState：状态观察，generation用来隔离重连；lastGatewayError只是最近诊断，不能用它匹配并发请求。
+fileProtocol：从门面取得文件协议辅助入口。randomBytes使用强随机，pointerBytes用于ABI核对。返回值/参数/回调对象可直接使用，不要求业务通过额外工厂创建。
+检查：回调可能早于提交函数返回，必须先登记业务上下文。回调正文只借用到返回；跨线程/异步使用时复制到有预算的业务队列。不得让异常跨越库或C回调边界。
+
+3. send和post的实际完成边界。
+NetWork：普通sendRequest/sendData复制入队后返回，按client选择的工作者并行处理不同会话；不等待加密或运输。post同样接纳副本，但各post会话共用一个串行工作者。不能以send返回推断远端收到或业务成功。
+桌面src/NetSender：send完成安全封装并交给ProcessWork共享内存；post只接纳到本进程队列，需要后续poll推进。Manager后续失败仍可能导致未收到业务结果。
+单线程NetPeer：原生send推进至宿主接纳；post排队，由后续poll/宿主事件循环推进。它没有后台线程。JS send返回Promise，必须await检查数值终态；post立即返回数值接纳码。
+需要NetWork网络宿主交付确认时使用显式票据，不能依赖普通send。票据终态NI_OK只表示完整交给下层，不是远端ACK。request沿用原总期限，DATA交付票据期限5秒；部分交付失败不能盲目重发。
+裸Wasm C同步Send不能阻塞JS事件循环等待，返回NI_NOT_SUPPORTED；正式JS用SendBegin/SendResult推进Promise，不忙等。
+LibuvTcp提供post，原始四参数post支持多线程复制提交，不添加4字节长度前缀；uv_async_send通知loop后合批uv_write。它返回0表示接纳，1表示未接纳背压，不保证数据已经离开网卡。协议核心通过宿主表使用它，不直接依赖LibuvTcp。
+
+三、线程、顺序和生命周期
+
+1. 并发范围。
+NetWork已准备并连接的同一client允许多生产者beginRequest、对应类别的send/post、cancelRequest及请求关闭；请求号、提交和取消由并发组件接纳，TLS始终由一个owner处理。
+桌面src/NetSender和NetPeer的同一client仅所属执行者串行调用；需要多线程业务时将操作交给这个执行者，或明确选择NetWork。统一签名不代表线程模型相同。
+NetWork pollGateway只是外部观察，不能把回调派发到GUI；其协议回调线程不能重入poll。桌面和Peer的poll实际推进协议，禁止重入。配置/连接/释放不与本对象任何操作竞争。
+查询NetWork状态可并发；桌面和Peer仍串行。send在本对象协议回调内禁止调用；回调允许的post/取消/请求关闭必须有界，不等待其他工作者或业务服务。
+检查：listener、宿主context、文件后端和强随机context活到全部使用者停止。构建模块间独立静态单例不自动合并；多个DLL各静态链接ProcessWork不能视为同一个接收器。
+
+2. 顺序与交付。
+同一生产者、同一client、同一连接代次中成功接纳的消息按提交顺序推进。多个生产者之间不保证全局先后；不同client、目标或服务实例之间也没有全局排序。
+预留A、B后实际提交B、A，线上的次序为B、A，回调仍映射回原业务请求号。编号不是进程全局身份，路由必须连同已认证通道、端点及代次使用；不同进程同号不合并为同一请求。
+接纳失败且没有副作用时可在原期限内重试。接纳后的断连、超时或未知结果不能证明服务器没执行；写业务通过自身幂等键或查询结果解决，网关不自动重放。
+RPC有应答期限；无应答DATA不占RPC等待表，但仍受真实内存池、发送信用和运输能力约束。取消、文件ACK、关闭不能越过必须先交付的同通道前缀。
+
+3. 无锁与公平的范围。
+跨线程提交和共享索引使用无锁基础组件，独占会话/TLS/loop容器用std::map或std::unordered_map；需要排序才用map。不能把单线程容器机械换成并发容器。
+每轮有限调度量子、路由轮转及基础组件竞争让步用于避免一个忙队列永久占用执行者。工作批次不是接纳总量上限。系统调度、分配器和第三方内部同步仍存在，不承诺所有函数wait-free或固定最坏饥饿时间。
+客户端启动资格和服务端角色租约使用共享原子页与不可变状态快照，应用控制协议不使用Mutex/flock；竞争者按启动策略退出或Sleep(1)后重试。线程回收只有一个生命周期执行者，不并发join。收发路径不执行这些控制文件事务。文件系统、分配器、诊断注册和第三方的内部同步不构成全进程无阻塞保证，不能把应用无锁协议扩大为这种承诺。
+生命周期命令可能等待工作者完成，因此不得从该工作者自己的回调发起，也不能持有业务侧资源等待会反向取得该资源的回调。
+
+四、按平台接入
+
+1. 桌面IPC。
+默认createClient后prepareGateway由Hub管理共享接收器，首个使用者创建，最后一个使用者释放。m_localGatewayPid=0用于发现/恢复本机网关；显式PID主要用于诊断，不能当作自动恢复入口。
+已有ProcessWork接收器的宿主：启动接收前调用NetSenderDesktopBackend::prepareExternalReceiver；同一生命周期owner启动接收器，再创建并prepare客户端。未经声明的接收器不会被库擅自接管或停止。
+接收单块必须至少16452字节：16384密文字节片＋56字节NIP2头＋12字节ProcessWork头。16384或16451都不足，16452可用；kNetSenderLocalReceiveBytes公开此值。prepare发现不足返回NI_BUFFER_TOO_SMALL，未启动返回NI_INVALID_STATE。增加块数或页对齐余量不能代替单块长度。
+外部接收器退出：先释放全部Sender，再由宿主uninitReceive，最后externalReceiverStopped；不能停止仍被其他组件使用的接收器。默认模式无需这些外部调用。
+最后一个接收器停止后，远端可能仍短暂保留旧共享映射，重新prepare可能失败；按总期限有界稍后重试，不忙等。常规断线复用客户端，由库恢复，不用反复创建/销毁代替重连。
+检查：当前IPC控制格式和头库必须同批；只替换Manager或一个DLL不能保证兼容。所有持有相关对象布局或静态链接基础库的应用/服务配套重编，由产品任务验证后统一切换。
+
+2. 原生NetWork宿主。
+启动前通过NetSender::backend().configureHost(functions)登记完整NetHostFunctions；初始化专用代码需要LibuvTcp时另外包含其API.h。普通业务仍只依赖统一NetSender入口。
+NetClientManager 和 NetServerManager 均将 CSystem::secureRandomBytesCallback 设置为宿主熵源。进程内 NetWork 通过 NetPeer 使用所配宿主的强随机回调；自定义宿主需提供该回调。
+functions是版本化表，表项复制，context借用。实现整段接纳或无副作用背压、原始字节输入、可写、关闭、时钟、强随机及执行循环能力；不能直接把异步网络回调送进另一个线程拥有的Peer。
+NetWorkHostBridge负责交接到对应工作者。NetExecution/NetExecutionScope采用begin → poll → wait；收到TCP、IPC、提交或停止即唤醒。100ms是维护扫描最大等待，不是每包延迟；无事件等待能力的宿主才有2ms兼容推进成本。
+执行循环create/exchange/begin/wait/destroy仅由owner调用，wake可跨线程，但循环销毁前所有借用者必须退出。不得在回调内嵌套wait。通过NetWorkAPI使用核心时，configureHostPools和configureFilePools同样在创建实例之前串行完成。
+原生文件后端可通过NetSender::backend().configureNativeFileIo安装；NetWork 的低层 clientCreate 会准备默认后端；C++ 门面调用 createClient 后，首次 prepareGateway 才准备后端。C 门面的 netSenderClientCreate 包含准备步骤。直接组合文件协议的服务须显式准备后端，不能靠包含头文件假定已经安装。
+
+3. C及JS。
+C结构填structSize/version，所有要求的回调必须有效；句柄在创建模块销毁。不得跨CRT传STL所有权或由外部free/delete库对象。NetWork保留C入口，完整多线程Wasm发布/运行尚不能当作已支持；正式微信使用单线程NetPeer。
+JS：const runtime = await module.NetPeerRuntime.create(module.NetPeerRuntime.wxOptions(wx));
+const entry = module.NetSender.instance(); const client = entry.createClient(runtime, listener);
+检查entry.prepareGateway(client)，配置后entry.connectServiceGateway(client,PRODUCT,options)，在ready后beginRequest/postRequest或await sendRequest；退出关闭、观察停止并检查destroyClient返回0，最后释放runtime。
+同一模块只创建一个runtime；每个client独立。请求号、代次和uint64使用BigInt，不经Number。指针宽度和C布局使用模块公开查询，不硬编码wasm32布局给Memory64。
+NetPeerBindings中的固定回调随主模块预编译，生产路径不使用addFunction临时拼Wasm。微信传入WXWebAssembly并通过instantiateWasm装载包内.wasm路径，不覆盖全局WebAssembly；加载成功后仍要检查runtime/prepare及真实握手。
+传入HEAP视图时，分配可能触发memory.grow；绑定会在分配前保存输入长度/偏移并复制。业务也不得跨await、跨增长或跨模块保存借用HEAP视图。输出回调视图在返回后失效。
+Account和NetPeer独立加载、独立堆，由上层复制正文并按请求号/代次调度；不交换指针、对象或私有NetInterface状态。CookWx适配只处理界面Promise和宿主能力，不重新实现发现、协议、TLS或恢复。
+微信文件I/O必须异步，缺少存储能力返回不支持。Node的wx模拟和文件装载限制测试不替代官方微信实机；手机CPU是64位也不表示其WXWebAssembly支持Memory64。
+
+五、服务与业务授权
+
+1. 业务服务接入。
+同一执行者拥有NetSenderLocalInbox、NetSenderService、待回复表及文件流。登记ProcessWork接收回调并检查initReceive(kNetSenderLocalReceiveBytes,块数)；inbox存活到接收停止。
+findGateway后connectManaged，传服务器专用注册证明、业务服务号、listener、请求提示、权重及真实会话池配置。服务号动态注册，不把产品switch名单硬编码进Manager。
+持续service.poll，onServiceReady才接受本代业务。回调不能做数据库、同步磁盘或跨服务阻塞等待；把工作交给业务执行者，回复带原请求号、产品、类型、代次及剩余期限。
+shutdown服务及其依赖后再停接收器。单目标离线/普通sendEvent的NI_NOT_FOUND只收敛该操作，不退出整个服务。
+channels非零配置实际会话池最大槽数，0使用configureClientPool；它不是池外再叠加的逻辑数量门槛。权重和容量影响新连接选择，不将已经工作的健康连接逐包迁移。
+
+2. 跨服务调用。
+普通聚合使用NetSenderServiceProxy：accept已验证frame/origin，poll推进，断代reset，valid失败在回调外收敛。首次接纳前configurePools设真实记录及正文池。
+框架支持根请求加一层子调用。自定义子请求用service.nextRequestId；parent必须是当前已验证根路由号，产品继承根产品，内部目标0不等于产品0。不可拿客户端正文或PID自造可信origin。
+父请求结束、取消、超时、断连后子请求同步收敛，迟到响应不复活操作。业务事务、幂等、数据库一致性不由网关代办。
+
+3. Account及产品边界。
+LumaPlayer、PdfReader、SplitViewer、CookServer/CookHttpServer共享账号UID，但各产品VIP独立；跨产品同时登录不能互踢。账号、会话、平台策略及权益最终由AccountServer核验，网关只提供可信传输来源和请求关联。
+客户端JS/Wasm可被调试、篡改，界面自称VIP不构成服务授权。每个受保护服务/资源均须在服务器核对真实身份、产品、权益、期限和资源权限，不能信任客户端布尔值、设备字段或自行拼的parent。
+撤权拒绝后续新请求，已接纳操作按业务约定完成；没有承诺撤回已下载数据。账号权威不可达时，不以缓存或异常默认放行新授权。
+Cook媒体地址由申请地址的真实父RPC核验账号、会话、产品权益及资源权限后签发限时播放记录。HTTP每个GET/HEAD/Range/条件请求在正文或304之前本地核验产品/资源/版本和期限，不逐请求在线查询账号。
+媒体租约期限不超过业务上限、会话期限和所需VIP期限；未到期租约不保证被退出/提前撤权立即作废，过期必须逐请求拒绝。CookVideoHttpAuthority由业务安装真实核验器；缺失、异常或无法判断时拒绝受保护请求，不能用常量放行。公网部署须HTTPS并封住绕过TLS终止点的明文源站。
+
+六、协议、容量与性能
+
+1. 帧与字节数。
+NTW3是24字节外层路由头；内部业务帧和RPC信封另有边界。原始LibuvTcp宿主不能再自动添加普通消息接口的4字节长度头。TCP分段、TLS记录、外层记录与业务消息数量互不等同。NIP2、NTW3固定头按网络大端编码；网关管理ProtoMessage中的整数值按明确的小端格式编码和解码。不能直接发送主机整数或结构体内存，也不能假设ARM的字节序和对齐。
+业务双方统一优先使用紧凑帧头。默认接口从 HELLO 开始使用完整紧凑头，重连建立新基线，RPC 正文压缩采用 E5 完整紧凑头；双方未协商压缩或实际不压缩时继续用普通紧凑帧。能力位16可显式声明紧凑支持，内置网关不依靠它开启默认帧格式。
+对接旧 NIF2 端点时使用第二套 fixed 前缀接口。手动编码调用 fixedEncode 或 fixedEncodeFields，固定头专用接收句柄通过 fixedCreate 创建，托管连接在初始化前通过 NetConnectionPoolConfig::fixedUseFrameHeaders() 配置两端。固定头为32字节，紧凑头长度可变，接入者按编码器返回的字节数发送。完整紧凑头保存种类、产品、类型、长度及64位编号；连续DATA同产品/类型且编号正向时可编码差值。正文0～63字节、编号差为1时用一字节短头，六字节正文形成7字节内层帧；TLS、路由、控制及TCP/IP仍有额外成本。
+增量上下文仅在发送成功接纳、接收完整consume时更新；跨连接、跨方向、重连和reset隔离。其他线程/进程的消息改变产品、类型或编号差时使用完整头，不能借用别的通道上下文。拒绝、回滚、截断、整数溢出及无上下文短头不能推进状态。
+压缩只用于协商后的公开RPC白名单。秘密、令牌与攻击者可控内容不能共同压缩；密文、已压缩媒体及极短正文通常不值得压缩。文件与不透明转发不随意再次压缩。
+
+2. 用实际池控制内存。
+每层配置自己的记录池、索引池、队列及正文池，区分initialCapacity、maximumCapacity和增长策略。首次连接前配置，充分预热，运行中不能热换。默认值不是高负载调优结果。
+客户端：configureConnectionPools管TLS待发记录/正文；configureRequestPool管真实未完成RPC；configureSubmissionPools管提交、正文和交付票据。服务、Hub、Local、路由、发现、文件后端分别配置其实际存储。
+NetWork宿主的信箱、事件、索引、交接队列和正文分别预算；EOF/可写终态不能因正文池满而丢失。文件任务从提交到后台完成/结果消费期间占用资源，取消不能提前回收后台仍借用的内存或句柄。
+没有独立的“最多8个/64个/128个未完成消息”通用门槛；实际池耗尽仍返回资源错误/背压。业务需要足够的初始容量与合理最大值，不能把“去掉额外计数限制”理解成无限内存。
+正文池预算不包含所有STL索引、TLS内部、线程栈和OS资源，不能当作进程RSS绝对上限。协议单帧长度、管理目录正文16KiB、接收信用、整数边界、超时和公平批次仍有具体限制，不能为吞吐删掉。
+空正文不免除记录槽成本；大正文复制、TLS和接收校验按字节耗时。容量规划同时按消息条数、在途字节和最大停顿时长计算，不能只看平均正文。
+
+3. 背压、唤醒及热路径。
+下层返回未接纳时保留原队首、正文、信用和增量编号；成功才consume并释放相应资源。不允许失败后越过队首，不按轮询次数重置总deadline。已拒收的管理控制帧、透明记录和网关积压队首先检查原期限，再尝试交付；达到或超过期限时，即使下层刚恢复可写也不得接纳。前一队首成功后，后继队首独立计时。主动拨号也须在处理connected时核对原启动期限，迟到成功不能重新开始等待。
+NetRelayTransport只合并已经就绪的NTW3密文记录，最多32KiB一次宿主写，不等凑满、不增加凑包sleep；整批不能接纳时退回单条，单条背压仍保留。控制记录不越过已接纳业务。
+TLS同样合并当前已排队的明文，短DATA可直接追加；WANT_WRITE重试保持库要求的指针、长度和字节不变。TLS握手/加解密/关闭不能在同一会话多个线程同时进行。
+每轮提交预算和每连接接收预算是公平量子，预算用尽让其他会话运行，队列容量不因此变小。空闲用事件等待，已有消息不做毫秒级逐条等待。
+高吞吐优先重用client、预热池、复用业务缓冲、避免每包printf/磁盘查询/动态创建对象；不同独立会话分散工作者。线程数增多并不保证同一TLS会话更快；过多线程会增加调度与缓存成本。
+无回复流用DATA，确需结果的操作用RPC。增大RPC在途窗口只能在真实请求池和业务承受能力内使用；总deadline包括排队和执行，不因重试延长。不要为了数字将RPC测试改成只计入队。
+
+4. 性能计量。
+单向吞吐：从客户端开始提交未加密正文到服务端完成解密并校验全部消息；统计正文总数、正文总字节、真实TCP应用流上下行字节、重复/丢失/乱序。提交次数不等于服务端消费数。
+RPC吞吐：服务端收到并校验请求，客户端收到并校验完整响应，以完整RPC次数计；上下行消息和正文分别统计。固定测试在途窗口必须公开，不能把它当作生产协议上限。
+“单生产线程”仍包含网络、TLS、服务和系统线程，不能写成全链路只有一个线程。CPU亲和是允许的CPU集合，不等于每条线程固定在独占核；不限制亲和则由系统在允许范围调度。
+对照保持相同编译器、优化、CRT、依赖身份、正文、条数、会话、线程、池、预热和CPU策略，交替运行并报告每轮及中位数。增长百分比=(当前/基准-1)×100%；耗时下降=(基准耗时-当前耗时)/基准耗时×100%。
+吞吐是场景测量，不以“裸LibuvTcp六字节吞吐×6/网关帧长度”推导网关理论上限；加密、序列化、复制、信用、IPC、校验和调度都会消耗CPU。
+
+七、文件传输
+
+1. 授权与协议。
+控制类型60001上传、60002下载、60003查询、60004取消、60005数据、60006撤销分组；用公共文件协议编码/解析，不自行拼token/offset。元数据包含方向、总量、偏移、流号、期限、摘要及授权令牌。
+服务器从批准根解释业务资源标识，拒绝绝对路径、..、符号链接逃逸及越权资源。令牌绑定产品、来源、代次和授权，不作为永久URL，不写日志。
+大文件流式处理，原始大小及摘要必须已知。成功必须经过完整正文/长度/SHA256校验、持久写完成及最终提交；OPEN成功、网络写出或收到中间ACK均不代表文件已完成。
+
+2. I/O所有权。
+NetFileIo需异步后端。start成功才把file所有权交给NetFileTransfer，失败由调用者关闭。同一owner poll，把io.peek结果交给正确flow.onIoResult，接纳后consume(result.id)。不得消费别的流结果。
+peekOutput是稳定借用，只有sendData/service.send成功接纳才consumeOutput；背压期间不能改写或重新生成输出。写任务被后端接纳后，其输入必须由后端复制或保证借用有效；written成功才推进持久确认。
+结果核对任务号、file、operation、offset及READ精确长度，不把WRITE结果的正文长度当作已写字节数。相同未落盘块可校验后去重，冲突则失败；重复ACK不能延长无进度期限。
+接收端有目标路径时：全量摘要校验 → FLUSH(file)完成 → PUBLISH(file,path,destination)完成 → 最终成功；不能先CLOSE再PUBLISH，否则TEMPORARY会自动清理。没有目标时才FLUSH → CLOSE。
+PUBLISH核对句柄所属及源路径，目的路径由宿主授权；已接纳CLOSE/PUBLISH的完成结果，无论成功、失败或取消都消耗文件号。提交前拒绝不消耗句柄。只有TEMPORARY自动删除未发布临时文件，NEW/WRITE不能擅删用户文件。
+取消不能撤回已发生的写入/改名，保持后端、句柄和借用内存到任务收敛；完成后迟到取消不改写成功。恢复用OPEN_WRITE并补齐持久前缀摘要，再按有效file发布。
+NetFileIo停止先关闭新接纳，仍消费在途结果；后端未done或uninit失败不能伪造已释放。宿主异常转换成明确错误，禁止回入销毁当前仍借用的后端。
+
+3. 恢复与安全。
+重连后重新授权、建立新代次令牌，再验证临时文件、已持久偏移、总量和摘要。不能复用旧代token、旧内存指针或把未持久ACK当可续传前缀。
+控制体/变长DATA编解码不允许输入输出重叠；按头文件给定独立缓冲，失败不使用未定义输出。有效正文、令牌和临时摘要在回收时清理。协议 2 本机转发缓冲在同步运输完成后擦除已写区，再归还缓存。内部子请求在接入、改写父编号、入队及回调之间沿用入站剩余时限。
+微信通过生成的NetFileTransfer及异步文件宿主驱动；后台暂停/恢复不是自动业务成功，宿主关闭时停止新I/O并收敛原任务。
+
+八、发现、故障与信任
+
+1. 认证发现与负载选择。
+客户端配置多个数值IP入口，取得已认证目录后缓存。地址按数值IPv4/IPv6和端口去重，包括IPv4映射IPv6；拒绝未指定地址和广播。缓存是候选，不是信任根。发现应答期限从查询成功提交时计算；已到或超过期限的回复即使认证及内容有效，也以NI_TIMEOUT结束该次探测，保留旧目录及缓存。停止poll后再恢复不能重新接纳迟到目录。
+节点相互认证后发布本机实例，转述节点仅作候选。约2秒更新快照，失联实例约7秒淘汰；旧启动代次和迟到修订不能覆盖新状态。单帧目录正文最多16KiB。成员目录超出单帧时，每次保留本机并轮换其他成员，通过多次交换发现全体；服务广告仍必须是可放入单帧的完整快照；NGC3缓存最长30天，拒绝超出5分钟的未来时间。
+新通道选择参考(active+reserved+1)/(capacity×weight)，未确认预留也计入，确认后按修订消除重复计数。健康通道保持原目标，不能逐包随机换服务。
+某业务进程失败只收敛它的通道；整个节点不可达时重新选择入口/实例，新会话分散到较空闲服务，不把所有连接压给同一台。退避带随机分散，显式种子保留，失效动态地址按维护期限回收。
+恢复总预算30秒，不因每次尝试重置；失败封闭、新TLS、新代次，禁止自动重放已接纳业务。服务状态/文件共享、数据库HA及幂等由业务负责，网关不能让丢失的进程内状态凭空迁移。
+
+2. 信任材料。
+客户端内置固定CA公开材料，服务生成自身P256私钥/CSR；NetServerManager验证服务器专用注册证明后签发目标服务身份。客户端验证根、有效期、目标及私钥持有证明；公钥或JS公开不代表拥有业务权限。
+强随机、证书、篡改、重放或截断失败时拒绝，不回退明文。网关TLS不能替换成无认证的ECB或MD5方案。CEncodeDecode的独立RSA工具也不替代通信TLS。
+生产客户端继续使用已配置的生产信任根。测试夹具使用构建时生成的独立根、独立签发密钥和注册证明，不能与生产身份混用。服务器Authority及注册证明是受信材料，不能随普通客户端SDK/安装包/Wasm发布。固定签名私钥若从服务器二进制或源码泄漏会破坏认证边界，混淆不能消除此风险；根管理策略须整体配套迁移。
+客户端 Manager 默认把公开节点缓存写入程序旁的 gatewaycache/nodes.cache。可删除此目录，下次从种子发现有效节点后自动重建。
+服务端节点gateway/identity.dat为NGI3身份，nodes.cache为NGC3公开目录；运行时生成，不是需要分发的业务配置。身份损坏/不可写明确失败，缓存坏可退回种子。升级不得擅删正式身份、数据或配置。
+NetServerManager 默认在可执行文件所在目录的 gateway 子目录读取或创建 identity.dat，节点缓存 nodes.cache 也使用该目录。显式传入 --identity-directory=<目录> 时，绝对路径直接使用，相对路径以启动进程的工作目录为基准。若原部署曾从其他工作目录启动，升级时显式传入 --identity-directory=<原身份目录的绝对路径> 即可沿用原节点身份。
+
+九、进程部署、构建和测试
+
+1. 管理进程。
+四种桌面目标将同版NetClientManager1.1与NetClientManagerGuard1.1同目录部署，Windows带.exe后缀；客户端无控制台，Windows用mainCRTStartup进入共同main。NetServerManager为前台服务进程。NetSender先在业务可执行文件的../NetClientManager目录、再在业务同目录查找Guard。业务不直接创建Manager，也不拼造Guard内部子代参数。
+每台机器客户端体系与服务端分别占用固定角色。控制根由sharedApplicationDataDirectory、角色和系统boot决定，不依赖工作目录；POSIX文件按同账户0600权限部署，跨账户共享未验证，不得失败后另选临时根。控制文件在使用中不能删除、替换、截断。客户端Guard普通启动未取得资格或发现现有实例时退出；覆盖启动排队，等旧Manager优雅收尾并实际退出后才创建新Manager。服务端--replace按其m_leaseWaitMs期限等待，迟到替换只针对首次观察的旧代，不继续停止其他竞争者的新代。两者普通重复启动都不能修改驻留实例配置。
+桌面业务经NetSender查找配套Guard并触发启动，不能自动改用进程内提供方掩盖部署缺失。测试用本机回环、独立临时身份和显式端口；不得误用正式公网入口或业务数据库。
+业务统一调用NetSender::controlGateway：START常驻登记，REPLACE提交覆盖，STOP解除本业务且仅在本次有效解绑后无人使用时请求退出，DETACH只解绑，DESTROY忽略使用人数请求整个客户端体系优雅退出。A stop时B仍绑定、B随后detach时保持运行；A先detach、B最后stop时关闭。旧票据或重复stop不影响新绑定，清理死进程不凭空生成stop。destroy撤销排队中的旧请求；后来的显式新启动可建立新代。业务负责强制停机对其他使用者的影响。不得结束业务进程或NetServerManager，Manager应先stopTask并完成各任务收尾。
+控制接纳、CLIENT_GATEWAY_STARTED和业务可发送是三个阶段。NetSender连接持续poll，只有具体会话onSessionReady或gatewayReady为真才能按业务协议发送。STOP/DETACH/DESTROY不代替client关闭和回执结算；卸载提供方前继续pollGatewayControl至NI_OK，NI_READY表示本模块启动辅助进程或接收器的收尾仍在推进，收到负数应记录错误，并在后续轮询继续回收到 NI_OK。它不证明全机已经停完。手机、Wasm等进程内NetPeer/NetWork提供方同一控制接口对合法动作返回NI_OK，不创建或停止外部Manager，不代为关闭client。
+升级先让旧Guard/Manager及使用旧服务端租约协议的Server优雅停止，再成套更新程序与SDK。新旧控制协议互不识别，禁止混用。当前生产CA和根保持，不因启动协调更新迁移信任根。
+测试多节点采用NetGatewayTest独立凭据及隔离宿主，租约/守护替换只在测试翻译单元，真实Manager实现不嵌测试开关。真实单例和Guard入口另做隔离进程用例；测试租约和登录键不进入正式业务命名空间。
+
+2. 构建与SDK。
+库以DllTest为模板；Windows由before+rebuild或VS构建，工程version只准备依赖，VS只构建当前工程。非Windows走before/CMake，项目version用CloudRebuild/CMake准备依赖后由本平台IDE构建工程。
+before最后回传依赖，only只跳过依赖编译，仍执行必要准备和回传；dll/lib按外部规则传递，不在Wasm偷偷把dll改为lib。
+Wasm静态依赖生成.a，公开模块生成API.js/.wasm；常见正式入口为CloudRebuild NetPeer wasm32 dll release librely或wasm64。dll same会把依赖也构建为独立.wasm，不能指望链接器把它当.a；错误配置应明确失败。
+before准备对应平台的第三方头库，Windows/Linux/Wasm/ARM归档不可互换。头文件必须与当前.a/.lib同一源码/配置，基础库私有布局变化也要求配套重编；不能只补一个缺符号库掩盖ABI不一致。
+after在常规头复制、Macro配置完成后发布include/NetSender/NetSenderAPI.h；门面配套头仍在提供方目录。CloudRebuild不含NetPeer/NetWork业务特判。并行构建不同提供方使用独立SDK输出根。
+脚本不列业务导出函数；导出由源码声明决定。不新增.props或native-sdk-links.cmake，不用生成配置绕过模板。工程XML保持现有声明/属性格式，仅修改需要的项。
+候选SDK与实际运行产品分开；网关验证通过不等于Account、CookWx、LumaPlayer、PdfReader、SplitViewer已配套升级。正式切换由各产品任务重编测试后统一安排。当前CookWx未迁移，随包SDK及旧账号接入尚未与当前网关SDK完成兼容验收；不得单独替换其Wasm文件后直接宣称可用。AccountServer/MySQL实际授权集成也未验证。
+
+3. 测试与交付边界。
+网关整体功能、白盒、故障注入、压力及性能测试在src/NetGatewayTest/NetGatewayTest。NetChannel、NetInterface、NetPeer、NetSender、NetWork、NetClientManager、NetServerManager及LibuvTcp的专项用例放在各自同名Test工程。NetClientManagerGuard 的命令行、完整进程身份、启动竞争、恢复和客户端绑定生命周期统一由 NetClientManagerTest 测试。独立加密算法和通用消息容器用例分别在 CEncodeDecodeTest、ProtoMessageManagerTest；网关中的 TLS、消息线格式及转发互通仍由 NetGatewayTest 验证。生产工程不含测试宏/friend/自测代码。
+测试文档在NetGatewayTest.h注释。Linux/Linux-arm/macOS 的桌面测试还需同目录部署测试专用 NetTestProcessSupervisor；它通过目标进程组和逐层传递的存活管道核对后代归属。Node 宿主须保留这套描述符；缺监督器、归属验证失败或后代未退出不能报告通过。该机制只属于测试部署，不进入生产管理器或移动端/Wasm产物。C++统一runner负责独立进程、超时、退出码、完整清单和报告；全部测试源码及必要素材平铺在src/NetGatewayTest/NetGatewayTest，通过文件名划分模块。NetTestTls文件提供确定性证书素材，NetWxSampleApp/NetWxSamplePage提供微信样例；微信所需app/pages目录只在临时测试输出中组装。
+Windows通过VS工程构建主测试及NetGatewayTestModules；非Windows测试入口为内层CMakeLists。Wasm测试由原生NetGatewayTest --build-tests调用本工程CMake，再调用官方编译器，Debug SDK 传 --config=Debug，Release SDK 可省略 --config，其他参数和前提见测试头；仓库测试工程不保留Python测试驱动。
+--batch显式指定SDK、Node、模块、仓库和全新输出目录；缺Account、MySQL、Qt、微信工具或匹配业务候选记NOT_RUN，失败必须非零，不能跳过后仍写全通过。测试不能依赖生产默认池恰为某个数量，满池场景显式配置真实池。
+压力与性能必须独立统计接收端消费、内容、数量、顺序、退出及资源回收，不能只观察启动成功或Promise已创建。迁移测试先检查断言和调度本身，防止错测。
+源码工程仅保留测试代码、工程及必要素材；运行数据、日志、CSV、编译器缓存、生成模块和版本备份放独立临时目录。清理只针对明确拥有的路径，不删除正在使用的正式配置/身份/数据。
+报告列实际编译/运行平台与未验证项。Windows和Node/Wasm不能替代Linux/macOS/Android/iOS、微信真机或实际公网链路；发现问题后修复、重新审查受影响链路并重跑对应及必要整体回归。
+
+十、接入检查清单
+
+确认一个提供方、一个生命周期owner、明确服务号及消息号、匹配头库、强随机和回调寿命。
+确认初始化及每次提交的错误处理，区分接纳、交付、远端结果、持久完成和业务授权。
+确认send/post类别、线程范围、独立请求上下文、同代顺序及取消/恢复不重放。
+确认真实池预算、预热、回调无阻塞、空闲唤醒、慢通道隔离、文件所有权和失败清理。
+确认Account的服务端授权、各产品权益隔离、CookHTTP媒体租约及公网部署边界。
+确认测试覆盖成功、拒绝、满池、关闭、超时、并发、服务故障、节点故障及数据校验；如实记录环境缺口，不以当前文档代替实测证据。
+
+
+十一、当前性能数据范围
+2026-12-05 Windows x64 Release 单机回环实测，NetWork 客户端经 TCP/TLS、NetServerManager 和本机 IPC 到独立业务服务。默认紧凑帧，基础能力 7，4 个生产者、4 个会话、4 个执行者，每会话预留 5000001 个队列槽。每轮发送 2000 万条 6 字节 ASCII 123456，从首次提交计至服务端校验末包。sendData 三轮为 10366449、10719975、11104966 包/秒，中位数 10719975，提交重试均为零。客户端提交给 TCP 的字节数含 TLS 开销，平均约 7.03 字节/包。该路径未经过 NetClientManager，跨机器网卡和桌面转发的同负载数据仍缺少。
+2026-12-04 Windows Release已做小幅实际RPC测量：1024字节正文，业务NetSender→客户端Manager→Server→服务，预热后窗口1和8各9个一秒样本；两轮窗口1吞吐中位数2074.901、2360.636次/秒，窗口8为15815.370、16357.662次/秒。接收端独立核对完整正文及计数。样本波动明显，不作为稳定指标或未回退证明，完整范围、RTT口径和等待CPU量化限制写在NetClientManagerTest.h及对应使用说明。初始化、只读查询、低频控制与配置无需单列吞吐数字。除上述单向 DATA 和 RPC 样本外，其他消息大小、并发、长时负载、握手成本、峰值内存、文件吞吐及非Windows性能仍缺少测试数据。功能压力的条数、截止和用例耗时不能当作性能结论。实际平台通过范围见NetGatewayTest.h；代码检查或交叉编译不能代替设备实测。
+需要创建 Guard 时，启动入口先检查原始业务身份和登记代次。操作系统拒绝创建时返回失败，新业务仍可重试，已有业务的票据继续有效。已接纳的进程启动仍需轮询控制结果，再通过业务会话就绪回调判断何时可以收发。每次显式 DESTROY 都会撤销此前排队的启动请求。

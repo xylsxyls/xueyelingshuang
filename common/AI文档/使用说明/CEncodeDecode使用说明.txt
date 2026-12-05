@@ -1,0 +1,118 @@
+﻿CEncodeDecode使用说明
+更新日期：2026-11-22
+
+一、入口与职责
+
+调用方只包含CEncodeDecode/CEncodeDecodeAPI.h。通用入口是CEncodeDecode；TLS及增量散列对象由主类创建，并用同一库提供的销毁函数释放。
+底层密码实现使用mbedTLS。此库不创建socket或后台线程，不决定账号权限、产品VIP、网关角色、信任根来源或证书签发授权。网关使用NetSender时不必另外操作本库；网关内部通过本库执行密码算法。
+独立的一次性密码调用可并发。每个TLS或增量散列对象只交给一个执行者串行操作；销毁之前先结束所有使用者。随机源context由宿主保证有效，其并发安全也由宿主负责。
+
+二、散列、认证与派生
+
+sha256：一次计算完整32字节摘要，单次输入最多16MiB。二进制正文允许NUL；size为0时input可空。输出容量至少32，成功只写前32字节，错误时保持输出缓冲不变。
+hmacSha256：完整HMAC-SHA256，密钥最多16KiB、正文最多16MiB。业务自己决定密钥来源，不得因为算法允许空密钥就把空密钥作为安全配置。
+sha256Parts/hmacSha256Parts：提供0至16个CEncodeDecodeBytes，按数组顺序计算，全部正文合计最多16MiB。适用于“固定协议域＋头部＋正文”，无需先拼接大字符串。零长度片段可用空指针，所有输入只借用到函数返回。
+协议域标记是否包含字符串末尾NUL是协议的一部分，两端必须一致；不要在优化拼接时改变这个长度。散列本身不证明消息来自合法发送方。
+大文件使用hashCreate → 多次hashUpdate → hashFinish → hashDestroy。hashUpdate每次最多16MiB，累计最多2^61-1字节；无需把整文件装入内存。hashFinish成功一次后不可再次追加或完成，容量不足可以修正容量重试；成功后仍须销毁对象。
+pbkdf2Sha256同步派生32字节，密码1至1024字节、盐1至128字节、迭代1至2000000。迭代边界只是资源保护，不是业务推荐的密码强度；迭代次数及盐策略由账号服务确定。此操作占用CPU，不在网络回调或协议owner的收发循环里执行。
+wipe使用不会被优化删除的擦除实现。只擦除调用者有权写入的有效缓冲；它不能清理此前已复制到其他容器、日志或存储中的副本。
+
+三、P-256密钥、证书与证明
+
+p256CreateRequest生成secp256r1私钥和SHA256签名CSR。name为1至253字节DNS名称，仅字母、数字、点和连字符；拒绝CN注入及无效标签。传入宿主强随机回调。推荐私钥和CSR分别使用4096字节缓冲，容量取值各为 1 至 4096，两个长度输出均包含末尾NUL；两段容量均够时才提交两个输出，不发生半份成功。
+p256IssueCertificate接收零初始化后逐项填写的CEncodeDecodeCertificateIssue。输入的CSR、CA、私钥、名称、时间和可选DNS SAN都必须在调用期间有效。借用文本范围包含末尾NUL，不接受中间NUL。
+签发检查CSR签名、确切P-256曲线、唯一且匹配的CN、CA属性及签发私钥配对。时间使用YYYYMMDDhhmmss UTC，结束晚于起点；附加DNS SAN最多8个。m_tlsServer 和 m_tlsClient 可独立设置。仅选一项时，扩展只列出该用途；两项都选时列出两项；两项都关闭时省略整个 EKU 扩展。需要限制证书用途的业务应明确选择并在消费证书时检查。输出是非CA叶证书，容量推荐8192字节。
+只有已通过业务授权的调用者才能选择证书身份、有效期和用途。密码学验证CSR持有私钥，并不表示该申请者有权获得某个网关或产品身份。CA私钥不得放入普通客户端配置或日志。
+p256SignDigest签名调用者提供的32字节SHA256，输出DER签名，推荐80字节缓冲。业务协议先进行域分隔再签名；不要让不同用途共用可互换的原始摘要。
+p256VerifyCertificate验证单张P-256非CA叶证书的信任链、时间、预期DNS名称及数字签名用途。信任根缓冲须含末尾 NUL，总长 2 至 16384 字节，正文不得含 NUL；叶证书用 std::string 传入，内容不含末尾 NUL。只做证书校验时，三个可选参数使用默认值；同时验签时传入 32 字节 digest、DER 格式的 signature 和 1 至 80 字节的实际 signatureSize，证书只解析一次。参数组合不完整返回 CENCODE_ARGUMENT；参数合法但验证不通过返回 CENCODE_STATE。
+p256VerifyPair只证明证书和私钥配对，不检查信任、有效期或业务权限，不能替代p256VerifyCertificate。
+上述输出由调用者提供；输入、输出及长度指针不得重叠。容量不足返回本次生成结果的所需长度且保持正文。再次生成密钥、CSR 或签名会重新取熵，长度可能改变，宜直接给足推荐容量。初始化长度为0再调用；前置范围、别名或DNS列表结构检查拒绝时可能保持长度原值，不能在错误后使用旧长度或旧输出。返回成功之后才能使用结果。
+
+四、TLS字节通道
+
+本配置固定 TLS 1.2，客户端验证服务端证书，服务端未启用客户端证书认证。通过createTls(options)创建，destroyTls(tls)销毁。创建可能返回空；非空也须检查status。证书和主机名在创建中复制，随机回调和context借用至销毁。配置全部填充后再创建，不运行中改参数。
+默认输入、输出各能缓存 32768 字节密文。需调整时先创建 CEncodeDecodeTlsQueueLimits 并调用 set(输入上限, 输出上限)，再调用 createTls(options, limits)。两个上限分别接受正数或 -1，-1 按已到达的密文字节分块增长，受进程可用内存约束。参数不合法时两个旧值都保留。已借出的输出指针在 consumeOutput 前保持有效。
+客户端必须指定受信根、预期 DNS 名称及密码学随机源。域名总长最多 253 字节，每个标签为 1 至 63 个 ASCII 字母、数字或连字符，首尾不能是连字符。允许一个末尾根点；传给证书校验的仍是完整原名。创建后先查 status()，标签非法返回 ARGUMENT，合法域名与证书不匹配则在握手中返回 PROTOCOL。服务端必须指定证书和私钥。TLS 配置零初始化时握手限时默认 10000 毫秒。创建前可调用 options.setHandshakeTimeout(毫秒)，接受 0 或 100 至 60000 毫秒，非法值保留前一次设置，progress输入单调时间；即使没有网络消息也要定时推进超时。服务端TLS成功不替代账号认证及产品授权。
+宿主收到密文后feed(data,size,consumed)，只移走实际consumed的前缀。剩余字节继续保留，待有容量后再送。
+progress推进握手和排队内容。peekOutput借用待发密文，只有下层已接受或复制的前缀才能consumeOutput。若下层返回未接纳，不可消费；不要把“socket暂时有背压”解释为TLS失败，也不要重复提交已接纳的字节。
+write排队明文并报告accepted，每次最多一条16KiB记录；有未发送明文时返回WANT_IO。append可把同一执行者已备好的多个小片段追加到尚未开始加密的记录中，最多累计16KiB，accepted可能小于size，调用方保留并重试未接纳后缀。调用progress即开始发送已有内容，不等待记录填满；append后没有自动定时发送，宿主必须在本轮推进progress并排空输出。
+appendExact是整段接纳接口：返回OK时全部输入已复制，WANT_IO时新输入完全未接纳；长度超过16KiB仍需改用append分片。记录尾部空间不够时最多加密一条旧记录以腾出明文槽，不等待网络，也不调用宿主。两个指针／长度的重载按first、second顺序组成一段，任一参数错误都不写入，适合协议头和正文直接落入TLS槽，避免上层拼接副本。若返回WANT_IO，重试整段；不要把旧记录可能已经推进理解成新输入已经接纳。
+一旦记录已进入mbedTLS，即使因输出背压尚未完成，也冻结该记录的输入和长度；append此时返回WANT_IO且accepted为0，不能修改正在重试的明文。输出恢复后由progress完成原记录，再继续追加后续输入。write/append均复制输入；accepted只代表TLS接纳，不能解释为对端收到。read只交付验证后的明文，实际长度由received返回。在就绪连接上，以正容量读取时，OK 表示取得明文，WANT_IO 时 received 为 0；收到认证关闭时返回 CLOSED。按返回码区分这些情况，等待输入或输出容量时由宿主再次驱动。
+TCP 结束先调用 finishInput。握手中继续 progress，已就绪则继续 read，排空已经到达的完整记录。收到 close_notify 返回 CLOSED；缺少握手字节或在收到 close_notify 前读到传输末尾返回 TRUNCATED。已收完整记录的证书验证或协议错误返回 PROTOCOL，detail() 保留下层错误码。主动 close() 返回 WANT_IO 时，先转移可发送密文，再重试 close() 直至 OK；继续排空 close_notify 后才关闭底层传输并销毁实例。
+peekOutput借用存储在consumeOutput或销毁后失效，不得缓存指针给另一个异步线程。需要跨线程发送时复制到运输层拥有的缓冲。
+outputState只说明本层是否仍有待发数据，不是网络确认或业务响应。以 status() 判断连接是否进入持续错误。单次读写因参数或调用时机错误而返回 ARGUMENT 或 STATE 时，可修正后再试；status() 为负值时终止连接，重连创建新 TLS 实例；上层只按业务幂等规则决定是否重试请求。
+
+五、错误与内存所有权
+
+通用CEncodeDecodeResult：0成功，-1参数，-2本库对象分配失败，-3算法或状态失败，-4累计长度上限，-5输出容量不足。TLS使用独立的CENCODE_TLS_*状态，不能按相同数值直接混用。
+独占对象必须配对使用创建／销毁接口；不得在另一DLL中delete。P-256 证书及散列接口使用调用者提供的固定输出缓冲，避免跨 CRT 分配结果容器。
+RSAKey、RSAEncode、RSADecode及文本编码接口使用std::string；调用者与库必须使用匹配的编译器、CRT及Debug/Release布局。跨不同CRT的模块边界应使用可明确管理所有权的接口或同模块适配，不把STL对象当成稳定C ABI。
+entropyBytes(entropy, context, output, size) 一次最多请求 8192 字节。零长度直接成功；非零长度需要可写缓冲。超限或输出指针无效时直接失败；有效范围内回调缺失、返回非零或抛异常会擦除指定范围。随机回调返回0必须表示完整填充；非0或抛异常均视为失败。本库不回退到时间戳或普通伪随机数。Wasm宿主负责提供强随机字节；NetPeer已封装网关使用的宿主随机池。
+
+六、RSA及数据兼容接口
+
+RSAKey使用RSA-2048、公用指数65537，输出未加密PEM。RSAEncode/RSADecode使用OAEP-SHA256、MGF1-SHA256、空标签。单次明文最多190字节，密文固定256字节二进制，可能含NUL；编码输入是NUL结尾文本，不能用于任意二进制长正文。Windows、Linux、macOS、Android 和 iOS 可以省略 RSA 的随机回调。Windows 使用 BCryptGenRandom，Linux 和 Android 从内核 getrandom 取数，macOS 和 iOS 使用 arc4random_buf。Linux 或 Android 的内核缺少 getrandom 或随机源尚未就绪时，默认取数失败。Wasm32 和 Wasm64 须显式传入宿主的密码学随机回调。显式回调返回错误或抛出异常时，本次操作失败。
+RSA密钥生成和私钥操作较重，放在初始化、授权或工作任务中，不按每个业务数据包生成密钥。
+MD5Encode是数据校验接口，不用于密码、身份或防篡改认证。AESEncode/AESDecode提供AES-128-ECB、零填充及HEX文本格式，不能用作网关安全通道，解码文本在第一个NUL处结束。Package等兼容调用不能把它当成认证加密或任意二进制封装。
+SM4Encode/SM4Decode 使用16字节密钥，输入须非空且为16字节的整数倍，成功返回等长二进制串，无填充、无消息认证。单次调用只展开一次轮密钥；同一密钥的连续完整分组可以一次传入，避免逐块调用时重复展开和分配结果字符串。
+默认构建未启用 USE_OPENSSL，SM2Key、SM2Encode 失败，SM2Decode 返回空串。启用时需为库和测试选择匹配的 OpenSSL SDK 和宏；本实现使用 OpenSSL 的 1.1.1 兼容 API。需要 SM2 时，检查所用 SDK 含 SM2 曲线和 SM3 摘要；定义了 OPENSSL_NO_SM2 的发行包可以读取证书，但无法生成 SM2 密钥。可选后端与默认构建的实际验证范围见 CEncodeDecodeTest.h。
+SM2Key 的 hasPrefix 默认 true，X 为 04 加 32 字节，false 时 X 为 32 字节；Y 和私钥均为32字节。SM2Encode 分开返回 C1（随 X 带前缀时65字节，否则64）、C2（与非空明文等长）、C3（32字节摘要）。输入和三个输出使用不同对象；由协议约定分段排列。SM2Decode 验证 C3 后返回明文，验证失败返回空串。
+getCert(path) 从本地 DER 或 PEM 文件读取 X509，getPublicKey(cert) 返回 EC 曲线点编码，最后用 releaseCert(cert) 释放。读取文件和提取公钥均不做证书信任验证。默认构建读取返回空指针，提取返回空串。
+AESEncode 的密钥只取前16字节，不足部分补零；明文即使恰好整块，也会补一整块。密文为大写 HEX，AESDecode 接受大小写 HEX，每块对应32字符。
+
+七、成本与性能调优
+
+小正文优先直接sha256/hmacSha256；多段正文优先Parts，避免复制合并。大文件使用增量散列与固定尺寸I/O缓冲。不要仅为了复用一个散列对象让多个线程竞争它。
+小消息已经成批可用时，可连续 append 再 progress，减少TLS记录头、认证及密码函数调用；只有一条也立即progress，禁止为了凑满记录增加延迟。append复用既有明文槽，不新增跨线程队列。
+保持TLS实例与协议执行者绑定，复用同一连接；不要为每次请求重复握手、解析证书或生成密钥。证书证明需要同时验证时使用p256VerifyCertificate的验签参数，避免一次请求解析同一证书两次。
+16 KiB 明文槽对应一条 TLS 记录。密文队列按创建时的独立配置产生背压，调用方按 feed 实际接纳的长度保留剩余字节。传输暂时堵塞时等待可写事件或下一次有预算的 poll。
+write 或 append 返回 WANT_IO 且 accepted 为 0 时，保留全部输入。先交付密文并调用 progress，再重试；appendExact 按整段重试。零拷贝借用只在注明的生命期内使用。复制次数较少不等于允许跨线程借用内部TLS指针；所有权正确优先于省一次复制。
+本库自身不创建长期工作线程、共享可变密钥或全局密码锁。不同会话可以由不同执行者并行；第三方密码实现和内存分配器的内部同步不属于本库能消除的范围。
+
+八、构建和验证范围
+
+依赖由before/version准备，Windows使用rebuild或VS，其他目标使用同模板的CMake；不要在调用方直接添加mbedTLS算法实现。Wasm的.a参与NetPeer静态链接，不单独暴露CEncodeDecode给小程序业务。
+CEncodeDecodeTest 可用 --cases 10 单独核对熵源回调次数、8192 字节上限和失败时的擦除范围。散列、证书、TLS 握手与记录等用例可用 --all、--instant、--stress 或 --cases 1,6-8 选择。散列累计计数的白盒断言、证书验证器和公开 TLS 证书样本均归本测试工程，编译和运行无需其他测试工程。AES 用独立固定密文核对长短密钥的处理；SM4 用单轮、不同内容的连续分组及百万轮结果校验，SM2 按编译能力验证可用路径或失败返回。本轮实际验证范围和配置见 CEncodeDecodeTest.h。Linux ARM 验证使用 QEMU。Linux x64、macOS、Android 和 iOS 按源码、工具链参数和库依赖检查。
+
+mbedTLS 使用 3.6.8 LTS。tools/mbedtls 中保存 LICENSE、mbedtls-3.6.8.tar.xz、公共头目录 include/mbedtls、include/psa、各平台共用的配置头 include/mbedtls_sdk_config.h 和按平台分层的库文件。归档 SHA-256 为 dccbe713f8b127f7b8e7268f70e22b42dba4fa63a52cd0c2908ec3401a0d4ea9。Windows 通过 src/CEncodeDecode/scripts/before_CEncodeDecode.sh 选择 mt、md 或 mdd 的 mbedtls.lib 或 mbedtlsd.lib；Wasm32、Wasm64 分别使用 lib/wasm/static/x86、x64 下的 libmbedtls.a。CLOUD_REBUILD_SDK_ROOT 指向本次目标独占的 SDK，目标头位于 include/mbedtls。
+当前 tools/mbedtls/lib 已提供 Windows x86、x64，Linux x64、ARMv7-A 硬浮点、AArch64，以及 wasm32、wasm64 的预编译静态库。业务构建从该目录选取与目标匹配的归档。macOS、Android 和 iOS 须先准备目标 ABI 的 mbedTLS 归档。缺少所选平台、位宽或运行库时，before 报出缺失路径并终止。
+维护者补充新平台时，使用 tools/mbedtls 内的同版源码包和 include/mbedtls_sdk_config.h，以 MBEDTLS_CONFIG_FILE 选定该配置，将 TLS、X.509 和密码算法合入同一个静态归档。按 common/AI文档/第三方库接入规范.txt 存放匹配的头文件及归档后，再运行对应目标的 before。
+
+Linux ARM 接入
+arm32 对应小端 ARMv7-A、VFPv3-D16 硬浮点 ABI（arm-linux-gnueabihf），归档为 tools/mbedtls/lib/arm/static/x86/libmbedtls.a。arm64 对应小端 AArch64 LP64（aarch64-linux-gnu），归档为同级 x64/libmbedtls.a。这里 x86、x64 是仓库目录的位宽标记。
+两份 mbedTLS 归档均使用仓内 3.6.8 源码、mbedtls_sdk_config.h、Release -O2 和 -fPIC 构建，可用于静态库与共享库。归档用 Zig 0.13.0 所带 Clang 18.1.6 编译，目标为 GNU/Linux glibc 2.17。ARM32 归档采用 32 位 time_t；若目标使用 _TIME_BITS=64、软浮点或其他 libc，须按该 ABI 重建 mbedTLS，并让 CEncodeDecode 使用匹配的头库。ARM32 设备缺少 NEON 时，系统加载器、C 和 C++ 运行库也须支持 VFPv3-D16；只调整业务编译选项不足以改变工具链预编译运行库的指令集。
+在仓库根目录执行以下命令。将 BIT 设为 arm32 或 arm64，并为各架构、链接方式分别指定空 SDK 和构建目录。
+    export BIT=arm32
+    export CLOUD_REBUILD_SDK_ROOT="$PWD/sdk-linux-$BIT-lib"
+    bash src/CEncodeDecode/scripts/before_CEncodeDecode.sh "$BIT" lib release same
+    cmake -S src/CEncodeDecode/scripts -B "build-linux-$BIT-lib" -DBIT="$BIT" -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$CLOUD_REBUILD_SDK_ROOT"
+    cmake --build "build-linux-$BIT-lib"
+在相应 ARM Linux 上可使用本机编译器。在 x86 Linux 上使用对应的 GNU 交叉编译器，或给 CMake 显式传入 Linux 目标工具链文件。生成共享库时，在 before 和 DLLLIB 中将 lib 改成 dll，同时更换 SDK 和构建目录。静态调用方在 libCEncodeDecode.a 后链接同一 SDK 的 libmbedtls.a；动态调用方部署 libCEncodeDecode.so。使用 std::string 的接口需要库与业务的 C++ 标准库 ABI 一致。
+在 QEMU 的 Debian Linux 环境中，ARM32 和 ARM64 的 Release 静态库、共享库分别通过全部 10 组功能用例，注释示例在两种架构上的退出码均为 0。两种架构均缺少真机性能测试数据。
+
+九、可复现的性能样本
+
+本轮只执行功能测试。以下三项为已有 Release 样本，本次未重新采样，未验证本轮产物的运行间波动。
+2026-11-22，Intel Core i9-14900HX，Release。32 字节 MD5 返回 32 个十六进制字符。SHA-256、HMAC-SHA256 处理 4096 字节，HMAC 密钥 32 字节。各次读取实际摘要组成校验和。逻辑处理器 8，一次完整进程预热后，各目标顺序采五个独立进程，每项自动校准批量后测九轮。结果为各进程中位数的中位数、[Q1, Q3] 及全距。
+Windows x64 / MD5（ns/调用）　235.002 [233.929, 245.816]，全距 218.185–268.828
+Windows x64 / SHA-256（µs/调用）　16.614 [16.506, 16.990]，全距 16.367–17.933
+Windows x64 / HMAC-SHA256（µs/调用）　17.408 [17.294, 17.419]，全距 17.008–18.077
+Node Wasm32 / MD5（ns/调用）　210.080 [206.781, 211.270]，全距 204.376–251.942
+Node Wasm32 / SHA-256（µs/调用）　16.150 [15.996, 16.885]，全距 15.560–17.384
+Node Wasm32 / HMAC-SHA256（µs/调用）　17.507 [16.902, 17.871]，全距 16.488–18.896
+Node Wasm64 / MD5（ns/调用）　313.966 [302.869, 316.230]，全距 284.024–320.370
+Node Wasm64 / SHA-256（µs/调用）　18.069 [17.812, 19.604]，全距 17.042–20.193
+Node Wasm64 / HMAC-SHA256（µs/调用）　19.431 [18.382, 19.929]，全距 18.013–25.978
+同为 4096 字节输入，表中三组 HMAC 的中位数都略高于对应 SHA-256；32 字节 MD5 的输入和返回格式不同，不能据此比较算法的等长吞吐。
+已有五进程样本中，Wasm64 的 HMAC 最慢一组为 25.978 µs/调用，最快为 18.013 µs/调用，相差约 44%。跨次比较以同宿主、相同版本和配置下的进程中位数及四分位区间为准，同时保留全距观察波动。
+分片与增量散列、PBKDF2 各轮数、AES/SM2/SM4、RSA、P-256、TLS 握手、记录处理和队列背压均缺少本轮性能测试数据；
+熵源耗时取决于宿主，wipe 成本随擦除长度变化，均缺少独立测量。Linux、macOS、Android、iOS 缺少对应设备数据。
+OpenSSL 的 getCert 包括文件 I/O 和解析，getPublicKey 包括曲线点导出及字符串分配，这两个入口缺少独立性能数据。releaseCert 只负责释放句柄，本次不单独计时。
+队列配置的设置与读取、status、detail 是常数成本的字段访问，本次不单列性能数据。
+直接运行 CEncodeDecodeTest --benchmark 或 CMake 打开 LIBRARY_TEST_BENCHMARKS 后运行 ctest -V -L performance，该入口只运行当前三项基准，核验固定摘要后开始校准。原始九轮数据与校验和打印至标准输出。CEncodeDecode.cpp 的注释示例通过宿主熵源分别生成 HMAC 密钥、PBKDF2 盐和两种分组算法的密钥，还演示增量散列、P-256 私钥和 CSR 生成、签名、RSA 往返及密钥用完后的擦除。CEncodeDecodeTest.cpp 的 CreateEndpoint 和 CheckTls 演示 TLS 配置与双端数据传递。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。
+Windows i9-14900HX，VS2013 v120，x64 Release。括号内是各独立进程中位数的最小值和最大值。
+CEncodeDecode　CEncodeDecode.MD5.32B 235.002（218.185 至 268.828），CEncodeDecode.SHA256.4096B 16614.062（16367.334 至 17933.447），CEncodeDecode.HMACSHA256.4096B 17407.617（17008.057 至 18076.611） ns/次。

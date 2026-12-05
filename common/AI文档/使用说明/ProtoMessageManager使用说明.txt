@@ -1,0 +1,458 @@
+ProtoMessageManager使用说明
+版本：1.0
+更新日期：2026-11-22
+适用接口：src/ProtoMessageManager中的C++11接口
+
+一、这个库负责什么
+
+ProtoMessageManager负责创建动态消息对象，由对象完成字段存储、protobuf序列化和反序列化。业务双方约定字段编号、字段类型和含义，填写时不需要为每种业务重新定义.proto。
+
+主类ProtoMessageManager只提供create/release，不需要初始化、启动、轮询、单例或后台线程。ProtoMessageDocument是四种消息共同的操作入口，实际工作由ProtoMessage、ProtoMessageRecord、ProtoMessageArray、ProtoMessageTable完成。
+
+所有编码、解码和编码长度计算都使用protobuf生成代码及运行库。内部使用一个ProtoMessage.proto，业务方不需要直接操作生成的pb.h、pb.cc或ProtoMessageProtobuf辅助类。
+
+本库不负责网络发送、TCP拆包、请求关联、重试、超时、账号认证、VIP校验、加密或压缩。编码出来的是二进制消息正文；上层负责把它交给NetSender等传输入口，接收端取得一条完整正文后再解析。需要压缩时按仓库约定使用Compress。
+
+二、怎样选择消息结构
+
+工厂枚举                     实际类型              适用形状
+PROTO_MESSAGE_GENERAL        ProtoMessage          多个字段组、多个列表、不规则表、响应码
+PROTO_MESSAGE_RECORD         ProtoMessageRecord    一组整数键字段
+PROTO_MESSAGE_ARRAY          ProtoMessageArray     一组有序值
+PROTO_MESSAGE_TABLE          ProtoMessageTable     固定列数的二维表
+
+1. Record：一条对象记录
+例如登录参数、账号信息、某产品的VIP权益、订单状态、操作选项。内部按整数键查找，不承诺遍历或编码顺序；不需要顺序时优先选择它。
+Record的字段数由业务动态决定。字段可以有不同类型，也可以包含BLOB正文。它不自带响应码接口，需要响应码时可由业务约定一个字段，或者选择通用ProtoMessage。
+
+2. Array：一串有顺序的值
+例如批量资源ID、页码、时间点、选择项。同类型数字会自动使用protobuf packed表示；混合类型也支持。
+Array保持插入顺序，支持按下标读取和重复遍历，不是出队式队列。当前接口支持末尾追加，没有按下标修改、任意插入或删除接口；需要调整内容时重建消息。
+
+3. Table：每行列数相同的表
+例如媒体列表、文档列表、订单列表、资源清单。列的含义由业务约定，例如第0列为ID、第1列为名称。
+每个单元格可以有自己的类型，库不强制“同一列类型相同”。业务如果要求固定列类型，写入和解析后都要检查。只有整表所有单元格都是同一种数字类型时，才会选用整表packed；仅仅每列各自同类型并不满足这个条件。
+需要长度不同的行时选通用ProtoMessage；需要不同结构的对象集合时先明确业务表示，不能把不规则数据硬塞进Table。
+
+4. General：组合多个容器
+ProtoMessage可在同一消息中放多个map、list、table以及响应码。map、list、table分别按容器键组织，相同数字键可以在不同容器类别中各自存在。默认容器键为PROTO_GLOBAL，即0。
+通用类适合组合结构，不应仅因为它功能多就让所有简单消息都经过多个容器层。它的字段查找使用有序map，列表使用list，表使用vector<vector<Variant>>。
+
+业务参考：AccountServer的身份、权益和订单单条数据适合Record；批量ID适合Array；固定列的列表适合Table；需要同时包含多个容器和响应码时用General。CookServer已经具有JSON/HTTP正文时，可用一个BLOB字段传递完整正文，不必为套用本库再逐项拆装一次。
+
+三、接入与构建
+
+对外统一包含：
+    #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
+
+API.h已经带入四种消息、工厂、枚举和所需Variant声明。调用方不要再直接包含ProtoMessage.pb.h等内部文件，也不要复制内部类型或修改导入导出宏。
+
+直接依赖为Variant和匹配目标的protobuf-lite。头文件、静态库/动态库、位数、Debug/Release、编译器及运行库必须匹配。不能在同一最终程序里同时链接包含同名ProtoMessage及protobuf生成符号的另一套消息库。
+
+Linux ARM32 的发布归档由 Arm GNU Toolchain 13.3.Rel1 构建，目标为 armv7 hard-float。ProtoMessageManager 与归档应采用相同的 C++ 参数传递约定。更换工具链后，运行 NetInterfaceTest --cases 4 检验字符串字段的编码及解码。
+before 默认使用 tools/protobuf-3.3.0，Windows、Linux x86/x64、Linux ARMv7 hard-float/AArch64 及 wasm32/64 都使用该包的 3.3.0 头文件和运行库。将 before_ProtoMessageManager.sh 内的 version=3.3.0 改为 version=3.19.3 即选择 tools/protobuf-3.19.3，该包目前提供 arm32 和 arm64 的运行库。version 只从所选包准备头库。缺少目标库或头目录为空、缺失时会显示路径并暂停。按一个键跳过此次复制，保留现有 SDK，继续生成和编译。标准输入已关闭时返回失败。
+before 通过 thirdparty.sh --host-tool 从同一个包取宿主 protoc。64 位宿主先查 x64，再查同平台 x86；均缺失时显示路径，按键跳过生成。工具可用时，两种版本都直接从 src/ProtoMessageManager/ProtoMessageManager/src/ProtoMessage.proto 在同目录生成 ProtoMessage.pb.h 和 ProtoMessage.pb.cc。不同版本并行构建使用不同源码工作区和 SDK。
+在 Windows 上手工恢复时，把同版本的头文件放入目标 SDK/include/protobuf，把匹配位数、CRT 和 Debug/Release 的库放入 SDK/lib。若也跳过了 protoc，须备齐同版本的两个生成文件。之后可直接在 VS 重新编译。下次运行 version 时仍会检查 tools。
+Windows 的 Debug 默认链接 libprotobuf-lited.lib。Wasm32 和 Wasm64 各只交付一份 Release 的 libprotobuf-lite.a；Debug 工程按约定回退到相同位宽的 Release 归档。原生 SDK 的第三方头在 include/protobuf；Wasm 的 3.3.0 头在 include/protobuf-3.3.0，与 vendor 回执一致。原生发布的公开头由 ProtoMessageManagerAPI.h 引入，白盒测试需要的 ProtoMessage.pb.h 和 ProtoMessageProtobuf.h 由测试工程在依赖发布后准备。
+
+Linux ARM 构建（从仓库根目录运行）
+    abi=arm64                          # ARMv7 hard-float 使用 arm32
+    export CLOUD_REBUILD_SDK_ROOT="$PWD/src/temp/ProtoMessageManager/sdk-linux-$abi-lib-release"
+    build="$PWD/src/temp/ProtoMessageManager/build-linux-$abi-lib-release"
+    cmake -S src/Variant/scripts -B "$build/Variant" -DBIT="$abi" -DDLLLIB=lib -DDEBUGRELEASE=release
+    cmake --build "$build/Variant"
+    bash src/ProtoMessageManager/scripts/before_ProtoMessageManager.sh "$abi" lib release only
+    cmake -S src/ProtoMessageManager/scripts -B "$build/ProtoMessageManager" -DBIT="$abi" -DDLLLIB=lib -DDEBUGRELEASE=release
+    cmake --build "$build/ProtoMessageManager"
+原生 ARM Linux 使用本机 C/C++ 编译器。x86 Linux 交叉构建需安装对应的 arm-linux-gnueabihf 或 aarch64-linux-gnu 工具链，也可在两个 CMake 配置命令都传 -DCMAKE_TOOLCHAIN_FILE=<工具链文件>。切换 lib/dll、Debug/Release 或目标 ABI 时分别更换 SDK 和构建目录；共享库使用 DLLLIB=dll，并向 before 传 dll。已准备 CloudRebuild 的宿主也可直接执行 "$CLOUD_REBUILD" ProtoMessageManager "$abi" lib release same。
+ARM 归档位于所选包的 lib/arm/static 下，x86 表示 ARMv7 hard-float，x64 表示 AArch64。Linux 原生构建前，确认对应 bin/arm/x86/protoc 或 bin/arm/x64/protoc 具有执行权限。
+3.3.0 使用仓内 protobuf-3.3.0.tar.xz（SHA-256 9305095b9b8dfbbcb8873f651b5f23616d4eddb2ea6c116aeaa5a0ed4b19a461），上游为 https://github.com/protocolbuffers/protobuf/tree/v3.3.0 。两份 libprotobuf-lite.a 均用 Arm GNU Toolchain 13.3.Rel1 从上游 cmake 目录构建，Release、C++11、CMAKE_POSITION_INDEPENDENT_CODE=ON、protobuf_BUILD_TESTS=OFF、protobuf_WITH_ZLIB=OFF。arm32 加 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard。归档 SHA-256 分别为 5acbe1d5241ba20235b6da35b48369959f95a494b8cee9cabbcc49e860f65059、bdb763d450e8bc10226279fabfba62d0c8c116cc69826318b76a49d39ac78b32。随包 ARM protoc 为静态可执行文件；交叉生成 protoc 时，在构建宿主运行上游 js/embed.cc 工具以生成编译器用的 JavaScript 内嵌数据。
+3.19.3 的上游 protobuf-cpp-3.19.3.tar.gz 来自 https://github.com/protocolbuffers/protobuf/releases/tag/v3.19.3 ，SHA-256 为 f0cc6ae9119d4891d72bc72d44ae73308d6e2319e2ce96c10c22d2508c55c922。tools/protobuf-3.19.3/protobuf-3.19.3.tar.xz 为相同 tar 的 XZ 压缩，SHA-256 为 150986be82b48d3826f1cd09ef5caaecbd8759dc9533a9a4a654aea7110ebf1c。当前 ARM32、ARM64 静态归档 SHA-256 分别为 90d297ce9614ec67ca276a3ce1385c4b39186a0cbd7748f0eda5fb5c24183546、d4f0ec3bfd4019482fd8bda13598e9b987b03ea1eaa88e0821cd92c8f18b0e77。Windows 和 Linux x86_64 的 3.19.3 protoc 取自该版本官方发行包。ARM32、ARM64 的 protoc 由同一 3.19.3 源码包通过 Arm GNU Toolchain 13.3.Rel1 构建，使用 -static -s 链接，可用于目标上的原生生成。
+
+3.3.0 和 3.19.3 均已在 Linux ARM32、ARM64 上交叉构建 Release 静态库、共享库并链接公开示例，本轮共 8 种组合。运行结果及性能数据的适用范围见 ProtoMessageManagerTest.h。
+protobuf-lite 3.19.3 的 Linux ARMv7 hard-float 和 AArch64 组合已有 QEMU Debian 的 Debug/Release 运行记录。每个配置的静态库功能检查 47438 项、0 失败，同配置的共享库公开示例退出 0。物理板卡和 ARM 性能未测。
+
+调用方通过自己的version及依赖准备链选择所需组合，例如：
+    "$CLOUD_REBUILD" ProtoMessageManager 32 dll debug same
+    "$CLOUD_REBUILD" ProtoMessageManager 64 lib release same
+    "$CLOUD_REBUILD" ProtoMessageManager wasm32 lib release same
+    "$CLOUD_REBUILD" ProtoMessageManager wasm64 lib release same
+
+这些是不同构建选择，不要求一次全部执行。共享include/lib会随组合切换，准备和编译必须配套，不能并行覆盖同一SDK目录。
+same按声明准备并构建依赖；only要求项目依赖已经正确构建，仍会执行before中的声明和第三方准备；librely用于明确要求依赖为静态库。dll/lib选择按参数传递，不能期待脚本自动修正不合适的选择。
+
+Windows原生按before准备后用rebuild或VS编译；Windows Wasm走rebuild。其他宿主平台使用CMakeLists，依赖仍由before/CloudRebuild链准备。单独用VS编译本库不等于已经完成SDK头文件、Macro及依赖的发布准备。完整构建规则见common/AI文档/仓库使用说明.txt。
+
+Wasm使用方式是把本库及Variant、protobuf-lite的同ABI静态.a链接到C++消费者；wasm32、wasm64和原生平台的.a不能混用。本库提供C++接口，没有直接面向JS的C/JS业务入口；不能仅因输出文件名是.wasm就认为JavaScript能够直接调用这些C++类。需要跨语言时由所属业务层提供适当的外层接口。
+
+四、创建对象、生命周期与完整用法
+
+1. 工厂创建
+    ProtoMessageDocument* message = ProtoMessageManager::create(PROTO_MESSAGE_RECORD);
+
+返回nullptr表示枚举不支持或分配失败；成功后调用方拥有对象，必须由ProtoMessageManager::release配对释放。release(nullptr)可用，release不会把调用者保存的原指针自动改成nullptr。
+general()/record()/array()/table()取得实际类型的借用指针；类型不匹配时返回nullptr，不发生结构转换。它们返回的是原对象，不产生新的拥有对象，不能再单独释放。
+
+推荐用std::unique_ptr配合ProtoMessageManager::release作为删除器管理工厂对象。尤其跨DLL时，不使用默认delete替代创建库提供的释放入口。
+固定结构也可直接构造ProtoMessageRecord等具体对象。栈对象由作用域负责析构，不能传给release；构造本身仍可能分配并抛异常，不能因为成员写入返回bool就省略整个业务入口的异常边界。
+
+跨DLL还要关注数据缓冲的分配和释放位置：相同的/MT设置不等于不同模块共用一个CRT实例。toString(std::string&)、移动长Variant、交换或复制STL容器等接口需要匹配的C++ ABI和明确的跨模块内存约定，不能仅靠create/release保证所有字段缓冲都安全。未建立这种约定时，优先由工厂创建消息，通过setBytes复制输入、serializeTo写调用方缓冲、find/at借用读取，再由release释放消息；避免把一侧分配的长字节所有权移交另一侧释放。
+
+2. 生命周期顺序
+创建 → 填写/配置 → 编码 → 按传输接口管理输出缓冲 → 结束所有借用 → clear复用或释放。
+接收侧为：创建预先约定的类型 → from完整正文 → 验证必填字段、类型和范围 → 执行业务 → 结束借用 → clear或释放。
+from成功会替换整条消息，不是向现有消息追加字段；失败会清除原有消息内容，不能继续使用上次成功解析留下的身份信息。
+
+3. 完整示例
+下面只使用公开API，演示四种形状。示例用本地编码缓冲直接交给接收对象；实际项目在注释标记处接入自己的传输层。
+
+```cpp
+#include "ProtoMessageManager/ProtoMessageManagerAPI.h"
+#include <cstdio>
+#include <memory>
+
+/** 演示工厂创建四种消息、写字段、序列化、读取及自动释放
+@return 0表示演示完成；1表示创建/编解码失败，2表示异常
+*/
+int main()
+{
+    try
+    {
+        // 工厂对象在创建库内释放，所有借用指针在owner销毁前使用
+        typedef std::unique_ptr<ProtoMessageDocument, void (*)(ProtoMessageDocument*)> MessageOwner;
+        MessageOwner request(ProtoMessageManager::create(PROTO_MESSAGE_RECORD), &ProtoMessageManager::release);
+        MessageOwner received(ProtoMessageManager::create(PROTO_MESSAGE_RECORD), &ProtoMessageManager::release);
+        if (!request || !received || request->kind() != PROTO_MESSAGE_RECORD)
+        {
+            return 1;
+        }
+
+        // 单组动态字段：字段号由业务双方约定，不需要修改proto
+        ProtoMessageRecord* fields = request->record();
+        const char product[] = "LumaPlayer";
+        if (!fields->reserve(3) || !fields->setValue(1, Variant(uint64_t(10001))) ||
+            !fields->setBytes(2, product, sizeof(product) - 1, Variant::STRING) ||
+            !fields->setValue(3, Variant(int32_t(2))) || fields->size() != 3)
+        {
+            return 1;
+        }
+
+        // 生产代码在这里通过NetSender发送实际written字节；本例直接交给接收对象
+        char output[2048];
+        size_t written = 0;
+        size_t required = 0;
+        if (!request->serializedSize(required) || required > sizeof(output) ||
+            !request->serializeTo(output, sizeof(output), written) || written != required || !received->from(output, written))
+        {
+            return 1;
+        }
+        const Variant* userId = received->record()->findValue(1);
+        if (userId == nullptr || userId->type() != Variant::UINT64 || static_cast<uint64_t>(*userId) != 10001)
+        {
+            return 1;
+        }
+        std::printf("Record: user=%llu, bytes=%u\n", static_cast<unsigned long long>(static_cast<uint64_t>(*userId)),
+            static_cast<unsigned>(written));
+
+        // 顺序数组：同类型数字自动使用protobuf packed，保持插入顺序
+        MessageOwner pageList(ProtoMessageManager::create(PROTO_MESSAGE_ARRAY), &ProtoMessageManager::release);
+        if (!pageList || !pageList->array()->reserve(3) || !pageList->array()->append(Variant(int32_t(1))) ||
+            !pageList->array()->append(Variant(int32_t(4))) || !pageList->array()->append(Variant(int32_t(7))) ||
+            !pageList->serializeTo(output, sizeof(output), written))
+        {
+            return 1;
+        }
+        const Variant* page = pageList->array()->at(1);
+        if (page == nullptr || page->type() != Variant::INT32 || static_cast<int32_t>(*page) != 4)
+        {
+            return 1;
+        }
+        std::printf("Array: pages=%u, bytes=%u\n", static_cast<unsigned>(pageList->array()->size()),
+            static_cast<unsigned>(written));
+
+        // 固定两列的表：第一列资源ID，第二列名称；一行的值类型允许不同
+        MessageOwner resources(ProtoMessageManager::create(PROTO_MESSAGE_TABLE), &ProtoMessageManager::release);
+        if (!resources || !resources->table()->setColumns(2) || !resources->table()->reserveRows(2))
+        {
+            return 1;
+        }
+        Variant firstRow[] = {Variant(uint64_t(501)), Variant("document-a.pdf")};
+        Variant secondRow[] = {Variant(uint64_t(502)), Variant("document-b.pdf")};
+        if (!resources->table()->appendRow(firstRow, 2) || !resources->table()->appendRow(secondRow, 2) ||
+            !resources->serializeTo(output, sizeof(output), written))
+        {
+            return 1;
+        }
+        const Variant* title = resources->table()->at(0, 1);
+        if (resources->table()->columns() != 2 || title == nullptr || title->type() != Variant::STRING)
+        {
+            return 1;
+        }
+        std::printf("Table: first=%.*s, rows=%u, bytes=%u\n", static_cast<int>(title->size()), title->data(),
+            static_cast<unsigned>(resources->table()->rows()), static_cast<unsigned>(written));
+
+        // 通用消息：同一消息中组合字段组、列表、表格与响应码
+        MessageOwner response(ProtoMessageManager::create(PROTO_MESSAGE_GENERAL), &ProtoMessageManager::release);
+        if (!response)
+        {
+            return 1;
+        }
+        ProtoMessage* general = response->general();
+        general->setKeyValue(1, Variant(uint64_t(10001)));
+        general->addListValue(Variant(int32_t(501)));
+        general->addListValue(Variant(int32_t(502)));
+        (*general)[8][3] = Variant("ready");
+        (*general)[8].push_front(Variant(int32_t(500)));
+        (*general)[8].push_back(Variant(int32_t(503)));
+        std::vector<std::vector<Variant>> summary(1);
+        summary[0].push_back(Variant(int32_t(2)));
+        general->setKeyTable(summary, 8);
+        general->setCode(0);
+        std::string body;
+        ProtoMessage decoded;
+        Variant status;
+        if (!general->toString(body) || !decoded.from(body) || !decoded.getKeyValue(3, status, 8) ||
+            status.type() != Variant::STRING || decoded.findList(8) == nullptr || decoded.findTable(8) == nullptr ||
+            decoded.findMap() == nullptr || !decoded.getErrorMessage().empty())
+        {
+            return 1;
+        }
+        decoded.clearMap();
+        decoded.clearList();
+        decoded.clearTable();
+        received->clear();
+        if (!response->serializeTo(output, sizeof(output), written))
+        {
+            return 1;
+        }
+        std::printf("General: code=%d, bytes=%u\n", general->getCode(), static_cast<unsigned>(written));
+        return 0;
+    }
+    catch (...)
+    {
+        // 通用类的void写入接口及值构造可能分配；智能指针仍负责释放
+        std::fprintf(stderr, "Message construction failed\n");
+        return 2;
+    }
+}
+```
+
+五、接口速查与具体语义
+
+1. 四种对象共同的ProtoMessageDocument接口
+kind()：返回实际结构枚举，不修改对象。
+clear()：清除消息内容，具体容量和列定义规则见下文；对象类型不会改变。
+from(data, size)：解析完整消息，data仅借用到返回，结果自持有数据，不继续引用输入缓冲。
+serializedSize(size)：计算可编码消息的完整长度；失败size为0。会构建临时protobuf对象，不是简单读取缓存长度。
+serializeTo(output, capacity, written)：向调用方独占缓冲写入完整编码。容量不足时不写入、written为0；成功后只使用output[0..written)，不能把capacity当成有效长度。
+toString(output)：生成独立二进制字符串，成功替换output，失败保持原output不变。必须检查bool；否则可能错误地发送上一次保留的内容。
+general()/record()/array()/table()：取得相应类型借用；不匹配返回nullptr。
+
+输出缓冲不得与消息内部字节或written变量重叠。不要把借出的Variant::data()强制转成可写缓冲交给serializeTo。
+空的通用ProtoMessage可以成功编码为零字节，from(nullptr, 0)也可以成功；专用结构需要自己的protobuf结构字段，不能以空帧代替。是否允许空业务消息由业务协议另行判断。
+
+2. Record
+reserve(fields)：预留哈希桶容量，不增加字段，也不为每个字段的长字符串/BLOB提前分配正文。
+setValue(key, const Variant&)：深拷贝字段；相同key替换现有值。
+setValue(key, Variant&&)：移交值；成功后源为INIT，失败时源也可能已被移动，不能把失败视作源始终完整。
+setBytes(key, data, size, type=Variant::BLOB)：直接复制带长度的字段，不用先构造临时std::string。指定STRING时同样保留内部NUL。
+findValue(key)：未找到返回nullptr，找到返回只读借用。
+size()：当前不同字段号的数量。
+字段号支持完整int32范围。解析中重复字段号采用最后一个值，库不把重复字段视为协议错误。
+
+3. Array
+reserve(values)：预留元素容量，不增加元素，不为长字节正文预分配空间。
+append(const Variant&)/append(Variant&&)：按顺序追加；复制/移动语义与Record相同。
+at(index)：从0开始，越界nullptr，返回只读借用。
+size()：元素数量，不是序列化字节数。
+
+4. Table
+setColumns(columns)：只有没有行时才能设置列数；失败不改变列定义。
+reserveRows(rows)：按目标总行数预留单元格容量，不增加行。先确定列数再调用；更换列数后根据新布局重新预留。
+appendRow(values, count)：深拷贝一整行，count必须等于columns。失败不提交部分行，旧行数和内容保持不变。
+at(row, column)：下标从0开始，越界nullptr。
+rows()/columns()：分别是行列数量。
+零列允许表示空行，appendRow(nullptr, 0)可增加一行；零行仍保留列定义。不要用“单元格数为0”推断“没有行”。
+from成功采用消息中声明的列数，不能认为接收前setColumns设置的值会强制校验对端布局；业务必须在解析成功后核对columns及各列类型。
+
+5. General
+setKeyValue(dataKey, value, key=PROTO_GLOBAL)：在容器key中写字段dataKey。注意顺序是“字段号、值、容器号”。
+setBytes(dataKey, data, size, type=Variant::BLOB, key=PROTO_GLOBAL)：带长度的bool写入入口。
+findValue(dataKey, key=PROTO_GLOBAL)：借用字段；findMap(key)、findList(key)、findTable(key)借用整个容器。
+getKeyValue(dataKey, outValue, key=PROTO_GLOBAL)：复制单值；未找到或复制失败会清空outValue。
+addListValue(value, key=PROTO_GLOBAL)：向指定列表末尾追加。该接口及链式 push_front、push_back 在首元素复制完成后才建立分组。分配失败会抛异常，原有列表保留内容，原先不存在的分组仍可通过 findList(key) == nullptr 识别。链式写入会消耗已选的键；重试时重新指定分组。
+同一整数键可以分别标识映射、列表和表格。读取时选择相应的 findMap、findList 或 findTable。通用表允许空行和不等长行；需要固定列数时使用 ProtoMessageTable。
+setKeyMap(map, key)、setKeyList(list, key)、setKeyTable(table, key)：复制并替换对应容器；table允许行长不同。
+getMap/getList/getTable：返回容器副本，或者通过输出参数重载取得副本。输出参数重载失败保留原输出；返回值重载可能用空容器表示未找到/失败，需要区分时使用bool重载或find接口。
+setCode(code, errorText)：设置响应码和文本；getCode()读取响应码，getErrorMessage()复制文本。getCode默认值为0，不能仅凭0判断已成功解析或业务已成功执行。协议要求响应状态时，在 from 成功后查询 hasResponseStatus()。状态块存在且省略整数时为零；整块缺失时返回 false。setCode 和解析失败保存的本地错误均有状态。
+from失败后getCode()==ProtoMessage::PROTO_ERROR；PROTO_ERROR是导出常量，不作为编译期常量使用。首先检查from的bool，不把业务自定义响应码和解析结果混为一谈。
+from(std::string)和toString()返回字符串的便捷重载仅通用类提供。推荐用有bool结果的toString(output)，因为空字符串既可能是合法空消息，也可能代表编码失败。
+clearMap/clearList/clearTable分别清除对应类别的全部容器，保留其他类别及响应信息；clear清除全部内容并恢复默认响应状态。
+
+通用类还支持msg[dataKey]=value、msg[key][dataKey]=value，以及选择列表后push_back/push_front和选择表后setTable。链式选择会修改对象内部的当前键状态，-1用于未选择标记；需要负键或跨多个辅助函数操作时优先用显式的setKeyValue等接口，避免未完成的选择被后续调用继承。
+
+六、Variant字段类型及字节规则
+
+INIT：未赋值，不等于数值0、空STRING或空BLOB。
+INT32：四字节有符号整数，使用Variant(int32_t(value))。
+UINT64：八字节无符号整数，使用Variant(uint64_t(value))。
+DOUBLE：八字节浮点值；专用结构保存其原始位模式，包括负零和NaN位模式。
+STRING：有类型标记的文本字节；可通过显式长度入口保留内部NUL。
+BLOB：任意二进制字节。
+
+明确构造类型，尤其不要用平台相关的long或没有确定类型的整数字面量猜重载。当前没有独立BOOL、INT64、时间戳、UUID或嵌套消息Variant类型；业务按协议选择现有类型或BLOB，负的64位整数不能直接当作UINT64而不约定含义。
+
+几个容易混淆的入口：
+Variant("abc")使用STRING；const char*按首个NUL截断。
+Variant(std::string(...))使用BLOB，不会因为内容可读就自动成为STRING。
+record.setBytes(key, text.data(), text.size(), Variant::STRING)保存完整文本字节；通用消息的setBytes同理。
+Variant::assignBytes(data, size, type)也按显式长度复制；数字类型要求准确的4/8字节宽度，不能用任意长度数字文本代替原始数字。
+
+读取前先检查指针非空及type()，再做对应的数值转换。类型不匹配时数字转换可能返回0，因此“转出来为0”不能代替类型校验。
+Variant的相等比较只按字节长度和内容比较；业务需要类型也相同时，应同时检查type()。
+data()/size()是原始字节借用，不承诺末尾有NUL；长度为0时data()可为nullptr。不要直接用strlen、%s或只收const char*的函数读取；需要字符串副本时按长度复制，并单独处理零长度情况。
+约定UTF-8文本时由业务保证编码有效，本库的STRING字段不自动完成文本转换或业务文本校验。
+
+数字原始data()是宿主表示，不应直接作为跨平台协议使用。专用结构的INT32/UINT64由protobuf编码，DOUBLE用fixed64保存位；通用ProtoMessage的数字正文使用Variant原始字节表示，跨端必须满足相同数字表示和字节序约定。
+
+七、生命周期、借用和线程边界
+
+1. 数据所有权
+每条消息独占自己的值。const引用写入通常深拷贝；移动写入只转移值的所有权，不意味着后续protobuf序列化零复制。
+字段和容器借用由消息对象拥有。findValue/findMap/findList/findTable/at返回的指针不能释放、不能强制去const改写，也不能在对象修改、clear、from、移动或析构后继续使用。
+general/record/array/table返回的是对象本身的类型借用，不是字段借用；类型和对象仍存在时可以重复使用，但不能据此保留它先前返回的字段地址。
+
+需要把字段交给异步任务时，应在源仍有效时深拷贝到任务拥有的对象，或者移交完整消息的唯一所有权。不要把只读借用指针直接捕获到队列后立即清理源消息。
+from返回后，输入字节缓冲可以按调用方自己的生命周期处理；解析结果已经独立拥有数据。serializeTo/toString返回的输出也独立于源消息；源可以清理，但发送侧仍要按所用传输接口的拷贝/借用契约保存输出缓冲。
+
+2. clear不是统一的“释放全部容量”
+Record清除字段和值，保留哈希桶容量；Array清除元素，保留vector容量；Table清除行和值，保留vector容量与列定义。长STRING/BLOB的拥有值被销毁，不因为保留容器容量就保留可继续使用的正文借用。
+General清除map/list/table节点及响应状态；错误文本通常释放容量，内存不足的清理路径可保留空文本容量。没有对所有结构统一的shrink接口；需要结束对象全部资源生命周期时释放对象。
+reserve预留的是容器容量，不是可复用的protobuf树、输出缓冲或每个Variant的长正文。
+
+3. 并发规则
+不同实例可以并行使用；同一实例的所有修改必须由调用方串行化。set/append/reserve/clear/from、赋值、移动、链式键选择、释放都属于修改，不能与该实例的其他读取或写入重叠。
+同一实例在安全发布、保持不变且生命周期稳定时，可以由多个线程并行查询、serializedSize或编码到各自独立输出。源Variant或输入容器在复制过程中也不能被其他线程修改。
+借用指针不会延长生命周期。仅把指针设成const、放进atomic或传给多个线程，并不能自动保证源对象仍存活或已经安全发布。
+库内没有为消息容器增加锁、后台队列或多生产者写入机制。正确的并行方式通常是每个请求拥有一条消息，完成后传递拥有权；需要共享写入时由上层设计串行执行，不把std容器误认为并发容器。
+
+八、失败处理、大小限制与协议边界
+
+1. 返回值与异常
+create失败nullptr；专用结构的reserve/set/append/from/编码等bool接口在非法参数、超限或分配失败时返回false。bool通常不细分具体失败原因，不要直接假定是网络错误或缓冲不足。
+通用类的void写入、复制构造、赋值、返回STL的接口，以及调用方在传参前构造长Variant/std::string/vector，可能抛出分配异常。外围业务入口应有try/catch；成员函数内部捕获异常不涵盖调用前的实参求值。
+专用结构的单次bool写入失败保持原消息内容；移动参数可能已被消费。成功reserve也不保证之后所有操作都不会再分配。
+from失败清空旧数据；Table保留旧列定义但行数归零。失败后不得执行业务，也不要沿用之前借出的字段指针。
+toString(output)失败保留output，serializeTo失败written为0；不检查结果就继续发送可能导致误发旧数据或空数据。
+
+2. 资源上限
+完整编码或解析的消息：最多1048576字节，即1MiB，包含protobuf自身开销。
+General：组、行、值节点累计最多65536。
+Record：最多65535个字段。
+Array：最多65535个值。
+Table：列数0..65534，满足1+rows*(columns+1)<=65536。
+protobuf解析递归深度上限16。
+Record解析的累计哈希桶候选工作量上限1048576，重复字段号也计入；超过预算拒绝并清空，防止恶意碰撞造成长时间遍历。该预算与目标STL桶分布有关，不能按字段数量小就断言一定通过。
+
+单个BLOB即使恰好1MiB，也可能因加上protobuf结构开销而无法编码。写入成功不等于整包一定能编码；专用写入检查单值/数量，通用容器也可能先接纳内容再在编码阶段检查总预算。调用方应提前限制累计正文和业务项数，不能等积累很多大字段后才依靠toString拒绝。
+1MiB是线格式限制，不是进程内存上限；容器、临时protobuf树、正文副本和输出都占内存。高并发时按同时存在的消息数量预算，而不是只算网络正文长度。
+业务限制可以更小，例如账号参数、头信息和文件分块的限额仍按业务及网关协议执行。
+
+3. 解析不等于完成业务验证
+发送方和接收方必须事先约定同一种结构。不要轮流尝试General、Record、Array、Table来猜格式；不同protobuf定义可能把未知字段忽略后仍返回成功。
+from检查结构和资源合法性，不保证必填业务字段存在，不验证VIP、用户身份、产品、取值范围、文本内容、请求号或消息新鲜度。
+protobuf允许合法未知字段；Record的重复字段号采用最后一个值。需要严格必填/拒绝重复等额外语义时，必须在协议设计中明确，不能误认为库默认已经完成。
+Record输出顺序不稳定，不用原始序列化字节比较两条记录是否业务相等，也不把它当作规范化签名表示。按字段语义比较，或由所属协议层定义签名规则。
+from要求一条完整正文，不缓存TCP半包，也不从粘连的多条消息中逐条取出；消息边界由传输/帧层提供。
+
+九、接口成本与性能调优
+
+成本中的N表示元素/字段数量，B表示参与操作的正文总字节；复杂度只是量级，不是固定时延保证。
+
+操作                         主要成本
+create/release               对象及容器构造/销毁；工厂有一次拥有对象分配，无全局对象池
+Record findValue            平均哈希查找；碰撞时可能遍历多个节点，不复制正文
+General findValue           查容器键及字段键的有序树查找，不复制正文
+Array/Table at              常量时间下标检查和借用，不复制正文
+setValue/append const输入    容器维护＋值深拷贝；长字节可能分配，成本随正文长度增加
+setValue/append 移动输入     容器仍可能分配；避免长字节在这一步再次深拷贝
+Table appendRow             O(列数＋本行正文)，扩容还会维护容器并为别名保护准备临时行
+getKeyValue                 复制一个值；长正文可能分配
+getMap/getList/getTable      复制整个容器及值，约O(N+B)，可能有大量节点/正文分配
+serializedSize              遍历C++数据、构造临时protobuf并计算长度，约O(N+B)
+serializeTo/toString         构造临时protobuf、计算长度并编码，约O(N+B)，protobuf内部可能多次遍历
+clear/析构                  遍历并销毁拥有的值和容器，长字节处理也有成本，不是常量时间操作
+
+1. 先选择合适结构
+一组字段用Record，顺序值用Array，规则行列用Table，需要多个容器时才选General。避免为了一个简单记录引入额外map组、空列表和多余响应字段。
+Array和整表同类型数字可用packed；不要为了“统一类型”把所有数字变成十进制字符串。数字的取值大小影响protobuf变长编码字节数，不能假定任意UINT64都和小整数一样短。
+类型必须先满足业务语义，不能为了packed把负数改成无符号、把整数改成浮点或丢失精度。
+
+2. 减少写入和读取复制
+已知数量先reserve/reserveRows；不要每追加一项都重新reserve当前大小。
+读取少量字段优先findValue/at，遍历容器用findMap/findList/findTable，不为读一个值先getMap复制整张映射。
+手头已有指针和长度时用setBytes，避免先构造大std::string再构造Variant再复制到消息。
+已有独占Variant时可用std::move交给Record/Array/General，随后不再读取原值；这只优化写入阶段，protobuf编码仍会生成自己的临时数据和输出。
+Table目前appendRow接收const Variant*并深拷贝，不能通过std::move数组指针获得逐单元移动接口。
+
+3. 正确选择输出方式
+已经有足够且有业务上限的复用缓冲时直接serializeTo，通常不必每次先serializedSize。先查询长度再编码会构建两次临时protobuf树。
+需要精确长度分配时可以serializedSize后再serializeTo，但两次之间源消息必须保持不变；得到的长度不是对后续修改的预约。
+toString方便且只构建一次临时protobuf树，但内部创建新的临时结果字符串再交换给output。重复使用同一个output变量，不等于复用了它原有的分配容量。
+serializeTo避免单独创建结果字符串，仍然不是零分配或零复制接口；内部临时protobuf、字符串字段和重复元素仍可能分配。
+只要编码结果不会随业务状态变化，就可以由调用方缓存已经生成的独占字节，再按业务需要发送；本库不会自动缓存编码、长度或更改代数。缓存失效和发送缓冲生命周期由调用方负责。
+
+4. 控制长期占用与大正文
+按实际业务峰值预留合理容量，不给每个请求都reserve最大65535项或长期保留多个1MiB输出缓冲。
+clear可复用Array/Table元素容量和Record桶容量，但不要期待复用全部长字节正文、每个哈希节点或临时protobuf分配。
+需要释放容器保留的容量时结束对象生命周期；在池化或复用策略中明确容量上限，不让一次大请求抬高所有长期对象的占用。
+已有完整JSON、文件块或其他二进制正文时使用BLOB，避免无收益地拆成很多小字段或多层嵌套的序列化字符串。文件分块、重传和压缩策略仍放在对应业务/传输层。
+
+5. 性能如何评估
+用实际字段数、类型比例、字符串长度、数字范围和批量大小测量，区分首次构造、重复编码、解析、结果复制和真正的端到端耗时。
+关注平均值之外的长尾、分配次数、同时存活消息数以及大请求后的容量保留。纯数字表的效果不能替代混合文本订单表的结果。
+吞吐量还受网络、加密、压缩、数据库和调度影响。接口没有承诺固定微秒耗时，不能按某个小消息微基准推算整个业务系统的响应速度。
+
+十、设计思路与接入核对
+
+一个工厂负责创建/释放，不额外包装整套编码接口；ProtoMessageDocument只提供共同操作，四种实际类针对数据形状选择容器和protobuf表示。
+消息对象长期只保存C++数据，protobuf对象仅存在于单次编解码调用中，避免长期维护两份可变消息状态。代价是每次编码/查询长度都要构造临时对象，不能假设内部缓存了上次结果。
+字段编号是数据，业务自由增减字段；稳定的字段含义、类型、缺省值、必填项以及结构选择必须由业务双方约定。动态不等于没有协议。
+消息生命周期以单一拥有者为主，并行工作使用不同消息或稳定只读消息，不用锁或队列掩盖多个修改者之间的责任不清。
+公开入口只有API.h；生成头和内部辅助属于实现细节。库本体不嵌入测试入口，ProtoMessageManager.cpp保留注释使用demo；回归测试单独在src/ProtoMessageManagerTest。
+
+接入前逐项核对：
+1. 头、库、位数、配置、CRT及Variant/protobuf依赖是否一致。
+2. 双方是否明确约定结构、字段编号、类型、必填规则和大小上限。
+3. create、bool写入、编码和解析结果是否全部检查；可能分配的上层代码是否有异常边界。
+4. 借用是否在源修改/析构前结束，异步任务是否真正拥有所用数据。
+5. from失败是否停止本次业务；输出失败是否避免误发保留的旧字节。
+6. 共享消息是否只有一个修改执行流；只读并发时是否保证安全发布与存活。
+7. 是否避免无必要的整容器复制、重复serializedSize和重复序列化。
+8. serializeTo输出是否按written发送，发送后是否按传输接口要求管理缓冲。
+9. Table接收后是否核对列数、单元类型；Record使用者是否接受无序输出和重复键规则。
+10. 当前环境的原生/Wasm组合是否实际验证；编译通过是否被误当作JS接口或业务端到端验证。
+
+进一步的构建操作见common/AI文档/仓库使用说明.txt；网关传输与接入规则见common/AI文档/网关体系接入规范.txt。
+
+已有 Record 基准（2026-11-22，同一 32 字段负载）
+每条 Record 有 32 个 int32 字段，编码为 259 字节。计时区内反复调用 toString 或 from，包含测试进程分配器的开销、返回值检查以及结果字节数或字段数的累计。逐字段校验在计时区外执行。
+Windows x64 Release，Intel Core i9-14900HX，VS2013 v120 /MT。两组各先预热一个进程，再顺序运行七个独立进程。每个进程自行预热、校准批量并采九批，用各批操作数归一化。单位为微秒/次，两列是在同一逻辑 CPU 6 上依次执行的独立批次，各列给出七个进程中位数的中位数 [最小值, 最大值]。
+  Record 编码    6.771 [6.720, 6.876]    6.771 [6.542, 7.067]
+  Record 解码    13.569 [13.322, 13.752]    13.635 [13.444, 14.024]
+跨进程范围反映宿主调度与负载对该场景的影响。复测应使用同一输入、构建配置、宿主及 CPU 亲和性。
+Wasm Release 使用 Emscripten 3.1.74。Node 24.0.0、Chrome 157 和微信开发者工具基础库 3.17.4 分宿主顺序采样。每格为一次宿主运行内九批的中位数 [Q1, Q3]，单位微秒/次。各列依次为Record 编码、Record 解码。
+  Node wasm32    4.386 [4.346, 4.435]    14.365 [14.212, 14.555]
+  Node wasm64    7.386 [7.264, 7.662]    38.361 [37.918, 38.866]
+  Chrome wasm32    9.863 [9.766, 9.863]    42.383 [41.992, 43.359]
+  Chrome wasm64    15.820 [14.648, 15.967]    61.133 [56.836, 61.523]
+  微信开发者工具 wasm32    13.818 [13.623, 14.160]    42.969 [42.773, 43.359]
+固定逻辑处理器 6，另用五个独立 Node 进程分别预热、校准并采九批。以下各列仍按上述接口顺序，单位微秒/次，报告进程中位数的中位数 [最小值, 最大值]。
+  Node wasm32    4.386 [4.291, 4.546]    14.334 [14.265, 14.576]
+  Node wasm64    7.095 [7.031, 7.368]    39.036 [38.601, 45.517]
+Chrome 和微信的数据缺少独立宿主进程复测。微信开发者工具强制 wasm64 时实例化失败。Linux、macOS、Android、iOS、微信手机及原生 Windows x86 缺少同口径的性能数据。
+本轮未运行 --benchmark。上述数字来自已有采样；当前重新构建的二进制缺少性能测试数据。相同宿主和位宽下，这组小整数的解码耗时高于编码。General、Array、Table 的编解码、Record 其他字段数及大 BLOB、复制、移动、预留、findValue、at、setBytes、serializedSize 和 serializeTo 均缺少同口径数据，不能按表内数字外推。kind、size、rows、columns、类型投影及 release(nullptr) 只查询状态或处理空指针，确实无需单列微基准。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。

@@ -1,0 +1,1105 @@
+﻿LockFreeHashMap 使用说明
+适用源码：src/LockFreeHashMap/LockFreeHashMap/src 下的当前实现
+文档内容：使用方法、接口合同与成本、接入陷阱、池配置、生命周期、性能调优及设计思路
+
+一、用途与接入入口
+
+本库是固定桶、支持并发操作的 C++ 模板哈希表，提供条件创建、按条目版本替换或删除、安全值快照及可配置节点池。适用于进程内缓存、线程注册表、会话表和请求表，不提供键排序、优先级排序或跨多个键的事务。
+
+模板形式：
+LockFreeHashMap<KeyType, ValueType, HashType, EqualType>
+后两个参数默认是 std::hash<KeyType>、std::equal_to<KeyType>。键需要可复制构造；哈希器和比较器需要可默认构造。构造函数接收完整的 LockFreeHashMapConfig、桶数，或桶数与池配置，不接收自定义哈希器或比较器实例。
+
+Windows、Linux、macOS、Android、iOS 和 Wasm 统一从 LockFreeHashMapAPI.h 接入。已有 Windows、Wasm 和 QEMU 中 Debian Linux ARMv7、ARM64 的正确性运行结果。Linux ARM 物理设备、macOS、Android、iOS 仍缺本项目的实机运行结果。Wasm 单线程宿主只能验证串行使用，多线程需要支持共享内存和 pthreads 的宿主。
+按仓库 SDK 目录接入时包含 "LockFreeHashMap/LockFreeHashMapAPI.h"；下面示例假定已把本库源码头文件目录加入包含路径，直接包含 "LockFreeHashMapAPI.h"。不要先包含内部头再补 API 入口。
+模板实现由调用方编译，需保留配套 .h 和 .inl，不能只复制一个 API.h。更新模板布局后，所有消费方必须重新编译，不能混用不同版本的对象布局。
+示例使用 C++11 范围内的写法；Windows 工程兼容 VS2013/v120。库对象不可复制或赋值，不要用 memcpy、序列化对象内存等方式复制它。
+内部六十四位原子字段要求八字节对齐，包括 v120 Win32 的栈对象和数组。不要用压缩布局、错位 placement new 或不满足类型对齐的自定义分配器存放表对象；这类用法在构造时就可能违反原子后端要求，不能依赖 status() 事后发现。
+
+基本调用顺序：
+构造对象 → 检查 status() → 在外部静止时配置 → 对外发布对象并进行并发操作 → 停止接纳并等待全部在途操作和回调退出 → 释放或析构。
+“外部静止”指调用方已经保证没有其他线程、维护者或重入回调正在使用该实例；empty() 为 true 不能证明外部静止。
+
+二、使用示例
+
+完整 main 演示位于 src/LockFreeHashMap/LockFreeHashMap/src/LockFreeHashMap.cpp 的 BEGIN_LOCKFREEHASHMAP_MAIN_DEMO 与 END_LOCKFREEHASHMAP_MAIN_DEMO 之间，以逐行//注释形式保留，正常库构建不包含该 main。
+使用方式：把两个标记之间的 #include 和 main 复制到独立控制台工程，只去掉每行最外层的//，保留示例内部注释；加入本库头文件目录，以 C++11 和异常支持编译。不要在自己的程序已有 main 时再添加第二个入口，也不要把解开注释后的示例作为 DLL/LIB 的业务实现发布。原生示例只使用标准库及本库公开接口，不需要链接测试工程。
+示例按单线程生命周期演示使用顺序，不是并发压力测试或性能基准；其中的控制台输出、统计、重复导出不能直接放到生产热路径。
+
+main 覆盖的公开能力：
+配置与状态：两种构造形式、status、configurePool、setPoolPolicies。
+结果接口：trySet、find、insertIfAbsent、compareExchange、eraseIf、take、tryErase、tryClear。
+兼容读写：set、insert、get、value、contains、erase、remove、operator[]；同时演示代理赋值、代理之间赋值、转换为值、代理 get/value。
+观察与导出：count(key)、count()、size、empty、forEach、forEachResult、keys、values、toVector、bucketCount、retainedNodeCount。
+资源维护：maintain、poolStats、clear、clearAndFreeMemory、析构后独立拥有引用继续使用。
+这里覆盖主要公开函数及常见调用形式；tryInsert、tryInsertIfAbsent、tryCompareExchange、tryEraseIf和tryTake的开关用法见第八节，不宣称示例覆盖全部函数、模板类型、重载或异常分支。公开的 Node/Slot/Storage 类型别名属于实现类型，业务应使用值、Snapshot 和结果接口，不自行操作内部节点、位图或保护记录。
+
+以下示例完成配置、写入、读取值与版本、条件替换、取出并删除。返回值保留具体错误原因，不使用 assert 或 abort。
+
+```cpp
+#include "LockFreeHashMapAPI.h"
+#include <new>
+#include <stdint.h>
+
+/** 演示单实例的配置和条件操作，成功时返回 take 的提交结果
+@return 操作结果，m_committed 为 true 表示示例最终取出成功
+*/
+LockFreeHashMapResult useBasicMap()
+{
+    try
+    {
+        LockFreeHashMap<int32_t, int32_t> map(1024);
+        if (map.status() != LockFreeHashMapOk)
+        {
+            return LockFreeHashMapResult(map.status());
+        }
+
+        // 此时对象尚未交给其他线程，且逻辑表为空
+        LockFreeHashMapPoolConfig config;
+        config.initialCapacity = 128;
+        config.maximumCapacity = 4096;
+        LockFreeHashMapResult result = map.configurePool(config);
+        if (result.m_status != LockFreeHashMapOk)
+        {
+            return result;
+        }
+
+        result = map.trySet(7, 10);
+        if (!result.m_committed)
+        {
+            return result;
+        }
+
+        LockFreeHashMap<int32_t, int32_t>::Snapshot observed;
+        result = map.find(7, observed);
+        if (result.m_status != LockFreeHashMapOk)
+        {
+            return result;
+        }
+
+        // 只替换刚才观察到的版本，不能覆盖后来由其他线程写入的版本
+        result = map.compareExchange(7, observed.m_version, 11);
+        if (!result.m_committed)
+        {
+            return result;
+        }
+
+        LockFreeHashMap<int32_t, int32_t>::Snapshot removed;
+        return map.take(7, removed);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapNoMemory);
+    }
+    catch (...)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapUserException);
+    }
+}
+```
+
+构造函数内部初始化失败通过 status() 报告；自定义哈希器、比较器的构造以及调用前准备实参仍可能抛异常，所以示例保留调用方异常边界。status() 是构造状态，不是跨线程共享的“上一次操作错误”。每次操作都应检查自己的返回值。
+
+三、结果、读取和条件操作
+
+LockFreeHashMapResult 的字段：
+- m_status：本次状态。
+- m_committed：本次是否已经修改逻辑表。判断写入、替换、删除、清空是否生效时以它为准。
+- m_count：forEachResult 中为正常完成的回调数；maintain 中为实际释放的整块槽位数。不能一律当成条目数。
+
+常用接口及语义：
+find(key, snapshot)
+    同次观察获得值副本和版本。Ok 表示读取成功，m_committed 为 false。失败保持原 snapshot 不变。
+get(key, value)
+    将找到的值赋给 value。true 表示复制成功；false 合并了不存在及其他失败。用户赋值函数先修改输出再抛异常时，输出可能已被部分修改。
+    标准库赋值也受此限制：例如v120的std::string扩容会在首次申请失败后重试，持续失败时可能清空原输出。失败后不要把output当成已交付的新值；需要失败时完整保留旧结果的精确状态接口，可使用find及独立Snapshot。
+contains(key)、count(key)
+    只查询存在性，不复制值，也不要求值类型提供默认构造或赋值运算符。失败分别映射为 false、0，不能据此区分“不存在”和“资源不足或用户回调异常”。
+insertIfAbsent(key, value, snapshot)
+    不存在才发布完整值。Ok 且 m_committed=true 表示本调用插入；Exists 且 m_committed=false 表示已有条目，snapshot 返回本次观察到的胜者。其他失败保持输出不变。
+compareExchange(key, version, value, optionalSnapshot)
+    只替换同一实例中与 version 匹配的条目。版本失效返回 VersionMismatch，键不存在可返回 NotFound。最后一个参数默认 nullptr，不需要快照时省略，避免额外复制和申请。
+eraseIf(key, version)
+    只删除观察到的版本。不会误删后来重建或更新的条目；不为删除申请新池槽或删除标记节点。
+take(key, snapshot)
+    准备拥有副本后删除。针对同一条目版本，只有一个竞争者能成功取走；复制失败时本调用不删除该条目。删除后重插属于新条目，仍可被另一次 take 取走。
+trySet(key, value, optionalSnapshot)
+    无条件插入或替换，使用最后提交的值。需要防止覆盖新值时改用 compareExchange。未提交失败不消费输入对象的所有权。
+tryErase(key)
+    无条件删除当前版本。不适合“旧任务清理旧连接”这类必须核对身份的场景。
+tryClear()
+    原子切换可见代次，允许与数据操作重叠。正常返回 Ok 且 m_committed=true；本次切换或共用重叠清空使代次耗尽时，仍返回 VersionExhausted 且 m_committed=true。若调用前已经耗尽，则返回 VersionExhausted 且 m_committed=false，不再次提交清空。
+
+注意：配置、查询、维护正常成功也可能 m_committed=false，不能对所有接口统一使用“!m_committed 就失败”。反过来，不能对所有非 Ok 状态都重做写入，tryClear 的耗尽结果就是已经提交的例外。
+
+正确的并发使用方式：
+1. 查找或创建：先把候选资源完全初始化，再调用 insertIfAbsent；收到 Exists 后使用返回的胜者，并释放本调用未发布的候选。不要用 contains → set 实现唯一创建。
+2. 基于旧值更新：find → 根据该快照准备新值 → compareExchange。VersionMismatch/NotFound 表示观察已失效；按业务决定重新读取还是结束，设置重试次数或期限。
+3. 延迟淘汰：保留 find 返回的 m_version，最终使用 eraseIf。不能只保留 key 再调用 tryErase，否则可能删除同键的新连接。
+4. 唯一摘除：使用 take 的 m_committed 决定哪个调用者负责本次摘除后的处理。它不代替业务任务的完整执行、取消或通知协议。
+
+值和版本必须来自同一次 find 或条件操作返回的 Snapshot。不要分别查询值和版本，也不要手工修改、伪造 m_version。
+版本绑定实例身份；相同值重写、删除后重插、clear、不同实例都不能沿用旧凭据。m_sequence 只用于身份比较，不是时间戳、优先级，也不保证反映提交先后。
+不存在跨调用的事务：find 返回后条目可能马上被其他线程更新；insertIfAbsent 返回的胜者也不保证在返回后继续留在表中，但返回的拥有副本仍有效。
+
+常见接入错误及正确做法：
+错误写法或判断 | 问题 | 正确做法
+contains(key) 后 set(key, value) 当作唯一创建 | 两次调用之间可能已有其他创建者 | 完整构造候选，再 insertIfAbsent，并采用返回的胜者。
+只保存 key，旧任务结束时直接 erase | 可能删掉同键后来注册的新对象 | 保存同次快照的版本，用 eraseIf；需要唯一取走当前条目时用 take。
+把所有 m_committed=false 都当失败 | 查询、配置、维护成功也不修改逻辑表，Exists 也是正常分支 | 按接口读取 m_status；数据修改另看 m_committed。
+遇到非 Ok 就无条件重试 | tryClear 的身份耗尽结果可能已经提交，重复业务动作会产生副作用 | 先辨认提交事实，再分类处理资源不足、版本变化和永久错误。
+把 map[key] 当成 std::unordered_map 返回的可修改引用 | 这里返回借用表的代理，读取缺失键不插入默认条目 | 使用显式读写接口；不让代理超过表的生命周期，下标赋值保留异常边界。
+把 keys() 与 values() 按下标拼起来 | 两次调用各自弱一致，也不承诺相同顺序 | 需要对应关系时使用 toVector 或一次 forEachResult。
+看到 empty()==true 就销毁或重新配置 | 观察为空不代表没有在途操作或回调 | 由拥有者先停止接纳并收拢全部调用，再执行要求外部静止的接口。
+容量上限仅等于有效键数 | 替换候选、旧值退役、增长预留等也占槽位预算 | 给更新和回收滞后留余量，按资源统计调整容量。
+删除后立刻关闭 shared_ptr 指向的连接 | 删除表条目不代表在途业务已经释放拥有引用 | 由最后拥有者或业务关闭协议负责资源结束，不能在淘汰路径强制破坏在途对象。
+把长时间保留 Snapshot 等同于占住池节点 | Snapshot 拥有独立值副本，已经离开节点保护区 | 区分外部副本保留与在途复制/回调延长保护期；两者的内存责任不同。
+
+四、std::vector 等复杂类型及所有权
+
+ValueType 支持 std::vector、std::string、可复制的业务结构体、std::shared_ptr 等复杂类型。要求按所用接口分别满足：
+- 写入和 Snapshot 路径需要可复制构造；get 还需要可复制赋值。
+- 可复制构造但不能赋值的载荷，例如带const成员或显式删除赋值运算符的业务结构体，仍可使用contains、count(key)、find及条件写入；不要对这类载荷调用需要值赋值的get接口。
+- 不强制所有值类型都可默认构造，但 value(key) 的默认参数、下标代理隐式读取等调用会用到 ValueType()。
+- 键和值、策略对象、回调对象的析构及 shared_ptr 自定义删除器必须不抛异常。
+- KeyType和ValueType的对齐均不得超过std::max_align_t；任一超出时，容器初始化返回LockFreeHashMapUnsupported，在申请桶和节点池之前拒绝初始化。std::max_align_t的具体对齐由目标工具链决定，不能把某一端的字节数硬编码到六端调用逻辑中。
+
+节点池内部的手动对齐不能保证C++11的std::make_shared和std::vector也满足扩展对齐，因此不能仅凭节点池能分配某种类型就忽略这一限制。检查status()后再发布和使用容器；增大桶数或池容量不能解决不支持的类型对齐。若改为保存指向该业务对象的shared_ptr，外部仍须保证业务对象本身由满足其对齐要求的方式创建，不能把不安全的分配转移到表外。
+
+直接保存 vector：
+
+```cpp
+#include "LockFreeHashMapAPI.h"
+#include <new>
+#include <stdint.h>
+#include <vector>
+
+/** 写入向量并取得独立快照，示例返回后快照仍然有效
+@param [out] output 成功时获得值和版本，失败保持原快照
+@return 查询结果，成功为 Ok，查询不提交修改
+*/
+LockFreeHashMapResult makeVectorSnapshot(
+    LockFreeHashMap<int32_t, std::vector<int32_t>>::Snapshot& output)
+{
+    try
+    {
+        LockFreeHashMap<int32_t, std::vector<int32_t>> map;
+        if (map.status() != LockFreeHashMapOk)
+        {
+            return LockFreeHashMapResult(map.status());
+        }
+        std::vector<int32_t> input;
+        input.push_back(10);
+        input.push_back(20);
+        LockFreeHashMapResult result = map.trySet(1, input);
+        if (!result.m_committed)
+        {
+            return result;
+        }
+        // 表保存 input 的副本，之后修改 input 不会改变表中的向量
+        input.push_back(30);
+        return map.find(1, output);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapNoMemory);
+    }
+    catch (...)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapUserException);
+    }
+}
+```
+
+成功后 *output.m_value 是包含 10、20 的独立向量，示例中的 map 已销毁，快照仍有效。它不是对内部池节点的借用；该示例的旧版本令牌不能用于另一个新建表。实际长期存活的表中，更新向量应准备新值再写回；如果更新基于旧内容，需要同时保存原快照的版本并使用 compareExchange。
+
+大对象可保存 std::shared_ptr<const T>，减少容器内部对大对象的重复深复制：
+
+```cpp
+#include "LockFreeHashMapAPI.h"
+#include <memory>
+#include <new>
+#include <stdint.h>
+#include <vector>
+
+typedef std::vector<int32_t> NumberList;
+typedef std::shared_ptr<const NumberList> NumberListOwner;
+typedef LockFreeHashMap<int32_t, NumberListOwner> NumberListMap;
+
+/** 发布预先准备的不可变向量，已存在时取得已有值
+@param [in,out] map 已初始化并由调用方保证存活的表
+@param [out] selected 插入或观察已有值成功时替换，其他失败不变
+@return Ok 表示本调用插入，Exists 表示采用已有值，其他状态表示失败
+*/
+LockFreeHashMapResult findOrCreateNumbers(NumberListMap& map, NumberListOwner& selected)
+{
+    try
+    {
+        if (map.status() != LockFreeHashMapOk)
+        {
+            return LockFreeHashMapResult(map.status());
+        }
+        std::shared_ptr<NumberList> building = std::make_shared<NumberList>();
+        building->push_back(10);
+        building->push_back(20);
+        NumberListOwner candidate = building;
+        // 发布前完成构造，并撤掉本例中的可变别名
+        building.reset();
+
+        NumberListMap::Snapshot observed;
+        LockFreeHashMapResult result = map.insertIfAbsent(1, candidate, observed);
+        if (result.m_status == LockFreeHashMapOk || result.m_status == LockFreeHashMapExists)
+        {
+            // 外层是快照的值副本，内层才是业务向量的拥有引用
+            selected = *observed.m_value;
+        }
+        return result;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapNoMemory);
+    }
+    catch (...)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapUserException);
+    }
+}
+```
+
+实际业务可先 find 命中时直接返回，未找到才准备候选，再用 insertIfAbsent 解决创建竞争。单独的“先查找”不能代替最后的条件发布。候选初始化可能由多个竞争者各执行一次，所以不要把不可重复的外部副作用当成 insertIfAbsent 会自动保证的“只初始化一次”。
+
+所有权与成本：
+1. Snapshot::m_value 是 std::shared_ptr<const ValueType>。ValueType 自己也是 shared_ptr 时有两层；*snapshot.m_value 才是业务指针，该业务指针允许为空，应按业务检查。
+2. 删除或清空只移除容器的逻辑拥有关系，已返回的值副本和 shared_ptr 可以继续存活。旧节点的实际析构可能晚于删除提交。
+3. 内存池覆盖节点和 vector 对象本身，vector 的元素缓冲区、字符串字符区、业务 shared_ptr 的对象和控制块、Snapshot 的独立副本不因此变成池内分配。节点池不消除整条调用链中的 new/delete。
+4. const shared_ptr<T> 不会让 T 变成只读；shared_ptr<const T> 也不能阻止其他可变别名修改 T。业务对象线程安全和别名管理仍由调用方负责。
+5. 裸指针值只复制地址，不自动延长所指对象寿命。资源要跨删除继续使用时应选择合适的拥有类型，避免悬挂指针和 shared_ptr 循环引用。
+6. std::unique_ptr<T>、std::vector<std::unique_ptr<T>> 等不可复制值不能直接用于当前按值复制接口。可在外部构造好对象，再通过可复制的 shared_ptr 所有权句柄存入。
+7. vector 作为键需要提供自定义哈希器；默认 std::hash<std::vector<T>> 不可直接使用。哈希器和比较器必须支持并发 const 调用，等价键必须有相同哈希值，发布后的键身份必须稳定。键中包含指向可变外部对象的指针时尤其要注意这一点。
+8. Version 是交回 compareExchange/eraseIf 的不透明令牌。m_instance 保存实例身份地址和寿命，但同一身份的不同令牌可以使用不同的 shared_ptr 控制块。不要用 owner_before、use_count 或从该句柄建立的 weak_ptr 是否过期判断版本相同或表是否存活；判断条件操作结果应使用返回状态。已返回的完整令牌会保活实例身份，不保活整个表或池。
+
+五、池配置、扩缩容和统计
+
+桶数和池容量是两个概念：构造参数 bucketCount 默认 1024，0 使用默认值，其余向上取整为 2 的幂；桶数固定，池扩容不会自动 rehash。大量条目或散列冲突会拉长桶链，应按实际键分布选择桶数。
+
+建表配置
+先构造 LockFreeHashMapConfig，按需设置，再把它传给表的构造函数。所有设置仅作用于这份配置。构造时复制参数和策略句柄，之后修改配置不会改变已建好的表；不同实例可以使用不同设置。采用 Map(桶数, PoolConfig) 构造时也可使用同一套池设置函数。运行中的表不能调整桶数。
+
+    LockFreeHashMapConfig config;
+    config.setBucketCount(1024);
+    config.setInitialCapacity(256);
+    config.setMaximumCapacity(4096);
+    config.setProtectionRecordCount(64);
+    LockFreeHashMap<int, int> map(config);
+    if (map.status() != LockFreeHashMapOk) { /* 报告错误，停止使用该实例 */ }
+
+设置函数和参数一一对应。桶数用 setBucketCount，默认 1024；其他数值和开关用 setInitialCapacity、setMaximumCapacity、setGrowFreeThreshold、setDirectoryCapacity、setProtectionRecordCount、setInlineScalarValues、setLookupCacheCapacity。增长、缩容和增长通知分别用 setGrowPolicy、setShrinkPolicy、setGrowthObserver。空回调句柄采用下表中的行为。
+可以按任意顺序填写；设置函数保存值，构造或 configurePool 统一验证组合，最后检查 status() 或 m_status。最大槽数使用有符号参数，-1 表示取消此项预算。目录数、保护记录数和缓存格数指定实际分配规模，不能传 -1。超出 size_t 可表达记录区长度的配置返回 InvalidArgument；可表示的申请如果失败则返回 NoMemory。设置增长、缩容或增长通知时，nullptr 和有类型的空函数指针均可清除回调，包括按值、按 const 引用或混合接收通知参数的函数签名。清除增长策略后使用内置增长算法，清除缩容策略或通知后停止相应回调。通过 std::ref 借用非空策略函数指针后，被借用的指针在执行前若已清空，增长或缩容返回 UserException；增长通知在发布之后执行，通知失败不撤销已发布容量。准备用户回调可能因复制或分配抛异常，安装已准备好的同类型共享句柄不会复制用户目标。已发布实例只能在规定的外部静止条件下更换配置。
+
+LockFreeHashMapPoolConfig 字段及默认值
+字段                    默认值      含义
+initialCapacity         64          初始槽位数，也是自动缩容下限；可为 0。
+growFreeThreshold       0           空闲增长阈值；0 表示真正无空闲、下一次申请时才评估增长。
+maximumCapacity         -1          所有已保留和正在预留槽位的合并硬上限；-1 表示没有配置上限。
+directoryCapacity       1024        固定块目录项数，不是桶数；单块最多 65535 槽。
+protectionRecordCount   128         同时借用的固定保护记录数，要计入并发调用和回调重入。
+inlineScalarValues      true        类型允许时启用整数键值独立副本缓存。
+lookupCacheCapacity     4096        缓存格数量，非 0 时须为 2 的幂；0 关闭缓存。
+growPolicy              空          默认每次申请增加 max(64, currentCapacity/2) 槽。
+shrinkPolicy            空          默认关闭自动缩容。
+m_onGrowth              空          关闭实际增长通知；非空时回调接收实际新增槽数及累计成功增长次数快照。
+
+maximumCapacity 只有 -1 这个负值合法，有限上限不得小于 initialCapacity。目录和保护记录数量不能为 0。-1 仍受固定目录、地址空间、类型大小和系统内存限制，不代表无限容量。
+有限上限计算的是槽位而不是有效键数量或字节数。准备中的候选、退役旧值、待释放块、记录缓存等也占预算。更新已有键需要新槽，因此即使 size() 小于上限，也可能因暂不可回收的资源而写入失败。不要把上限设成“有效条目数刚好够用”并假定更新永不失败。
+configurePool 只能在外部静止且逻辑为空时调用，失败保留原池。它会准备替换池，配置期间的瞬时系统内存不等于单个池的配置预算。setPoolPolicies 也要求外部静止，但不要求逻辑为空。
+
+以下示例演示固定增加 128 槽，以及整块连续空闲 5 秒后允许缩容。它只是策略示例，不是所有负载的推荐数值。
+
+```cpp
+#include "LockFreeHashMapAPI.h"
+#include <new>
+#include <stdint.h>
+
+/** 为静止空表设置有限池和示例策略
+@param [in,out] map 已初始化、没有其他调用且逻辑为空的表
+@return 配置状态，成功仍为 m_committed=false
+*/
+LockFreeHashMapResult configureExamplePool(LockFreeHashMap<int32_t, int32_t>& map)
+{
+    try
+    {
+        LockFreeHashMapPoolConfig config;
+        config.initialCapacity = 256;
+        config.maximumCapacity = 8192;
+        config.directoryCapacity = 128;
+        config.protectionRecordCount = 128;
+        config.growFreeThreshold = 16;
+        // 输入为容量观测，返回本次新增槽数，不是目标总容量
+        config.growPolicy = [](const LockFreeHashMapGrowContext& context) -> size_t
+        {
+            (void)context;
+            return 128;
+        };
+        // 只请求初始容量以外的可复用空闲部分，实际释放还须满足整块及保护条件
+        config.shrinkPolicy = [](const LockFreeHashMapShrinkContext& context) -> LockFreeHashMapShrinkDecision
+        {
+            size_t count = context.currentCapacity > context.initialCapacity ?
+                context.currentCapacity - context.initialCapacity : 0;
+            if (count > context.reusableFreeCapacity)
+            {
+                count = context.reusableFreeCapacity;
+            }
+            return LockFreeHashMapShrinkDecision(count, 5000);
+        };
+        return map.configurePool(config);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapNoMemory);
+    }
+    catch (...)
+    {
+        return LockFreeHashMapResult(LockFreeHashMapUserException);
+    }
+}
+```
+
+策略规则：
+- growPolicy 返回“增加多少槽”，返回 0 拒绝增长；库会按剩余额度截断请求。successfulGrowCount 记录初始预分配之后成功发布的扩容批次数。缩容回调中的 hasSuccessfulGrow 与这一次传入的 successfulGrowCount 对应，次数大于零时为 true。并发增删期间，容量和空闲槽数仍为弱一致观测。
+- 正阈值在成功取槽后空闲数不高于阈值时评估预增长。预增长失败不撤销本次已取得的槽，不能据此把已提交操作判成失败。
+- shrinkCount 是请求释放槽数，实际按可安全释放的整块截断。idleMilliseconds 为 0 表示关闭新缩容，不是立即释放；块重新使用后会重新计连续空闲时间。
+- 上下文是弱一致观测，不是容量预留凭据；策略可被并发或多次调用，需线程安全、简短，不阻塞等待，不递归调用同一个池，也不要在回调中重新配置或销毁该表。
+- 库拥有策略句柄，但回调捕获的裸指针和引用仍由调用方保证寿命。准备策略包装时的分配、复制异常由调用方处理；执行策略时的异常由库转换成失败状态。
+- 不直接复制 std::function 构造策略，当前接口明确禁用该路径。已有共享 std::function 时使用 LockFreeHashMapGrowPolicy::fromShared(ownedFunction) 或对应 ShrinkPolicy::fromShared；包装准备仍需要异常边界。
+
+库没有后台维护线程。修改调用会分摊清理；没有调用时，时间过去并不自动触发释放。需要主动回收或按空闲时间缩容时，由同实例唯一的外部维护者周期调用 maintain(workBudget)，检查 m_status 和 m_count。
+maintain 可与普通数据操作并发，但同实例的多个 maintain 不能彼此并发，也不要从回调递归调用它。workBudget=0 不做维护；预算按桶和位图字计算，整段旧链处理、固定目录扫描和用户析构耗时并不是严格的微秒或节点上限。一次 m_count=0 不证明没有完成节点回收，它只表示本次未释放整块容量。
+
+poolStats(stats) 返回 LockFreeHashMapResult，必须检查 m_status；失败保持 stats 不变。统计是弱一致观测，各字段不保证来自同一时刻，不可用作“先检查再写入”的预留。
+主要字段：capacity 已发布保留槽；reservedCapacity 未发布预留；budget 二者合并预算；peakBudget 历史高水位；reusableFree 可复用空闲；cachedFree 为其中记录缓存部分；occupied 包括候选、在用、退役占用；retired 统计已登记退役代际的槽，包含等待安全摘除的头部标记、已退役或正在回收的槽；closedCapacity 为关闭且等待安全释放的块容量。
+当前键值合并存放，keyNodes 和 valueVersions 不代表需要再相加的两套独立节点池。retainedNodeCount() 也是占用观测，不等于 size()。
+retainedBytes 是结构、池、桶、保护记录和缓存等申请载荷字节的估算，不是进程 RSS，不包含键值内部另行分配、分配器开销、标准库 shared_ptr 控制块管理开销及外部 Snapshot。已建立的内部身份计数缓存计入其载荷大小。评估业务总内存时，还需计入这些外部分配和拥有引用。
+systemAllocationCount 只统计块对象、槽数组及位图数组的申请尝试，不能当成整个业务调用链的分配总数。lookupCacheBytes包含副本数组元素及63字节对齐余量，不包含系统分配器额外开销。casRetries 当前未采样，值为 0 不能解释为无 CAS 重试。
+整数副本缓存仅对不超过 8 字节的内置整数键和值及默认相等比较器适用，其他类型不分配该数组。它占固定元数据内存，与 maximumCapacity 槽位预算不同；小表应按负载衡量，必要时设置 lookupCacheCapacity=0。缓存查询只检查一次固定容量，关闭时不为缓存读取容器代次；真正节点查找仍在保护范围内核对代次。
+
+六、clear、回收和安全退出
+
+tryClear()/clear()：逻辑清空，不等待全表析构；旧代值由后续写操作和 maintain 回收。clear 与其他操作重叠时，一个成功写入可能在线性化顺序上发生于 clear 之前，所以不能以“线程后来返回成功”推断 clear 后一定能找到它。clear 返回后新发起的写入仍可加入数据。
+
+clearAndFreeMemory()：必须外部静止，清空并释放全部池批次，保留桶、固定元数据、缓存及配置；不等于把该对象占用的全部字节释放到零。身份空间未耗尽时，之后允许按配置重新增长，显式释放不受自动缩容初始容量下限约束。它不会恢复已经耗尽的代次或版本空间，这种情况应建立新实例。
+
+析构：必须停止所有对该实例的使用，包括数据调用、维护、回调和借用代理；析构后才释放该实例的剩余固定资源。拥有独立副本的 Snapshot 和其中的业务 shared_ptr 可继续存活。
+
+推荐退出顺序：停止接纳新任务 → 通知工作线程退出 → 等待全部在途调用、回调和维护者结束 → 清理借用代理 → 由拥有者析构表。不能仅设置一个停止标志就立即析构。
+
+暂停线程会影响回收：操作持有保护期间被长时间暂停，可能使其代际之后的多批旧值无法回收，还可能暂占记录缓存。有限池在retryCapacity=false时明确返回资源不足，true时等待可复用容量；但是这不表示任意长暂停下仍能无限成功写入。需要限制内存时配置有限 maximumCapacity，并在业务上处理拒绝与背压。
+正常的延迟回收、空闲池保留、外部 Snapshot 持有业务对象，都不能直接按“删除后 RSS 未下降”判成泄漏。排查时应区分逻辑条目、退役资源、池空闲容量、外部拥有引用以及运行库保留。
+
+七、多线程、遍历及多进程边界
+
+同一有效实例的 find/get/contains、条件创建和修改、删除、take、clear、弱统计及遍历可并发使用，前提是调用参数及业务类型满足各自合同。
+configurePool、setPoolPolicies、clearAndFreeMemory、析构要求外部静止。maintain 要求同实例唯一维护者，可与数据操作重叠。库不会为这些前提自动等待其他调用者退出。
+
+每个并发调用使用独立的输出变量和 Snapshot；不能让多个线程同时修改同一个输出对象，也不能在调用期间并发修改作为输入传入的键、值或策略句柄。同一 shared_ptr 控制块支持多份句柄的所有权管理，不意味着同一个句柄变量可以被无同步读写。
+
+forEachResult(function) 接收仅在当前回调内有效的 const KeyType&、const ValueType&，返回状态和正常完成次数。节点发布后，键和值都以 const 对象存储。遍历回调只能接收只读引用或值副本；要修改条目，按键调用 trySet，或用 find 取得版本再调用 compareExchange。若 ValueType 是 shared_ptr，这项约束保护句柄本身，指向的业务对象仍由调用方同步。
+直接传入有类型的空函数指针、或通过 std::ref/std::cref 借用空函数指针时，forEachResult 返回 InvalidArgument、完成数为 0，forEach 返回 0。若回调在同一线程清除了借用的指针，下一次交付前停止，forEachResult 返回 InvalidArgument 和此前正常完成的数量。调用方须保持被借用对象有效，并同步其他线程对它的修改。回调可重入普通数据接口，但需额外保护记录，不可把借用的引用或内部地址保存到回调之外；需要延长寿命时复制值或业务 shared_ptr。
+回调对象的复制、移动、执行异常会被捕获并统一返回UserException，包括这些阶段抛出的std::bad_alloc；已执行回调及其业务副作用不会回滚，抛异常的那次不计入正常完成数。forEach 只返回数量，不提供详细错误，需区分失败时使用 forEachResult。
+复制操作自身必须具备异常安全：库只能捕获异常，无法替用户类型回收其复制构造中丢失的资源。特别是 VS2013/v120 的 std::function 堆存储目标复制失败时，标准库 _Func_impl::_Copy 缺少释放路径；不要让遍历复制这种包装。已有 std::function 回调可使用 map.forEachResult(std::ref(callback)) 或 std::cref(callback)，避免复制内部目标；此时借用原回调，调用方保证其寿命和并发安全，状态修改作用于原目标。直接传递具备异常安全的普通函数对象也可以。
+遍历、keys()/values()/toVector()、size()/empty() 都是弱一致观察，不构成全表事务快照。并发修改时不能用遍历结果证明精确集合；需要一致集合应由上层协调写入。遍历顺序不确定，不应用于最高优先级选择。
+keys()/values()/toVector() 的元素复制或扩容失败会清空结果；空结果也可能表示失败。返回容器本身的构造、复制、移动仍可能抛异常，调用方需要捕获边界。VS2013/v120 Debug 下，空 std::vector 也可能申请迭代器代理，不能因结果为空就假定没有分配或异常。
+
+多进程可以各自创建独立 Map，各进程之间不自动共享数据。同一个 Map 对象不支持直接放入共享内存供多个进程使用：内部包含进程内地址、堆分配、shared_ptr 控制块和本地回收状态。不要跨进程发送这些地址或版本令牌充当共享句柄。
+多个独立 Wasm 实例也不能直接交换表指针；同一 Emscripten pthreads 运行环境及其共享线性内存内的线程按多线程合同使用。业务 IPC 应通过消息或明确的共享内存协议交换数据，并由各进程维护自己的缓存。
+
+八、失败处理及异常边界
+
+下面名称均省略 LockFreeHashMap 前缀，代码中必须使用完整枚举名：
+Ok：本次正常完成；是否修改数据仍看 m_committed。
+Exists：insertIfAbsent 已观察到已有条目，输出为该胜者的拥有快照。
+NotFound：本次观察未找到条目，或条件修改时条目已不存在。
+VersionMismatch：实例身份或条目版本不匹配。重新读取并按业务决定是否继续，不可改成无条件覆盖。
+CapacityLimit：已保留与正在预留的容量触及硬上限，当前没有可安全借用的槽位。包括在用或尚不能回收的旧值占满、增长预留尚未发布、活动保护记录缓存占用，以及块借用计数不足且已无法再扩容。调用方统一按容量不足处理，可限制业务接纳或在下次初始化时调大容量配置。失败时本次写入未提交。
+ReservationBusy：仅try数据接口在retryContention=false时报告未提交竞争；不表示容量、预留或系统内存不足。普通接口内部持续重试，没有次数上限。
+GrowthDeclined：增长策略返回 0，拒绝扩容。
+NoMemory：库捕获到的内存申请失败；输入准备阶段的失败也需由调用方捕获。
+UserException：用户哈希、比较、复制或回调异常被转换；应修复具体用户函数，不能一律重试。
+InvalidArgument：配置、桶数等参数不合法。
+ProtectionUnavailable：本次接纳扫描未取得空闲保护记录；不保证返回时所有记录仍被占用。例如仅有一个线程时，forEachResult 的回调里调用同表 find，外层遍历和内层查询分别需要一条记录。配置 1 条时内层返回 ProtectionUnavailable，配置 2 条时内层可读到快照；回调退出后记录可复用。估算预算时应把各线程的嵌套深度一起计入。
+VersionExhausted：不可回绕的身份空间耗尽；不能靠无限重试恢复，按具体操作结果停用写入并规划更换实例。
+Cleared：内部定位识别到尚未提交的操作受 clear 代次切换影响。当前公共写入口在允许竞争重试时重新尝试，否则转换为ReservationBusy；调用方不要依赖一定能观察到Cleared。
+Unsupported：所需原子后端不是无锁，或KeyType/ValueType的对齐超过std::max_align_t等初始化条件不支持。初始化检查节点链接、指针、代次、带符号计数差量、槽位状态、容量以及布尔标记所用原子类型的无锁能力。通过status()检查；这不是瞬时容量不足，不能靠重试或增大池容量恢复，也不能假定库会静默换成加锁实现。
+DirectoryFull：固定块目录预算不足；即使 maximumCapacity=-1 也可能发生。
+NotEmpty：configurePool 时逻辑表不为空；先完成业务停用和清空，外部静止前提仍需独立保证。
+
+try接口参数顺序如下，所有接口均返回LockFreeHashMapResult：
+trySet(key, value, output=nullptr, retryContention=false, retryCapacity=false)
+tryInsert(key, value, retryContention=false, retryCapacity=false)
+tryInsertIfAbsent(key, value, output, retryContention=false, retryCapacity=false)
+tryCompareExchange(key, version, value, output, retryContention=false, retryCapacity=false)
+tryErase(key, retryContention=false, retryCapacity=false)
+tryEraseIf(key, version, retryContention=false, retryCapacity=false)
+tryTake(key, output, retryContention=false, retryCapacity=false)
+tryClear(retryContention=false, retryCapacity=false)
+
+tryInsert不返回快照，已存在时返回Exists且不覆盖；tryInsertIfAbsent的output是Snapshot引用，插入成功或Exists时分别获得新值或胜者。tryCompareExchange的output是Snapshot指针，可以显式传nullptr跳过快照，但没有默认值，不能省略该参数；普通compareExchange则允许省略。tryTake的output是Snapshot引用，成功取走时写入。上述输出在未提交失败时保持不变，Exists是取得已有条目快照的正常分支。
+
+普通插入、替换、删除、take及下标赋值等价于retryContention=true、retryCapacity=false：持续重试竞争，但实际资源不足返回失败。tryClear的两个开关保留统一签名，当前实现均不使用：清空不申请容量，重叠调用可共用已发生的代次推进，不因CAS失败返回竞争繁忙。
+仅显式retryCapacity=true时才等待容量；该选择没有超时或取消，调用方必须保证容量能够由其他执行者或策略恢复，永久满池不能自行恢复。容量不足先快速重试4096次，此后每次重试前等待1毫秒；计数饱和，不因夹杂CAS竞争重新开始快速重试。实际间隔还受系统调度影响，不是精确的1毫秒完成保证。CapacityLimit、ProtectionUnavailable、DirectoryFull和GrowthDeclined按容量开关处理；真实分配失败、用户异常、版本失效不无限重试。外层回调仍保护本表时，容量不足直接返回资源状态，防止自等待。已提交结果绝不重投；条件版本不会自动刷新。
+
+兼容接口 set/insert/erase/remove 返回 bool，失败原因被合并；value 返回值或默认值；operator[] 返回借用代理，赋值未提交时抛出 LockFreeHashMapAssignmentError，通过 status() 读取具体错误码；该异常对象保存错误码时不申请内存。关键发布和资源登记优先使用结果接口。operator[] 不是 std::unordered_map 的可修改值引用，也不应假定读取它会插入默认条目。
+
+value及代理隐式读取先复制默认值再调用get；未找到时保留默认副本，但用户赋值或标准库赋值抛异常可能留下部分修改，因此不能把任何读取失败都理解为严格返回未改变的默认值。默认值构造、返回值复制以及创建代理时的键复制异常由调用方处理。代理之间赋值先用find读取来源：仅NotFound时写入ValueType()，其他读取失败抛LockFreeHashMapAssignmentError；对同一个代理对象自赋值不执行读写。
+
+下标赋值是允许向外抛异常的特例，例如：
+try
+{
+    map[key] = value;
+}
+catch (const LockFreeHashMapAssignmentError& error)
+{
+    // error.status() 区分容量不足、内存申请失败、用户类型异常等；目标没有提交本次赋值。
+}
+普通业务优先使用 trySet 并检查 m_status/m_committed，不需要为了库内申请失败捕获此异常。代理之间赋值先取得来源快照；来源不存在时使用默认值，来源读取失败抛出上述异常并保持目标不变。调用表达式本身的键复制、默认值构造等仍可能抛出用户类型的原异常。
+库内捕获不等于调用方可以完全删除 try/catch。调用前构造 vector/string/策略、构造自定义哈希器和比较器、创建下标代理时复制键、value 的默认值及返回值构造、导出容器返回过程，都可能需要调用方边界。
+析构及自定义删除器禁止抛异常；捕获边界不能修复释放后使用、数据竞争或析构中抛异常造成的未定义行为。当前产品代码不使用手动 abort/assert 处理运行期错误，但不能承诺违反调用合同仍不会崩溃。
+
+九、无锁范围和性能使用建议
+
+完整数据见第十三节“性能实测明细”，可按平台、接口和值类型查找。下列常用负载可供接入时估算成本。
+
+本机 Windows x64 Release（i9-14900HX）在 256 个整数键、4096 个桶、纯读负载下，当前版单线程每秒约 1.991 亿次，4 线程合计约 7.486 亿次。将 4 线程负载改为 95% 读、5% 写，每秒约 1.910 亿次。相同规模的 shared_ptr 值纯读，单线程每秒约 4090 万次，4 线程合计约 1.441 亿次。以上均为五轮吞吐中位数，仅适用于对应键分布和值类型。32 线程超过本轮可用的 29 个逻辑处理器，重复测量波动大。
+在同一台电脑的 Node pthreads 宿主执行 Wasm，整数键单线程纯读在 Wasm32 每秒约 1.459 亿次，在 Wasm64 每秒约 7359 万次。Linux、macOS、Android、iOS 和微信宿主缺少对应实测数据。Windows 的 4096 键覆盖写场景中，clear 前整数值表计量到 515515 字节、shared_ptr 值表 463100 字节，工作阶段两者均新增 0 次堆分配。这些值是夹具统计的堆分配请求字节数，包含池及元数据。
+单次读取受桶内链长、缓存命中以及值的复制方式影响；同键条件写入还要核对版本并竞争提交；暂停的保护者可能延迟回收。全表遍历、导出和实际释放内存还取决于桶数、条目数和用户析构成本。对 status、bucketCount、配置赋值和错误码访问等简单观察，不需要分别发布吞吐数字，验证返回含义和边界即可。
+
+同一 API 的并发执行机会：允许重试的CAS竞争先直接重试，连续失败后yield，再以局部抖动错开退让频率；容量等待独立采用4096次后每次休眠1毫秒；库不改变线程优先级，不建立排队锁，不等指定持有者释放。单次调用仍保留原请求。
+成功调用不附加定期 yield，避免把无竞争快照和普通修改变成额外调度点。竞争路径的退让用于减少持续空转；它不是每条线程成功完成的时限承诺。
+附带维护每个桶最多因竞争重启两次，下次维护继续推进；此限制不用于拒绝数据操作。维护仍按桶/位图字计量，不承诺长碰撞链的固定步骤上限。并发 clear 可以共用在其调用期间发生的代次推进，返回结果仍表示清空已经发生；它们不必各自争抢另一次代次推进。
+CPU 时间片由操作系统调度。相同优先级不代表每条线程调用次数严格相同，本库也不能保证宿主不暂停某线程；退让是降低持续空转的措施，不是 wait-free 或严格 FIFO 公平证明。应分别观察同一函数各线程的成功次数、无进展间隔及 CPU 时间，不把生产者和消费者执行次数不同认作饿死。
+六端维持同一 API 和数据语义。原生及 pthreads Wasm 使用标准线程退让；单线程 Wasm 不执行竞争 yield。显式容量等待统一使用标准休眠接口；Emscripten 单线程运行时以忙等实现休眠，不能让同线程 JavaScript 回调释放容量，不得依赖这种同线程恢复条件。等待设施异常保留原始资源错误，不改报 Unsupported。调度精度、竞争胜者和时间片不属于跨端一致性承诺。
+库自身数据结构、池申请和退役回收不使用互斥锁、读写锁或等待持有者退出的自旋锁；依赖必要的原子操作，初始化检查支持条件。此处的无锁不等于 wait-free，也不承诺单次调用在固定时间内完成或每个竞争者都不会饥饿。
+系统分配器、标准库 shared_ptr 实现、用户哈希/比较/复制/析构、策略和业务回调可能包含同步、系统调用或长耗时工作，因此不能把整个业务调用链描述成“绝对没有锁或等待”。
+
+性能建议：
+
+先按所需语义选择成本合适的接口：
+实际需要 | 推荐接口 | 必须保留的语义及成本
+仅判断键存在 | contains 或 count(key) | 不复制值，但 false/0 合并查询失败，不能当作精确错误码。
+仅取得值副本 | get(key, output) | 不创建外层 Snapshot；复制成本取决于 ValueType，vector 会复制元素，shared_ptr 只增加拥有引用。
+同时取得值和版本，或必须分辨失败 | find | 为独立 Snapshot 分配并复制 ValueType；ValueType 本身是 shared_ptr 时仍有外层快照的成本。
+无条件写入且不需要返回值 | trySet(key, value) | 不传可选输出，避免额外快照；节点及 ValueType 的构造成本仍然存在。
+按观察版本更新且不需要新快照 | compareExchange(key, version, value) | 保留条件更新语义，省略可选 Snapshot 指针。
+原子查找或创建 | insertIfAbsent | 包含胜者快照的准备成本；不能用两次普通操作换掉这项原子语义。
+批量只读处理 | forEachResult | 借用节点中的 const 引用，避免逐条 Snapshot；回调需短小，引用不得逃逸。
+需要可脱离表使用的整个集合 | keys/values/toVector | 分配和复制集合；并发时是弱观察，错误会与空结果合并，不适合每次读写都调用。
+
+1. 先估计峰值有效键数和散列分布，再选固定桶数。可以把桶数接近或大于峰值键数作为低碰撞调优的起点，再看真实负载；它不是保证吞吐的公式。桶数向上取整到2的幂且不会随池扩容 rehash。全碰撞首先修正散列；继续增加桶数不能分散完全相同的哈希值。
+2. 使用带 config 的构造函数直接预留常用容量，减少运行中的系统分配及默认池被替换的开销。maximumCapacity 要同时覆盖有效节点、并发候选、退役资源和预留；暂停保护者能推迟回收，不存在适用于所有负载的固定余量比例。
+3. 分别配置目录和保护记录。directoryCapacity 限制块数量，protectionRecordCount 限制同时受保护的调用及重入；它们不是业务键数。小批次增长过多可能先耗尽目录，盲目放大所有参数又会增加固定内存和扫描成本。策略应以短小、可并发的计算为主，不在策略里做日志、I/O或等待。
+4. growFreeThreshold=0 适合已经预留足够容量且希望减少预增长工作的场景；正值可以提前触发增长评估，但并不消除分配开销，也不保证每次都真实扩容。持续稳定的热负载优先避免反复扩缩容；需要降低空闲占用时再配置合适的连续空闲时间，由唯一维护者执行 maintain。
+5. 大型 vector/string/业务对象可改为不可变 shared_ptr 持有，在表外完整构造，发布后只读。更新创建新对象并按版本替换；不要保留可修改的别名并同时读写内部内容。节点池不会接管 vector/string 内部分配、业务对象的分配或外部快照的保留。直接使用复杂值仍受支持，只是复制成本不同。
+6. 热点缓存只需拥有值且能接受 bool 失败语义时用 get；若未找到后准备昂贵资源，需要精确区分错误就先用 find 确认 NotFound，再创建并 insertIfAbsent。任何预查都不能代替最终条件发布；竞争失败的候选及时释放，采用返回胜者。
+7. 整数副本缓存只适用于支持的内置整数键和值及默认比较器，不能把其收益套用到 shared_ptr/vector。保持常见配置后用 poolStats 核实实际启用与内存占用；lookupCacheCapacity 必须为0或2的幂。例如对 int 键和值，依次写入键 1 和 3。配置两格时两个键复用同一格，后续读取键 1 要回表；配置四格时这两个键各有一格。表中的两项始终独立。选择格数时应结合热点键的低位分布、空闲保护记录和固定内存预算。自定义哈希仍按其公开契约执行，不要为启用优化而破坏等价键的哈希一致性。
+8. 避免热点路径重复 contains→get，或每次操作后 count、poolStats、keys/values。count/统计有扫描成本，导出有集合分配成本；它们是观察接口，不是业务同步工具。需要精确业务接纳上限时使用业务自己的责任协议，不能拿弱计数先判断再提交。
+9. 缩短值复制、哈希、比较、析构和遍历回调。不要在持有回调借用时执行网络发送、磁盘读写、等待其他任务或长时间休眠；先取得适合的独立业务拥有对象，再在回调外处理。长期保存独立 Snapshot 不占住池节点保护记录，但其值副本及共享业务对象仍消耗外部内存。
+10. 同键写入必须竞争同一逻辑条目，线程数增加不会自动线性扩展吞吐。按真实业务拆分独立实例可减少共享热点，但会改变跨表观察和原子性边界；库不会替业务实现多键事务或优先级调度。不要把提高生产线程的OS优先级当作本库公平性修复。
+11. 维护采用合适预算并观察 retired、budget、systemAllocationCount 的趋势。maintain 的预算不是严格时间上限；全碰撞长链和用户析构仍可能耗时。clear 只切换可见代次，clearAndFreeMemory 要求外部静止，不应作为频繁压低RSS的热路径动作。
+12. 用目标端的优化构建，分别测冷启动、预热后的稳态、热点/散列碰撞、真实值大小、读写比例和线程数；同时看吞吐、尾延迟、错误和资源回落。日志、计时采样、测试输出共享缓存行、CPU绑定、其他进程负载都会影响结果。比较不同参数或调用方式时使用同一测试负载和环境，并保留每轮数据，不只挑最好的一轮。
+
+本库的池化不等于整条调用链没有 new/delete，也不保证每个操作固定提升某个倍数。按“先明确语义和瓶颈 → 改一个参数或调用方式 → 同条件比较 → 核验错误与资源 → 保留有证据的方案”调优。
+
+十、六端一致性与 Wasm/微信小程序
+
+Linux ARM 构建与接入
+从仓库根目录构建。32 位 ARMv7 hard-float 选 BIT=arm32，64 位 AArch64 选 BIT=arm64。两个 ABI 分别使用独立的构建目录和 SDK 输出目录。以下是 Linux 上发布 ARM64 静态库的命令。
+  cmake -S src/LockFreeHashMap/scripts -B build/hashmap-arm64 -DBIT=arm64 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$PWD/build/sdk-hashmap-arm64"
+  cmake --build build/hashmap-arm64
+构建 ARM32 时将两条命令中的 arm64 均改为 arm32。动态库使用 DLLLIB=dll，并另选构建和输出目录。Linux ARM 原生编译可用本机编译器；从 Linux x86 交叉编译可安装与目标匹配的 arm-linux-gnueabihf-g++ 或 aarch64-linux-gnu-g++ 及配套 C 编译器和 sysroot。使用自选工具链时传入 -DCMAKE_TOOLCHAIN_FILE=/绝对路径/toolchain.cmake。构建会校验目标架构与实际指针宽度。
+同一 CMake 工程中链接 LockFreeHashMap 目标即可包含 "LockFreeHashMapAPI.h"，目标向上层传递 C++11、线程及所需的原子链接库。单独消费已发布的文件时，将 SDK 的 include 加入头搜索路径，通过 <LockFreeHashMap/LockFreeHashMapAPI.h> 包含公开头，使用目标 C++ 工具链和线程支持链接。如果目标工具链需要 libatomic，最终链接时在使用这些符号的对象或静态库之后加 -latomic。应用程序实例化模板，头文件、工具链和库应使用相同 ABI。
+建表后先检查 status()。CPU、ABI 和标准库须对实现所需的指针、计数及 64 位原子提供无锁支持；缺少能力时初始化返回 LockFreeHashMapUnsupported。已用 QEMU 的 Cortex-A15 与 Cortex-A57 模拟 CPU 跑通静态库、动态库示例和并发用例。Linux ARM 真机性能仍缺实测数据。
+
+六端的 C++ 接口、结果状态、所有权、条件版本、池配置及调用顺序一致。不同位宽、标准库、原子后端会影响可用性、布局、内存占用和性能，不保证二进制 ABI、哈希分布、遍历顺序或并发竞争胜者一致。初始化 Unsupported 是明确失败，不是功能成功。
+平台内部适配包括单调时钟、位扫描、数值 TLS 扫描提示及当前调用栈的保护对象链；Windows 且 _MSC_VER < 1900 的分支使用 QPC，其他路径使用 steady_clock。业务无需根据平台改成另一套 Map API。Wasm 单线程构建没有真正的线程并行；pthreads 构建的共享访问需要宿主实际提供线程和共享内存能力。
+
+模板应在使用它的上层 C++ 业务模块中实例化并一起编译为 Wasm。仅编译包含头文件的本库 .cpp，不会自动导出 JavaScript 可直接操作的所有模板组合。JS 与业务 Wasm 的交互由业务模块负责，本库不另设 Wasm 专用 C API。
+
+异常参数：使用 -fexceptions 时，编译使用模板的源文件以及最终链接均应启用。Emscripten 3.1.74 的相关配置示例如下，其他工具链版本需核对其设置项：
+编译：-std=c++11 -fexceptions
+链接：-fexceptions -sDISABLE_EXCEPTION_CATCHING=0 -sABORTING_MALLOC=0
+这只是相关参数，不是独立完整的构建命令；优化、入口、内存、加载及业务导出按实际工程设置。分离编译、依赖库和最终模块要使用兼容的异常方式，不能只给本库空 .cpp 加参数。
+
+-fexceptions 使用 Emscripten 的 JavaScript 异常支持；-fwasm-exceptions 需要宿主支持原生 Wasm 异常处理。采用原生方式时编译和链接均需一致，不能同时照搬上面的 -sDISABLE_EXCEPTION_CATCHING=0；Emscripten 3.1.74 不接受这一组合。选择异常方式时应以目标宿主能力及实际调用成本为依据，不能假定所有微信宿主均支持原生 Wasm 异常。
+上述两种异常机制的官方说明：[Emscripten C++ 异常支持](https://emscripten.org/docs/porting/exceptions.html)。
+
+多线程构建另需在编译和链接阶段使用 -pthread，并满足 Emscripten 的共享内存与 Worker 运行环境要求；单线程包和线程包应分别构建。存在 Worker API 本身不能证明某宿主已满足 pthreads 需要的全部能力。
+依据：[Emscripten pthreads 文档](https://emscripten.org/docs/porting/pthreads.html)。
+
+微信小程序接入从 Wasm32 单线程包开始，核对真实宿主的加载器、Emscripten 胶水及 imports、异常捕获、内存失败和时间源，再评估线程能力。构建成功或能在其他 JavaScript 宿主运行，不代表微信宿主已满足这些条件；Memory64 和原生 Wasm 异常也需单独确认支持。
+本库可面向 Wasm 编译，微信实际运行需要业务模块完成宿主适配和验证。禁用异常捕获会破坏本库的异常失败合同。其他平台也应按实际工具链、原子后端和业务类型核对目标端行为。
+
+十一、典型接入场景
+
+ProcessWork 的 PID/名称缓存：先完成打开、映射、长度及进程身份检查，再条件发布完整的拥有对象；失败候选自行释放；旧发送者只按其持有的条目版本淘汰。两个缓存的更新不具有跨表原子性，上层仍需规定一致性和修复方式。PID 复用的业务身份不能只靠整数 PID 判断。
+管理器线程注册表：按唯一业务标识条件登记，完成或取消路径按版本删除或 take；移出表后，工作线程、回调和外部拥有引用的退出仍需管理器协议。
+网关会话/请求表：用拥有引用保持在途对象存活，旧连接清理必须核对版本；同一请求版本的摘除用 take 竞争终态处理权。表内删除不等于网络请求取消已完成，也不替代发送队列和完成回调的责任交付。
+最高优先级排序由 LockFreeMap 及上层调度承担，本哈希表不暗加任何排序保证。
+
+十二、设计思路与资源回收
+
+实现把逻辑发布、节点保护和内存复用分开处理：调用方获得明确的提交结果，读取期间节点保持有效，退役资源在安全后复用。具体算法位于 LockFreeHashMap.inl、LockFreeHashMapPool.inl、LockFreeHashMapEpoch.inl 和 LockFreeHashMapValueCache.inl。
+
+设计按职责分为五层：
+1. 固定桶目录负责定位，不进行在线rehash，避免额外引入目录迁移、旧目录生命周期和暂停迁移者的协助协议。代价是调用方要预估桶数，池增长不能解决坏散列。
+2. 不可变节点及完整版本负责逻辑数据。写入先构造候选再原子提交，读取不会看到半构造的键值；代价是替换仍需候选空间。版本绑定独立实例身份，不能用值相等、节点地址或OS线程编号代替版本判断。
+3. Epoch保护域负责借用与回收安全。固定记录控制同时在途保护数量；回收扫描不等指定线程退出。长时间暂停的受保护操作会拖延复用，有限容量以明确错误反馈资源压力；不宣称暂停线程加无上限配置时仍有固定内存上界。
+4. 节点池负责统一槽位预算。位图分配、独立增长预留、退役位和整块释放分别处理；缓存槽也计入容量。内存池减少重复节点分配，但不把外部业务对象、快照和值内部动态数组变成免费资源。
+5. 值副本缓存、低频竞争退让及遍历优化负责降低常见路径成本。它们必须保留结构提交、条目身份和回收协议，失败时回退完整路径，不另加锁或隐含排序。
+
+两种读取寿命必须区分：普通受保护读取和遍历回调在调用期内借用节点；find返回的Snapshot是已经复制好的独立拥有对象，返回后不继续占用节点保护记录。ValueType为shared_ptr时，Snapshot.m_value还包着一层ValueType，需要先解引用外层快照再使用业务shared_ptr。
+快照身份采用按保护记录懒建立的拥有者缓存，减少不同线程反复修改同一个实例引用计数造成的缓存行争用。每条固定记录最多保留一个拥有者，拥有者只持有原实例身份，不持有表、池或记录，因此快照可越过表析构继续存活，也不形成所有权循环。缓存分配失败时直接共享原身份，不使原本可完成的操作失败。首次使用有额外申请和引用计数成本；之后复用，数量受 protectionRecordCount 限制。不同拥有者指向同一身份地址，但 shared_ptr 控制块观察结果可以不同，业务不能把控制块当作版本身份。
+clear通过切换非回绕代次使旧数据逻辑不可见，物理摘除和回收随后推进。这个分离使清空不必等待每个业务值析构，也意味着清空后的槽位不一定立刻可用，统计和业务接纳不能混成一条原子事务。
+
+常见路径的成本控制及边界：
+- 标准整数键、默认比较器的链式读取在保护期内先排除异键，减少碰撞链检查；完整键匹配后仍检查删除标志和代次，不重复比较等价键已确定一致的哈希。非整数键及自定义比较器使用通用比较路径。
+- 整数副本缓存先检查完整键，键不匹配时省去代次和独立值字段读取；键和值都不超过32位时共用一个64位原子字，宽类型仍完整保存各字段。命中路径检查完整缓存代次、顺序一致的容器代次及末次副本身份。
+- forEach 与集合导出共用向前遍历，保存固定桶目录结束位置，桶内容使用原子读取；公开遍历在回调正常返回后计数，内部集合导出省略这份重复计数。并发更新下仍是弱一致观察。
+- 桶及节点链接以完整 uintptr_t 保存地址及低位标记，封装在单字原子中，成功和失败 CAS 均使用 seq_cst。必要的六十四位字段显式满足八字节对齐；编译期布局约束、构建期 ABI 探测和运行期原子能力检查共同约束可用后端。
+- CAS 竞争退让缓和持续空转，不建立票号队列或等待某个持有者，因此不提供严格 FIFO 或 wait-free 保证。操作系统调度、分配器和用户代码仍有独立成本。
+
+键和值合并在一个不可变节点槽中。替换先准备新槽，再通过旧节点后继上的不可逆转发标记提交并帮助摘除旧槽；删除标记现有后继，不另分配墓碑节点。物理摘除后按保护代际延迟析构，不靠永久保留历史链维持引用安全。暂停线程仍可能推迟多批退役资源的回收，其容量影响见第六节。
+
+删除桶头时，需要确认可能保存旧桶头的观察者已退出；条件未满足时保留不可逆的删除前缀，插入可以用新候选替换此前缀，不等待暂停观察者。物理摘除后重新取得退役代次，覆盖保留期间进入的新读者，防止过早复用及桶头地址复用引起的 ABA。
+
+回收者通过原子交换领取一个位图字的退役责任。尚不安全的位归还，安全对象析构完成后才发布可复用状态；领取期间仍保留占用位及块租约。并发新退役的位按位合并，不覆盖其他线程新发布的回收责任。
+
+需要节点保护的操作借用固定保护记录。TLS 保存数值扫描提示，以及当前线程尚未退出的栈上保护对象链；扫描提示记住实际接纳下标，但每次仍必须重新通过 CAS 借用记录，不保存池记录所有权。保护对象链仅用于识别同域回调重入，避免显式容量等待依赖本线程的外层保护退出；它不写入共享池记录，按调用栈顺序退出时解除链接，不延长实例或节点寿命，也不依赖线程退出回调。不要强制结束正在使用容器的线程，跨 DLL 的重入识别不能作为自等待保护保证；重入调用应保持 retryCapacity=false。每份记录最多缓存四个尚未构造载荷的槽，空闲记录可供其他操作借用并转移缓存，缩容会归还可借用记录中的缓存。它们计入同一容量预算和 cachedFree，不是额外应急池。
+
+一次内部修改遇到容量或预留压力时，最多进行三轮申请、清理和重试；普通接口及retryCapacity=false仍失败则返回明确的未提交状态，显式retryCapacity=true在退出保护后继续等待。这个三轮限制只针对资源压力恢复，不表示所有 CAS 竞争、桶扫描和用户函数均有固定耗时上限。维护和回收预算见第五节。
+
+增长前预留已保留与正在申请的合并额度，申请或发布失败退回相应预留。关闭的空闲块先从普通访问入口移除，再等待保护代际允许释放。块复用会重新计算连续空闲期，活动身份不回绕；自动缩容不低于初始容量。没有配置缩容策略且没有待释放关闭块时，不额外启动全量缩容扫描。
+
+整数副本缓存对不超过32位的键直接截取索引位，宽整数保留高低位折叠；缓存索引不等于完整键身份。副本缓存保存完整键、值、清空代次和条目身份，不保存池节点指针。结构提交尝试前失效，成功后才尝试发布；暂停的缓存发布者使其他调用跳过缓存，不阻塞表。缓存身份编码耗尽后回退受保护读取，完整条目版本不回绕。命中该独立副本时可省去节点保护记录；自定义哈希仍按其接口语义调用。
+副本数组的起始地址按64字节对齐，原始申请包含63字节对齐余量，lookupCacheBytes和retainedBytes均包含该余量；关闭副本时没有这份申请。原始地址由数组所有者保存，释放与申请配对，不要求平台支持超对齐new。池的每个块含64字节隔离区，将只读目录字段与频繁更新的借用计数分开，避免常见64字节缓存行上的无关争用；这部分也计入retainedBytes。64字节是布局优化参数，算法正确性仍依靠原子发布和代际保护，不依赖实际CPU缓存行大小。
+保护记录初始从零号位图字开始扫描，后续记住上次成功分配的位置，实际访问前按当前块的字数取模。提示保留连续分配的局部性，但不拥有或预留节点，也不保证槽位的严格递增顺序、线程固定使用某个块或绝对公平。
+lookupCacheEntries、lookupCacheBytes 和 retainedBytes 反映实际数组占用，应以当前实例的统计为准；位宽、类型和配置会影响内存成本。默认整数哈希使用内部混合，不承诺与 std::hash 的桶位置一致。
+默认std::string哈希与默认std::equal_to组合使用内部八字节分块散列，读取全部字符，长度和内嵌零均参与；仅改变桶分布，不改变字符串相等、版本或条件操作。自定义哈希器或自定义比较器保留原哈希调用。分块读取使用memcpy，不依赖字符串地址对齐；该非密码学散列不能用于安全摘要、持久身份或跨端协议。位宽、字节序及实现版本可能改变桶位置和遍历顺序，业务不能依赖这些内部结果。混合方法参考Austin Appleby公开领域的MurmurHash64A：https://github.com/aappleby/smhasher/blob/master/src/MurmurHash2.cpp。
+键和值都不超过32位时采用紧凑缓存格，不为已经合并进64位原子字的值另留字段；宽整数保留独立完整值。两种布局均保存完整代次和副本身份，容量计算使用实际格大小，不能把某一位宽上的 sizeof 当成六端固定内存用量。
+
+标准键读取：键为整数或std::string、比较器为对应std::equal_to时，存在性查询和平凡复制赋值仍完整借用保护记录，但不加入回调重入检测链；这段保护内不执行业务回调。整数节点匹配完整键后不重复比较已确定的哈希身份，仍检查节点删除标记和清空代次。自定义比较器及可能执行用户复制逻辑的值类型保留通用保护和异常路径。
+
+标准键修改：没有输出快照的重复insert、未找到或版本不符的修改，以及不取出值的删除，都可能在不执行用户代码的情况下返回，因此只借用完整保护记录，不必写入重入链。实际准备候选节点、执行分配器/增长策略、复制键值或创建输出快照之前才登记重入链；自定义比较器从接纳开始就登记。延迟登记不推迟资源保护，也不改变提交、失败和回收语义。保护对象借用本线程链头槽地址，退出时恢复，不能跨线程转移。
+
+标准共享指针读取：上述标准键条件下，get在代际保护内增加共享所有权，退出保护后交付输出并释放旧输出；旧输出的业务删除器可在此时重入。保护区内不执行用户比较、值复制或删除器，因此无需加入重入检测链，但仍完整借用保护记录。
+
+标准字符串值读取：标准键且ValueType精确为std::string时，先使用完整的只读保护。在支持的Microsoft标准库、libc++和新ABI的libstdc++中，输出与源长度相同便覆盖已有字符，保留长度、容量和结尾零字符，也保留内嵌零；这一步不分配、不执行业务代码，因此不登记回调重入链。长度不同、旧ABI的libstdc++或未知标准库，则先把同一条保护记录转交给普通保护并登记重入链，再执行原标准字符串赋值及异常捕获。旧ABI可能在可写字符访问时解除共享并申请内存，不能按无分配路径处理。转交全程不把保护代际清零，也不申请第二条记录，不能在中途把节点当成已解除保护。其他字符串类型、自定义字符traits或分配器不使用这个精确类型分支。
+
+反复读取字符串值时可复用本线程的输出字符串，避免每次重新创建输出造成字符区分配；输出仍必须由该线程独占。等长时的成本是字符复制和读保护，长度变化仍可能分配。不要为了复用输出让多线程并发写同一个字符串，也不要把内存池理解成已经池化字符串的字符区。
+
+实际池增长通知（m_onGrowth）
+
+在LockFreeHashMapPoolConfig上设置LockFreeHashMapGrowthObserver类型的m_onGrowth，接受(size_t, uint64_t)两个参数。本库使用合并键值节点池。该句柄可以直接接收lambda或普通函数指针，nullptr表示清除；配置复制只共享所有权，不复制用户回调目标。参数为本次实际发布的新增槽数和累计成功增长次数快照。初始预分配、失败尝试、复用已有槽均不通知；成功发布后才通知。并发通知可能无序，计数不是独占事件ID，不能用最大计数差代替逐次增量和。
+准备回调时的分配或用户目标复制异常由配置调用方捕获，准备失败保留旧句柄且释放本次申请。已有std::function应先由shared_ptr拥有，再用LockFreeHashMapGrowthObserver::fromShared(sharedFunction)传入；禁止直接复制std::function目标，以避开v120复制异常时的标准库泄漏。通知可以为空，常态无增长时不逐项调用；观察函数抛异常被捕获，不撤销已发布容量，也不要求上层重发。回调必须短小、线程安全，捕获状态的寿命覆盖容器使用，不得在回调中重入、重新配置或销毁同一容器。配置及替换仍需外部静止。
+配置结构和模板布局必须与调用方一致；更新配套源码后一起重编，不能混用不同布局的二进制。
+
+十三、性能实测明细
+
+以下 380 项比较同一套 C++ 负载在 Git 基线与本次工作区版本上的结果。按本节小标题可找到 Windows、Wasm、单线程接口、内存或独立复测。各表可直接阅读。
+环境为 Windows 10 x64、Intel Core i9-14900HX。原生使用 MSVC v120 x64 Release，Wasm32 和 Wasm64 使用 Emscripten 3.1.74-git、-O2、-fexceptions、pthreads，在同机 Node v24.0.0 上运行。Linux、macOS、Android、iOS 和微信小程序宿主暂无这批负载的实测结果。
+吞吐变化 =（当前吞吐 / 基线吞吐 − 1）× 100%。正数表示同样时间完成的操作更多。单项使用两版各自五轮的中位数，跨项按每项吞吐比取等权几何平均。百分比用显示取整前的数据计算。±5% 是展示区间。
+
+测试范围 | 项数 | 平均吞吐变化 | 提升超过 5% | ±5% 以内 | 下降超过 5%
+Windows x64 | 164 | +0.30% | 22 | 117 | 25
+Wasm32 | 24 | -2.72% | 1 | 19 | 4
+Wasm64 | 24 | +0.13% | 3 | 18 | 3
+Windows 单线程 | 144 | -4.07% | 54 | 44 | 46
+Windows 单线程完整复测 | 144 | -0.63% | 23 | 99 | 22
+
+Windows 主矩阵 164 项平均 +0.30%，其中 25 项下降超过 5%。32 线程整数纯读分别下降 56.04% 和 34.75%，32 线程字符串键配 shared_ptr 的 95% 读分别下降 30.70% 和 58.61%。另一个 32 线程整数 95% 读场景从 +128.84% 变为 −43.19%。Windows 两版都避开逻辑 CPU 4、5，允许使用 29 个逻辑处理器，32 个工作线程会竞争处理器。该组的确切增减幅度波动较大。
+单线程两批覆盖同样的 144 项，有 10 项两批吞吐均下降超过 5%，见下表带星号的行。Wasm64 的 shared_ptr 新键插入在首批和独立复测分别下降 8.10% 和 14.69%。
+
+1. Windows 与 Wasm 主矩阵（212 项）
+场景列保留测试程序中的名称，可对照测试目录。此表中的 shared_ptr 为 shared_ptr<const uint64_t>。键数 / 桶数为负载的逻辑键数和请求桶数。吞吐单位为次/秒，多线程取所有工作线程的合计。P50 / P95 / P99 单位为微秒，越低表示延迟越小。分位数取各轮采样分位数的中位数，短操作可落在时钟分辨率内并显示为 0。
+每项先校准，两版共享同一批次数，交替先后顺序各测五轮。Windows 原生单线程绑定逻辑 CPU 0。整表遍历和导出按整次操作计，clear 仅测逻辑清空返回，实际回收另见单线程专项。
+
+Windows x64 · 整数键值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+1 | int_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 199,952,757 | 199,059,070 | -0.45% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+2 | int_r95_t1 | 读 95% / 写 5% | 1 | 256 / 4096 | 89,810,329 | 89,703,917 | -0.12% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+3 | int_r50_t1 | 读 50% / 写 50% | 1 | 256 / 4096 | 19,255,496 | 18,815,311 | -2.29% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+4 | int_r100_t2 | 读 100% / 写 0% | 2 | 256 / 4096 | 394,268,203 | 399,936,495 | +1.44% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+5 | int_r95_t2 | 读 95% / 写 5% | 2 | 256 / 4096 | 114,838,816 | 118,213,344 | +2.94% | 0 / 0.1 / 0.2 | 0 / 0.1 / 0.2
+6 | int_r50_t2 | 读 50% / 写 50% | 2 | 256 / 4096 | 18,500,594 | 18,511,639 | +0.06% | 0.1 / 0.3 / 0.4 | 0.1 / 0.3 / 0.4
+7 | int_r100_t4 | 读 100% / 写 0% | 4 | 256 / 4096 | 749,494,789 | 748,648,639 | -0.11% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+8 | int_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 193,947,286 | 190,993,971 | -1.52% | 0 / 0.1 / 0.3 | 0 / 0.1 / 0.3
+9 | int_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 28,103,067 | 27,860,836 | -0.86% | 0.1 / 0.3 / 0.6 | 0.1 / 0.4 / 0.7
+10 | int_r100_t8 | 读 100% / 写 0% | 8 | 256 / 4096 | 931,793,194 | 955,427,764 | +2.54% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+11 | int_r95_t8 | 读 95% / 写 5% | 8 | 256 / 4096 | 261,307,815 | 249,032,442 | -4.70% | 0 / 0.2 / 0.3 | 0 / 0.2 / 0.3
+12 | int_r50_t8 | 读 50% / 写 50% | 8 | 256 / 4096 | 40,854,990 | 40,249,038 | -1.48% | 0.1 / 0.5 / 1 | 0.1 / 0.5 / 1
+13 | int_r100_t16 | 读 100% / 写 0% | 16 | 256 / 4096 | 1,689,361,299 | 1,674,138,943 | -0.90% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+14 | int_r95_t16 | 读 95% / 写 5% | 16 | 256 / 4096 | 319,639,079 | 299,803,005 | -6.21% | 0 / 0.2 / 0.5 | 0 / 0.2 / 0.4
+15 | int_r50_t16 | 读 50% / 写 50% | 16 | 256 / 4096 | 43,730,753 | 44,182,007 | +1.03% | 0.2 / 0.8 / 2.1 | 0.1 / 0.9 / 1.7
+16 | int_r100_t32 | 读 100% / 写 0% | 32 | 256 / 4096 | 460,617,682 | 202,468,352 | -56.04% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+17 | int_r95_t32 | 读 95% / 写 5% | 32 | 256 / 4096 | 17,777,103 | 40,681,838 | +128.84% | 0 / 0.2 / 0.5 | 0 / 0.2 / 0.5
+18 | int_r50_t32 | 读 50% / 写 50% | 32 | 256 / 4096 | 13,606,231 | 30,307,066 | +122.74% | 0.1 / 1.1 / 3.5 | 0.1 / 1.3 / 4.9
+19 | int_write_t4 | 读 0% / 写 100% | 4 | 256 / 4096 | 14,961,134 | 14,996,892 | +0.24% | 0.2 / 0.4 / 6.3 | 0.2 / 0.4 / 6.1
+20 | int_r10_t4 | 读 10% / 写 90% | 4 | 256 / 4096 | 16,113,981 | 16,277,420 | +1.01% | 0.2 / 0.4 / 5 | 0.2 / 0.4 / 5.9
+21 | int_miss_t4 | 未命中 | 4 | 256 / 4096 | 601,359,772 | 615,180,991 | +2.30% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+22 | int_read_k64 | 读 100% / 写 0% | 4 | 64 / 4096 | 722,032,355 | 734,959,566 | +1.79% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+23 | int_r95_k64 | 读 95% / 写 5% | 4 | 64 / 4096 | 161,442,329 | 174,585,172 | +8.14% | 0 / 0.1 / 0.3 | 0 / 0.1 / 0.3
+24 | int_read_k4096 | 读 100% / 写 0% | 4 | 4096 / 4096 | 544,813,862 | 504,675,065 | -7.37% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+25 | int_r95_k4096 | 读 95% / 写 5% | 4 | 4096 / 4096 | 144,428,972 | 143,081,940 | -0.93% | 0 / 0.2 / 0.3 | 0 / 0.2 / 0.4
+26 | int_read_k65536 | 读 100% / 写 0% | 4 | 65536 / 4096 | 14,535,071 | 13,418,303 | -7.68% | 0.1 / 0.5 / 0.8 | 0.1 / 0.5 / 0.7
+27 | int_r95_k65536 | 读 95% / 写 5% | 4 | 65536 / 4096 | 14,079,117 | 11,819,829 | -16.05% | 0.2 / 0.7 / 1.2 | 0.2 / 0.6 / 1.2
+28 | int_hash0_read | 读 100% / 写 0%，全碰撞 | 4 | 64 / 1024 | 613,668,871 | 571,727,052 | -6.83% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+29 | int_hash0_r95 | 读 95% / 写 5%，全碰撞 | 4 | 64 / 1024 | 110,130,656 | 110,554,472 | +0.38% | 0 / 0.2 / 0.5 | 0 / 0.2 / 0.6
+30 | int_hash0_miss | 未命中，全碰撞 | 4 | 64 / 1024 | 30,269,665 | 31,179,177 | +3.00% | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 0.2
+31 | int_bucket1_r95 | 读 95% / 写 5% | 4 | 64 / 1 | 106,933,173 | 108,805,612 | +1.75% | 0 / 0.2 / 0.6 | 0 / 0.2 / 0.6
+32 | int_contains | contains 命中 | 1 | 4096 / 4096 | 206,693,343 | 207,916,720 | +0.59% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+33 | int_contains_miss | contains 未命中 | 1 | 4096 / 4096 | 42,644,196 | 42,411,260 | -0.55% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+34 | int_insert_new | 插入新键 | 1 | 4096 / 4096 | 9,256,236 | 9,284,824 | +0.31% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+35 | int_insert_exists | 重复插入 | 1 | 4096 / 4096 | 28,122,475 | 28,850,150 | +2.59% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+36 | int_erase | 删除 | 1 | 4096 / 4096 | 18,447,854 | 18,516,133 | +0.37% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.3
+37 | int_churn | 删除再插入 | 1 | 4096 / 4096 | 20,515,004 | 20,432,133 | -0.40% | 0.2 / 0.2 / 0.9 | 0.2 / 0.2 / 0.9
+38 | int_size | size | 1 | 4096 / 4096 | 12,603,016 | 15,095,157 | +19.77% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+39 | int_visit | 遍历 | 1 | 4096 / 4096 | 129,952 | 130,695 | +0.57% | 7.5 / 8.4 / 15.2 | 7.5 / 7.9 / 11.2
+40 | int_keys | 导出键 | 1 | 4096 / 4096 | 34,730 | 32,281 | -7.05% | 28.4 / 30.5 / 31.8 | 30.4 / 32.2 / 33.4
+41 | int_values | 导出值 | 1 | 4096 / 4096 | 34,682 | 32,864 | -5.24% | 28 / 31.1 / 33 | 29.9 / 32.4 / 33.2
+42 | int_pairs | 导出键值对 | 1 | 4096 / 4096 | 33,239 | 31,850 | -4.18% | 29.5 / 31.5 / 34.5 | 31.1 / 32.6 / 37
+43 | int_clear | clear | 1 | 4096 / 4096 | 97,061,612 | 95,700,934 | -1.40% | 0 / 0.1 / 0.2 | 0 / 0.1 / 0.2
+44 | int_clear_refill | 清空后重填 | 1 | 4096 / 4096 | 10,313,242 | 10,255,159 | -0.56% | 396.7 / 396.7 / 396.7 | 397.4 / 397.4 / 397.4
+133 | int_hot8_r95_t1 | 读 95% / 写 5%，共享键 | 1 | 8 / 1024 | 58,913,398 | 60,495,933 | +2.69% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+134 | int_hot8_r95_t4 | 读 95% / 写 5%，共享键 | 4 | 8 / 1024 | 71,737,236 | 72,305,364 | +0.79% | 0 / 0.3 / 0.6 | 0 / 0.3 / 0.6
+135 | int_hot8_r95_t16 | 读 95% / 写 5%，共享键 | 16 | 8 / 1024 | 90,394,483 | 89,040,454 | -1.50% | 0.1 / 0.6 / 1.3 | 0.1 / 0.7 / 1.4
+136 | int_history10000 | 读 100% / 写 0%，预先覆盖 10000 次 | 1 | 64 / 1 | 167,940,100 | 168,012,754 | +0.04% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+137 | int_new_find | find 快照 | 4 | 256 / 4096 | 25,416,081 | 27,210,297 | +7.06% | 0.2 / 0.3 / 6.2 | 0.1 / 0.2 / 6
+138 | int_new_insert_exists | 条件插入已存在键 | 4 | 256 / 4096 | 23,030,745 | 23,299,928 | +1.17% | 0.1 / 0.3 / 6.4 | 0.1 / 0.3 / 5.8
+139 | int_new_find_compare | find 后条件替换 | 4 | 256 / 4096 | 20,030,182 | 20,653,619 | +3.11% | 0.3 / 0.6 / 8.2 | 0.3 / 0.5 / 7.9
+140 | int_new_find_erase_insert | find 后条件删除并插入 | 4 | 256 / 4096 | 19,327,284 | 19,030,302 | -1.54% | 0.5 / 1.1 / 8.1 | 0.4 / 1 / 8.4
+161 | int_read_load512 | 读 100% / 写 0% | 4 | 32768 / 64 | 1,197,741 | 1,190,825 | -0.58% | 1.8 / 3.9 / 5 | 1.8 / 3.7 / 4.8
+162 | int_read_load1 | 读 100% / 写 0% | 4 | 32768 / 32768 | 124,937,417 | 130,180,912 | +4.20% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+163 | int_read_k255 | 读 100% / 写 0% | 1 | 255 / 4096 | 217,994,920 | 220,717,121 | +1.25% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+164 | int_read_k257 | 读 100% / 写 0% | 1 | 257 / 4096 | 209,772,363 | 211,039,207 | +0.60% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+
+Windows x64 · 整数键 / shared_ptr
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+45 | shared_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 40,639,606 | 40,895,063 | +0.63% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+46 | shared_r95_t1 | 读 95% / 写 5% | 1 | 256 / 4096 | 34,838,900 | 34,822,761 | -0.05% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+47 | shared_r50_t1 | 读 50% / 写 50% | 1 | 256 / 4096 | 17,345,993 | 17,562,654 | +1.25% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+48 | shared_r100_t2 | 读 100% / 写 0% | 2 | 256 / 4096 | 78,975,390 | 80,548,577 | +1.99% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+49 | shared_r95_t2 | 读 95% / 写 5% | 2 | 256 / 4096 | 53,587,769 | 53,413,750 | -0.32% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+50 | shared_r50_t2 | 读 50% / 写 50% | 2 | 256 / 4096 | 16,566,935 | 15,790,642 | -4.69% | 0.1 / 0.2 / 0.4 | 0.1 / 0.2 / 0.5
+51 | shared_r100_t4 | 读 100% / 写 0% | 4 | 256 / 4096 | 153,817,620 | 144,135,149 | -6.29% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+52 | shared_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 97,891,632 | 98,632,879 | +0.76% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+53 | shared_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 25,429,456 | 25,611,630 | +0.72% | 0.1 / 0.3 / 4.7 | 0.1 / 0.3 / 4.4
+54 | shared_r100_t8 | 读 100% / 写 0% | 8 | 256 / 4096 | 213,977,907 | 216,962,002 | +1.39% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+55 | shared_r95_t8 | 读 95% / 写 5% | 8 | 256 / 4096 | 129,741,340 | 122,779,043 | -5.37% | 0.1 / 0.2 / 0.4 | 0.1 / 0.2 / 0.5
+56 | shared_r50_t8 | 读 50% / 写 50% | 8 | 256 / 4096 | 35,809,209 | 36,420,966 | +1.71% | 0.1 / 0.5 / 7.5 | 0.1 / 0.5 / 8.2
+57 | shared_r100_t16 | 读 100% / 写 0% | 16 | 256 / 4096 | 274,454,125 | 330,431,227 | +20.40% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+58 | shared_r95_t16 | 读 95% / 写 5% | 16 | 256 / 4096 | 159,356,844 | 173,835,544 | +9.09% | 0.1 / 0.3 / 11.9 | 0.1 / 0.3 / 11.6
+59 | shared_r50_t16 | 读 50% / 写 50% | 16 | 256 / 4096 | 38,392,291 | 38,107,380 | -0.74% | 0.2 / 0.9 / 14.2 | 0.2 / 1 / 15.8
+60 | shared_r100_t32 | 读 100% / 写 0% | 32 | 256 / 4096 | 86,529,901 | 83,958,258 | -2.97% | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 0.2
+61 | shared_r95_t32 | 读 95% / 写 5% | 32 | 256 / 4096 | 24,708,189 | 18,508,359 | -25.09% | 0.1 / 0.3 / 23.5 | 0.1 / 0.3 / 25.3
+62 | shared_r50_t32 | 读 50% / 写 50% | 32 | 256 / 4096 | 19,256,981 | 16,187,657 | -15.94% | 0.2 / 2 / 24.8 | 0.2 / 1.6 / 26.6
+63 | shared_write_t4 | 读 0% / 写 100% | 4 | 256 / 4096 | 11,382,570 | 11,546,075 | +1.44% | 0.2 / 0.5 / 8.6 | 0.2 / 0.5 / 8.7
+64 | shared_r10_t4 | 读 10% / 写 90% | 4 | 256 / 4096 | 12,136,039 | 12,648,807 | +4.23% | 0.2 / 0.5 / 7.9 | 0.2 / 0.5 / 7.9
+65 | shared_miss_t4 | 未命中 | 4 | 256 / 4096 | 535,124,266 | 488,425,367 | -8.73% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+66 | shared_read_k64 | 读 100% / 写 0% | 4 | 64 / 4096 | 111,862,823 | 106,389,850 | -4.89% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.2
+67 | shared_r95_k64 | 读 95% / 写 5% | 4 | 64 / 4096 | 72,497,580 | 74,889,192 | +3.30% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+68 | shared_read_k4096 | 读 100% / 写 0% | 4 | 4096 / 4096 | 98,486,508 | 94,642,589 | -3.90% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.1
+69 | shared_r95_k4096 | 读 95% / 写 5% | 4 | 4096 / 4096 | 54,613,333 | 57,407,776 | +5.12% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+70 | shared_read_k65536 | 读 100% / 写 0% | 4 | 65536 / 4096 | 12,228,106 | 11,881,518 | -2.83% | 0.2 / 0.6 / 0.7 | 0.2 / 0.6 / 0.8
+71 | shared_r95_k65536 | 读 95% / 写 5% | 4 | 65536 / 4096 | 10,127,425 | 10,304,646 | +1.75% | 0.3 / 0.7 / 1 | 0.3 / 0.7 / 0.9
+72 | shared_hash0_read | 读 100% / 写 0%，全碰撞 | 4 | 64 / 1024 | 28,177,680 | 28,553,892 | +1.34% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.2
+73 | shared_hash0_r95 | 读 95% / 写 5%，全碰撞 | 4 | 64 / 1024 | 22,508,448 | 22,808,504 | +1.33% | 0.1 / 0.3 / 0.6 | 0.1 / 0.3 / 0.6
+74 | shared_hash0_miss | 未命中，全碰撞 | 4 | 64 / 1024 | 25,704,928 | 26,847,463 | +4.44% | 0.2 / 0.2 / 0.2 | 0.2 / 0.2 / 0.2
+75 | shared_bucket1_r95 | 读 95% / 写 5% | 4 | 64 / 1 | 22,400,055 | 22,428,172 | +0.13% | 0.1 / 0.3 / 0.6 | 0.1 / 0.4 / 0.6
+76 | shared_contains | contains 命中 | 1 | 4096 / 4096 | 48,474,493 | 48,737,314 | +0.54% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+77 | shared_contains_miss | contains 未命中 | 1 | 4096 / 4096 | 37,996,083 | 38,102,810 | +0.28% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+78 | shared_insert_new | 插入新键 | 1 | 4096 / 4096 | 8,884,310 | 8,810,497 | -0.83% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+79 | shared_insert_exists | 重复插入 | 1 | 4096 / 4096 | 24,091,184 | 23,441,662 | -2.70% | 0.1 / 0.1 / 0.3 | 0.1 / 0.1 / 0.3
+80 | shared_erase | 删除 | 1 | 4096 / 4096 | 16,615,790 | 16,699,623 | +0.50% | 0.1 / 0.1 / 0.3 | 0.1 / 0.1 / 0.3
+81 | shared_churn | 删除再插入 | 1 | 4096 / 4096 | 16,026,084 | 15,361,710 | -4.15% | 0.2 / 0.3 / 1.2 | 0.2 / 0.3 / 1.2
+82 | shared_size | size | 1 | 4096 / 4096 | 9,451,637 | 12,046,228 | +27.45% | 0.1 / 0.2 / 0.2 | 0.1 / 0.1 / 0.1
+83 | shared_visit | 遍历 | 1 | 4096 / 4096 | 111,442 | 113,743 | +2.06% | 8.4 / 8.8 / 16.7 | 8.5 / 8.9 / 17.1
+84 | shared_keys | 导出键 | 1 | 4096 / 4096 | 38,951 | 28,156 | -27.71% | 24.8 / 31.1 / 41.6 | 33.6 / 36.1 / 46.5
+85 | shared_values | 导出值 | 1 | 4096 / 4096 | 12,839 | 12,606 | -1.81% | 73 / 79.4 / 106.4 | 77.3 / 97.4 / 109.9
+86 | shared_pairs | 导出键值对 | 1 | 4096 / 4096 | 12,438 | 11,657 | -6.28% | 110 / 121.5 / 155.7 | 115.4 / 129.9 / 183.8
+87 | shared_clear | clear | 1 | 4096 / 4096 | 80,000,000 | 78,467,432 | -1.92% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+88 | shared_clear_refill | 清空后重填 | 1 | 4096 / 4096 | 9,609,758 | 9,502,356 | -1.12% | 424.9 / 424.9 / 424.9 | 427.3 / 427.3 / 427.3
+141 | shared_hot8_r95_t1 | 读 95% / 写 5%，共享键 | 1 | 8 / 1024 | 34,408,365 | 34,933,087 | +1.52% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+142 | shared_hot8_r95_t4 | 读 95% / 写 5%，共享键 | 4 | 8 / 1024 | 31,530,905 | 30,088,912 | -4.57% | 0.1 / 0.3 / 0.5 | 0.1 / 0.3 / 0.5
+143 | shared_hot8_r95_t16 | 读 95% / 写 5%，共享键 | 16 | 8 / 1024 | 22,851,539 | 27,332,398 | +19.61% | 0.3 / 1 / 17.1 | 0.3 / 0.9 / 16.2
+144 | shared_history10000 | 读 100% / 写 0%，预先覆盖 10000 次 | 1 | 64 / 1 | 8,403,003 | 8,512,790 | +1.31% | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 0.2
+145 | shared_new_find | find 快照 | 4 | 256 / 4096 | 12,866,374 | 14,843,605 | +15.37% | 0.1 / 0.2 / 6.8 | 0.1 / 0.2 / 6.8
+146 | shared_new_insert_exists | 条件插入已存在键 | 4 | 256 / 4096 | 16,998,826 | 12,139,219 | -28.59% | 0.2 / 0.4 / 8 | 0.1 / 0.3 / 8.2
+147 | shared_new_find_compare | find 后条件替换 | 4 | 256 / 4096 | 12,981,057 | 16,656,331 | +28.31% | 0.3 / 0.7 / 9.1 | 0.3 / 0.6 / 11.8
+148 | shared_new_find_erase_insert | find 后条件删除并插入 | 4 | 256 / 4096 | 14,969,179 | 17,579,222 | +17.44% | 0.5 / 1 / 8 | 0.5 / 1.1 / 8
+
+Windows x64 · 字符串键 / shared_ptr
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+89 | string_key_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 19,360,316 | 20,607,570 | +6.44% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+90 | string_key_r95_t1 | 读 95% / 写 5% | 1 | 256 / 4096 | 18,404,767 | 18,594,520 | +1.03% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+91 | string_key_r50_t1 | 读 50% / 写 50% | 1 | 256 / 4096 | 9,182,012 | 9,472,163 | +3.16% | 0.1 / 0.2 / 0.5 | 0.1 / 0.2 / 0.5
+92 | string_key_r100_t2 | 读 100% / 写 0% | 2 | 256 / 4096 | 43,564,602 | 44,576,722 | +2.32% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+93 | string_key_r95_t2 | 读 95% / 写 5% | 2 | 256 / 4096 | 27,874,204 | 28,623,028 | +2.69% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+94 | string_key_r50_t2 | 读 50% / 写 50% | 2 | 256 / 4096 | 8,076,307 | 8,169,055 | +1.15% | 0.2 / 0.5 / 1 | 0.2 / 0.4 / 0.8
+95 | string_key_r100_t4 | 读 100% / 写 0% | 4 | 256 / 4096 | 86,820,737 | 88,676,628 | +2.14% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+96 | string_key_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 48,138,018 | 48,107,319 | -0.06% | 0.1 / 0.2 / 0.4 | 0.1 / 0.2 / 0.4
+97 | string_key_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 12,804,821 | 12,479,878 | -2.54% | 0.2 / 0.6 / 6.8 | 0.2 / 0.5 / 6.5
+98 | string_key_r100_t8 | 读 100% / 写 0% | 8 | 256 / 4096 | 116,001,646 | 117,918,885 | +1.65% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+99 | string_key_r95_t8 | 读 95% / 写 5% | 8 | 256 / 4096 | 61,363,116 | 64,739,902 | +5.50% | 0.1 / 0.3 / 0.7 | 0.1 / 0.3 / 0.7
+100 | string_key_r50_t8 | 读 50% / 写 50% | 8 | 256 / 4096 | 17,560,579 | 14,300,867 | -18.56% | 0.2 / 0.8 / 11.6 | 0.2 / 0.7 / 12.6
+101 | string_key_r100_t16 | 读 100% / 写 0% | 16 | 256 / 4096 | 176,465,559 | 179,987,298 | +2.00% | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 0.2
+102 | string_key_r95_t16 | 读 95% / 写 5% | 16 | 256 / 4096 | 54,179,194 | 37,871,546 | -30.10% | 0.1 / 0.4 / 15.5 | 0.1 / 0.4 / 15.7
+103 | string_key_r50_t16 | 读 50% / 写 50% | 16 | 256 / 4096 | 23,462,555 | 21,320,864 | -9.13% | 0.3 / 1 / 16.3 | 0.3 / 1.1 / 18
+104 | string_key_r100_t32 | 读 100% / 写 0% | 32 | 256 / 4096 | 40,754,820 | 47,237,551 | +15.91% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.2
+105 | string_key_r95_t32 | 读 95% / 写 5% | 32 | 256 / 4096 | 10,457,594 | 7,247,620 | -30.70% | 0.1 / 0.5 / 27.2 | 0.1 / 0.5 / 25.7
+106 | string_key_r50_t32 | 读 50% / 写 50% | 32 | 256 / 4096 | 8,176,176 | 14,716,663 | +79.99% | 0.2 / 1.3 / 25.4 | 0.3 / 1.6 / 27.8
+107 | string_key_write_t4 | 读 0% / 写 100% | 4 | 256 / 4096 | 6,804,932 | 6,799,389 | -0.08% | 0.3 / 0.7 / 15.4 | 0.3 / 0.7 / 14.8
+108 | string_key_r10_t4 | 读 10% / 写 90% | 4 | 256 / 4096 | 7,595,207 | 7,654,045 | +0.77% | 0.3 / 0.7 / 16.5 | 0.3 / 0.7 / 15
+109 | string_key_miss_t4 | 未命中 | 4 | 256 / 4096 | 188,502,623 | 191,459,184 | +1.57% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+110 | string_key_read_k64 | 读 100% / 写 0% | 4 | 64 / 4096 | 77,848,836 | 83,837,406 | +7.69% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+111 | string_key_r95_k64 | 读 95% / 写 5% | 4 | 64 / 4096 | 49,168,095 | 53,875,768 | +9.57% | 0.1 / 0.2 / 0.4 | 0.1 / 0.2 / 0.4
+112 | string_key_read_k4096 | 读 100% / 写 0% | 4 | 4096 / 4096 | 52,849,642 | 54,791,405 | +3.67% | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 0.2
+113 | string_key_r95_k4096 | 读 95% / 写 5% | 4 | 4096 / 4096 | 31,063,534 | 33,110,643 | +6.59% | 0.1 / 0.3 / 0.5 | 0.1 / 0.3 / 0.5
+114 | string_key_read_k65536 | 读 100% / 写 0% | 4 | 65536 / 4096 | 6,823,921 | 6,531,841 | -4.28% | 0.4 / 1 / 1.2 | 0.4 / 0.8 / 1.1
+115 | string_key_r95_k65536 | 读 95% / 写 5% | 4 | 65536 / 4096 | 5,773,995 | 5,876,825 | +1.78% | 0.4 / 1 / 1.4 | 0.4 / 1 / 1.6
+116 | string_key_hash0_read | 读 100% / 写 0%，全碰撞 | 4 | 64 / 1024 | 9,886,215 | 9,954,421 | +0.69% | 0.3 / 0.5 / 0.5 | 0.3 / 0.5 / 0.5
+117 | string_key_hash0_r95 | 读 95% / 写 5%，全碰撞 | 4 | 64 / 1024 | 8,710,048 | 8,767,680 | +0.66% | 0.3 / 0.6 / 0.9 | 0.3 / 0.7 / 0.9
+118 | string_key_hash0_miss | 未命中，全碰撞 | 4 | 64 / 1024 | 8,545,573 | 8,732,393 | +2.19% | 0.4 / 0.5 / 0.6 | 0.5 / 0.5 / 0.8
+119 | string_key_bucket1_r95 | 读 95% / 写 5% | 4 | 64 / 1 | 16,495,476 | 16,494,325 | -0.01% | 0.2 / 0.4 / 0.7 | 0.2 / 0.4 / 0.7
+120 | string_key_contains | contains 命中 | 1 | 4096 / 4096 | 17,945,461 | 18,361,709 | +2.32% | 0.1 / 0.1 / 0.2 | 0.1 / 0.1 / 0.2
+121 | string_key_contains_miss | contains 未命中 | 1 | 4096 / 4096 | 21,741,171 | 21,473,647 | -1.23% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+122 | string_key_insert_new | 插入新键 | 1 | 4096 / 4096 | 5,208,338 | 5,319,740 | +2.14% | 0.2 / 0.3 / 0.5 | 0.1 / 0.3 / 0.4
+123 | string_key_insert_exists | 重复插入 | 1 | 4096 / 4096 | 14,126,769 | 13,599,240 | -3.73% | 0.1 / 0.1 / 0.3 | 0.1 / 0.2 / 0.3
+124 | string_key_erase | 删除 | 1 | 4096 / 4096 | 12,464,766 | 12,465,003 | 0.00% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.3
+125 | string_key_churn | 删除再插入 | 1 | 4096 / 4096 | 10,396,892 | 9,741,477 | -6.30% | 0.3 / 0.4 / 1.8 | 0.3 / 0.4 / 1.9
+126 | string_key_size | size | 1 | 4096 / 4096 | 9,653,689 | 11,014,084 | +14.09% | 0.1 / 0.2 / 0.2 | 0.1 / 0.1 / 0.1
+127 | string_key_visit | 遍历 | 1 | 4096 / 4096 | 116,736 | 112,058 | -4.01% | 8.2 / 8.3 / 23.8 | 8.4 / 8.8 / 24.7
+128 | string_key_keys | 导出键 | 1 | 4096 / 4096 | 3,822 | 3,971 | +3.92% | 252.8 / 274.5 / 340.4 | 252.5 / 267.7 / 322.8
+129 | string_key_values | 导出值 | 1 | 4096 / 4096 | 13,019 | 13,667 | +4.98% | 73.9 / 77.3 / 83.1 | 70.8 / 76.5 / 79.8
+130 | string_key_pairs | 导出键值对 | 1 | 4096 / 4096 | 3,372 | 2,870 | -14.89% | 290.5 / 398.6 / 488.3 | 352.9 / 513.6 / 580.7
+131 | string_key_clear | clear | 1 | 4096 / 4096 | 85,333,334 | 85,690,377 | +0.42% | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 0.3
+132 | string_key_clear_refill | 清空后重填 | 1 | 4096 / 4096 | 6,576,442 | 6,355,880 | -3.35% | 620 / 620 / 620 | 624.3 / 624.3 / 624.3
+
+Windows x64 · 64 位键值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+149 | wide64_r100 | 读 100% / 写 0% | 4 | 256 / 4096 | 545,118,334 | 544,347,194 | -0.14% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+150 | wide64_r95 | 读 95% / 写 5% | 4 | 256 / 4096 | 144,437,924 | 141,734,893 | -1.87% | 0 / 0.2 / 0.3 | 0 / 0.2 / 0.3
+151 | wide64_r50 | 读 50% / 写 50% | 4 | 256 / 4096 | 21,970,452 | 21,949,877 | -0.09% | 0.1 / 0.4 / 0.7 | 0.1 / 0.4 / 0.8
+152 | wide64_miss | 未命中 | 4 | 256 / 4096 | 486,086,183 | 490,477,257 | +0.90% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+
+Windows x64 · 整数键 / 字符串值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+153 | string_value_r100 | 读 100% / 写 0% | 4 | 256 / 4096 | 131,776,179 | 124,090,855 | -5.83% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+154 | string_value_r95 | 读 95% / 写 5% | 4 | 256 / 4096 | 72,676,714 | 68,934,469 | -5.15% | 0.1 / 0.2 / 0.3 | 0.1 / 0.2 / 0.4
+155 | string_value_r50 | 读 50% / 写 50% | 4 | 256 / 4096 | 17,716,502 | 17,120,726 | -3.36% | 0.2 / 0.4 / 5.3 | 0.2 / 0.4 / 5.5
+156 | string_value_miss | 未命中 | 4 | 256 / 4096 | 577,793,482 | 534,484,971 | -7.50% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+
+Windows x64 · 整数键 / 512 字节值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+157 | value512_r100 | 读 100% / 写 0% | 4 | 256 / 4096 | 95,169,935 | 95,358,033 | +0.20% | 0.1 / 0.1 / 0.1 | 0.1 / 0.1 / 0.1
+158 | value512_r95 | 读 95% / 写 5% | 4 | 256 / 4096 | 67,892,067 | 66,397,928 | -2.20% | 0.1 / 0.1 / 0.3 | 0.1 / 0.1 / 0.3
+159 | value512_r50 | 读 50% / 写 50% | 4 | 256 / 4096 | 23,783,031 | 23,462,590 | -1.35% | 0.1 / 0.4 / 4 | 0.1 / 0.4 / 2.9
+160 | value512_miss | 未命中 | 4 | 256 / 4096 | 654,021,300 | 715,730,162 | +9.44% | 0 / 0.1 / 0.1 | 0 / 0.1 / 0.1
+
+Wasm32 · 整数键值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+1 | int_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 144,424,861 | 145,875,645 | +1.00% | 0.238 / 0.715 / 1.192 | 0.238 / 0.715 / 1.192
+7 | int_r100_t4 | 读 100% / 写 0% | 4 | 256 / 4096 | 417,799,665 | 428,114,451 | +2.47% | 0.477 / 0.954 / 1.669 | 0.477 / 0.954 / 1.907
+8 | int_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 106,912,184 | 103,415,315 | -3.27% | 0.954 / 1.907 / 4.053 | 0.715 / 2.146 / 6.437
+9 | int_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 21,252,667 | 20,209,039 | -4.91% | 0.954 / 2.623 / 7.629 | 0.954 / 2.146 / 6.199
+21 | int_miss_t4 | 未命中 | 4 | 256 / 4096 | 382,303,774 | 383,698,359 | +0.36% | 0.477 / 1.669 / 2.146 | 0.477 / 1.431 / 1.907
+29 | int_hash0_r95 | 读 95% / 写 5%，全碰撞 | 4 | 64 / 1024 | 73,972,072 | 73,941,602 | -0.04% | 1.431 / 2.384 / 6.199 | 1.669 / 2.384 / 5.007
+37 | int_churn | 删除再插入 | 1 | 4096 / 4096 | 10,381,326 | 10,342,872 | -0.37% | 0.715 / 1.431 / 3.576 | 0.715 / 1.431 / 4.768
+43 | int_clear | clear | 1 | 4096 / 4096 | 31,207,755 | 29,865,049 | -4.30% | 0.477 / 0.715 / 0.954 | 0.477 / 0.715 / 0.715
+
+Wasm32 · 整数键 / shared_ptr
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+45 | shared_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 35,718,821 | 37,347,225 | +4.56% | 0.238 / 0.715 / 1.192 | 0.238 / 0.715 / 0.954
+52 | shared_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 65,215,180 | 60,950,227 | -6.54% | 0.954 / 2.146 / 5.245 | 0.954 / 2.384 / 5.484
+53 | shared_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 21,107,734 | 18,763,687 | -11.11% | 0.954 / 2.146 / 6.676 | 0.954 / 2.384 / 6.914
+68 | shared_read_k4096 | 读 100% / 写 0% | 4 | 4096 / 4096 | 102,805,536 | 99,462,247 | -3.25% | 0.477 / 1.907 / 2.861 | 0.477 / 1.669 / 3.099
+78 | shared_insert_new | 插入新键 | 1 | 4096 / 4096 | 4,650,120 | 3,671,255 | -21.05% | 1.192 / 1.907 / 17.643 | 1.431 / 2.384 / 20.027
+80 | shared_erase | 删除 | 1 | 4096 / 4096 | 5,796,911 | 6,954,181 | +19.96% | 1.431 / 3.815 / 4.768 | 1.431 / 3.815 / 4.53
+81 | shared_churn | 删除再插入 | 1 | 4096 / 4096 | 10,254,183 | 10,161,188 | -0.91% | 0.715 / 1.669 / 4.768 | 0.715 / 1.669 / 4.292
+145 | shared_new_find | find 快照 | 4 | 256 / 4096 | 1,134,999 | 1,088,263 | -4.12% | 7.391 / 17.881 / 100.613 | 8.583 / 20.027 / 155.21
+147 | shared_new_find_compare | find 后条件替换 | 4 | 256 / 4096 | 2,207,010 | 2,112,052 | -4.30% | 7.868 / 17.166 / 26.703 | 7.629 / 17.166 / 33.14
+
+Wasm32 · 字符串键 / shared_ptr
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+89 | string_key_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 20,355,578 | 19,888,379 | -2.30% | 0.238 / 0.715 / 1.192 | 0.238 / 0.715 / 1.192
+96 | string_key_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 27,188,301 | 22,877,822 | -15.85% | 0.954 / 2.623 / 6.199 | 0.954 / 2.623 / 6.437
+113 | string_key_r95_k4096 | 读 95% / 写 5% | 4 | 4096 / 4096 | 22,232,942 | 21,241,539 | -4.46% | 0.954 / 2.861 / 10.014 | 0.954 / 3.099 / 10.252
+116 | string_key_hash0_read | 读 100% / 写 0%，全碰撞 | 4 | 64 / 1024 | 7,714,615 | 7,718,536 | +0.05% | 1.192 / 3.338 / 10.252 | 1.192 / 3.099 / 10.729
+125 | string_key_churn | 删除再插入 | 1 | 4096 / 4096 | 6,636,677 | 6,405,245 | -3.49% | 0.954 / 1.907 / 5.007 | 0.954 / 2.146 / 6.437
+
+Wasm32 · 64 位键值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+150 | wide64_r95 | 读 95% / 写 5% | 4 | 256 / 4096 | 90,995,635 | 95,248,384 | +4.67% | 1.431 / 2.623 / 7.868 | 1.192 / 2.623 / 8.583
+
+Wasm32 · 整数键 / 512 字节值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+159 | value512_r50 | 读 50% / 写 50% | 4 | 256 / 4096 | 14,871,529 | 14,662,979 | -1.40% | 1.192 / 3.099 / 8.821 | 2.384 / 3.099 / 10.252
+
+Wasm64 · 整数键值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+1 | int_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 69,433,156 | 73,587,562 | +5.98% | 0.477 / 0.715 / 1.192 | 0.477 / 0.954 / 1.192
+7 | int_r100_t4 | 读 100% / 写 0% | 4 | 256 / 4096 | 182,827,246 | 190,548,868 | +4.22% | 0.954 / 2.146 / 4.53 | 0.954 / 2.146 / 4.53
+8 | int_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 46,835,893 | 46,722,450 | -0.24% | 1.907 / 3.338 / 5.96 | 1.907 / 3.576 / 6.437
+9 | int_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 8,321,035 | 8,017,977 | -3.64% | 2.861 / 4.53 / 11.444 | 2.861 / 4.768 / 12.159
+21 | int_miss_t4 | 未命中 | 4 | 256 / 4096 | 334,800,692 | 342,642,068 | +2.34% | 0.477 / 1.431 / 1.907 | 0.477 / 0.954 / 1.669
+29 | int_hash0_r95 | 读 95% / 写 5%，全碰撞 | 4 | 64 / 1024 | 60,238,961 | 56,719,713 | -5.84% | 0.715 / 1.192 / 2.146 | 0.715 / 1.907 / 3.576
+37 | int_churn | 删除再插入 | 1 | 4096 / 4096 | 5,239,404 | 5,193,815 | -0.87% | 0.954 / 1.669 / 3.338 | 1.192 / 1.669 / 3.815
+43 | int_clear | clear | 1 | 4096 / 4096 | 32,958,982 | 32,801,660 | -0.48% | 0.477 / 0.715 / 0.954 | 0.477 / 0.715 / 0.954
+
+Wasm64 · 整数键 / shared_ptr
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+45 | shared_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 18,444,507 | 19,779,569 | +7.24% | 0.715 / 1.192 / 1.669 | 0.477 / 0.954 / 1.431
+52 | shared_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 31,304,605 | 30,117,727 | -3.79% | 1.669 / 2.861 / 5.722 | 1.907 / 2.861 / 5.722
+53 | shared_r50_t4 | 读 50% / 写 50% | 4 | 256 / 4096 | 13,536,783 | 13,676,283 | +1.03% | 0.954 / 1.669 / 9.537 | 0.954 / 1.907 / 5.96
+68 | shared_read_k4096 | 读 100% / 写 0% | 4 | 4096 / 4096 | 71,933,440 | 75,354,607 | +4.76% | 0.477 / 1.907 / 3.576 | 0.477 / 1.907 / 3.338
+78 | shared_insert_new | 插入新键 | 1 | 4096 / 4096 | 2,679,357 | 2,462,247 | -8.10% | 1.192 / 1.669 / 1.907 | 1.192 / 1.669 / 1.907
+80 | shared_erase | 删除 | 1 | 4096 / 4096 | 2,725,963 | 2,671,804 | -1.99% | 1.192 / 1.431 / 1.907 | 1.192 / 1.669 / 2.146
+81 | shared_churn | 删除再插入 | 1 | 4096 / 4096 | 4,838,484 | 4,975,496 | +2.83% | 1.192 / 1.669 / 4.292 | 1.192 / 1.907 / 4.292
+145 | shared_new_find | find 快照 | 4 | 256 / 4096 | 1,292,768 | 1,214,472 | -6.06% | 4.768 / 12.636 / 103.474 | 4.768 / 11.921 / 101.089
+147 | shared_new_find_compare | find 后条件替换 | 4 | 256 / 4096 | 2,561,253 | 2,613,587 | +2.04% | 6.437 / 10.729 / 21.458 | 5.007 / 10.967 / 28.372
+
+Wasm64 · 字符串键 / shared_ptr
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+89 | string_key_r100_t1 | 读 100% / 写 0% | 1 | 256 / 4096 | 17,844,471 | 17,182,185 | -3.71% | 0.238 / 0.715 / 0.954 | 0.477 / 0.715 / 0.954
+96 | string_key_r95_t4 | 读 95% / 写 5% | 4 | 256 / 4096 | 23,050,144 | 23,406,457 | +1.55% | 0.715 / 1.669 / 3.338 | 0.715 / 1.907 / 4.53
+113 | string_key_r95_k4096 | 读 95% / 写 5% | 4 | 4096 / 4096 | 18,695,203 | 19,821,467 | +6.02% | 0.715 / 2.146 / 9.537 | 0.715 / 1.907 / 9.537
+116 | string_key_hash0_read | 读 100% / 写 0%，全碰撞 | 4 | 64 / 1024 | 5,395,542 | 5,487,078 | +1.70% | 1.431 / 2.623 / 10.967 | 1.431 / 3.338 / 10.252
+125 | string_key_churn | 删除再插入 | 1 | 4096 / 4096 | 3,425,768 | 3,264,163 | -4.72% | 1.431 / 2.623 / 5.96 | 1.431 / 2.384 / 6.199
+
+Wasm64 · 64 位键值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+150 | wide64_r95 | 读 95% / 写 5% | 4 | 256 / 4096 | 61,439,818 | 63,266,225 | +2.97% | 1.431 / 2.384 / 4.768 | 1.431 / 2.384 / 5.96
+
+Wasm64 · 整数键 / 512 字节值
+ID | 场景 | 操作 | 线程 | 键数 / 桶数 | 基线 次/秒 | 当前 次/秒 | 吞吐变化 | 基线 P50 / P95 / P99 | 当前 P50 / P95 / P99
+159 | value512_r50 | 读 50% / 写 50% | 4 | 256 / 4096 | 11,421,694 | 11,637,852 | +1.89% | 0.954 / 1.907 / 6.199 | 0.954 / 1.907 / 6.437
+
+2. Windows 单线程公开接口（144 项，含两次全量测量）
+两批都对比两版 Map。表中每次操作耗时单位为纳秒，越小越好。百分比仍表示吞吐变化。首批按键数成组运行，复测改为每四个接口一组交替两版的先后顺序。星号（★）表示两批吞吐均下降超过 5%。
+删除再插入按一个两步操作计，遍历和导出按整表一次计。仅清空返回、清空并维护回收、建表填满并析构各自单独计量。各场景的请求桶数等于该场景的键数。
+
+256 个整数键 · int32 值
+ID | 操作 | 首批基线 ns | 首批当前 ns | 首批吞吐变化 | 复测基线 ns | 复测当前 ns | 复测吞吐变化
+0 | get 命中 | 2.35 | 2.46 | -4.46% | 2.11 | 2.29 | -7.74%
+1 | get 未命中 | 7.56 | 7.71 | -1.97% | 6.81 | 6.72 | +1.32%
+2 | contains 命中 | 1.88 | 1.97 | -4.43% | 1.76 | 1.79 | -1.78%
+3 | contains 未命中 | 6.96 | 7.07 | -1.51% | 6.55 | 6.63 | -1.20%
+4 | count(key) | 2.53 | 2.58 | -1.77% | 2.51 | 2.38 | +5.58%
+5 | value 命中 | 2.49 | 2.60 | -4.34% | 2.36 | 2.33 | +1.18%
+6 | 下标读取已有键 | 3.21 | 3.07 | +4.73% | 2.96 | 2.95 | +0.29%
+7 | set 覆盖已有键 | 83.78 | 88.23 | -5.04% | 81.37 | 85.46 | -4.79%
+8 | 下标覆盖已有键 | 87.75 | 90.23 | -2.74% | 83.17 | 85.15 | -2.32%
+9 | 插入新键 | 68.36 | 69.53 | -1.69% | 64.84 | 64.45 | +0.61%
+10 | 插入已有键 | 27.81 | 28.20 | -1.40% | 25.58 | 25.35 | +0.94%
+11 | 删除命中 | 51.17 | 52.73 | -2.96% | 46.87 | 46.88 | 0.00%
+12 | 删除未命中 | 27.30 | 26.71 | +2.22% | 25.80 | 26.85 | -3.92%
+13 | 删除再插入 | 132.81 | 134.79 | -1.47% | 122.23 | 122.14 | +0.08%
+14 | 90% 读 / 10% 更新 | 11.67 | 11.72 | -0.43% | 10.53 | 10.78 | -2.28%
+15 | size() | 70.63 | 61.64 | +14.58% | 77.66 | 72.94 | +6.47%
+16 | 非空表 empty() | 71.85 | 66.21 | +8.52% | 57.56 | 76.79 | -25.05%
+17 | forEach 整表遍历 | 483.50 | 481.68 | +0.38% | 441.32 | 433.71 | +1.75%
+18 | keys 整表导出 | 478.69 | 484.05 | -1.11% | 468.93 | 449.46 | +4.33%
+19 | values 整表导出 | 494.31 | 486.46 | +1.61% | 451.30 | 437.44 | +3.17%
+20 | toVector 整表导出 | 494.34 | 489.33 | +1.02% | 475.59 | 469.85 | +1.22%
+21 | clear 返回 | 9.86 | 9.86 | 0.00% | 10.06 | 9.08 | +10.75%
+22 | clear 并维护回收 | 31,259.37 | 31,685.94 | -1.35% | 25,681.25 | 27,025.00 | -4.97%
+23 | 构造、填满并析构 | 125,180.47 | 124,982.03 | +0.16% | 117,522.66 | 109,473.44 | +7.35%
+
+256 个整数键 · shared_ptr<const int32_t> 值
+ID | 操作 | 首批基线 ns | 首批当前 ns | 首批吞吐变化 | 复测基线 ns | 复测当前 ns | 复测吞吐变化
+0 | get 命中 | 22.80 | 23.57 | -3.29% | 22.50 | 21.78 | +3.33%
+1 | get 未命中 | 8.03 | 7.60 | +5.76% | 7.26 | 7.02 | +3.40%
+2 | contains 命中 | 9.25 | 9.06 | +2.12% | 8.43 | 8.37 | +0.65%
+3 | contains 未命中 | 6.54 | 6.61 | -1.00% | 6.18 | 6.19 | -0.15%
+4 | count(key) | 9.58 | 9.89 | -3.13% | 8.82 | 8.85 | -0.37%
+5 | value 命中 | 27.79 | 27.18 | +2.23% | 25.76 | 25.76 | 0.00%
+6 | 下标读取已有键 | 30.69 | 29.86 | +2.78% | 27.76 | 29.04 | -4.43%
+7 | set 覆盖已有键 | 80.40 | 79.46 | +1.18% | 74.72 | 76.42 | -2.22%
+8 | 下标覆盖已有键 | 81.89 | 80.70 | +1.48% | 73.23 | 75.02 | -2.38%
+9 | 插入新键 | 56.25 | 55.08 | +2.13% | 51.56 | 50.78 | +1.54%
+10 | 插入已有键 | 27.54 | 27.86 | -1.14% | 25.16 | 25.43 | -1.08%
+11 | 删除命中 | 46.48 | 49.22 | -5.56% | 44.53 | 43.36 | +2.70%
+12 | 删除未命中 | 26.81 | 28.79 | -6.87% | 25.77 | 25.21 | +2.20%
+13 | 删除再插入 | 118.36 | 122.91 | -3.70% | 110.00 | 107.22 | +2.60%
+14 | 90% 读 / 10% 更新 | 29.53 | 30.42 | -2.94% | 27.26 | 28.11 | -3.03%
+15 | size() | 60.25 | 77.79 | -22.54% | 73.18 | 75.26 | -2.77%
+16 | 非空表 empty() ★ | 62.55 | 73.72 | -15.15% | 57.11 | 68.92 | -17.12%
+17 | forEach 整表遍历 | 480.99 | 538.06 | -10.61% | 436.67 | 443.80 | -1.61%
+18 | keys 整表导出 | 547.69 | 614.69 | -10.90% | 508.37 | 526.39 | -3.42%
+19 | values 整表导出 | 3,298.63 | 3,491.14 | -5.51% | 3,035.42 | 2,991.24 | +1.48%
+20 | toVector 整表导出 | 3,615.87 | 3,865.65 | -6.46% | 3,317.82 | 3,413.35 | -2.80%
+21 | clear 返回 | 9.08 | 9.18 | -1.06% | 8.11 | 7.52 | +7.79%
+22 | clear 并维护回收 | 33,584.38 | 33,118.75 | +1.41% | 33,198.44 | 30,579.69 | +8.56%
+23 | 构造、填满并析构 | 42,114.06 | 47,412.11 | -11.17% | 39,782.03 | 37,261.52 | +6.76%
+
+4096 个整数键 · int32 值
+ID | 操作 | 首批基线 ns | 首批当前 ns | 首批吞吐变化 | 复测基线 ns | 复测当前 ns | 复测吞吐变化
+0 | get 命中 | 5.94 | 2.89 | +105.23% | 2.43 | 2.50 | -2.63%
+1 | get 未命中 | 17.09 | 13.21 | +29.36% | 11.13 | 11.04 | +0.88%
+2 | contains 命中 | 2.90 | 2.47 | +17.53% | 2.17 | 2.05 | +6.03%
+3 | contains 未命中 | 15.82 | 13.34 | +18.58% | 10.71 | 10.81 | -0.91%
+4 | count(key) | 4.10 | 2.75 | +48.97% | 2.66 | 2.40 | +10.95%
+5 | value 命中 | 3.99 | 3.17 | +26.03% | 3.16 | 2.73 | +15.81%
+6 | 下标读取已有键 | 4.03 | 3.57 | +12.86% | 3.17 | 2.99 | +5.92%
+7 | set 覆盖已有键 | 164.37 | 98.94 | +66.13% | 88.48 | 85.42 | +3.58%
+8 | 下标覆盖已有键 | 175.25 | 98.01 | +78.82% | 88.93 | 86.60 | +2.69%
+9 | 插入新键 | 135.55 | 76.00 | +78.35% | 69.26 | 64.87 | +6.77%
+10 | 插入已有键 | 39.53 | 31.99 | +23.56% | 28.93 | 28.27 | +2.33%
+11 | 删除命中 | 70.63 | 55.86 | +26.44% | 51.25 | 54.27 | -5.58%
+12 | 删除未命中 | 55.83 | 31.36 | +78.03% | 25.86 | 32.15 | -19.55%
+13 | 删除再插入 | 164.36 | 139.71 | +17.64% | 117.65 | 133.78 | -12.05%
+14 | 90% 读 / 10% 更新 | 20.80 | 12.83 | +62.15% | 11.16 | 13.53 | -17.48%
+15 | size() | 139.16 | 85.38 | +62.99% | 71.75 | 66.51 | +7.88%
+16 | 非空表 empty() | 103.69 | 89.76 | +15.52% | 72.39 | 61.55 | +17.61%
+17 | forEach 整表遍历 | 9,171.92 | 7,524.17 | +21.90% | 6,353.27 | 6,384.08 | -0.48%
+18 | keys 整表导出 | 11,984.96 | 7,428.71 | +61.33% | 6,468.36 | 6,371.09 | +1.53%
+19 | values 整表导出 | 11,484.67 | 7,581.40 | +51.48% | 6,424.80 | 6,535.25 | -1.69%
+20 | toVector 整表导出 | 10,276.95 | 8,096.48 | +26.93% | 7,048.14 | 6,720.46 | +4.88%
+21 | clear 返回 | 10.74 | 11.52 | -6.78% | 9.18 | 9.28 | -1.05%
+22 | clear 并维护回收 | 468,225.00 | 500,596.87 | -6.47% | 394,250.00 | 380,454.69 | +3.63%
+23 | 构造、填满并析构 ★ | 582,518.75 | 778,631.25 | -25.19% | 435,634.37 | 463,128.13 | -5.94%
+
+4096 个整数键 · shared_ptr<const int32_t> 值
+ID | 操作 | 首批基线 ns | 首批当前 ns | 首批吞吐变化 | 复测基线 ns | 复测当前 ns | 复测吞吐变化
+0 | get 命中 ★ | 26.04 | 33.23 | -21.64% | 21.58 | 22.80 | -5.36%
+1 | get 未命中 | 13.15 | 14.61 | -10.02% | 11.06 | 11.29 | -2.05%
+2 | contains 命中 | 12.89 | 14.42 | -10.58% | 11.11 | 10.95 | +1.51%
+3 | contains 未命中 | 11.14 | 19.73 | -43.55% | 10.87 | 10.43 | +4.17%
+4 | count(key) | 13.70 | 18.93 | -27.65% | 12.40 | 12.32 | +0.64%
+5 | value 命中 ★ | 30.53 | 37.08 | -17.67% | 29.05 | 30.92 | -6.05%
+6 | 下标读取已有键 | 32.62 | 43.28 | -24.64% | 30.31 | 29.13 | +4.05%
+7 | set 覆盖已有键 | 89.80 | 144.87 | -38.02% | 79.83 | 74.78 | +6.75%
+8 | 下标覆盖已有键 | 88.81 | 140.32 | -36.71% | 79.19 | 79.11 | +0.11%
+9 | 插入新键 | 58.64 | 116.65 | -49.73% | 54.20 | 53.42 | +1.46%
+10 | 插入已有键 | 31.89 | 47.65 | -33.08% | 27.46 | 28.59 | -3.96%
+11 | 删除命中 | 52.44 | 96.88 | -45.87% | 47.68 | 48.14 | -0.96%
+12 | 删除未命中 ★ | 30.60 | 46.55 | -34.25% | 25.71 | 29.37 | -12.46%
+13 | 删除再插入 ★ | 128.10 | 247.18 | -48.17% | 103.27 | 112.16 | -7.92%
+14 | 90% 读 / 10% 更新 | 32.42 | 66.92 | -51.56% | 29.60 | 28.47 | +3.94%
+15 | size() | 78.52 | 134.15 | -41.47% | 68.11 | 59.37 | +14.72%
+16 | 非空表 empty() | 86.63 | 142.81 | -39.34% | 66.29 | 63.20 | +4.88%
+17 | forEach 整表遍历 | 8,522.95 | 12,192.29 | -30.10% | 7,060.89 | 7,006.45 | +0.78%
+18 | keys 整表导出 | 8,444.92 | 10,593.36 | -20.28% | 7,273.93 | 7,031.64 | +3.45%
+19 | values 整表导出 | 57,951.17 | 63,936.72 | -9.36% | 48,894.14 | 48,658.98 | +0.48%
+20 | toVector 整表导出 ★ | 60,627.73 | 71,832.42 | -15.60% | 51,005.86 | 56,133.20 | -9.13%
+21 | clear 返回 | 9.28 | 10.45 | -11.21% | 8.20 | 8.20 | 0.00%
+22 | clear 并维护回收 | 475,126.56 | 585,473.44 | -18.85% | 449,154.69 | 428,834.38 | +4.74%
+23 | 构造、填满并析构 | 417,034.37 | 628,868.75 | -33.68% | 407,931.25 | 365,400.00 | +11.64%
+
+65536 个整数键 · int32 值
+ID | 操作 | 首批基线 ns | 首批当前 ns | 首批吞吐变化 | 复测基线 ns | 复测当前 ns | 复测吞吐变化
+0 | get 命中 ★ | 22.05 | 23.93 | -7.84% | 18.60 | 20.12 | -7.53%
+1 | get 未命中 | 27.31 | 23.44 | +16.51% | 19.35 | 22.10 | -12.45%
+2 | contains 命中 | 26.00 | 23.21 | +11.99% | 19.34 | 19.86 | -2.65%
+3 | contains 未命中 | 27.02 | 24.10 | +12.13% | 19.10 | 19.48 | -1.97%
+4 | count(key) | 24.60 | 23.60 | +4.25% | 19.16 | 19.86 | -3.50%
+5 | value 命中 | 25.23 | 22.29 | +13.21% | 19.79 | 18.30 | +8.18%
+6 | 下标读取已有键 | 25.83 | 23.55 | +9.69% | 20.40 | 20.27 | +0.60%
+7 | set 覆盖已有键 | 123.57 | 999.96 | -87.64% | 82.42 | 86.50 | -4.72%
+8 | 下标覆盖已有键 | 114.88 | 602.73 | -80.94% | 87.36 | 85.40 | +2.29%
+9 | 插入新键 | 86.71 | 119.62 | -27.51% | 66.14 | 67.63 | -2.20%
+10 | 插入已有键 | 46.00 | 289.88 | -84.13% | 33.68 | 33.17 | +1.54%
+11 | 删除命中 | 68.34 | 68.89 | -0.79% | 51.40 | 51.54 | -0.27%
+12 | 删除未命中 | 45.24 | 41.98 | +7.77% | 34.70 | 34.49 | +0.58%
+13 | 删除再插入 | 178.75 | 154.01 | +16.06% | 131.60 | 122.71 | +7.25%
+14 | 90% 读 / 10% 更新 | 42.20 | 35.21 | +19.86% | 28.93 | 28.29 | +2.27%
+15 | size() | 86.35 | 66.39 | +30.08% | 53.42 | 67.62 | -21.00%
+16 | 非空表 empty() | 71.06 | 63.01 | +12.76% | 58.52 | 53.20 | +10.00%
+17 | forEach 整表遍历 | 757,675.00 | 717,506.25 | +5.60% | 636,584.38 | 592,784.38 | +7.39%
+18 | keys 整表导出 | 843,743.75 | 2,283,168.75 | -63.05% | 731,912.50 | 703,756.25 | +4.00%
+19 | values 整表导出 | 836,825.00 | 972,250.00 | -13.93% | 661,656.25 | 652,150.00 | +1.46%
+20 | toVector 整表导出 | 869,356.25 | 828,831.25 | +4.89% | 699,900.00 | 702,031.25 | -0.30%
+21 | clear 返回 | 17.19 | 14.06 | +22.22% | 12.50 | 12.50 | 0.00%
+22 | clear 并维护回收 | 9,835,517.19 | 7,442,204.69 | +32.16% | 7,019,937.50 | 7,147,334.38 | -1.78%
+23 | 构造、填满并析构 | 9,376,150.00 | 8,472,950.00 | +10.66% | 8,439,100.00 | 8,234,300.00 | +2.49%
+
+65536 个整数键 · shared_ptr<const int32_t> 值
+ID | 操作 | 首批基线 ns | 首批当前 ns | 首批吞吐变化 | 复测基线 ns | 复测当前 ns | 复测吞吐变化
+0 | get 命中 | 35.56 | 34.43 | +3.29% | 28.83 | 29.77 | -3.19%
+1 | get 未命中 | 23.61 | 21.27 | +11.00% | 19.58 | 20.47 | -4.35%
+2 | contains 命中 | 20.93 | 19.96 | +4.87% | 17.54 | 18.16 | -3.44%
+3 | contains 未命中 | 21.80 | 21.02 | +3.71% | 18.74 | 19.45 | -3.66%
+4 | count(key) | 22.17 | 22.23 | -0.24% | 18.58 | 18.87 | -1.55%
+5 | value 命中 ★ | 42.16 | 47.28 | -10.83% | 34.60 | 38.42 | -9.96%
+6 | 下标读取已有键 | 47.39 | 44.27 | +7.06% | 37.60 | 37.34 | +0.69%
+7 | set 覆盖已有键 | 120.27 | 118.32 | +1.65% | 98.54 | 94.46 | +4.32%
+8 | 下标覆盖已有键 | 146.42 | 137.51 | +6.48% | 100.43 | 105.75 | -5.03%
+9 | 插入新键 | 126.58 | 90.31 | +40.16% | 72.63 | 74.28 | -2.22%
+10 | 插入已有键 | 43.05 | 41.29 | +4.27% | 33.52 | 33.72 | -0.61%
+11 | 删除命中 | 71.79 | 67.43 | +6.47% | 52.75 | 50.45 | +4.55%
+12 | 删除未命中 | 47.55 | 42.06 | +13.06% | 36.28 | 35.05 | +3.52%
+13 | 删除再插入 | 200.04 | 167.56 | +19.39% | 141.73 | 140.24 | +1.06%
+14 | 90% 读 / 10% 更新 | 67.89 | 53.01 | +28.06% | 47.94 | 45.07 | +6.37%
+15 | size() | 67.91 | 58.59 | +15.90% | 53.92 | 65.57 | -17.76%
+16 | 非空表 empty() | 70.70 | 63.41 | +11.51% | 55.18 | 52.71 | +4.67%
+17 | forEach 整表遍历 | 915,843.75 | 789,587.50 | +15.99% | 731,125.00 | 682,368.75 | +7.15%
+18 | keys 整表导出 | 864,800.00 | 769,268.75 | +12.42% | 657,781.25 | 633,237.50 | +3.88%
+19 | values 整表导出 | 1,686,237.50 | 1,467,575.00 | +14.90% | 1,288,825.00 | 1,337,050.00 | -3.61%
+20 | toVector 整表导出 | 1,897,037.50 | 1,743,650.00 | +8.80% | 1,475,400.00 | 1,588,187.50 | -7.10%
+21 | clear 返回 | 17.19 | 14.06 | +22.22% | 15.63 | 15.62 | 0.00%
+22 | clear 并维护回收 | 10,033,776.56 | 8,415,003.13 | +19.24% | 7,960,906.25 | 10,601,054.69 | -24.90%
+23 | 构造、填满并析构 ★ | 10,482,100.00 | 14,002,100.00 | -25.14% | 8,546,350.00 | 10,675,400.00 | -19.94%
+
+3. Windows 内存及分配（24 项）
+每种负载在独立进程内每版各测一次，工作阶段循环 10000 次。保留为工作结束且 clear 前的堆分配请求字节数，含池及元数据。峰值为跟踪期的最高值。clear 后与 clearAndFreeMemory 后分别采样，净差在表和输出对象析构后相对计量起点计算。进程 RSS 不在采样范围内。
+两版七列数字逐项完全相同，每个数字对两版均适用。非零基线的相对变化都是 0.00%，两版均为 0 的指标绝对差为 0。
+ID | 键值类型 | 键数 | 工作负载 | 保留 B | 峰值 B | 总分配次数 | 工作阶段分配次数 | clear 后 B | clearAndFreeMemory 后 B | 析构净差 B
+1 | 整数键值 | 64 | 覆盖写并读回 | 205,612 | 205,612 | 12 | 3 | 205,612 | 196,958 | 0
+2 | 整数键值 | 64 | 删除、重插并读回 | 205,612 | 205,612 | 12 | 3 | 205,612 | 196,958 | 0
+3 | 整数键值 | 4096 | 覆盖写并读回 | 515,515 | 515,515 | 39 | 0 | 515,515 | 196,958 | 0
+4 | 整数键值 | 4096 | 删除、重插并读回 | 515,515 | 515,515 | 39 | 0 | 515,515 | 196,958 | 0
+5 | 整数键 / shared_ptr | 64 | 覆盖写并读回 | 76,525 | 76,525 | 11 | 3 | 76,525 | 65,823 | 0
+6 | 整数键 / shared_ptr | 64 | 删除、重插并读回 | 76,525 | 76,525 | 11 | 3 | 76,525 | 65,823 | 0
+7 | 整数键 / shared_ptr | 4096 | 覆盖写并读回 | 463,100 | 463,100 | 38 | 0 | 463,100 | 65,823 | 0
+8 | 整数键 / shared_ptr | 4096 | 删除、重插并读回 | 463,100 | 463,100 | 38 | 0 | 463,100 | 65,823 | 0
+9 | 字符串键 / shared_ptr | 64 | 覆盖写并读回 | 85,997 | 89,837 | 10,075 | 10,003 | 85,997 | 65,823 | 0
+10 | 字符串键 / shared_ptr | 64 | 删除、重插并读回 | 85,997 | 87,277 | 10,075 | 10,003 | 85,997 | 65,823 | 0
+11 | 字符串键 / shared_ptr | 4096 | 覆盖写并读回 | 923,260 | 974,780 | 14,134 | 10,000 | 923,260 | 65,823 | 0
+12 | 字符串键 / shared_ptr | 4096 | 删除、重插并读回 | 933,820 | 962,620 | 14,134 | 10,000 | 933,820 | 65,823 | 0
+13 | 64 位键值 | 64 | 覆盖写并读回 | 239,404 | 239,404 | 12 | 3 | 239,404 | 229,726 | 0
+14 | 64 位键值 | 64 | 删除、重插并读回 | 239,404 | 239,404 | 12 | 3 | 239,404 | 229,726 | 0
+15 | 64 位键值 | 4096 | 覆盖写并读回 | 587,643 | 587,643 | 39 | 0 | 587,643 | 229,726 | 0
+16 | 64 位键值 | 4096 | 删除、重插并读回 | 587,643 | 587,643 | 39 | 0 | 587,643 | 229,726 | 0
+17 | 整数键 / 字符串值 | 64 | 覆盖写并读回 | 84,973 | 88,813 | 10,075 | 10,003 | 84,973 | 65,823 | 0
+18 | 整数键 / 字符串值 | 64 | 删除、重插并读回 | 84,973 | 86,253 | 10,075 | 10,003 | 84,973 | 65,823 | 0
+19 | 整数键 / 字符串值 | 4096 | 覆盖写并读回 | 883,900 | 935,420 | 14,134 | 10,000 | 883,900 | 65,823 | 0
+20 | 整数键 / 字符串值 | 4096 | 删除、重插并读回 | 894,460 | 923,260 | 14,134 | 10,000 | 894,460 | 65,823 | 0
+21 | 整数键 / 512 字节值 | 64 | 覆盖写并读回 | 140,013 | 140,013 | 11 | 3 | 140,013 | 65,823 | 0
+22 | 整数键 / 512 字节值 | 64 | 删除、重插并读回 | 140,013 | 140,013 | 11 | 3 | 140,013 | 65,823 | 0
+23 | 整数键 / 512 字节值 | 4096 | 覆盖写并读回 | 2,903,420 | 2,903,420 | 38 | 0 | 2,903,420 | 65,823 | 0
+24 | 整数键 / 512 字节值 | 4096 | 删除、重插并读回 | 2,903,420 | 2,903,420 | 38 | 0 | 2,903,420 | 65,823 | 0
+
+4. 首批极值的独立复测（24 项）
+Windows 主矩阵、Wasm32、Wasm64 和 Windows 单线程四组各取首批吞吐提升和下降最大的三项，每版再独立运行五轮。单线程的这六项抽测与前面的 144 项完整复测是不同批次。列内单位为次/秒。
+范围 | ID | 场景 | 首批基线 | 首批当前 | 首批吞吐变化 | 抽测基线 | 抽测当前 | 抽测吞吐变化
+Windows x64 | 16 | int_r100_t32 | 460,617,682 | 202,468,352 | -56.04% | 100,452,747 | 65,550,134 | -34.75%
+Windows x64 | 105 | string_key_r95_t32 | 10,457,594 | 7,247,620 | -30.70% | 25,953,481 | 10,741,024 | -58.61%
+Windows x64 | 102 | string_key_r95_t16 | 54,179,194 | 37,871,546 | -30.10% | 48,809,570 | 99,034,379 | +102.90%
+Windows x64 | 106 | string_key_r50_t32 | 8,176,176 | 14,716,663 | +79.99% | 13,362,286 | 5,493,002 | -58.89%
+Windows x64 | 18 | int_r50_t32 | 13,606,231 | 30,307,066 | +122.74% | 11,368,896 | 11,192,435 | -1.55%
+Windows x64 | 17 | int_r95_t32 | 17,777,103 | 40,681,838 | +128.84% | 12,450,345 | 7,072,586 | -43.19%
+Wasm32 | 78 | shared_insert_new | 4,650,120 | 3,671,255 | -21.05% | 4,845,798 | 4,887,153 | +0.85%
+Wasm32 | 96 | string_key_r95_t4 | 27,188,301 | 22,877,822 | -15.85% | 20,214,755 | 20,653,058 | +2.17%
+Wasm32 | 53 | shared_r50_t4 | 21,107,734 | 18,763,687 | -11.11% | 14,681,537 | 14,322,812 | -2.44%
+Wasm32 | 45 | shared_r100_t1 | 35,718,821 | 37,347,225 | +4.56% | 29,790,537 | 32,111,905 | +7.79%
+Wasm32 | 150 | wide64_r95 | 90,995,635 | 95,248,384 | +4.67% | 23,506,144 | 67,082,251 | +185.38%
+Wasm32 | 80 | shared_erase | 5,796,911 | 6,954,181 | +19.96% | 5,014,190 | 5,223,234 | +4.17%
+Wasm64 | 78 | shared_insert_new | 2,679,357 | 2,462,247 | -8.10% | 2,667,940 | 2,276,101 | -14.69%
+Wasm64 | 145 | shared_new_find | 1,292,768 | 1,214,472 | -6.06% | 1,407,672 | 1,343,104 | -4.59%
+Wasm64 | 29 | int_hash0_r95 | 60,238,961 | 56,719,713 | -5.84% | 48,937,871 | 54,781,108 | +11.94%
+Wasm64 | 1 | int_r100_t1 | 69,433,156 | 73,587,562 | +5.98% | 105,640,587 | 104,275,532 | -1.29%
+Wasm64 | 113 | string_key_r95_k4096 | 18,695,203 | 19,821,467 | +6.02% | 18,575,577 | 18,567,892 | -0.04%
+Wasm64 | 45 | shared_r100_t1 | 18,444,507 | 19,779,569 | +7.24% | 32,188,875 | 32,224,488 | +0.11%
+Windows 单线程 | 7 | int32 / 65536 键 / set_update | 8,092,613 | 1,000,042 | -87.64% | 9,889,763 | 10,216,932 | +3.31%
+Windows 单线程 | 10 | int32 / 65536 键 / insert_exists | 21,739,895 | 3,449,722 | -84.13% | 20,025,209 | 21,621,550 | +7.97%
+Windows 单线程 | 8 | int32 / 65536 键 / subscript_update | 8,704,881 | 1,659,129 | -80.94% | 8,388,501 | 7,002,158 | -16.53%
+Windows 单线程 | 9 | int32 / 4096 键 / insert_new | 7,377,522 | 13,157,726 | +78.35% | 13,758,818 | 13,567,406 | -1.39%
+Windows 单线程 | 8 | int32 / 4096 键 / subscript_update | 5,705,977 | 10,203,491 | +78.82% | 10,110,070 | 9,865,348 | -2.42%
+Windows 单线程 | 0 | int32 / 4096 键 / get_hit | 168,374,266 | 345,557,185 | +105.23% | 368,409,384 | 380,563,454 | +3.30%

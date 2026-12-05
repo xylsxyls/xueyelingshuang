@@ -1,0 +1,47 @@
+MxmlCpp 使用说明
+更新日期 2026-11-22
+
+接入和生命周期
+
+包含 "MxmlCpp/MxmlCppAPI.h"。生产库只依赖 Mini-XML 3.1 和 C++ 标准库。调用方持有 MxmlCpp 对象，对象唯一拥有整棵 XML 树以及树内的游标，析构释放全部节点。禁止复制。一个对象在一个线程上使用，各个读取函数返回字符串副本。同一 Mini-XML 运行库中的错误回调和保存参数可能共享，使用期间不要修改它的全局设置。
+Windows 默认优先链接静态 MxmlCpp。接口传递 std::string，跨 DLL 调用请配合同一编译器/STL、同一配置以及共享 CRT（如 /MDd）。/MT 调用方和 /MT DLL 各有独立的 CRT，即使库名和位数相同，也不能相互释放对方分配的字符串内存。
+
+读写和游标
+
+    MxmlCpp doc;
+    if (!doc.load("<users><u id=\"1\">Ada &amp; Lin</u></users>")) return 1;
+    if (!doc.firstChild("u", "id", "1") || doc.text() != "Ada & Lin") return 1;
+
+load 接收完整 UTF-8 字节串，可以有 BOM。成功时替换旧树，裸文档停在根元素，有 XML 声明的文档停在文档层，需先调用 firstChild 进入根。失败保留上一次文档和游标。create 建立空的 XML 1.0 文档。addChild(name) 和 addChild(name, text) 在当前节点末尾追加，不移动游标。文档层只允许添加一个根。addAttr 写入或覆盖当前元素的属性。
+firstChild(element, attr, value) 仅查直接子元素，从前向后匹配。空 element 接受任意名，空 attr 表示不限属性，非空 attr 加空 value 检查该属性存在；value 非空时必须传 attr。pre、next 在同层中跳过文本、声明、CDATA 和注释。parent 从根返回文档层，在文档层再次调用返回 false。移动失败后仍指向原位置。
+element 读取当前元素名。attr 返回属性副本，缺失和空值均返回空串。text 连接直接文本及 CDATA，包括中间的空格、制表和换行，不递归拼入子元素文字，也不返回注释。toString 总是保存整份文档，无根返回空串。输出按 Mini-XML 的转义、换行和空元素格式书写；做字节级签名时应保留原输入。
+load 与写入接口都按 XML 1.0 检查元素名、属性名和字符。中文属性名可以直接传给 attr 和 firstChild。文首可有一个 UTF-8 BOM，正文中的 U+FEFF 是数据。XML 声明须放在文首，版本为 1.0，编码省略或写 UTF-8；其他编码请先转换并更新声明。缺少引号或空白分隔的属性、截断或超出 XML 字符范围的数值引用、嵌入 NUL 以及文档层多余的内容都会使加载失败。
+读取时，字面 CRLF 或 CR 归一为 LF，属性中的字面制表、换行转为空格。&#9;、&#10;、&#13; 分别表示一个实际的制表、换行、回车。addAttr 和 addChild(name, text) 直接接收字符值。toString 按上下文写出保留原值所需的字符引用，使标准 XML 读取器也能恢复这些空白。CDATA、注释和处理指令中的引用按文字保留。
+解析使用 Mini-XML 3.1，支持该库内置的命名实体（含 &nbsp; 等扩展）。向其他 XML 实现交换文档时，可使用 XML 的五个预定义实体或数值引用。接口支持根前一个简单 DOCTYPE；不加载外部 DTD，不解析 DTD 内部子集、命名空间或 XSD。业务必填字段和命名空间绑定需由调用方检查。上游解析错误可能输出到标准错误，以布尔返回值判断成功。C++ 字符串分配失败可抛 std::bad_alloc。
+
+构建和平台
+
+thirdparty.sh 从 tools/mxml 分发公共头 mxml/mxml.h 和匹配目标库，公开头只前置声明底层节点。Windows 用 mxmlstat.lib 或 mxmlstatd.lib；Linux、macOS、Android、iOS、Wasm 均用各自 ABI 的 libmxml.a，Linux 最终链接同时使用线程库。Wasm32、Wasm64 的 C++ 调用者分别使用对应位宽的 MxmlCpp.a 和 libmxml.a。
+Windows 通过 version 与 VS2013 构建。其他原生平台的 CMake 输入包括 BIT、DLLLIB、DEBUGRELEASE、SDK_ROOT 和目标工具链；Apple 和 Android 可用 CloudRebuild --before MxmlCpp mac-intel64 lib release only 或对应的 android64（arm64-v8a）准备 SDK，也可给 thirdparty.sh 直接传完整平台和位宽。Wasm 通过 version/CloudRebuild 或工程 rebuild 准备目标 SDK；测试工程还需同配置 PlatformTest。Node、浏览器、微信使用 MxmlCppTest 的 LIBRARY_TEST_HOST 产物。
+iOS 维护者可在装有 Xcode 的 Mac 为每个目标单独解开 tools/mxml/mxml-3.1.tar.xz，使用工程约定的最低 iOS 版本。iphoneos 使用 arm64-apple-ios<版本>；iphonesimulator 根据目标选 x86_64-apple-ios<版本>-simulator 或 arm64-apple-ios<版本>-simulator。在各自的干净源码目录配置 CC 为 xcrun --sdk <sdk> -f clang 的结果，CFLAGS 与 LDFLAGS 传 -target <目标> -isysroot <xcrun --sdk <sdk> --show-sdk-path 的结果>，CFLAGS 再加 -O2 -fPIC；AR、RANLIB 选同 SDK 的工具。对该架构运行 ./configure --host=<aarch64 或 x86_64>-apple-darwin，再运行 make libmxml.a，核对对象 CPU、最低版本及 LC_BUILD_VERSION 中的 iOS/iOS Simulator 标识。在相应 SDK 的应用中链接并执行读写用例后，放到 tools/mxml/lib/iOS-arm/static/x64/、tools/mxml/lib/iOS-intel-simulator/static/x64/ 或 tools/mxml/lib/iOS-apple-silicon-simulator/static/x64/。真机与 Apple Silicon 模拟器即使同为 arm64，也须各自编译。当前未提供 iOS 归档，before 会报告缺失的实际路径。
+
+功能验证（2026-11-22）
+Windows 使用 VS2013 从空 SDK 重建，x86 和 x64 Release 静态库、x86 Debug DLL 的四组用例均通过。Windows x64 另核对了 --instant、--stress、--cases 1,3-4 和非法编号的退出码。
+Node 24 和 Chrome 157.0.8103.80 通过 Wasm32、Wasm64 的四组用例。微信开发者工具基础库 3.17.4 自动选中和显式指定 Wasm32 均通过；强制 Wasm64 时宿主在实例化模块时失败。微信手机尚未实测。
+Windows x64 单独用标准 XML 读取器核对了建树后保存、读写往返以及非法输入的拒绝，共 124 项，全部符合预期。主类注释中的 main 单独编译，在 Windows x64 Release 和 Node Wasm32、Wasm64 上运行通过。
+Linux、macOS、Android、iOS 此次仅检查源码和对应构建分支，缺少当前代码在这些系统上的运行数据。Mini-XML 仍缺少 iOS 真机和模拟器的预编译归档。
+
+接口成本
+
+load 的成本随字节与节点数增长；解析成功前同时保留旧树和新树，受限设备应在接入层限制输入规模。批量读取时 load 一次，在树内移动游标。firstChild 的最坏情况是检查全部直接子元素及属性，顺序遍历同级元素时用 next；text 复制直接文本。toString 遍历并分配整份输出，长输出可能需要两遍序列化；同一树尚未修改时可复用已经生成的字符串。
+
+性能数据（2026-11-22，Release，微秒/次）
+固定 2435 字节、64 个带 id 和直接文本的 item。load 反复替换已有树，计入旧树释放；toString 返回整份 UTF-8 XML；查找按 id 命中末项后调用 parent 回到根。输入在计时前准备，每批核对成功次数、输出字节数或结果校验和。
+结束并行构建及模拟器测试后，固定 Windows 逻辑 CPU 6。每个目标预热一个进程，再串行运行五个独立进程，每个进程自动预热、校准并采九批。表内为五个进程中位数的中位数 [最小值, 最大值]，保留全部样本。
+平台                         load                       toString                   查找末项并返回
+Windows x64 VS2013 /MT      59.556 [59.188, 60.329]    13.193 [13.030, 13.312]    1.262 [1.192, 1.309]
+Node 24 Wasm32              42.353 [41.638, 51.491]    7.736 [7.592, 7.928]    0.564 [0.551, 0.656]
+Node 24 Wasm64              54.586 [52.762, 58.990]    11.132 [11.016, 11.409]    1.002 [0.989, 1.020]
+Wasm 使用 Emscripten 3.1.74 Release 归档。Wasm32 的 load 样本离散较大，选型时保留整段范围。构造、析构、单次属性写入及基本游标操作本次不单独计时。Windows x86、其余原生系统、浏览器和微信缺少同口径性能数据。
+
+可重复验证的功能用例和各端实测范围见 src/MxmlCppTest/MxmlCppTest/MxmlCppTest.h。

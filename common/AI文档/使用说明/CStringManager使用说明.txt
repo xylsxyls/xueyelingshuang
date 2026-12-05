@@ -1,0 +1,63 @@
+﻿CStringManager 使用说明
+更新日期 2026-11-26
+
+接入与生命周期
+使用与目标位宽、配置和 CRT 匹配的 SDK，包含 CStringManager/CStringManagerAPI.h 并链接 CStringManager。Windows 的 Debug 库名带 d。Wasm 使用对应位宽的静态归档和 include/wasm 下的公开头。
+所有入口均同步执行。返回的字符串和向量由调用方持有；输出引用和缓冲区只借用到函数返回。可以在不同线程处理独立的输入输出，同一可写字符串由调用方同步。大小写和 printf 格式依赖宿主区域设置，避免在其他线程转换文本期间更改全局区域设置。
+没有初始化、销毁或内存池配置步骤。Find 的 offset 默认为 0，IntToStr 和 StrToInt 的 hex 默认为 false，wideToUtf16Le 的 addBom 默认为 true。解析失败回退值、输出容量和小数精度由每次调用明确传入。size_t 容量应为实际可写字节数，不能用 -1 代表自动增长。
+
+文本操作
+Mid、Left、Right 截取字符串，Find、ReserveFind 和 FindOther 返回索引，找不到时检查 std::string::npos。FindOther 从选中的括号向另一侧检查嵌套深度；相同分隔符按出现顺序两两配对，不解释转义，单个未配对符号及越界索引返回 npos。辅助空间为常数，当前实现缺少独立耗时测量。split 的窄、宽字符串重载保留分隔符之间的空项。Format 支持窄和宽格式，格式串与实参应使用对应平台 CRT 识别的类型。
+
+boundedLength(value, capacity) 最多检查 capacity 字节，返回首个 NUL 的位置，范围内没有 NUL 时返回 capacity。空指针或容量为0返回0，调用不分配内存。用于在接收 C 字符串时验证长度上限。该接口缺少单独性能测试数据。
+
+startsWith(value, prefix) 区分大小写，按字节比较前缀。空前缀匹配任何输入，空指针返回 false。findFirstNotOf(value, allowed, offset) 从 offset（默认 0）向后查找第一个不在集合中的字节，找不到或下标已到末尾、越界时返回 std::string::npos。allowed 为空串或空指针时表示空集合。两个接口都读取 value 的完整字符串长度，prefix 和 allowed 按首个 NUL 结束，因此 value 中的 NUL 也能被识别为集合外字节。传字符串字面量时两个接口都无需创建临时字符串，不依赖区域设置。
+
+CopyToBuffer 的返回值含末尾 NUL，可以先传空指针和容量零询问所需空间。
+
+GetLength 返回字节数。Mid、Left、Right、Delete、Insert 和 MakeReverse 均按字节工作；在 UTF-8 多字节字符中间截断或反转会破坏编码。Delete 和 Insert 返回编辑后的长度，越界删除保留原串，越界插入追加到末尾。MakeUpper 和 MakeLower 返回副本；窄版逐字节应用当前分类规则。GetMidString 返回首个左标记与其后首个右标记之间的内容，缺标记时返回空串。
+字符串分隔符为空时 split 返回包含整个输入的一项；非空分隔符保留首尾与相邻空项。Replace 跳过刚写入的替换文本，返回匹配次数；传 C 字符串时返回新字符串。ReplaceAll 的缩短和等长替换可能反复形成新的交界匹配，频繁移动长串后缀的成本取决于数据。ReplaceAll 遇到旧模式与替换文本内容相同时直接返回，包括两个参数同时引用目标的情况。仅需替换原有匹配时用 Replace，替换单字节时可直接用字符重载。已知目标缓冲区容量时可直接调用 CopyToBuffer，检查返回值是否大于容量来判断截断。
+
+编码和数值
+UrlEncode 仅原样保留 ASCII 字母和数字，其他字节统一百分号编码。UrlDecode 按字节处理，空格可编码为 %20，解码时加号表示空格。解码保留非法百分号片段。文本与外部系统交换可用 UnicodeToUtf8 和 Utf8ToUnicode；Windows ANSI 系列使用系统代码页，Linux 和 macOS 使用 zh_CN.GBK；没有该区域设置时返回空串。Android、iOS 和 Wasm 只公开 Unicode 相关转换。Windows UTF-8 转换沿用系统的替代字符规则；POSIX 与 Wasm 解码失败或输入末尾截断时返回空串。UTF-16LE 字节流使用 wideToUtf16Le、utf16LeToWide，支持内嵌零与补充平面字符。解码会消费开头的 LE BOM，拒绝 BE BOM。若首个 U+FEFF 属于正文，编码时保留默认 addBom=true，解码后即可保留正文的 U+FEFF。若关闭 addBom，正文首个 U+FEFF 对应的 FF FE 会被解码器作为 BOM 消费。非法代理项和非法长度返回 false 并保留旧输出。
+atoi64、atoui64 接受可选符号和十进制前缀，遇到尾随字符停止；溢出分别按 strtoll、strtoull 饱和。toStringInt32、toStringInt64 使用十进制 ASCII，无千位分组。parseInt32 和 parseFiniteDouble 要求除前后空白外整个字符串都有效，失败时返回调用方的默认值；formatFixedDouble 接受 0 至 17 位小数，以经典区域设置输出。CStringManager.cpp 末尾示例演示格式化、拆分、截取、替换、查找、URL、UTF-16LE 和数值往返。
+
+格式化与数值边界
+Format 的输出引用允许格式串和字符串实参借用原输出，返回值重载便于直接取得结果。宽字符串跨平台使用 %ls，宽字符使用 %lc。formatV 接受已经 va_start 的参数表，内部复制后读取，调用方仍负责 va_end。格式串须可信，格式与实参类型必须匹配；空格式指针清空输出。格式宽度很大时需要相应空间，POSIX 宽格式可能多次扩容。
+StrFormat(fmt, ...) 支持窄字符 printf 格式，输出长度随内容增长；结果遇首个 NUL 截断。若格式化结果本身含零并需保留后续字节，使用 Format。IntToStr(value) 输出十进制；传 true 后以小写十六进制输出 int 的位模式，-1 得到 ffffffff。StrToInt(text, hex) 跳过前导空白、读取可选符号及有效数字前缀，例如 "23ms" 得到 23。十六进制允许 0x 前缀、有符号输入和 32 位无符号量级，FFFFFFFF 得到 -1。十进制有符号端点以外、十六进制绝对值超过 FFFFFFFF、没有有效数字均返回 0；调用方若需区分无效输入和合法零，应先验证输入。
+CharToHex(c) 将一个 ASCII 十六进制数位解成 0 至 15，其他字节返回 -1。Char2Hex(byte) 返回两位大写十六进制，StrToHex(bytes) 将整串按字节输出小写十六进制，长度加倍且保留所有内嵌零的信息。输入长度超过 bytes.max_size() 的一半时，StrToHex 返回空串；输出缓冲区实际分配失败仍可能抛出 std::bad_alloc。HexToStr(digits) 每两个数位输出一个字节，奇数长度在右侧补零，非法字符在原位置按零处理。例如 "aFz2B?7" 得到 AF 02 B0 70；需要严格输入校验时，应先核对偶数长度及每个数位。
+EncodeUrlPath(path) 用于已经按字节编码的路径或媒体标识。ASCII 字母、数字、~-_./:()' 和内嵌 NUL 原样保留，其他字节编码为大写 %HH。空格、加号、问号及 # 分别成为 %20、%2B、%3F、%23。传入包含查询或片段的完整地址会转义其分隔符。含 NUL 的结果应按 std::string::size() 传递。EncodeUnicodeUrl(widePath) 接受可写宽字符串，按同一规则转义 UTF-8 后原位写回宽字符串。严格按字母和数字保留的场景使用 UrlEncode。
+Utf8ToUnicode、UnicodeToUtf8 在六端均可用；AnsiToUnicode、UnicodeToAnsi、Utf8ToAnsi、AnsiToUtf8 仅在公开头文件的 CSTRING_MANAGER_HAS_ANSI 为 1 时使用。它们保留带明确长度输入中的 NUL。转换失败得到空字符串，调用方需根据业务区分空输入与错误。
+split 的字符分隔重载可直接读取输出向量的元素。Replace 支持目标同时作为模式或替换串。CopyToBuffer 支持重叠的可写范围，容量包括末尾零。带内嵌零的输入也按 size() 复制，例如三个字节 A、NUL、B 需要四字节容量，结果为 A、NUL、B、NUL。传给只接受 C 字符串的接口时只能读到第一个零。截断可能发生在 UTF-8 字符中间，保留完整字符时先查询所需容量。单字符替换只作一次扫描。替换文本引用目标且需要重复使用时，函数先保存其原始内容。旧模式就是整个非空目标时只匹配一次。无状态工具无需初始化或析构计时。
+
+平台和验证
+Windows 使用 MSVC v120。x86 和 x64 的 DLL、静态 LIB 均已使用匹配的 Debug、Release 测试程序验证。Linux、macOS、Android、iOS 使用匹配目标的 SDK 和 CMake 工具链。Wasm 分别提供 wasm32 与 wasm64，实际可用位宽由宿主决定。两种位宽均已在 Node 运行功能用例和示例。macOS、Android、iOS 已做静态检查。
+
+Linux ARM 构建
+Linux 32 位 ARM 使用 BIT=arm32，64 位 AArch64 使用 BIT=arm64。原生构建沿用本机编译器。从仓库根目录构建 AArch64 Release 静态库：
+cmake -S src/CStringManager/scripts -B build/cstring-arm64 -DBIT=arm64 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT=/work/sdk-arm64
+cmake --build build/cstring-arm64
+ARM32 请把命令中的 arm64 都换成 arm32。共享库使用独立构建目录并传 -DDLLLIB=dll，产物为 libCStringManager.so。头文件位于该 SDK 的 include/CStringManager，库位于 lib。两个架构分别使用独立的 SDK 和构建目录。
+从 x86 Linux 交叉构建时，默认选择 arm-linux-gnueabihf 或 aarch64-linux-gnu 前缀的 GCC/G++。自定义 ABI 或 sysroot 时传 -DCMAKE_TOOLCHAIN_FILE=<工具链文件>，工具链的目标系统应为 Linux；库、依赖和测试程序使用同一目标工具链。
+
+当前版本性能与使用成本
+本次不做性能测试。当前构建缺少与库、测试程序、输入和宿主配置对应的性能测试数据。以下列出可复测场景、单次调用的工作量和采样口径；各接口的耗时排名、吞吐量及两次独立运行的波动均待实测。
+
+接口                 每次计时的工作量
+UrlEncode            输入 4096 字节的字母与 !、空格、+、% 的混合串，扫描输入并生成转义文本。
+UrlDecode            输入上述预先编码的文本，识别 %HH 和加号，输出 4096 字节。
+ReplaceAll           复制 2048 字节的 xa 重复串，单次调用替换 1024 个 x 为 y。结果包含工作副本的构造和销毁成本。
+ReplaceAll 原位      在同一个 2048 字节字符串上，先把 1024 个 x 换成 y，再把 1024 个 y 换回 x。输入和模式串在批外准备，每轮计两次调用，报告两种方向的平均每调用耗时。
+EncodeUrlPath        输入 4096 字节，包含路径标点、高位字节和 NUL，输出 7168 字节。
+StrToHex             输入相同的 4096 字节二进制串，输出 8192 个小写数位。
+HexToStr             输入预先准备的 8192 个十六进制数位，输出 4096 字节。
+
+输入与完整预期在计时外构造；新字符串的场景统计结果构造、读取及析构；原位场景保留同一缓冲区，两次调用后分别读取发生替换的字节。用例 11 可以单独核对所有基准负载的预期输出，全程不计时。PlatformTest 使用单调时钟，先预热并校准批量，再报告九批的原值、中位数和四分位数，单位为纳秒/次。比较两次运行时应固定 Release 配置、链接方式、位宽、CPU、宿主版本及输入，顺序运行多个独立进程，记录进程中位数的范围。
+单字节替换只需扫描一次。等长或缩短的多字符 ReplaceAll 可能多次移动后缀并重新匹配；整串十六进制编码必写两倍输入长度，UTF-16LE 与宽字符转换还须检查代理项。直接传递已有编码可省去一次转换及结果分配。上述场景与格式化、拆分、查找、数值转换都缺少本版耗时数据。GetLength 和 CharToHex 的工作量为常数，无需单独给出耗时；无初始化和内存池生命周期可计时。
+
+2026-11-22 验证范围
+Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
+Wasm32、Wasm64 在 Node 和 Chrome 各运行一次并核对文件哈希和实际位宽。微信开发者工具基础库 3.17.4 自动选择和强制 wasm32 通过，强制 wasm64 在加载时报 CompileError。此次未运行微信真机、macOS、Android 或 iOS。
+Windows i9-14900HX，VS2013 v120，x64 Release。斜线两侧分别为两组独立测量的中位数。
+CStringManager　UrlEncode（4 KiB） 6.600 / 6.522 µs，UrlDecode（还原至 4 KiB） 8.224 / 8.226 µs，ReplaceAll（1,024 处） 1.066 / 1.080 µs，EncodeUrlPath（4 KiB） 12.765 / 12.832 µs，StrToHex（4 KiB） 4.014 / 3.976 µs，HexToStr（8 KiB） 9.788 / 9.973 µs。各值为合并 CCharset 后两组独立测量的中位数。
+本轮还核对了字符集转换兼容性与新增转换接口。
