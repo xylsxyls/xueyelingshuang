@@ -597,6 +597,30 @@ std::string CStringManager::GetMidString(const std::string& src, const std::stri
 	return Mid(src, begin, right - begin);
 }
 
+bool CStringManager::parseUnsigned64(const std::string& text, uint64_t& value)
+{
+    if (text.empty())
+    {
+        return false;
+    }
+    uint64_t parsed = 0;
+    for (char byte : text)
+    {
+        if (byte < '0' || byte > '9')
+        {
+            return false;
+        }
+        const uint32_t digit = static_cast<uint32_t>(byte - '0');
+        if (parsed > (UINT64_MAX - digit) / 10)
+        {
+            return false;
+        }
+        parsed = parsed * 10 + digit;
+    }
+    value = parsed;
+    return true;
+}
+
 uint64_t CStringManager::atoui64(const char* str)
 {
 	if (str == nullptr)

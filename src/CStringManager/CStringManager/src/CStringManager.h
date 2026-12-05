@@ -282,6 +282,13 @@ public:
 	*/
 	static uint64_t atoui64(const char* str);
 
+    /** 严格解析完整无符号十进制ASCII，不接纳符号、空白、NUL、尾数据或溢出
+    @param [in] text 非空数字字符串，可含前导零
+    @param [out] value 成功写完整64位值，失败保持原值
+    @return 全文合法且不超过UINT64_MAX时true；跨七端
+    */
+    static bool parseUnsigned64(const std::string& text, uint64_t& value);
+
 	/** C字符串转64位有符号整数
 	@param [in] str 十进制C字符串，可有前导空白、符号和尾随字符
 	@return 空指针或无数字返回0；溢出按strtoll饱和至INT64_MIN或INT64_MAX
