@@ -1,4 +1,5 @@
-﻿#include "NetRawLocalTestCases.h"
+﻿#include "NetInterfaceIpcAuditOwner.h"
+#include "NetRawLocalTestCases.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #include "CSystem/CSystemAPI.h"
@@ -172,7 +173,8 @@ int NetRawLocalTestCases::childMain(int32_t parent)
             {
                 host.m_local.close(peer, 0);
                 host.m_local.poll();
-                return sawBusy && host.m_probe.m_closed == 1 && !host.m_probe.m_bad ? 0 : 21;
+                return sawBusy && host.m_probe.m_closed == 1 && !host.m_probe.m_bad &&
+                    RawLocalNow() < deadline ? 0 : 21;
             }
         }
         if (host.m_probe.m_closed != 0) { return 22; }
@@ -211,79 +213,60 @@ void NetRawLocalTestCases::runTransfer(uint32_t mode)
     std::wostringstream argument;
     argument << L'"' << path << L"\" --raw-local-child=" << CSystem::currentProcessPid();
     std::wstring command = argument.str();
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    PROCESS_INFORMATION child = {};
-    NetInterfaceTlsTestPair::require(CreateProcessW(path, &command[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &startup, &child) != FALSE, "create owned raw IPC child failed");
-    CloseHandle(child.hThread);
+    NetInterfaceIpcAuditOwner owner;
+    NetInterfaceTlsTestPair::require(owner.start(path, command), "create owned raw IPC child failed");
+    const PROCESS_INFORMATION& child = owner.information();
     bool success = false;
     DWORD code = 1;
     uint64_t gateSince = 0;
     uint64_t exitedAt = 0;
     bool testedExitBeforeEnd = false;
-    try
+    const uint64_t deadline = RawLocalNow() + 10000;
+    while (RawLocalNow() < deadline)
     {
-        const uint64_t deadline = RawLocalNow() + 10000;
-        while (RawLocalNow() < deadline)
+        netTestCheckpoint();
+        host.m_local.poll();
+        if (host.m_probe.m_bad) { break; }
+        const DWORD waited = WaitForSingleObject(child.hProcess, 0);
+        NetInterfaceTlsTestPair::require(waited == WAIT_TIMEOUT || waited == WAIT_OBJECT_0, "observe raw IPC child");
+        if (waited == WAIT_OBJECT_0)
         {
-            netTestCheckpoint();
-            host.m_local.poll();
-            if (host.m_probe.m_bad) { break; }
-            if (WaitForSingleObject(child.hProcess, 0) == WAIT_OBJECT_0)
+            NetInterfaceTlsTestPair::require(GetExitCodeProcess(child.hProcess, &code) != FALSE, "raw IPC child exit code");
+            if (exitedAt == 0)
             {
-                GetExitCodeProcess(child.hProcess, &code);
-                if (exitedAt == 0)
-                {
-                    exitedAt = RawLocalNow();
-                }
-                if (gateEnd && !host.m_inbox.m_release.load(std::memory_order_acquire))
-                {
-                    if (host.m_inbox.m_waiting.load(std::memory_order_acquire))
-                    {
-                        if (gateSince == 0)
-                        {
-                            gateSince = RawLocalNow();
-                        }
-                        if (RawLocalNow() - gateSince >= 100)
-                        {
-                            testedExitBeforeEnd = host.m_probe.m_closed == 0 && !host.m_probe.m_bad;
-                            host.m_inbox.m_release.store(true, std::memory_order_release);
-                        }
-                    }
-                    CSystem::Sleep(1);
-                    continue;
-                }
-                if (host.m_probe.m_closed == 0)
-                {
-                    CSystem::Sleep(1);
-                    continue;
-                }
-                success = code == 0 && host.m_probe.m_received == 8 && host.m_probe.m_hello &&
-                    host.m_probe.m_closed == 1 && !host.m_probe.m_bad && (!gateEnd || testedExitBeforeEnd) &&
-                    (!dropEnd || (host.m_inbox.m_waiting.load(std::memory_order_acquire) && RawLocalNow() - exitedAt >= 4000));
-                break;
+                exitedAt = RawLocalNow();
             }
-            CSystem::Sleep(1);
+            if (gateEnd && !host.m_inbox.m_release.load(std::memory_order_acquire))
+            {
+                if (host.m_inbox.m_waiting.load(std::memory_order_acquire))
+                {
+                    if (gateSince == 0)
+                    {
+                        gateSince = RawLocalNow();
+                    }
+                    if (RawLocalNow() - gateSince >= 100)
+                    {
+                        testedExitBeforeEnd = host.m_probe.m_closed == 0 && !host.m_probe.m_bad;
+                        host.m_inbox.m_release.store(true, std::memory_order_release);
+                    }
+                }
+                CSystem::Sleep(1);
+                continue;
+            }
+            if (host.m_probe.m_closed == 0)
+            {
+                CSystem::Sleep(1);
+                continue;
+            }
+            success = code == 0 && host.m_probe.m_received == 8 && host.m_probe.m_hello &&
+                host.m_probe.m_closed == 1 && !host.m_probe.m_bad && (!gateEnd || testedExitBeforeEnd) &&
+                (!dropEnd || (host.m_inbox.m_waiting.load(std::memory_order_acquire) && RawLocalNow() - exitedAt >= 4000)) &&
+                RawLocalNow() < deadline;
+            break;
         }
+        CSystem::Sleep(1);
     }
-    catch (...)
-    {
-        TerminateProcess(child.hProcess, 1);
-        WaitForSingleObject(child.hProcess, 2000);
-        CloseHandle(child.hProcess);
-        throw;
-    }
-    if (!success && WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT)
-    {
-        TerminateProcess(child.hProcess, 1);
-        WaitForSingleObject(child.hProcess, 2000);
-    }
-    CloseHandle(child.hProcess);
+    NetInterfaceTlsTestPair::require(owner.close(), "reap raw IPC child");
     if (!success)
     {
         std::printf("RAW_LOCAL_FAILURE child=%u received=%u hello=%u closed=%u reason=%d bad=%u\n",

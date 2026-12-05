@@ -191,11 +191,8 @@ int NetAccountGatewayProbe::run(int32_t pid)
     options.m_network.maxRequests = 4;
     options.m_network.maxChunk = 4096;
     options.m_network.handshakeTimeoutMs = 5000;
-    options.m_network.tls = NetInterfaceTlsTestPair::options(false, "localhost");
-    options.m_network.tls.entropy = nullptr;
-    options.m_network.tls.entropyContext = nullptr;
     std::memset(options.m_network.device, 0x42, 16);
-    int32_t result = sender.connectGateway(options, &probe);
+    int32_t result = sender.connectServiceGateway(4, options, &probe);
     const auto start = std::chrono::steady_clock::now();
     while (result == NI_OK && probe.m_closes == 0 && !probe.m_bad &&
            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count() < 15)
@@ -203,12 +200,14 @@ int NetAccountGatewayProbe::run(int32_t pid)
         sender.pollGateway();
         Sleep(1);
     }
+    const bool completed = result == NI_OK && probe.m_results == 5 && probe.m_closes == 1 && !probe.m_bad &&
+        std::chrono::steady_clock::now() - start < std::chrono::seconds(15);
     sender.uninitGateway();
     while (sender.pollGateway()) { CSystem::sleepPrecise(1); }
     sender.releaseGateway();
 
     std::printf("ACCOUNT_GATEWAY_RESULT results=%u closes=%u bad=%u\n", probe.m_results, probe.m_closes, probe.m_bad ? 1 : 0);
-    return result == NI_OK && probe.m_results == 5 && probe.m_closes == 1 && !probe.m_bad ? 0 : 72;
+    return completed && probe.m_results == 5 && probe.m_closes == 1 && !probe.m_bad ? 0 : 72;
 }
 
 #endif

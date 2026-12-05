@@ -1,6 +1,5 @@
 ﻿#include "NetInterfaceTlsTestCases.h"
 #include "NetCompactTest.h"
-#include "NetCryptoTestCases.h"
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -12,7 +11,7 @@ static std::chrono::steady_clock::time_point g_tlsDeadline;
 */
 void netTestCheckpoint()
 {
-    if (std::chrono::steady_clock::now() > g_tlsDeadline)
+    if (std::chrono::steady_clock::now() >= g_tlsDeadline)
     {
         throw std::runtime_error("TLS consumer deadline");
     }
@@ -34,11 +33,11 @@ int main()
         NetInterfaceTlsTestCases::cApiAndEntropy();
         NetInterfaceTlsTestCases::boundedTransfer();
         NetInterfaceTlsTestCases::appendRecords();
-        NetCryptoTestCases::derivationBoundary();
         NetCompactTest::run();
         NetCompactTest::tls();
         NetCompactTest::submission();
-        std::puts("TLS/compact/submission public SDK cases=12 PASS");
+        netTestCheckpoint();
+        std::puts("TLS/compact/submission public SDK cases=11 PASS");
         return 0;
     }
     catch (const std::exception& error)

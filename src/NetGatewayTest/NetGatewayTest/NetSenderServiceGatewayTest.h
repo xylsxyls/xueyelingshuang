@@ -54,9 +54,20 @@ public:
     */
     static bool clockBoundary();
 
+    /** 核对预先登记的每个客户端恰好关闭一次，不以总数替代身份
+    @return 次数、身份和独立预期均相符时true
+    */
+    bool allClientsClosed() const;
+
 public:
     // 借用到run本轮结束
     NetSenderServiceGatewayState* m_state;
+    // 当前场景预先创建的客户端数，最多8；先登记身份，再触发关闭
+    uint32_t m_expectedClients;
+    // 每个预期客户端的独立身份，默认1至8，稀疏身份场景在开始前覆盖
+    uint64_t m_expectedChannels[8];
+    // 每个预期客户端的实际关闭次数，固定数组避免污染关闭零分配断言
+    uint32_t m_clientCloses[8];
     // 只记录本轮实际通知数
     uint32_t m_clients;
     // 唯一服务终态计数

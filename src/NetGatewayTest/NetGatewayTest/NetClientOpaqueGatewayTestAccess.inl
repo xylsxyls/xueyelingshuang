@@ -1,17 +1,24 @@
-﻿// 显式实例化只位于测试翻译单元，不改变生产类声明。
-template<class Tag, typename Tag::Type Member>
-struct NetOpaqueTestMember
+﻿// 仅测试持有成员地址；不增加生产字段、友元或可见入口。
+template<class Tag>
+typename Tag::Type& NetOpaqueTestRegistry<Tag>::member()
 {
-public:
-    /** 取得测试需要观察的成员，不修改其所有权
-    @param [in] tag 类型选择器
-    @return 原始成员指针
-    */
-    friend typename Tag::Type netOpaqueTestMember(Tag tag)
+    static typename Tag::Type s_member = nullptr;
+    return s_member;
+}
+
+template<class Tag, typename Tag::Type Member>
+const typename Tag::Type NetOpaqueTestMember<Tag, Member>::m_member =
+    (NetOpaqueTestRegistry<Tag>::member() = Member);
+
+template<class Tag>
+typename Tag::Type netOpaqueTestMember(Tag tag)
+{
+    (void)tag;
+    if (NetOpaqueTestRegistry<Tag>::member() == nullptr)
     {
-        (void)tag;
-        return Member;
+        throw std::runtime_error("White-box test member was not registered");
     }
-};
+    return NetOpaqueTestRegistry<Tag>::member();
+}
 
 template struct NetOpaqueTestMember<NetOpaqueTestDiscovery, &NetClientOpaqueGateway::m_discovery>;

@@ -2,7 +2,10 @@
 #include "NetManagerTestSystem.h"
 #include "NetIsolatedTest.h"
 #include <stdexcept>
+#include "NetGatewayFixtureServerLease.h"
+#define NetSenderServerLease NetGatewayOwnedServerLease
 #include "../../NetServerManager/NetServerManager/NetServerManager.h"
+#undef NetSenderServerLease
 #include "../../NetServerManager/NetServerManager/NetGatewayTask.h"
 #include "../../NetServerManager/NetServerManager/NetGatewayAuthority.h"
 #include "NetWork/NetWorkAPI.h"
@@ -66,12 +69,12 @@ static int __cdecl ManagerAllocationHook(int operation, void* pointer, size_t si
 #endif
 
 /** 管理类生命周期单测，覆盖重复调用、失败恢复、停止、信号恢复及分配失败回收
-@param [in] argc 原平台参数数量
-@param [in] argv 原平台参数，唯一业务参数为独占临时目录
+@param [in] root 本用例独占临时目录，借用至返回
 @return 0通过，1检查失败，2参数错误
 */
 int NetServerManagerTest::check(const std::string& root)
 {
+    NetGatewayServerLeaseSystem::m_override = root;
 #ifdef _WIN32
     if (!CSystem::bindInheritedOutput())
     {
@@ -83,7 +86,7 @@ int NetServerManagerTest::check(const std::string& root)
     {
         std::vector<std::string> paths(1, root);
         uint32_t checks = 0;
-        // condition为独立预期，message只含用例名；失败打印后交给main统一清理。
+        // condition为独立预期，message为借用的用例名；每次调用累计检查数，失败时打印，返回condition。
         const auto check = [&checks](bool condition, const char* message) -> bool
         {
             ++checks;
@@ -160,10 +163,24 @@ int NetServerManagerTest::check(const std::string& root)
         }
         std::vector<std::string> failed(arguments);
         failed[1] = "--listen=invalid-ip";
-        if (!check(manager.init(failed) == 0, "async-failure-prepare") ||
+        if (!check(manager.init(failed) == 2, "invalid-address-rejected") ||
+            !check(manager.run() == 1 && manager.uninit(), "invalid-address-no-task"))
+        {
+            return 1;
+        }
+        uint32_t hookCalls = 0;
+        NetServerResourceConfig failure;
+        // 两个未命名参数为借用的真实收件箱与链路，本场景不修改；累计hookCalls，返回NI_TIMEOUT模拟配置失败。
+        failure.m_node.m_configureLocal = [&hookCalls](NetSenderLocalInbox&, NetSenderLink&) -> int32_t
+        {
+            ++hookCalls;
+            return NI_TIMEOUT;
+        };
+        if (!check(manager.configure(failure) == NI_OK && manager.init(arguments) == 0, "async-failure-prepare") ||
             !check(manager.run() == 1, "async-failure-reported") ||
-            !check(manager.uninit(), "async-failure-uninit") ||
-            !check(CTaskThreadManager::instance().count() == threads, "failed-thread-reclaimed"))
+            !check(manager.uninit() && hookCalls == 1, "async-failure-uninit") ||
+            !check(CTaskThreadManager::instance().count() == threads, "failed-thread-reclaimed") ||
+            !check(manager.configure(NetServerResourceConfig()) == NI_OK, "restore-configuration"))
         {
             return 1;
         }

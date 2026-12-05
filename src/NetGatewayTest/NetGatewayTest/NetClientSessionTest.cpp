@@ -1,6 +1,7 @@
 ﻿#include "NetInterfaceConnectionTestCasesHelper.h"
 #include "NetInterfaceTestAccess.h"
 #include <memory>
+#include <new>
 #include "NetInterfaceConnectionTestCases.h"
 #include "NetInterfaceTestAccess.h"
 #include "NetPeerTestAccess.h"
@@ -396,6 +397,10 @@ int32_t NetClientSessionTestChannel::connect(const char* address, uint32_t port,
     if ((m_fault & 256) != 0)
     {
         throw 1;
+    }
+    if ((m_fault & 2048) != 0)
+    {
+        throw std::bad_alloc();
     }
     peer = (m_fault & 128) != 0 ? 0 : 1;
     return (m_fault & 512) != 0 ? NI_NOT_FOUND : NI_OK;

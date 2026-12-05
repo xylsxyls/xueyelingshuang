@@ -4,7 +4,7 @@
 #include "NetPeerTestAccess.h"
 #include <CTaskThreadManager/CTaskThreadManagerAPI.h>
 #include <atomic>
-#include <mutex>
+#include "NetTestSubmissionLog.h"
 #include <map>
 #include <vector>
 
@@ -28,6 +28,15 @@ public:
     /** 初始化全部观测值，不取得网络资源
     */
     LibuvAcceptTestState();
+
+    /** 核对每个实际接纳的连接恰好关闭一次
+    @return 非零唯一身份及逐身份终态完整时true
+    */
+    bool closedOnce() const;
+    // 本用例最多先后接纳两个连接，固定数组保持故障注入时不分配。
+    uint64_t m_peers[2];
+    // 与m_peers逐项对应的终态次数，重复关闭不能补足其他连接。
+    uint32_t m_peerCloses[2];
 };
 
 // 隔离监听器的服务消息副本，全部属于测试main执行者
@@ -74,6 +83,10 @@ public:
     bool m_verifyOrder;
     // 四个生产者各自下一条预期到达序号
     uint32_t m_next[4];
+    // 仅本测试业务回包注入：0正常，1将第一条成功改取消，2篡改第一条正文
+    uint32_t m_responseFault;
+    // 实际完成一次回复注入，不随重试重复修改
+    bool m_faultInjected;
 };
 
 // 多生产者及回调的有界观察状态，不持锁进行网络或任务等待
@@ -102,14 +115,12 @@ public:
     bool m_throwReady;
     // 启动前固定，四个生产者各发送带独立递增序号的正文。
     bool m_verifyOrder;
-    // 只保护测试的有界编号集合
-    std::mutex m_mutex;
-    // 同步send真实调用耗时，单位微秒，仅在生产者回收后统计，不作为时延硬阈值。
-    std::vector<uint32_t> m_sendMicros;
-    // 本用例成功接纳的请求号集合，用于与实际终态逐项对照
-    std::vector<uint64_t> m_accepted;
-    // 请求号到实际终态次数的映射，用于发现漏回调和重复回调
+    // 每个生产者独占自己的编号及同步计时槽，回调按实际正文定位并核对请求。
+    NetTestSubmissionLog m_log;
+    // 只有回调线程写此表，主线程在回调收敛后核对全部实际终态。
     std::map<uint64_t, uint32_t> m_terminal;
+    // 错误状态或正文的独立失败证据，不被外层生产异常边界吞掉
+    std::atomic<bool> m_responseMismatch;
 
 public:
     /** 清零独占句柄及观察计数
@@ -117,7 +128,7 @@ public:
     NetWorkConcurrencyContext();
 
     /** 记录真实握手、回调线程并核对禁止回调中销毁／重入
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的有效观察上下文，回调内解引用并记录实际事件
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] requests 本轮协商后的最大在途请求数
     @param [in] chunk 本轮协商后的最大块字节数
@@ -159,9 +170,10 @@ class NetWorkConcurrencyProducer : public CTask
 public:
     /** 借用本轮观察状态至任务退出
     @param [in] context 生命期main保留
+    @param [in] round 本次连接在用例中的轮次
     @param [in] producer 本轮生产者编号，保序测试为0至3
     */
-    explicit NetWorkConcurrencyProducer(NetWorkConcurrencyContext* context, uint32_t producer = 0);
+    explicit NetWorkConcurrencyProducer(NetWorkConcurrencyContext* context, uint32_t producer, uint32_t round);
 
     /** 独立提交8次send／post混合请求，每三次取消一次；同步交付不持测试锁
     */
@@ -171,6 +183,8 @@ private:
     NetWorkConcurrencyContext* m_context;
     // 当前CTask固定的生产者下标0至3，不使用系统线程ID作为协议字段。
     uint32_t m_producer;
+    // 所属连接轮次，从零开始。
+    uint32_t m_round;
 };
 // 本用例独占的生命期owner，异常时先停止生产者、收敛网络再回收句柄。
 class NetWorkConcurrencyOwner
@@ -181,7 +195,7 @@ public:
     */
     explicit NetWorkConcurrencyOwner(NetWorkConcurrencyContext& context);
 
-    /** 在runner执行者回收本用例独占的资源，不操作其他线程ID。
+    /** 在runner执行者回收本用例独占的资源，不操作其他线程ID
     */
     ~NetWorkConcurrencyOwner();
     // 最多4个独占生产者，每轮结束后清零，失败时由析构回收。
@@ -241,9 +255,45 @@ public:
     */
     static void hostBridgeLifecycle();
 
-    /** 临时文件Unicode路径关闭、析构及实际工作线程停止回收
+    /** 在独立子进程验证临时文件Unicode路径关闭、析构及实际工作线程停止回收
     */
     static void nativeFileCleanup();
+
+    /** 隔离子进程中按精确名称运行分配失败审计；不由普通调度直接调用
+    @param [in] name 非空的测试场景名称，借用到返回
+    @return 0通过，1失败，2未知名称
+    */
+    static int32_t allocationAudit(const char* name);
+
+    /** 编码转换内容、内嵌零和48处分配失败；仅隔离子进程调用
+    @return 全部预期成立返回true
+    */
+    static bool stringConversionAudit();
+
+    /** 实际TCP接纳失败恢复、容量隔离和堆回收；仅隔离子进程调用
+    @return 全部预期成立返回true
+    */
+    static bool libuvAcceptRecoveryAudit();
+
+    /** 未启动和已监听宿主在零分配预算下停止；仅隔离子进程调用
+    @return 全部预期成立返回true
+    */
+    static bool libuvLifecycleAudit();
+
+    /** 未连接Work客户端在零分配预算下关闭并回收；仅隔离子进程调用
+    @return 全部预期成立返回true
+    */
+    static bool workLifecycleAudit();
+
+    /** 格式化四重载及32处分配失败；仅隔离子进程调用
+    @return 全部预期成立返回true
+    */
+    static bool stringFormatAudit();
+
+    /** 本进程独占租约及32处分配失败回滚；仅隔离子进程调用
+    @return 全部预期成立返回true
+    */
+    static bool processLeaseResourcesAudit();
 
     /** 验证网关路径编码、内嵌零及系统字符替代规则
     */
@@ -289,7 +339,7 @@ public:
     */
     static void hostLifecycle();
 
-    /** 两代真实TCP/TLS、八个CTask生产者，停用调用方Poll仍实际完成76个唯一终态。
+    /** 两代真实TCP/TLS、八个CTask生产者，停用调用方Poll仍实际完成76个唯一终态
     */
     static void threadedClients();
 
@@ -321,35 +371,36 @@ public:
     */
     static void threadedOrder();
 
-    /** 在检查通知后、进入等待前受控投递，验证真实owner通知不会丢失。
+    /** 保留CTask发布检查，另以真实worker等待前/等待内通知及漏通知反例核对实际许可消费
     */
     static void ownerWakeup();
 
-    /** 受控检查实际文件Task停止通知；不能让最终回收永久等在空队列。
+    /** 真实stopTask提前发布及等待记录申请中的通知必须实际消费；仅置停止位的反例不得通过
     */
     static void fileStopWakeup();
 
-    /** 200轮真实原生文件CTask启动／停止，核对停止后拒收、done及线程回落。
+    /** 200轮真实原生文件CTask启动／停止，核对停止后拒收、done及线程回落
     */
     static void fileStopCycles();
 
-    /** 已取消的CLOSE／PUBLISH也回收文件，实际后续SIZE必须返回NOT_FOUND，不靠最终stop兜底。
+    /** 已取消的CLOSE／PUBLISH也回收文件，实际后续SIZE必须返回NOT_FOUND，不靠最终stop兜底
     */
     static void fileCancelledRelease();
 
-    /** 2万次完整16KiB IPC信封接纳，检查代次、内容、确认顺序及独占缓冲所有权。
+    /** 2万次完整16KiB IPC信封接纳，检查代次、内容、确认顺序及独占缓冲所有权
     */
     static void ipcInputOwnership();
 
-    /** 测试计时使用单调微秒；Windows显式用QPC，避免v120的chrono时钟精度不足。
+    /** 测试计时使用单调微秒；Windows显式用QPC，避免v120的chrono时钟精度不足
     @return 单调微秒；计时器不可用时抛测试异常
     */
     static uint64_t microseconds();
 
     /** 两个用例共用真实网络夹具
     @param [in] verifyOrder 是否核对实际到达的生产者序列而非取消场景
+    @param [in] responseFault 0正常，1错误取消，2错误正文
     */
-    static void runThreadedClients(bool verifyOrder);
+    static void runThreadedClients(bool verifyOrder, uint32_t responseFault = 0);
 
     /** 暂停连接积压2034事件时保持同连接顺序，并推进未暂停连接
     */
@@ -379,7 +430,7 @@ public:
     */
     explicit NetWorkWakeProducer(NetWorkClientOpaque* client);
 
-    /** 在独占CTask调用实际wake；原子标志仅协调用例中的临界时序。
+    /** 在独占CTask调用实际wake；原子标志仅协调用例中的临界时序
     */
     virtual void doTask();
     // main观察到已开始后才放行condition_variable的原子解锁／等待。
@@ -402,7 +453,7 @@ public:
     */
     explicit NetFileStopProducer(const std::shared_ptr<NetFileIoState>& state);
 
-    /** 在独占CTask调用实际StopTask，不模拟文件后端。
+    /** 在独占CTask调用实际StopTask，不模拟文件后端
     */
     virtual void doTask();
     // main只读此两项以安排受控竞争；不访问任务内部协议。
@@ -476,14 +527,14 @@ public:
     @param [in] instance 本测试状态
     @param [in] address 未使用的数值地址
     @param [in] port 未使用的端口
-    @param [out] peer 固定1
-    @return 0
+    @param [out] peer 正常写入固定1；受控异常不修改
+    @return 0并写入peer=1；mode3抛受控测试异常且不写peer
     */
     static int32_t connect(void* instance, const char* address, uint32_t port, uint64_t* peer);
 
     /** 观察停止标志；销毁记录真实调用次数
     @param [in] instance 本测试状态
-    @return 1活动/0停止，destroy始终0
+    @return 1活动/0停止；mode3抛受控测试异常
     */
     static int32_t poll(void* instance);
 
@@ -504,7 +555,7 @@ public:
     @param [in] peer 连接号
     @param [in] bytes 借用正文
     @param [in] size 长度
-    @return 0
+    @return 0；mode3抛受控测试异常
     */
     static int32_t write(void* instance, uint64_t peer, const uint8_t* bytes, uint32_t size);
 
@@ -512,18 +563,18 @@ public:
     @param [in] instance 本测试状态
     @param [in] peer 连接号
     @param [in] value 暂停标志或原因
-    @return 0
+    @return 0；mode4对已退役peer1返回-43，mode3抛受控测试异常
     */
     static int32_t peerOperation(void* instance, uint64_t peer, int32_t value);
 
     /** 不拥有监听或连接资源
     @param [in] instance 本测试状态
-    @return 0
+    @return 0；mode3抛受控测试异常
     */
     static uint32_t query(void* instance);
 
     /** 以下观察者只由用例owner调用，记录两个连接的实际顺序和次数
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的有效观察上下文，回调内解引用并记录实际事件
     @param [in] peer 当前运输连接号
     */
     static void connected(void* context, uint64_t peer);

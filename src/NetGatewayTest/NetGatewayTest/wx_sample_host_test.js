@@ -102,4 +102,4 @@ async function main() {
     console.log(JSON.stringify(evidence));
 }
 
-main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || error); process.exitCode = 1; });

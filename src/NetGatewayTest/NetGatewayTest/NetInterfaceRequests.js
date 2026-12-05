@@ -4,7 +4,8 @@ const { readPointer } = require('./WasmMemory');
 // Host callbacks and Wasm memory only. C++ owns IDs, quotas, deadlines, cancellation,
 // response correlation and the complete RPC wire envelope.
 class NetInterfaceRequests {
-    constructor(runtime, limit) {
+    constructor(runtime, limit, clock) {
+        this.clock = clock || null;
         this.module = runtime.module;
         this.handle = 0;
         this.scratch = 0;
@@ -79,9 +80,21 @@ class NetInterfaceRequests {
         }
     }
 
+    // 只重写本适配器已拥有的请求预算字段；复用固定 scratch，不重新分配或复制正文。
+    updateTimeout(bytes, timeout) {
+        this.assertOpen();
+        if (!(bytes instanceof Uint8Array) || bytes.length < 16 ||
+            !Number.isInteger(timeout) || timeout <= 0 || timeout > 0xffffffff) {
+            throw new Error('请求预算非法');
+        }
+        this.check(this.module._netTestInterfaceRpcEncode(3, timeout, 0, 0, 0, 0,
+            this.scratch, 16, this.scratch + 32));
+        bytes.set(this.module.HEAPU8.subarray(this.scratch + 4, this.scratch + 8), 4);
+    }
+
     complete(frame, now) {
         this.assertOpen();
-        const time = this.time(now);
+        if (!Number.isSafeInteger(now) || now < 0) throw new Error('请求时间非法');
         let input = 0;
         let response;
         try {
@@ -99,13 +112,19 @@ class NetInterfaceRequests {
         } finally {
             if (input) this.module._free(input);
         }
+        // 在解析及正文复制结束后结算同域时钟；显式传时调用者仍保留其时间域。
+        const payload = frame.payload.slice(response[3], response[3] + response[4]);
+        const completed = this.clock ? Math.floor(this.clock()) : now;
+        this.assertOpen();
+        const time = this.time(completed);
+        if (completed < now) throw new Error('请求时间倒退');
         this.module.HEAPU32.set([1, 0, frame.requestLow, frame.requestHigh, 2, 0,
             frame.product, frame.type, time[0], time[1]], this.scratch >>> 2);
         const result = this.module._netTestInterfaceRequestsComplete(this.handle, this.scratch, 10, this.scratch + 64);
         if (result === -8) return null; // C++ has already retired this original ID.
         if (result !== -9 && result !== -10) this.check(result);
         return { record: this.record(), result, status: response[0],
-            payload: frame.payload.slice(response[3], response[3] + response[4]) };
+            payload };
     }
 
     cancel(record) {

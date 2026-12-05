@@ -16,11 +16,11 @@ public:
     */
     static void tls();
 
-    /** 验证短帧入口容量、借用退出、批次复用及单/多生产者FIFO；输出不含TLS的提交层耗时
+    /** 验证短帧入口容量、借用退出、批次复用及单/多生产者FIFO；输出交付计数，不计时
     */
     static void submission();
 
-    /** 通过批量借用入口逐条校验并发DATA，独立记录不含TLS的吞吐
+    /** 通过批量借用入口逐条校验并发DATA的正文、FIFO和交付计数，不作为吞吐基准
     */
     static void drainConcurrent();
 };
@@ -64,13 +64,21 @@ public:
     bool m_close;
     // 模拟外部回调抛出异常
     bool m_throw;
+    // 任何回调观察失败均持续保留，生产异常边界不能清除此状态
+    bool m_bad;
+    // 实际到达配置的异常注入点次数
+    uint32_t m_throwCalls;
 public:
     /** 创建接受正文的测试消费方
     @param [in] submission 由测试持有的提交层
     */
     explicit NetCompactDrainProbe(NetSenderSubmission* submission);
 
-    /** 验证独立正文并返回配置结果，允许测试关闭/异常路径
+    /** 在生产消费入口返回后检查回调观察结果，失败抛测试异常
+    */
+    void check() const;
+
+    /** 记录独立正文检查并返回配置结果，允许测试关闭/异常路径
     @param [in] context 本测试探针
     @param [in] frame 借用帧，关闭后也必须保持至本回调返回
     @return 配置的NI结果

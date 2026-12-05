@@ -37,9 +37,14 @@ public:
     /** 记录终态次数和原因
     @param [in] peer 连接号
     @param [in] reason 原因
-    @param [in] detail TLS诊断
+    @param [in] detail 原始宿主或 TLS 诊断
     */
     virtual void onClosed(uint64_t peer, int32_t reason, int32_t detail);
+
+    /** 检查全部就绪连接是否各自恰好关闭一次，拒绝缺失、额外及重复终态
+    @return 非空就绪集合与关闭集合相等且各计数为一时true
+    */
+    bool closedOnce() const;
 
 public:
     // 回调中使用的借用传输，实例由测试外层拥有
@@ -62,13 +67,15 @@ public:
     std::map<uint64_t, uint32_t> m_closed;
     // 各运输代次实际终态原因
     std::map<uint64_t, int32_t> m_reasons;
+    // 首个错误的原始诊断，用于区分宿主断流和 TLS 认证失败
+    std::map<uint64_t, int32_t> m_details;
 };
 
 // TLS运输和回调异常隔离测试集合，逐用例独立建立预期并检查实际结果
 class NetInterfaceTransportTestCases
 {
 public:
-    /** 实际NetWork DLL组合TCP/TLS/帧，1MiB二进制及背压恢复
+    /** 实际NetPeer运输对象组合TCP/TLS/帧，1MiB二进制及背压恢复
     */
     static void nativeTransport();
 

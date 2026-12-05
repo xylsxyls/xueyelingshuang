@@ -59,6 +59,13 @@ class NetInterfaceLink {
         return result;
     }
 
+    // 先接纳解码器已有的完整记录，再通知正式协议排空；不把裸运输EOF当成业务成功。
+    drainInput(now) {
+        if (!Number.isSafeInteger(now) || now < 0) throw new Error('管理网络时钟非法');
+        if (!this.acceptPending()) return this.progress(now);
+        return this.check(this.module._netTestInterfaceLinkDrainInput(this.link, now >>> 0, Math.floor(now / 4294967296)));
+    }
+
     send(fields, bytes, control) {
         if (!(bytes instanceof Uint8Array) || bytes.length > 16384) throw new Error('管理网络消息超限');
         const pointer = this.allocate(bytes.length || 1);

@@ -3,7 +3,10 @@
 #include <cstring>
 #include <cstdio>
 
+uint32_t NetDirectoryStoreTestBackend::m_uninitialized = 0;
+
 NetDirectoryStoreTestBackend::NetDirectoryStoreTestBackend() :
+m_stopCalls(0),
 m_busy(0),
 m_accepted(0),
 m_consumed(0),
@@ -54,6 +57,18 @@ int32_t NetDirectoryStoreTestBackend::consume(uint64_t id)
     m_reply = NetFileIoResult();
     ++m_consumed;
     return NI_OK;
+}
+
+void NetDirectoryStoreTestBackend::stop()
+{
+    ++m_stopCalls;
+    NetFileIoTestBackend::stop();
+}
+
+void NetDirectoryStoreTestBackend::uninit()
+{
+    NetFileIoTestBackend::uninit();
+    ++m_uninitialized;
 }
 
 void NetDirectoryStoreTestBackend::finish(int32_t result, uint64_t file, uint64_t length, const uint8_t* bytes, uint32_t size)

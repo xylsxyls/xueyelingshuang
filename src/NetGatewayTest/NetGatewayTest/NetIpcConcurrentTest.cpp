@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 NetIpcConcurrentContext::NetIpcConcurrentContext() :
+m_window(4),
 m_done(0),
 m_ready(0),
 m_start(false),
@@ -73,6 +74,10 @@ void NetIpcConcurrentProducer::doTask()
     }
     for (uint32_t sequence = 0; sequence < 256 && !m_context->m_stop; ++sequence)
     {
+        while (sequence - m_context->m_received[m_index].load() >= m_context->m_window.load() && !m_context->m_stop)
+        {
+            CSystem::Sleep(0);
+        }
         if (m_context->m_stop)
         {
             break;
@@ -132,7 +137,7 @@ void NetIpcAdapterTest::concurrentInbox()
     {
         CSystem::Sleep(1);
     }
-    if (context.m_ready != 16)
+    if (context.m_ready != 16 || std::chrono::steady_clock::now() >= deadline)
     {
         throw std::runtime_error("IPC producer readiness deadline");
     }
@@ -177,7 +182,7 @@ void NetIpcAdapterTest::concurrentInbox()
         lastStep[index] = received;
         ++context.m_received[index];
     }
-    if (received != 4096 || context.m_bad || !context.join())
+    if (received != 4096 || context.m_bad || !context.join() || std::chrono::steady_clock::now() >= deadline)
     {
         throw std::runtime_error("IPC concurrent progress deadline or task reclamation");
     }
@@ -221,29 +226,45 @@ void NetIpcAdapterTest::concurrentStop()
     {
         CSystem::Sleep(1);
     }
-    if (context.m_ready != 16)
+    if (context.m_ready != 16 || std::chrono::steady_clock::now() >= deadline)
     {
         throw std::runtime_error("IPC stop readiness deadline");
     }
     context.m_start = true;
-    uint32_t submitted = 0;
-    while (submitted < 32 && std::chrono::steady_clock::now() < deadline)
+    uint32_t parked = 0;
+    while (parked != 16 && std::chrono::steady_clock::now() < deadline)
     {
-        submitted = 0;
+        parked = 0;
         for (uint32_t index = 0; index < 16; ++index)
         {
-            submitted += context.m_sent[index].load();
+            if (context.m_sent[index] == 4)
+            {
+                ++parked;
+            }
         }
         CSystem::Sleep(0);
     }
-    if (submitted < 32)
+    if (parked != 16 || context.m_done != 0 || context.m_bad || std::chrono::steady_clock::now() >= deadline)
     {
-        throw std::runtime_error("IPC stop producers made no progress");
+        throw std::runtime_error("IPC stop requires all sixteen live producers at four-packet window");
     }
+    // 每个任务仍有252次回调未提交，不能把全部任务已结束误记为并发停止
     context.m_inbox.stop();
-    if (!context.join() || context.m_done != 16 || context.m_bad)
+    context.m_window = 256;
+    while (context.m_done != 16 && std::chrono::steady_clock::now() < deadline)
+    {
+        CSystem::Sleep(0);
+    }
+    if (context.m_done != 16 || context.m_bad || !context.join() || std::chrono::steady_clock::now() >= deadline)
     {
         throw std::runtime_error("IPC stop callback/task reclamation");
+    }
+    for (uint32_t index = 0; index < 16; ++index)
+    {
+        if (context.m_sent[index] != 256 || context.m_received[index] != 0)
+        {
+            throw std::runtime_error("IPC closed inbox did not receive every late callback");
+        }
     }
     NetSenderLocalInput input;
     if ((context.m_inbox.*netInboxTestMember(NetInboxTestTake()))(input) != NI_NEED_MORE)
@@ -255,5 +276,5 @@ void NetIpcAdapterTest::concurrentStop()
     {
         throw std::runtime_error("IPC old generation revived after restart");
     }
-    std::printf("IPC stop active_producers=16 submitted_before_stop=%u joined=16 empty_after_restart=1 PASS\n", submitted);
+    std::puts("IPC stop live_producers=16 queued_before_stop=64 callbacks_after_stop=4032 joined=16 empty_after_restart=1 PASS");
 }

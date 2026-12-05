@@ -14,7 +14,7 @@ static std::chrono::steady_clock::time_point g_sdkDeadline;
 */
 void netTestCheckpoint()
 {
-    if (std::chrono::steady_clock::now() > g_sdkDeadline)
+    if (std::chrono::steady_clock::now() >= g_sdkDeadline)
     {
         throw std::runtime_error("SDK consumer deadline");
     }
@@ -43,6 +43,7 @@ int main()
         try
         {
             cases[index]();
+            netTestCheckpoint();
             std::printf("PASS %s\n", names[index]);
         }
         catch (const std::exception& error)

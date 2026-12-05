@@ -1,4 +1,5 @@
-﻿#include "NetGatewayWindowsProbe.h"
+﻿#include "NetGatewayProcessSystem.h"
+#include "NetGatewayWindowsProbe.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "ProcessWork/ProcessWorkAPI.h"
@@ -101,21 +102,6 @@ NetGatewayWindowsProbe::~NetGatewayWindowsProbe()
     if (m_anchor != nullptr) { DestroyWindow(m_anchor); }
 }
 
-bool NetGatewayWindowsProbe::guiImage(const std::string& executable)
-{
-    std::vector<uint8_t> bytes;
-    if (!CSystem::readBinaryFile(CStringManager::Utf8ToUnicode(executable), 64 * 1024 * 1024, bytes) ||
-        bytes.size() < 64 || bytes[0] != 'M' || bytes[1] != 'Z') { return false; }
-    uint32_t offset = 0;
-    std::memcpy(&offset, &bytes[60], sizeof(offset));
-    if (offset > bytes.size() - 64 || bytes.size() - offset < 94 ||
-        std::memcmp(&bytes[offset], "PE\0\0", 4) != 0) { return false; }
-    const uint16_t optionalSize = bytes[offset + 20] | (uint16_t(bytes[offset + 21]) << 8);
-    const uint16_t magic = bytes[offset + 24] | (uint16_t(bytes[offset + 25]) << 8);
-    return optionalSize >= 70 && optionalSize <= bytes.size() - offset - 24 &&
-        (magic == 0x10b || magic == 0x20b) && bytes[offset + 92] == IMAGE_SUBSYSTEM_WINDOWS_GUI && bytes[offset + 93] == 0;
-}
-
 BOOL CALLBACK NetGatewayWindowsProbe::Enumerate(HWND window, LPARAM context)
 {
     NetGatewayWindowsProbe* probe = reinterpret_cast<NetGatewayWindowsProbe*>(context);
@@ -165,8 +151,9 @@ uintptr_t NetGatewayWindowsProbe::message(HWND window, uint32_t pid, uint32_t va
     return static_cast<uintptr_t>(returned);
 }
 
-uint32_t NetGatewayWindowsProbe::receiver(const std::string& name)
+uint32_t NetGatewayWindowsProbe::receiver()
 {
+    const std::string name = NetGatewayProcessSystem::role("NetClientManager");
     if (name.empty() || name.size() >= 1024 || name.find('\0') != std::string::npos)
     {
         throw std::runtime_error("Invalid IPC receiver probe name");
@@ -206,14 +193,21 @@ uint32_t NetGatewayWindowsProbe::receiver(const std::string& name)
 }
 
 NetTestStartupEntry::NetTestStartupEntry(const std::string& backupFile) :
+m_keyName(NetGatewayProcessSystem::startupKey()), m_removeKey(false),
 m_key(nullptr), m_present(false), m_type(0), m_restore(false)
 {
-    const LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        0, nullptr, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &m_key, nullptr);
+    if (m_keyName.empty())
+    {
+        throw std::runtime_error("Missing isolated startup test scope");
+    }
+    DWORD disposition = 0;
+    const LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, m_keyName.c_str(),
+        0, nullptr, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &m_key, &disposition);
     if (opened != ERROR_SUCCESS)
     {
-        throw std::runtime_error("Cannot prepare the current-user Run key: " + std::to_string(opened));
+        throw std::runtime_error("Cannot prepare the isolated test registry key: " + std::to_string(opened));
     }
+    m_removeKey = disposition == REG_CREATED_NEW_KEY;
     try
     {
         DWORD size = 0;
@@ -233,7 +227,7 @@ m_key(nullptr), m_present(false), m_type(0), m_restore(false)
                 throw std::runtime_error("Startup value changed during backup");
             }
         }
-        // durable备份先于生产安装命令；测试宿主异常终止时仍能按原类型恢复。
+        // 在本批次测试键执行命令前保存其原始字节；不访问Windows登录启动键。
         std::vector<uint8_t> backup(12 + m_bytes.size(), 0);
         std::memcpy(backup.data(), "NTS1", 4);
         backup[4] = m_present ? 1 : 0;
@@ -251,16 +245,33 @@ m_key(nullptr), m_present(false), m_type(0), m_restore(false)
     }
     catch (...)
     {
-        RegCloseKey(m_key);
-        m_key = nullptr;
+        if (!cleanup()) { std::fputs("Failed to clean isolated startup fixture after setup failure\n", stderr); }
         throw;
     }
 }
 
 NetTestStartupEntry::~NetTestStartupEntry()
 {
-    if (!restore()) { std::fputs("Failed to restore the original gateway startup value\n", stderr); }
-    if (m_key != nullptr) { RegCloseKey(m_key); }
+    if (!cleanup())
+    {
+        std::fputs("Failed to restore or remove the isolated gateway command key\n", stderr);
+    }
+}
+
+bool NetTestStartupEntry::cleanup()
+{
+    if (!restore()) { return false; }
+    if (m_key != nullptr)
+    {
+        if (RegCloseKey(m_key) != ERROR_SUCCESS) { return false; }
+        m_key = nullptr;
+    }
+    if (m_removeKey)
+    {
+        const LONG removed = RegDeleteKeyW(HKEY_CURRENT_USER, m_keyName.c_str());
+        if (removed == ERROR_SUCCESS || removed == ERROR_FILE_NOT_FOUND) { m_removeKey = false; }
+    }
+    return !m_removeKey;
 }
 
 bool NetTestStartupEntry::matches(const std::wstring& value) const

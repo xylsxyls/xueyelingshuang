@@ -26,12 +26,18 @@ public:
     static int inputDrainAudit(int argc, char** argv);
 
 #ifndef __EMSCRIPTEN__
-    /** 白盒验证IPC管理层的原始END回调、背压和唯一关闭，不启动进程接收器
+    /** 从参数列表运行 IPC 管理层保序及关闭测试
     @param [in] argc 参数数量，必须为2
     @param [in] argv 命令和隔离identity.dat路径
     @return 0通过，非0为用例失败
     */
     static int senderDrainAudit(int argc, char** argv);
+
+    /** 使用隔离身份运行父子进程保序测试和管理层关闭回归
+    @param [in] identityPath 身份文件的 UTF-8 路径
+    @return 0通过，非0为用例失败
+    */
+    static int senderDrainAudit(const char* identityPath);
 #endif
 
     /** 原生/WasmC++协议入口、未认证业务拒绝、固定期限/退时和熵源错误

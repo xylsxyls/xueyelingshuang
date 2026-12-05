@@ -74,7 +74,10 @@ public:
     */
     static void handshakeAndClose();
 
-    /** 域名不符及错误信任根都必须拒绝
+    /** ID11：域名不符及错误信任根都必须以NET_INTERFACE_TLS_PROTOCOL拒绝
+    两种反例分别检查后续progress/read仍保留精确终态且无明文；错误对象仍存活时，
+    新建独立合法实例完成真实TLS握手、双向二进制正文核对及认证关闭，不继承旧错误。
+    沿用有限握手步骤和测试取消检查，不依赖前一用例或正式CA；两种拒绝场景全部保留。
     */
     static void certificateRejection();
 

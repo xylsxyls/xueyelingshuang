@@ -48,7 +48,7 @@ void NetIpcAdapterFixture::open(int32_t slots)
         m_receiver.pump(m_packets, m_delivered, m_full);
         result = m_sender.trySend(nullptr, 0, 0);
     }
-    IpcFixtureCheck(result == NET_SENDER_IPC_ACCEPTED, "IPC registration deadline");
+    IpcFixtureCheck(result == NET_SENDER_IPC_ACCEPTED && std::chrono::steady_clock::now() < deadline, "IPC registration deadline");
     IpcFixtureCheck(m_receiver.pump(m_packets, m_delivered, m_full) == 1, "IPC registration publication");
     checkPacket(nullptr, 0, 0);
 }
@@ -58,7 +58,9 @@ void NetIpcAdapterFixture::checkPacket(const uint8_t* bytes, int32_t size, int32
     char* packet = nullptr;
     IpcFixtureCheck(m_packets.pop(&packet) && packet != nullptr, "IPC packet missing");
     std::unique_ptr<char[]> owned(packet);
-    const int32_t header[] = {CSystem::currentProcessPid(), type, size};
+    const uint32_t processId = CSystem::currentProcessPid();
+    IpcFixtureCheck(processId <= INT32_MAX, "IPC process id fits the signed wire field");
+    const int32_t header[] = {static_cast<int32_t>(processId), type, size};
     IpcFixtureCheck(std::memcmp(packet, header, sizeof(header)) == 0 &&
         (size == 0 || std::memcmp(packet + sizeof(header), bytes, size) == 0), "IPC exact header and body");
 }

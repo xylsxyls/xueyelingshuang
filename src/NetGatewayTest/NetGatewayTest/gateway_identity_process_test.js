@@ -4,7 +4,9 @@
 const fs = require('fs');
 const path = require('path');
 const tls = require('tls');
+const { NetGatewayTlsSocket } = require('./NetGatewayTlsSocket');
 const crypto = require('crypto');
+const fixture = require('./NetGatewayFixture');
 const { start } = require('./local_link_gateway_process_test');
 const NetTestDeadline = require('./NetTestDeadline');
 
@@ -12,18 +14,9 @@ function requireCondition(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-function compiledAuthority(source) {
-    const text = fs.readFileSync(source, 'utf8');
-    const begin = text.indexOf('static const char g_networkAuthority[] =');
-    const end = text.indexOf(';', begin);
-    requireCondition(begin >= 0 && end > begin, 'Compiled public authority is missing');
-    return text.slice(begin, end).split(/\r?\n/).filter(line => line.startsWith('"'))
-        .map(line => JSON.parse(line)).join('');
-}
-
 function startGateway(executable, directory, output, name) {
     const stop = path.join(output, name + '.stop');
-    const entry = start(executable, ['--protocol=2', '--identity-directory=' + directory, '--listen=127.0.0.1',
+    const entry = start(executable, ['--protocol=3', '--identity-directory=' + directory, '--listen=127.0.0.1',
         '--port=0', '--stop-file=' + stop, '--run-for-ms=10000'], name, output,
         /^GATEWAY_READY port=(\d+) pid=(\d+)\r?$/m);
     return Object.assign(entry, { stop });
@@ -31,7 +24,7 @@ function startGateway(executable, directory, output, name) {
 
 function authenticate(port, authority) {
     return new Promise((resolve, reject) => {
-        const socket = tls.connect({ host: '127.0.0.1', port, servername: 'node.gateway', ca: authority,
+        const socket = tls.connect({ socket: new NetGatewayTlsSocket(port), servername: 'node.gateway', ca: authority,
             rejectUnauthorized: true, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' });
         socket.setTimeout(3000, () => socket.destroy(new Error('Gateway TLS verification timed out')));
         socket.once('error', reject);
@@ -64,8 +57,7 @@ async function main() {
     fs.mkdirSync(output, { recursive: true });
     const directory = path.join(output, '中文身份');
     const identity = path.join(directory, 'identity.dat');
-    const root = path.resolve(__dirname, '../../..');
-    const authority = compiledAuthority(path.join(root, 'src/NetInterface/NetInterface/src/NetInterface.cpp'));
+    const authority = fixture.publicAuthority(server);
     requireCondition(authority.includes('BEGIN CERTIFICATE') && !authority.includes('PRIVATE KEY'), 'Invalid public authority');
     const results = [];
     let originalBytes;
@@ -87,11 +79,18 @@ async function main() {
                 'Gateway did not stop normally');
         } finally {
             round.close();
-            if (running.child.exitCode === null && running.child.signalCode === null) running.child.kill();
+            running.cancel();
             await running.completed.catch(() => {});
         }
         const bytes = fs.readFileSync(identity);
-        requireCondition(fs.readdirSync(directory).join(',') === 'identity.dat', 'Identity creation retained temporary files');
+        const stored = fs.readdirSync(directory);
+        requireCondition(stored.includes('identity.dat') && stored.every(name => name === 'identity.dat' || name === 'nodes.cache'),
+            'Identity creation retained unexpected temporary files');
+        if (stored.includes('nodes.cache')) {
+            const cache = fs.readFileSync(path.join(directory, 'nodes.cache'));
+            requireCondition(cache.length > 48 && cache.subarray(0, 4).toString('ascii') === 'NGC3',
+                'The discovery cache is not the current persisted format');
+        }
         if (index === 0) { originalBytes = bytes; originalPeer = peer; }
         if (index === 1) requireCondition(bytes.equals(originalBytes) && peer.name === originalPeer.name &&
             peer.fingerprint === originalPeer.fingerprint, 'Restart replaced the persistent identity');
@@ -112,7 +111,7 @@ async function main() {
             fs.readFileSync(identity).equals(corrupt), 'Damaged identity was accepted or silently overwritten');
     } finally {
         deadline.close();
-        if (broken.child.exitCode === null && broken.child.signalCode === null) broken.child.kill();
+        broken.cancel();
         await broken.completed.catch(() => {});
     }
     results.push({ case: 'reject-corruption-without-overwrite', pass: true });
@@ -120,4 +119,4 @@ async function main() {
     console.log('Gateway identity: ' + results.length + '/' + results.length + ' PASS');
 }
 
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

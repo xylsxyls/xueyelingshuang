@@ -1,4 +1,6 @@
-﻿#include "NetTunnelTestCases.h"
+﻿#include "NetFacadeTestOwner.h"
+#include <stdexcept>
+#include "NetTunnelTestCases.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "NetInterfaceTestAccess.h"
 #include <algorithm>
@@ -47,6 +49,26 @@ static int ChannelStorageAudit()
     }
     CHANNEL_CHECK(NetChannel::encode(record, output, sizeof(output), required) == NC_OK && required == wireSize);
     CHANNEL_CHECK(std::memcmp(output, golden, wireSize) == 0 && output[wireSize] == 0xa5);
+
+    // 字节入口允许任意起址；只偏移字节缓冲，不构造未对齐的 C++ 对象。
+    for (uint32_t offset = 0; offset != 8; ++offset)
+    {
+        uint8_t storage[sizeof(golden) + 16];
+        std::memset(storage, 0xa5, sizeof(storage));
+        CHANNEL_CHECK(NetChannel::encode(record, storage + offset + 1, wireSize, required) == NC_OK &&
+            required == wireSize && std::memcmp(storage + offset + 1, golden, wireSize) == 0);
+        for (size_t index = 0; index < sizeof(storage); ++index)
+        {
+            CHANNEL_CHECK((index >= offset + 1 && index < offset + 1 + wireSize) || storage[index] == 0xa5);
+        }
+        NetChannel decoder;
+        uint32_t used = 0;
+        NetChannelRecord decoded = {};
+        CHANNEL_CHECK(decoder.feed(storage + offset + 1, wireSize, used) == NC_READY && used == wireSize &&
+            decoder.peek(decoded) == NC_READY && decoded.m_product == 0x01020304U &&
+            decoded.m_channel == UINT64_C(0x1122334455667788) && decoded.m_size == 4 &&
+            std::memcmp(decoded.m_data, payload, 4) == 0);
+    }
 
     for (uint32_t split = 0; split <= wireSize; ++split)
     {
@@ -280,6 +302,17 @@ static int ChannelStorageAudit()
 
 #undef CHANNEL_CHECK
 
+/** 释放当前用例独占的静止句柄并清空输出
+@param [in,out] handle 当前句柄，允许空
+@return NI_OK
+*/
+static int32_t ReleaseTunnelTest(NetInterfaceTunnelHandle& handle)
+{
+    NetInterface::tunnelDestroy(handle);
+    handle = nullptr;
+    return NI_OK;
+}
+
 void NetTunnelTestCases::portableRecords()
 {
     NetInterfaceTlsTestPair::require(ChannelStorageAudit() == 0, "NetChannel complete direct contract audit");
@@ -294,9 +327,27 @@ void NetTunnelTestCases::portableRecords()
     const uint8_t fixed[] = {'N','T','W','3',3,3,0,0,0,0,0,7,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10,0,0,0,7};
     NetInterfaceTlsTestPair::require(std::memcmp(wire, fixed, sizeof(fixed)) == 0 &&
         std::memcmp(wire + sizeof(fixed), cipher, sizeof(cipher)) == 0, "outer route changed opaque TLS bytes or wire vector");
+    {
+        NetInterfaceTunnelHandle interrupted = nullptr;
+        bool injected = false;
+        try
+        {
+            NetFacadeTestOwner<NetInterfaceTunnelHandle> cleanup(interrupted, ReleaseTunnelTest);
+            if (NetInterface::tunnelCreate(&interrupted) == NI_OK && interrupted != nullptr)
+            {
+                injected = true;
+                throw std::runtime_error("intentional handle test interruption");
+            }
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        NetInterfaceTlsTestPair::require(injected && interrupted == nullptr, "tunnel exception cleanup");
+    }
     for (uint32_t fragment = 1; fragment <= sizeof(wire); ++fragment)
     {
         NetInterfaceTunnelHandle decoder = nullptr;
+        NetFacadeTestOwner<NetInterfaceTunnelHandle> owner(decoder, ReleaseTunnelTest);
         NetInterfaceTlsTestPair::require(NetInterface::tunnelCreate(&decoder) == NI_OK, "create route decoder failed");
         uint32_t offset = 0;
         int32_t result = NI_NEED_MORE;
@@ -320,7 +371,7 @@ void NetTunnelTestCases::portableRecords()
             "route record completion failed");
         NetInterfaceTlsTestPair::require(NetInterface::tunnelFeed(decoder, wire, sizeof(wire) - 1, &consumed) == NI_NEED_MORE &&
             NetInterface::tunnelFinish(decoder) == NI_TRUNCATED, "truncated route record accepted");
-        NetInterface::tunnelDestroy(decoder);
+        ReleaseTunnelTest(decoder);
     }
     for (uint32_t variant = 0; variant < 4; ++variant)
     {

@@ -17,7 +17,7 @@ public:
     */
     virtual void onSessionReady(uint64_t generation, uint32_t requests, uint32_t chunk);
 
-    /** 记录结果；本组尚无已接纳业务
+    /** 记录实际请求结果、正文首字节和回调次数，覆盖已接纳业务及嵌套取消
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] id 实际请求号，必须对应本轮已接纳的请求
     @param [in] product 实际产品号
@@ -28,10 +28,10 @@ public:
     */
     virtual void onSessionResult(uint64_t generation, uint64_t id, uint32_t product, uint32_t type, uint32_t status, const uint8_t* bytes, uint32_t size);
 
-    /** 接纳测试帧
+    /** 记录测试帧并保持背压；可按场景注入用户异常
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] frame 本次调用期间借用的完整帧
-    @return true已消费，测试结果由独立观察状态记录
+    @return false 表示未消费；测试观察和重入结果单独记录
     */
     virtual bool onSessionFrame(uint64_t generation, const NetInterfaceFrame& frame);
 
@@ -43,7 +43,7 @@ public:
     virtual void onSessionClosed(uint64_t generation, int32_t reason, int32_t detail);
 
     /** 仅供隔离测试使用的确定性随机
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本入口不读取，允许为空
     @param [out] bytes 待填充的确定性测试字节，禁止用于正式密钥或随机数
     @param [in] size 输出缓冲的可写字节数
     @return 0填充完成，仅用于测试
@@ -51,11 +51,12 @@ public:
     static int32_t entropy(void* context, uint8_t* bytes, uint32_t size);
 
     /** 构造拒绝真实连接的完整宿主表
+    @return 使用本测试静态入口的完整 v1 表，不取得系统资源
     */
     static NetHostFunctions functions();
 
     /** 拒绝创建，不获取任何系统资源
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本入口不读取，允许为空
     @param [in] observer 借用的事件目标，在宿主释放前保持有效
     @param [in] connected 借用的连接完成回调
     @param [in] data 借用的输入回调
@@ -105,7 +106,7 @@ public:
     static uint32_t query(void* instance);
 
     /** C就绪适配
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的非空观察者上下文，适配函数读取并更新它，生命周期覆盖回调
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] requests 本轮协商后的最大在途请求数
     @param [in] chunk 本轮协商后的最大块字节数
@@ -113,7 +114,7 @@ public:
     static void ready(void* context, uint64_t generation, uint32_t requests, uint32_t chunk);
 
     /** C结果适配
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的非空观察者上下文，适配函数读取并更新它，生命周期覆盖回调
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] id 实际请求号，必须对应本轮已接纳的请求
     @param [in] product 实际产品号
@@ -125,7 +126,7 @@ public:
     static void result(void* context, uint64_t generation, uint64_t id, uint32_t product, uint32_t type, uint32_t status, const uint8_t* bytes, uint32_t size);
 
     /** C帧适配
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的非空观察者上下文，适配函数读取并更新它，生命周期覆盖回调
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] frame 本次调用期间借用的完整帧
     @return 非零已消费，零保留当前帧
@@ -133,7 +134,7 @@ public:
     static int32_t frame(void* context, uint64_t generation, const NetInterfaceFrame* frame);
 
     /** C关闭适配
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的非空观察者上下文，适配函数读取并更新它，生命周期覆盖回调
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] reason NI关闭原因
     @param [in] detail 底层诊断码
@@ -162,9 +163,9 @@ public:
 public:
     // 真实原始宿主create调用数
     static uint32_t m_created;
-    // 实际回调计数；每轮必须只收到关闭
+    // 实际关闭回调数，按各用例预期检查唯一终态
     uint32_t m_closed;
-    // 不应发生的其他回调数
+    // 就绪、结果及流帧回调总数，正向用例同样记录
     uint32_t m_other;
     // 最近关闭代次
     uint64_t m_generation;

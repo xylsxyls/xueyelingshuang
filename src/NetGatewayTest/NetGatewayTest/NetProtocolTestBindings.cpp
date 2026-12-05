@@ -1,5 +1,6 @@
 ﻿#include "NetProtocolTestBindings.h"
 #if defined(__EMSCRIPTEN__)
+#include "NetInterface/NetInterfaceLink.h"
 
 int32_t netTestInterfaceConnectionConfigureCompression(NetInterfaceConnectionHandle handle,
         const uint32_t* types, uint32_t count, int32_t negotiated)
@@ -303,6 +304,16 @@ int32_t netTestInterfaceLinkPeekRecord(NetInterfaceLinkHandle handle, uint32_t* 
 int32_t netTestInterfaceLinkProgress(NetInterfaceLinkHandle handle, uint32_t low, uint32_t high)
 {
     return NetInterface::linkProgress(handle, low, high);
+}
+
+int32_t netTestInterfaceLinkDrainInput(NetInterfaceLinkHandle handle, uint32_t low, uint32_t high)
+{
+    if (handle == nullptr)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    const uint64_t now = (static_cast<uint64_t>(high) << 32) | low;
+    return reinterpret_cast<NetInterfaceLink*>(handle)->drainInput(now);
 }
 
 int32_t netTestInterfaceLinkSendControl(NetInterfaceLinkHandle handle, const uint32_t* fields, const uint8_t* payload)

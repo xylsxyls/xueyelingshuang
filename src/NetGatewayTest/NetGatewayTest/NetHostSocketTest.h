@@ -93,9 +93,9 @@ public:
     */
     static int32_t shutdown(void* instance);
 
-    /** 记录唯一释放
-    @param [in] instance 测试宿主
-    @return 0
+    /** 记录每次销毁尝试，支持受控异常和失败重试
+    @param [in] instance 非空测试宿主，增加其销毁尝试计数
+    @return 故障位256使调用抛出受控异常；剩余拒绝次数非零时递减并返回-1，否则0
     */
     static int32_t destroy(void* instance);
 

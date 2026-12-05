@@ -12,6 +12,7 @@ class NetWxServiceClient {
         this.disposed = false;
         this.recovering = true;
         this.timer = this.deadline = null;
+        this.deadlineAt = null;
         this.scheduling = false;
         this.promise = this.resolve = this.reject = null;
         this.delay = 250;
@@ -19,7 +20,7 @@ class NetWxServiceClient {
         this.generation = 0;
         this.nodes = [];
         this.seeds = [{ address: options.address || options.hostname, port: options.port }].concat(options.seeds || []);
-        if (this.seeds.length > 64 || this.seeds.some(point => !point || typeof point.address !== 'string' ||
+        if (typeof options.clock !== 'function' || this.seeds.length > 64 || this.seeds.some(point => !point || typeof point.address !== 'string' ||
             !point.address.length || point.address.length > 39 || !Number.isInteger(point.port) || point.port < 1024 || point.port > 65535)) {
             throw new Error('网关入口配置非法');
         }
@@ -58,19 +59,30 @@ class NetWxServiceClient {
 
     connect() {
         if (this.disposed) return Promise.reject(new Error('连接已关闭'));
-        if (this.ready) return Promise.resolve(this);
         if (this.promise) return this.promise;
+        if (this.ready && this.deadlineAt === null) return Promise.resolve(this);
         this.promise = new Promise((resolve, reject) => { this.resolve = resolve; this.reject = reject; });
         const pending = this.promise;
-        if (this.deadline === null) {
-            this.deadline = setTimeout(() => this.dispose(new Error('网关恢复连接超时')), 30000);
-        }
+        this.armDeadline();
         this.start();
         return pending;
     }
 
+    // 定时器只负责唤醒；同步回调及微任务之后仍检查同一个单调截止。
+    armDeadline() {
+        if (this.deadlineAt !== null) return;
+        this.deadlineAt = this.options.clock() + 30000;
+        this.deadline = setTimeout(() => this.dispose(new Error('网关恢复连接超时')), 30000);
+    }
+
+    expired() {
+        if (this.deadlineAt === null || this.options.clock() < this.deadlineAt) return false;
+        this.dispose(new Error('网关恢复连接超时'));
+        return true;
+    }
+
     start() {
-        if (this.disposed || this.current || this.timer !== null || this.scheduling) return;
+        if (this.disposed || this.expired() || this.current || this.timer !== null || this.scheduling) return;
         const points = this.candidates();
         const point = points[this.cursor++ % points.length];
         if (this.generation >= 0xffffffff) { this.dispose(new Error('网络连接代次已耗尽')); return; }
@@ -84,18 +96,19 @@ class NetWxServiceClient {
             }));
             this.current = client;
             client.connect().then(() => {
-                if (this.disposed || this.current !== client) return;
+                if (this.disposed || this.expired() || this.current !== client) return;
                 this.delay = 250;
                 try { if (typeof this.options.onReady === 'function') this.options.onReady(this); }
                 catch (error) { this.dispose(error); return; }
                 // A host callback may synchronously close/dispose this attempt.
                 // Only the still-ready generation can settle connect or cancel
                 // its deadline; closed() has already scheduled its replacement.
-                if (this.disposed || this.current !== client || !client.ready || client.disposed) return;
+                if (this.disposed || this.expired() || this.current !== client || !client.ready || client.disposed) return;
                 if (this.resolve) this.resolve(this);
                 this.resolve = this.reject = this.promise = null;
                 clearTimeout(this.deadline);
                 this.deadline = null;
+                this.deadlineAt = null;
             }).catch(error => {
                 // NetWxClient emits onClose before rejecting its own connect promise.
                 if (this.current === client && !this.disposed) this.closed(client, error);
@@ -109,13 +122,11 @@ class NetWxServiceClient {
     closed(client, error) {
         if (this.disposed || (client !== null && this.current !== client)) return;
         this.current = null;
+        this.armDeadline();
         try { if (typeof this.options.onClose === 'function') this.options.onClose(error || new Error('网关连接已断开')); }
         catch (failure) { this.callbackError = failure; }
-        if (this.disposed) return;
+        if (this.disposed || this.expired()) return;
         if (error && (error.code === -1 || error.code === -11)) { this.dispose(error, false); return; }
-        if (this.deadline === null) {
-            this.deadline = setTimeout(() => this.dispose(new Error('网关恢复连接超时')), 30000);
-        }
         this.schedule();
     }
 
@@ -152,6 +163,7 @@ class NetWxServiceClient {
         clearTimeout(this.timer);
         clearTimeout(this.deadline);
         this.timer = this.deadline = null;
+        this.deadlineAt = null;
         const client = this.current;
         this.current = null;
         if (client) client.dispose(reason);

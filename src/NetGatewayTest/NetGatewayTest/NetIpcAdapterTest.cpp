@@ -81,7 +81,8 @@ void NetIpcAdapterTest::publication()
         sent = test.m_sender.trySend(nullptr, 0, 0);
     }
     IpcAdapterCheck(sent == NET_SENDER_IPC_ACCEPTED &&
-        test.m_receiver.pump(test.m_packets, test.m_delivered, test.m_full) == 1, "IPC reopen exact publication");
+        test.m_receiver.pump(test.m_packets, test.m_delivered, test.m_full) == 1 &&
+        std::chrono::steady_clock::now() < deadline, "IPC reopen exact publication");
     test.checkPacket(nullptr, 0, 0);
     IpcAdapterCheck(test.m_packets.empty(), "IPC reopened stream has no stale data");
 }

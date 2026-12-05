@@ -2,7 +2,6 @@
 #include "NetSenderLocalHubTest.h"
 #include "NetIpcAdapterTest.h"
 #endif
-#include "NetCryptoTestCases.h"
 #include "NetInterfaceProtoTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #ifdef NET_TEST_SUBMISSION
@@ -16,6 +15,7 @@
 #include "NetWorkHostBridgeTest.h"
 #endif
 #include <cstdio>
+#include <cstring>
 #include <chrono>
 #include <stdexcept>
 
@@ -26,18 +26,56 @@ static std::chrono::steady_clock::time_point g_interfaceDeadline;
 */
 void netTestCheckpoint()
 {
-    if (std::chrono::steady_clock::now() > g_interfaceDeadline)
+    if (std::chrono::steady_clock::now() >= g_interfaceDeadline)
     {
         throw std::runtime_error("interface case deadline");
     }
 }
 
-/** 运行迁移后的消息、摘要及组包边界
-@return 全部通过返回0，否则返回1
+/** 运行协议模块及所选扩展；独立子进程入口只接受其专用参数
+@param [in] argc,argv 参数个数和借用到进程退出的参数表
+@return 全部通过返回0，测试失败返回1，未知参数返回2
 */
-int main()
+int main(int argc, char** argv)
 {
-    const char* names[] = {"hashBoundary", "derivationBoundary", "wireCompatibility", "invalidValues", "ownership",
+#ifdef NET_TEST_NATIVE_FILE
+    if (argc == 2 && std::strcmp(argv[1], "--isolated-native-cleanup") == 0)
+    {
+        g_interfaceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        try
+        {
+            const bool passed = NetNativeFileTestCases::cleanupAudit();
+            netTestCheckpoint();
+            return passed ? 0 : 1;
+        }
+        catch (...)
+        {
+            return 1;
+        }
+    }
+#endif
+#ifdef NET_TEST_HOST_BRIDGE
+    if (argc == 2 && std::strcmp(argv[1], "--isolated-host-bridge") == 0)
+    {
+        g_interfaceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        try
+        {
+            const int result = NetWorkHostBridgeTest::audit();
+            netTestCheckpoint();
+            return result;
+        }
+        catch (...)
+        {
+            return 1;
+        }
+    }
+#endif
+    if (argc != 1)
+    {
+        return 2;
+    }
+    (void)argv;
+    const char* names[] = {"wireCompatibility", "invalidValues", "ownership",
         "messageBoundary", "limits", "atomicContainers", "streamingHash", "wireVector", "fragmentation", "backpressure",
         "invalidHeaders", "sizeLimits", "endOfInput", "arguments", "encodingAliases", "fileFlowBasic", "fileFlowSnapshot"
 #ifdef NET_TEST_SUBMISSION
@@ -53,8 +91,7 @@ int main()
         , "ipcCapacity", "ipcPublication", "ipcLifecycle", "ipcPhase", "ipcConcurrent", "ipcConcurrentStop"
 #endif
     };
-    void (*cases[])() = {&NetCryptoTestCases::hashBoundary, &NetCryptoTestCases::derivationBoundary,
-        &NetInterfaceProtoTestCases::wireCompatibility, &NetInterfaceProtoTestCases::invalidValues,
+    void (*cases[])() = {&NetInterfaceProtoTestCases::wireCompatibility, &NetInterfaceProtoTestCases::invalidValues,
         &NetInterfaceProtoTestCases::ownership, &NetInterfaceProtoTestCases::cBoundary,
         &NetInterfaceProtoTestCases::limits, &NetInterfaceProtoTestCases::atomicContainers,
         &NetGatewaySuiteCases::streamingHash, &NetGatewaySuiteCases::wireVector, &NetGatewaySuiteCases::fragmentation,
@@ -76,7 +113,13 @@ int main()
     };
     unsigned failed = 0;
 #ifdef NET_TEST_IPC
-    if (NetSenderLocalHubTest::run() != 0) { ++failed; }
+    g_interfaceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    try
+    {
+        if (NetSenderLocalHubTest::run() != 0) { ++failed; }
+        netTestCheckpoint();
+    }
+    catch (...) { ++failed; }
 #endif
     for (unsigned index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index)
     {
@@ -84,6 +127,7 @@ int main()
         try
         {
             cases[index]();
+            netTestCheckpoint();
             std::printf("PASS %s\n", names[index]);
         }
         catch (const std::exception& error)

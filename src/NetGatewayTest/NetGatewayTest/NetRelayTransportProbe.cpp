@@ -204,7 +204,8 @@ void netRelayTlsTcpTest()
         }
         CSystem::Sleep(1);
     }
-    NetInterfaceTlsTestPair::require(atClient == source && atServer == source && front.m_forwarded > source.size() &&
+    NetInterfaceTlsTestPair::require(std::chrono::steady_clock::now() < deadline &&
+        atClient == source && atServer == source && front.m_forwarded > source.size() &&
         back.m_forwarded > source.size() && !front.m_tls && !back.m_tls, "opaque relay TLS roundtrip mismatch");
     client.m_transport.shutdown();
     front.m_transport.shutdown();
@@ -236,6 +237,7 @@ void netRelayQueueTcpTest()
         server.m_transport.poll();
         CSystem::Sleep(1);
     }
+    NetInterfaceTlsTestPair::require(std::chrono::steady_clock::now() < deadline, "relay queue connected after deadline");
     uint8_t byte = 0;
     NetInterfaceTunnelRecord record = {};
     record.m_kind = NI_TUNNEL_BYTES;
@@ -272,7 +274,8 @@ void netRelayQueueTcpTest()
             server.m_input.pop_front();
         }
         server.m_inputBytes = 0;
-        NetInterfaceTlsTestPair::require(client.m_transport.outputState(id) == NI_OK, "relay queue did not release accepted output");
+        NetInterfaceTlsTestPair::require(client.m_transport.outputState(id) == NI_OK &&
+            std::chrono::steady_clock::now() < deadline, "relay queue output not released before deadline");
     }
     client.m_transport.shutdown();
     server.m_transport.shutdown();

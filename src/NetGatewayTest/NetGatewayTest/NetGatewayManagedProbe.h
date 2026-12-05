@@ -20,7 +20,16 @@ public:
     */
     static int run(int32_t pid, const std::string& stopFile, uint32_t duration, bool internal, bool capacity = false);
 
+    /** 独立驱动关闭观察器，核对缺失、重复、错误及收尾错误均不能通过
+    */
+    static void observerContract();
+
 private:
+    /** 在实际shutdown之后核对就绪、唯一关闭及整个生命周期保留的错误
+    @return 所有业务观察有效且恰好一次正常关闭时true
+    */
+    bool closedSuccessfully() const;
+
     /** 记录服务真实注册就绪，并检查未知客户端事件被拒绝
     @param [in] endpoint 网关已分配的逻辑端点号
     */
@@ -67,4 +76,6 @@ private:
     bool m_ready;
     // 本用例首次失败后保留的错误标志，后续成功不能清除
     bool m_failed;
+    // 实际服务关闭回调次数，完成业务不能代替唯一终态
+    uint32_t m_closedCount;
 };

@@ -3,6 +3,7 @@
 #include "NetInterface/NetBufferPool.h"
 #include <cstring>
 #include <stdexcept>
+#include <cstdio>
 
 /** 验证条件并报告具体边界
 @param [in] condition 预期成立的条件
@@ -16,8 +17,86 @@ static void SubmissionPoolCheck(bool condition, const char* detail)
     }
 }
 
+/** 只耗尽正文池；元数据留足，确认普通和控制正文配置分别实际生效。
+    65字节跨过异步DATA内联边界，两种控制容量分别执行，未接纳项不得改变已接纳正文。
+*/
+static void SubmissionControlBodyReservation()
+{
+    for (uint32_t controlLimit = 1; controlLimit <= 2; ++controlLimit)
+    {
+        NetSenderSubmissionPools config;
+        config.m_frames.initialCapacity = config.m_frames.maximumCapacity = 4;
+        config.m_controls.initialCapacity = config.m_controls.maximumCapacity = 4;
+        config.m_controlPayloads.initialCapacity = config.m_controlPayloads.maximumCapacity = 4;
+        config.m_inputs.initialCapacity = config.m_inputs.maximumCapacity = 8;
+        config.m_bodies.m_classes[1].initialCapacity = config.m_bodies.m_classes[1].maximumCapacity = 1;
+        config.m_controlBodies.m_classes[1].initialCapacity = config.m_controlBodies.m_classes[1].maximumCapacity = controlLimit;
+        NetSenderSubmission queue;
+        SubmissionPoolCheck(queue.configurePools(config) == NI_OK && queue.start(1, 101) == NI_OK &&
+            queue.ready(1, 8, 4096) == NI_OK, "Control body reservation setup");
+        for (uint32_t round = 0; round < 2; ++round)
+        {
+            uint8_t body[65];
+            NetInterfaceFrame frame = {};
+            frame.m_kind = NI_DATA;
+            frame.m_productId = 101;
+            frame.m_requestId = 100 + round;
+            frame.m_payload = body;
+            frame.m_payloadSize = sizeof(body);
+            for (uint32_t byte = 0; byte < sizeof(body); ++byte) { body[byte] = static_cast<uint8_t>(byte + round * 7); }
+            SubmissionPoolCheck(queue.data(frame) == NI_OK && queue.queuedBytes() == sizeof(body), "Ordinary body admitted");
+            frame.m_requestId = 999;
+            std::memset(body, 0xee, sizeof(body));
+            SubmissionPoolCheck(queue.data(frame) == NI_LIMIT_EXCEEDED && queue.queuedBytes() == sizeof(body),
+                "Ordinary body exhaustion must not consume control reservation");
+            frame.m_kind = NI_DATA_ACK;
+            for (uint32_t index = 0; index < controlLimit; ++index)
+            {
+                frame.m_requestId = 200 + index;
+                for (uint32_t byte = 0; byte < sizeof(body); ++byte)
+                {
+                    body[byte] = static_cast<uint8_t>(byte + 31 + index * 13 + round * 7);
+                }
+                SubmissionPoolCheck(queue.data(frame) == NI_OK, "Reserved control body remains usable with full ordinary body pool");
+            }
+            frame.m_requestId = 999;
+            std::memset(body, 0xdd, sizeof(body));
+            SubmissionPoolCheck(queue.data(frame) == NI_LIMIT_EXCEEDED, "Configured control body capacity must be enforced");
+            SubmissionPoolCheck(queue.beginPoll() == NI_OK, "Control body reservation drain");
+            bool seen[3] = {};
+            NetSenderSubmissionCommand command = {};
+            for (uint32_t count = 0; count <= controlLimit; ++count)
+            {
+                SubmissionPoolCheck(queue.next(command) == NI_READY && command.m_kind == NET_SUBMIT_DATA &&
+                    command.m_frame.m_productId == 101 && command.m_frame.m_payloadSize == sizeof(body) && command.m_frame.m_payload != nullptr,
+                    "Accepted body metadata survived rejection");
+                const bool data = command.m_frame.m_kind == NI_DATA;
+                const uint64_t id = command.m_frame.m_requestId;
+                SubmissionPoolCheck(data ? id == 100 + round : command.m_frame.m_kind == NI_DATA_ACK &&
+                    id >= 200 && id < 200 + controlLimit, "Rejected body must not be delivered");
+                const uint32_t slot = data ? 0 : static_cast<uint32_t>(id - 199);
+                SubmissionPoolCheck(!seen[slot], "Body delivered twice");
+                seen[slot] = true;
+                for (uint32_t byte = 0; byte < sizeof(body); ++byte)
+                {
+                    const uint8_t expected = static_cast<uint8_t>(byte + round * 7 + (data ? 0 : 31 + (slot - 1) * 13));
+                    SubmissionPoolCheck(command.m_frame.m_payload[byte] == expected, "Body ownership crossed pools or was overwritten");
+                }
+                queue.finish(NI_OK);
+            }
+            SubmissionPoolCheck(queue.next(command) == NI_NEED_MORE && queue.idle() && queue.queuedBytes() == 0,
+                "Both body pools must return ownership and reject duplicate delivery");
+        }
+        queue.close(NI_CANCELLED);
+        queue.disconnected(1);
+        SubmissionPoolCheck(queue.idle() && queue.queuedBytes() == 0, "Control body reservation final cleanup");
+        std::printf("CONTROL_BODY_RESERVATION data_capacity=1 control_capacity=%u bytes=65 reuse_rounds=2 PASS\n", controlLimit);
+    }
+}
+
 void NetSubmissionPoolTest::run()
 {
+    SubmissionControlBodyReservation();
     {
         NetBufferPoolConfig config;
         NetBufferPool gradual(config);

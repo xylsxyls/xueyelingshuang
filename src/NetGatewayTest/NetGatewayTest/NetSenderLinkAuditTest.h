@@ -48,6 +48,10 @@ public:
     uint32_t m_records;
     // 实际接纳的管理帧数
     uint32_t m_controls;
+    // 已报告身份就绪的次数。
+    uint32_t m_ready;
+    // 唯一终态回报的实际原始代次。
+    uint64_t m_closedPeer;
     // 关闭通知数
     uint32_t m_closed;
     // 最终NI原因

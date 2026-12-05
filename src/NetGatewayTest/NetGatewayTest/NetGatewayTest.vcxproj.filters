@@ -1,6 +1,19 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <ClCompile Include="NetGatewayCrtHookScope.cpp" />
+    <ClInclude Include="NetGatewayCrtHookScope.h" />
+    <ClCompile Include="NetGatewayProcessSystem.cpp" />
+    <ClCompile Include="NetGatewayFixtureLaunch.cpp" />
+    <ClCompile Include="NetGatewayFixtureIpc.cpp" />
+    <ClCompile Include="NetGatewayFixtureTransport.cpp" />
+    <ClCompile Include="NetGatewayFixtureService.cpp" />
+    <ClCompile Include="NetGatewayFixtureServiceGateway.cpp" />
+    <ClInclude Include="NetGatewayProcessSystem.h" />
+    <ClInclude Include="NetGatewayProcessSystem.inl" />
+    <ClInclude Include="NetGatewayTestPlatform.h" />
+    <None Include="NetGatewayPortableSources.cmake" />
+    <None Include="NetGatewayMobile.cmake" />
     <ClInclude Include="NetTestBuild.h" />
     <ClCompile Include="NetTestBuild.cpp" />
     <ClInclude Include="NetTestBatch.h" />
@@ -12,27 +25,31 @@
     <ClInclude Include="NetGatewayProcessSuite.h" />
     <ClCompile Include="NetGatewayProcessSuite.cpp" />
     <ClInclude Include="NetTestProcess.h" />
+    <ClInclude Include="NetTestProcess.inl" />
     <ClCompile Include="NetTestProcess.cpp" />
+    <ClCompile Include="NetTestProcessStartTest.cpp" />
+    <ClInclude Include="NetTestProcessStartTest.h" />
+    <ClInclude Include="NetTestProcessSupervisor.h" />
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetInterface.cpp" />
     <ClInclude Include="NetRunnerSelfTest.h" />
     <ClCompile Include="NetRunnerSelfTest.cpp" />
     <ClInclude Include="NetCompactTest.h" />
     <ClCompile Include="NetCompactTest.cpp" />
     <ClInclude Include="NetGatewaySuiteCases.h" />
-    <ClInclude Include="NetCryptoTestCases.h" />
-    <ClInclude Include="NetCryptoLegacyTest.h" />
-    <ClInclude Include="NetCryptoCertificateTest.h" />
     <ClInclude Include="NetSubmissionConcurrentTest.h" />
     <ClInclude Include="NetSenderTestClient.inl" />
     <ClInclude Include="NetSenderTestClient.h" />
     <ClInclude Include="NetGatewayTestRunner.h" />
     <ClInclude Include="NetInterfaceTlsTestCases.h" />
     <ClCompile Include="NetGatewayTest.cpp" />
-    <ClCompile Include="NetCryptoTestCases.cpp" />
-    <ClCompile Include="NetCryptoLegacyTest.cpp" />
-    <ClCompile Include="NetCryptoCertificateTest.cpp" />
     <ClCompile Include="NetSubmissionConcurrentTest.cpp" />
     <ClCompile Include="NetSenderFacadeNetWorkCTest.cpp" />
     <ClCompile Include="NetSenderFacadeNetWorkCppTest.cpp" />
+    <ClCompile Include="NetSenderFacadeNetWorkPoolTest.cpp" />
+    <ClCompile Include="NetSenderFacadeNetPeerPoolTest.cpp" />
+    <ClCompile Include="NetSenderFacadePoolTest.cpp" />
+    <ClInclude Include="NetSenderFacadePoolTest.h" />
+    <ClInclude Include="NetSenderFacadePoolTest.inl" />
     <ClCompile Include="NetSenderFacadeNetPeerCTest.cpp" />
     <ClCompile Include="NetSenderFacadeNetPeerCppTest.cpp" />
     <ClCompile Include="NetCppBoundaryProbe.cpp" />
@@ -43,9 +60,16 @@
     <ClCompile Include="NetSenderProviderCProbe.c" />
     <ClCompile Include="NetInterfaceCppProbe.cpp" />
     <ClCompile Include="NetSenderFacadeConcurrency.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="NetTlsIsolationTest.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="NetTestSubmissionLog.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="NetSubmissionTestCases.cpp" />
+    <ClCompile Include="NetSubmissionWorkTest.cpp" />
+    <ClInclude Include="NetSubmissionWorkTest.h" />
+    <ClInclude Include="NetSubmissionWorkFixture.h" />
     <ClCompile Include="NetNativeFileTestCases.cpp" />
     <ClInclude Include="NetSenderFacadeConcurrency.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetTlsIsolationTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetTestSubmissionLog.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="NetSubmissionTestCases.h" />
     <ClInclude Include="NetNativeFileTestCases.h" />
     <ClInclude Include="NetWorkHostBridgeTest.h" />
@@ -89,7 +113,6 @@
     <ClInclude Include="NetGatewayTestCases.h" />
     <ClInclude Include="NetServerManagerTestIncludes.h" />
     <ClCompile Include="NetGatewayTestCases.cpp" />
-    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayServer.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="NetServiceTestCases.h" />
@@ -97,7 +120,6 @@
     <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayLocalServer.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayFiles.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="NetAccountGatewayProbe.h"><Filter>头文件</Filter></ClInclude>
@@ -115,11 +137,23 @@
     <ClCompile Include="NetRelayBatchTest.cpp" />
     <ClCompile Include="NetGatewayReceiveTest.cpp" />
     <ClCompile Include="NetLinkTestCases.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderInboundGatewayCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderManagedAccountCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderServiceWhiteBoxCases.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderTlsDeadlineCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderLinkOrderCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderLinkIdentityCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderPreparedLinkCase.cpp" />
+    <ClInclude Include="..\..\NetSenderTest\NetSenderTest\NetSenderPreparedLinkCase.h" />
     <ClCompile Include="NetRawLocalTestCases.cpp" />
     <ClCompile Include="NetLinkLocalTestCases.cpp" />
     <ClCompile Include="NetGatewayClientTestProbe.cpp" />
     <ClCompile Include="NetGatewayPerformanceTest.cpp" />
     <ClInclude Include="NetGatewayPerformanceTest.h" />
+    <ClInclude Include="NetServiceRegistrationHeapScope.h" />
+    <ClInclude Include="NetFacadeTestOwner.inl" />
+    <ClInclude Include="NetFacadeTestOwner.h" />
+    <ClInclude Include="NetInterfaceIpcAuditOwner.h" />
     <ClCompile Include="NetGatewayOneWayTest.cpp" />
     <ClInclude Include="NetGatewayOneWayTest.h" />
     <ClCompile Include="NetEndpointRouterTestCases.cpp" />
@@ -143,7 +177,7 @@
     <ClInclude Include="NetWorkConcurrencyTestCases.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetServerEnrollment.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="LibuvHostTest.cpp" />
@@ -193,7 +227,7 @@
   <ItemGroup>
     <ClInclude Include="NetGatewayAuthorityTest.h" />
     <ClCompile Include="NetGatewayAuthorityTest.cpp" />
-    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayAuthority.cpp" />
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetGatewayAuthority.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="NetGatewayProcessProbe.h" />
@@ -207,16 +241,13 @@
     <ClInclude Include="NetClientSessionTest.h" />
     <ClInclude Include="NetEndpointRouterTest.h" />
     <ClInclude Include="NetFileIoTest.h" />
-    <ClInclude Include="NetFileTransferTest.h" />
     <ClInclude Include="NetGatewayDirectoryStoreTest.h" />
     <ClInclude Include="NetHostSocketTest.h" />
     <ClInclude Include="NetInterfaceFileAuditTest.h" />
     <ClInclude Include="NetInterfaceLinkAuditTest.h" />
     <ClInclude Include="NetInterfaceLinkAuthTest.h" />
     <ClInclude Include="NetInterfaceTransportTest.h" />
-    <ClInclude Include="NetLinkTransportAuditTest.h" />
     <ClInclude Include="NetPeerTest.h" />
-    <ClInclude Include="NetRelayTransportTest.h" />
     <ClInclude Include="NetSenderDispatchAuditTest.h" />
     <ClInclude Include="NetSenderDispatchTest.h" />
     <ClInclude Include="NetSenderLegacyTest.h" />
@@ -270,8 +301,6 @@
   <ItemGroup>
     <ClInclude Include="NetGatewayNodeLoadTest.h" />
     <ClCompile Include="NetGatewayNodeLoadTest.cpp" />
-    <ClInclude Include="NetGatewayNodeTestAccess.h" />
-    <ClInclude Include="NetGatewayNodeTestAccess.inl" />
     <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNode.cpp" />
     <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNodeState.cpp" />
   </ItemGroup>
@@ -288,17 +317,44 @@
     <ClCompile Include="NetTlsEntropyTest.cpp" />
     <ClInclude Include="NetDiscoveryTableTest.h" />
     <ClCompile Include="NetDiscoveryTableTest.cpp" />
+    <ClCompile Include="NetDiscoveryDeadlineFixture.cpp" />
+    <ClInclude Include="NetDiscoveryDeadlineFixture.inl" />
+    <ClInclude Include="NetDiscoveryDeadlineClockTest.h" />
+    <None Include="test_integrity_test.js" />
+    <None Include="sender_failure_integrity_test.js" />
+    <ClCompile Include="NetDiscoveryDeadlineTest.cpp" />
+    <ClCompile Include="NetDispatchDeadlineTest.cpp" />
+    <ClInclude Include="NetDispatchDeadlineTest.h" />
+    <ClInclude Include="NetDispatchDeadlineFixture.h" />
+    <ClInclude Include="NetDispatchDeadlineFixture.inl" />
+    <ClCompile Include="NetGatewayDeadlineTest.cpp" />
+    <ClInclude Include="NetGatewayDeadlineTest.h" />
+    <ClInclude Include="NetGatewayDeadlineFixture.h" />
+    <ClCompile Include="NetEndpointDeadlineTest.cpp" />
+    <ClInclude Include="NetEndpointDeadlineTest.h" />
+    <ClInclude Include="NetEndpointDeadlineFixture.h" />
+    <ClCompile Include="NetTransportDeadlineSubject.cpp" />
+    <ClCompile Include="NetTransportDeadlineTest.cpp" />
+    <ClCompile Include="NetDiscoveryDeadlineClockTest.cpp" />
+    <ClInclude Include="NetDiscoveryDeadlineTest.h" />
+    <ClInclude Include="NetTransportDeadlineFixture.inl" />
+    <ClInclude Include="NetTransportDeadlineFixture.h" />
+    <ClInclude Include="NetTransportDeadlineTest.h" />
+    <ClInclude Include="NetDiscoveryDeadlineFixture.h" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="NetManagerTestSystem.h" />
     <ClCompile Include="NetManagerTestSystem.cpp" />
     <ClInclude Include="NetClientManagerTest.h" />
     <ClCompile Include="NetClientManagerTest.cpp" />
+    <ClCompile Include="NetClientManagerAuthorizationTest.cpp" />
+    <ClInclude Include="NetClientManagerAuthorizationTest.h" />
     <ClInclude Include="NetServerManagerTest.h" />
     <ClCompile Include="NetServerManagerTest.cpp" />
     <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGateway.cpp" />
     <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGatewayTask.cpp" />
     <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGatewayLifetime.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNodeConfig.cpp" />
     <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayTask.cpp" />
     <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayIdentity.cpp" />
   </ItemGroup>
@@ -384,6 +440,8 @@
     <None Include="cluster_stress_test.js" />
     <None Include="compression_gateway_process_test.js" />
     <None Include="deadline_test.js" />
+    <None Include="suite_deadline_test.js" />
+    <None Include="signal_cancellation_test.js" />
     <None Include="desktop_gateway_process_test.js" />
     <None Include="directory_cache_wasm_test.js" />
     <None Include="gateway_identity_process_test.js" />
@@ -399,6 +457,7 @@
     <None Include="mesh_gateway_process_test.js" />
     <None Include="peer_memory_test.js" />
     <None Include="performance_assertions_test.js" />
+    <None Include="performance_configuration_test.js" />
     <None Include="process_host_test.js" />
     <None Include="recovery_budget_process_test.js" />
     <None Include="run_wasm_test.js" />
@@ -416,6 +475,8 @@
     <None Include="wx_smoke_test.js" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="NetSenderControlTest.h" />
+    <ClInclude Include="NetSenderControlTest.inl" />
     <ClInclude Include="NetGatewayTest.h" />
     <ClInclude Include="NetTestTlsAlignment.h" />
     <ClInclude Include="NetTestTlsCertificateData.h" />
@@ -424,13 +485,68 @@
   </ItemGroup>
   <!-- Standalone entry points are compiled only by NetGatewayTestModules. -->
   <ItemGroup>
-    <None Include="NetCryptoMain.cpp" />
     <None Include="NetGatewayProtoMain.cpp" />
     <None Include="NetGatewaySdkMain.cpp" />
     <None Include="NetInterfaceModuleMain.cpp" />
     <None Include="NetTlsConsumerMain.cpp" />
-    <None Include="ProtoMessageManagerTest.cpp" />
     <None Include="ProtoMessageManagerWireTest.cpp" />
     <None Include="NetGatewayTestModules.vcxproj" />
+  </ItemGroup>
+<ItemGroup><ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientResourceConfig.cpp" /></ItemGroup>
+  <ItemGroup>
+    <None Include="GatewaySdkPreparationTest.js" />
+    <None Include="NetGatewayFixture.cmake" />
+    <None Include="NetGatewayFixture.js" />
+    <None Include="NetGatewayFixtureAccount.cpp" />
+    <None Include="NetGatewayFixtureAccount.vcxproj" />
+    <None Include="NetGatewayFixtureClient.cpp" />
+    <None Include="NetGatewayFixtureClient.vcxproj" />
+    <None Include="NetGatewayFixtureGuard.cpp" />
+    <None Include="NetGatewayFixtureGuard.vcxproj" />
+    <None Include="NetGatewayFixtureServer.cpp" />
+    <None Include="NetGatewayFixtureServer.vcxproj" />
+    <None Include="NetGatewayFixtureSources.cmake" />
+    <None Include="NetGatewayNativeFixtures.cmake" />
+    <None Include="NetGatewayTlsSocket.js" />
+    <None Include="NetGatewayWasmApi.cmake" />
+    <None Include="NetGatewayWasmApi.cpp" />
+    <None Include="NetTestProcessHost.js" />
+    <None Include="NetTestSuiteReport.js" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NetProxyDeadlineTest.cpp" />
+    <ClCompile Include="NetCloseDeadlineTest.cpp" />
+    <ClCompile Include="NetDirectoryIntervalTest.cpp" />
+    <ClInclude Include="NetDirectoryIntervalTest.h" />
+    <ClInclude Include="NetDirectoryIntervalFixture.h" />
+    <ClInclude Include="NetCloseDeadlineTest.h" />
+    <ClInclude Include="NetCloseDeadlineFixture.h" />
+    <ClInclude Include="NetCloseDeadlineFixture.inl" />
+    <ClCompile Include="NetLocalDrainTest.cpp" />
+    <ClCompile Include="NetLocalDrainFixture.cpp" />
+    <ClInclude Include="NetProxyDeadlineTest.h" />
+    <ClInclude Include="NetLocalDrainTest.h" />
+    <ClInclude Include="NetLocalDrainFixture.h" />
+    <ClInclude Include="NetLocalDrainFixture.inl" />
+    <ClInclude Include="NetProxyDeadlineFixture.h" />
+    <ClInclude Include="NetProxyDeadlineFixture.inl" />
+    <ClCompile Include="NetManagedDeadlineTest.cpp" />
+    <ClInclude Include="NetManagedDeadlineTest.h" />
+    <ClInclude Include="NetManagedDeadlineFixture.h" />
+    <ClInclude Include="NetManagedDeadlineFixture.inl" />
+    <ClCompile Include="NetSenderHubStopTest.cpp" />
+    <ClInclude Include="NetSenderHubStopTest.h" />
+    <None Include="NetTestProcessSupervisor.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NetTestProbeCatalog.cpp" />
+    <ClInclude Include="NetTestProbeCatalog.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NetGatewayClientStackTest.cpp" />
+    <ClInclude Include="NetGatewayClientStackTest.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NetGatewayFixtureServerLease.cpp" />
   </ItemGroup>
 </Project>

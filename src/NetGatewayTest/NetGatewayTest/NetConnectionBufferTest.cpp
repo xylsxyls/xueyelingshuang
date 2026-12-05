@@ -10,13 +10,13 @@
 #include <crtdbg.h>
 #endif
 
-/** 独立启用本main；只用公开接口穿过实际TLS核对帧，不把确定性测试随机源用于业务
+/** 通过check运行；只用公开接口穿过实际TLS核对帧，不把确定性测试随机源用于业务
 @return 0通过，1断言或异常失败
 */
 int NetConnectionBufferTest::check()
 {
     uint32_t checks = 0;
-    // condition为期望结果，message为静态错误说明；异常仅由本main捕获。
+    // condition为期望结果，message为静态错误说明；无返回值，失败异常由本check捕获。
     const auto Check = [&checks](bool condition, const char* message)
     {
         ++checks;
@@ -46,7 +46,7 @@ int NetConnectionBufferTest::check()
             options.hostname = hostname;
             options.handshakeTimeoutMs = 10000;
             options.entropyContext = &randomState;
-            // context借用本main的种子，output为size字节；可预测数据仅用来稳定复现队列测试。
+            // context借用本check的局部种子，output为size字节；固定返回0表示填充成功，可预测数据仅用于测试。
             options.entropy = [](void* context, uint8_t* output, uint32_t size) -> int32_t
             {
                 uint32_t& state = *static_cast<uint32_t*>(context);
@@ -61,7 +61,7 @@ int NetConnectionBufferTest::check()
             };
             return options;
         };
-        // 从source复制最多733字节密文到destination，按实际接纳量消费，双端均借用至返回。
+        // 从source复制最多733字节密文到destination，按实际接纳量消费，双端均借用至返回；无返回值，失败由Check抛出。
         const auto TransferConnection = [&Check](NetInterfaceConnection& source, NetInterfaceConnection& destination)
         {
             const uint8_t* data = nullptr;
@@ -71,7 +71,7 @@ int NetConnectionBufferTest::check()
             Check(destination.feed(data, (std::min)(size, 733U), consumed) >= 0, "ciphertext feed");
             Check(source.consumeOutput(consumed) == NI_OK, "ciphertext consume");
         };
-        // client/server借用至返回，实际握手最多20000轮，不依赖网络或工作线程。
+        // client/server借用至返回，实际握手最多20000轮；无返回值，未完成由Check抛出失败。
         const auto HandshakeConnection = [&Check, &TransferConnection](NetInterfaceConnection& client, NetInterfaceConnection& server)
         {
             for (uint32_t step = 0; step < 20000; ++step)

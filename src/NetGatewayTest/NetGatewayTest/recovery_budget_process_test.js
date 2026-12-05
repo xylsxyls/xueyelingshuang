@@ -1,4 +1,5 @@
 'use strict';
+const Deadline = require('./NetTestDeadline');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -20,47 +21,54 @@ async function main() {
     const output = path.resolve(args['--output']);
     assert.ok(!fs.existsSync(output));
     fs.mkdirSync(output, { recursive: true });
+    let report;
+    let failure;
     const children = [];
-    let client, timer;
+    const deadline = new Deadline(42000, "recovery_budget test");
+    // 所有启动均属于本轮；超时或取消后不得在清理快照之外新增子进程。
+    const ownedStart = (...parameters) => { deadline.check(); return start(...parameters); };
+    let client;
     try {
-        await Promise.race([(async () => {
-            const server = start(path.resolve(args['--server']), ['--protocol=3', '--listen=127.0.0.1', '--port=0',
+        await (async () => {
+            const server = ownedStart(path.resolve(args['--server']), ['--protocol=3', '--listen=127.0.0.1', '--port=0',
                 '--identity-directory=' + path.join(output, 'identity'), '--stop-file=' + path.join(output, 'stop'),
                 '--run-for-ms=45000'], 'gateway', output, /GATEWAY_READY port=(\d+) pid=(\d+)/);
             children.push(server);
-            const ready = await server.ready;
-            const native = start(path.resolve(args['--test']), ['--unavailable-service=127.0.0.1:' + ready[1]],
+            const ready = await deadline.wait(server.ready);
+            const native = ownedStart(path.resolve(args['--test']), ['--unavailable-service=127.0.0.1:' + ready[1]],
                 'native', output, /UNAVAILABLE_SERVICE_PASS/);
             children.push(native);
             const modulePath = path.resolve(args['--module']);
-            const runtime = await NetInterfaceRuntime.load(require(modulePath), {
+            const runtime = await deadline.wait(NetInterfaceRuntime.load(require(modulePath), {
                 randomSource: size => Promise.resolve(Uint8Array.from(crypto.randomBytes(size))),
                 moduleOptions: { noInitialRun: true, wasmBinary: require('./read_wasm').readWasm(modulePath) }
-            });
+            }));
             client = createServiceClient({ runtime, protocol: 3, serviceId: 77, address: '127.0.0.1', port: Number(ready[1]),
                 platform: 2, deviceId: Uint8Array.from(crypto.randomBytes(16)), clock: () => performance.now(),
                 createSocket: () => new TcpSocketHost() });
             const began = performance.now();
-            await assert.rejects(client.connect(), /恢复连接超时/);
+            await deadline.wait(assert.rejects(client.connect(), /恢复连接超时/));
             const elapsed = Math.round(performance.now() - began);
             assert.ok(elapsed >= 29500 && elapsed < 34000 && client.disposed);
-            const finished = await native.completed;
+            const finished = await deadline.wait(native.completed);
             assert.equal(finished.code, 0, finished.stdout);
             assert.match(finished.stdout, /UNAVAILABLE_SERVICE_PASS/);
             fs.writeFileSync(path.join(output, 'stop'), '');
-            assert.equal((await server.completed).code, 0);
-            fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ pass: true, nativeBudget: '30 seconds',
-                wasmMilliseconds: elapsed, noServiceRegistered: true, noBusinessSubmitted: true }, null, 2));
-        })(), new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Budget test deadline')), 42000); })]);
-        console.log('Native/Wasm missing-service total recovery budget: PASS');
+            assert.equal((await deadline.wait(server.completed)).code, 0);
+            report = JSON.stringify({ pass: true, nativeBudget: '30 seconds',
+                wasmMilliseconds: elapsed, noServiceRegistered: true, noBusinessSubmitted: true }, null, 2);
+        })();
+
     } catch (error) {
-        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ error: String(error.stack || error) }));
-        throw error;
-    } finally {
-        clearTimeout(timer);
-        if (client) client.dispose();
-        for (const entry of children) if (entry.child.exitCode === null && entry.child.signalCode === null) entry.child.kill();
-        await Promise.all(children.map(entry => entry.completed.catch(() => {})));
+        failure = error;
     }
+    try {
+        await Deadline.finish(deadline, [client], children, failure);
+    } catch (error) {
+        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ error: String(error.stack || error) }, null, 2));
+        throw error;
+    }
+    fs.writeFileSync(path.join(output, 'result.json'), report);
+    console.log('Native/Wasm missing-service total recovery budget: PASS');
 }
-main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || error); process.exitCode = 1; });

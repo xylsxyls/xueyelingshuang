@@ -1,4 +1,5 @@
 'use strict';
+const Deadline = require('./NetTestDeadline');
 
 // Explicit opt-in pressure batch. --plan validates configuration without starting processes or TCP.
 const fs = require('fs');
@@ -12,6 +13,26 @@ const { TcpSocketHost } = require('./service_gateway_process_test');
 const { NetInterfaceRuntime } = require('./NetInterfaceRuntime');
 const { createServiceClient } = require('./NetWxClient');
 const delay = value => new Promise(resolve => setTimeout(resolve, value));
+
+// A successful operation must have exactly one committed service echo.
+// A disconnected operation may have zero or one, independently of every other request.
+function verifyReceipts(outputs, outcomes) {
+    const seen = new Uint8Array(outcomes.length);
+    const counts = outputs.map(text => {
+        let count = 0;
+        for (const match of text.matchAll(/^SERVICE_PROBE_ECHO pid=\d+ size=\d+ op=(\d+)\r?$/gm)) {
+            const id = Number(match[1]);
+            assert.ok(id > 0 && id < outcomes.length && outcomes[id] && !seen[id], 'Unknown or duplicate operation ' + id);
+            seen[id] = 1;
+            ++count;
+        }
+        return count;
+    });
+    for (let id = 1; id < outcomes.length; ++id) {
+        assert.ok(outcomes[id] === 2 || (outcomes[id] === 1 && seen[id]), 'Missing service receipt for operation ' + id);
+    }
+    return counts;
+}
 
 async function main() {
     const options = {};
@@ -34,7 +55,8 @@ async function main() {
     const clients = number('--clients', 8, nodes, Math.min(32, nodes * 8));
     const rounds = number('--rounds', 100, 2, 100000);
     const duration = number('--duration', 0, 0, 1800);
-    const seconds = number('--seconds', duration ? duration + 90 : 120, 5, 3600);
+    // Windows timers can round the network host's 5 ms poll to about 16 ms; keep all 100 large-body rounds.
+    const seconds = number('--seconds', duration ? duration + 90 : 300, 5, 3600);
     const processBudgetMs = Math.min(seconds * 1000 + 10000, 3600000);
     assert.ok(!duration || seconds >= duration + 30, 'Deadline must include setup and cleanup');
     assert.ok(!duration || options['--rounds'] === undefined, 'Choose duration or rounds, not both');
@@ -65,90 +87,115 @@ async function main() {
     const endpoints = [];
     const services = [];
     const statistics = { attempted: 0, received: 0, interrupted: 0, bytes: 0 };
+    const outcomes = [0];
     const latency = new Uint32Array(8002);
     let latencySum = 0;
     let latencyMax = 0;
     const faultPending = new Set();
     const resources = [];
     let sampling = null;
+    let samplingError;
     let sampleTimer;
     const sample = phase => {
+        if (samplingError) return Promise.reject(samplingError);
         if (sampling) return sampling;
         const own = children.filter(item => item.child.exitCode === null && item.child.signalCode === null).map(item => item.child.pid);
         const record = { phase, at: performance.now(), node: process.memoryUsage(), processes: [] };
         if (process.platform !== 'win32' || !own.length) { resources.push(record); return Promise.resolve(); }
-        sampling = new Promise(resolve => {
+        sampling = new Promise((resolve, reject) => {
             execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
                 'Get-Process -Id ' + own.join(',') + ' -ErrorAction SilentlyContinue | Select-Object Id,WorkingSet64,PrivateMemorySize64,HandleCount,@{n="Threads";e={$_.Threads.Count}},CPU | ConvertTo-Json -Compress'],
                 { windowsHide: true, timeout: 5000 }, (error, stdout) => {
-                    try { record.processes = JSON.parse(stdout); } catch (_) { record.error = String(error || 'Missing process samples'); }
-                    resources.push(record);
-                    fs.writeFileSync(path.join(output, 'resources.json'), JSON.stringify(resources, null, 2));
-                    sampling = null;
-                    resolve();
+                    try {
+                        try { record.processes = JSON.parse(stdout); } catch (_) { record.error = String(error || 'Missing process samples'); }
+                        resources.push(record);
+                        fs.writeFileSync(path.join(output, 'resources.json'), JSON.stringify(resources, null, 2));
+                        resolve();
+                    } catch (failure) {
+                        samplingError = failure;
+                        reject(failure);
+                    } finally { sampling = null; }
                 });
         });
+        sampling.catch(() => {}); // interval与finally可能比拒绝通知晚一步观察。
         return sampling;
     };
     const run = (args, name, pattern) => {
+        deadline.check();
         const child = start(path.resolve(options['--server']), args, name, output, pattern);
         children.push(child);
         return child;
     };
-    let timer;
+    const deadline = new Deadline(seconds * 1000, 'Bounded pressure; incomplete batch is FAIL');
     let runtime;
     let faultInjected = false;
+    let failure;
+    let report;
     try {
-        const deadline = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Bounded pressure deadline; incomplete batch is FAIL')), seconds * 1000); });
-        await Promise.race([(async () => {
+        await (async () => {
             const ports = [];
             for (let index = 0; index < nodes; ++index) {
                 const name = 'node-' + index;
                 const node = run(['--protocol=3', '--listen=127.0.0.1', '--port=0', '--identity-directory=' + path.join(output, name + '-identity'),
                     '--stop-file=' + path.join(output, name + '.stop'), '--run-for-ms=' + processBudgetMs,
                     ...(index ? ['--seeds=127.0.0.1:' + ports[0]] : [])], name, /GATEWAY_READY port=(\d+) pid=(\d+)/);
-                const ready = await node.ready;
+                const ready = await deadline.wait(node.ready);
                 ports.push(Number(ready[1]));
                 const service = run(['--self-test-service=' + ready[2], '--stop-file=' + path.join(output, 'service-' + index + '.stop'),
                     '--run-for-ms=' + processBudgetMs], 'service-' + index, /SERVICE_PROBE_READY pid=/);
-                await service.ready;
+                await deadline.wait(service.ready);
                 services.push(service);
             }
-            await delay(2500); // Bounded roster/snapshot propagation; no stress work is counted during setup.
+            await deadline.wait(delay(2500)); // Bounded roster/snapshot propagation; no stress work is counted during setup.
             const modulePath = path.resolve(options['--module']);
-            runtime = await Runtime.load(require(modulePath), { randomSource: size => Promise.resolve(Uint8Array.from(crypto.randomBytes(size))),
+            runtime = await deadline.wait(Runtime.load(require(modulePath), { randomSource: size => Promise.resolve(Uint8Array.from(crypto.randomBytes(size))),
                 createSocket: () => new TcpSocketHost(), clock: () => performance.now(),
-                moduleOptions: { noInitialRun: true, wasmBinary: require('./read_wasm').readWasm(modulePath) } });
+                moduleOptions: { noInitialRun: true, wasmBinary: require('./read_wasm').readWasm(modulePath) } }));
             for (let index = 0; index < clients; ++index) {
                 const endpoint = createEndpoint({ runtime, protocol: 3, serviceId: 1, address: '127.0.0.1', port: ports[0],
                     seeds: ports.map(port => ({ address: '127.0.0.1', port })), platform: 1, deviceId: Uint8Array.from(crypto.randomBytes(16)),
                     compressionTypes: [0x7345], createSocket: () => new TcpSocketHost(), clock: () => performance.now() });
                 endpoints.push(endpoint);
             }
-            await Promise.all(endpoints.map(endpoint => endpoint.connect()));
+            await deadline.wait(Promise.all(endpoints.map(endpoint => endpoint.connect())));
             const loadStarted = performance.now();
-            await sample('connected');
-            sampleTimer = setInterval(() => { sample('load'); }, 10000);
+            await deadline.wait(sample('connected'));
+            sampleTimer = setInterval(() => { sample('load').catch(error => {
+                samplingError = error;
+                if (!deadline.closed) { deadline.failure = error; deadline.close(); }
+            }); }, 10000);
             for (let round = 0; duration ? performance.now() - loadStarted < duration * 1000 : round < rounds; ++round) {
                 if (options['--stop-file'] && fs.existsSync(options['--stop-file'])) throw new Error('CANCELLED by stop file');
                 if (churn && !faultInjected && (duration ? performance.now() - loadStarted >= duration * 500 : round >= Math.floor(rounds / 2))) {
                     faultInjected = true;
                     endpoints.forEach((_, index) => faultPending.add(index));
                     services[0].child.kill(); // Only this batch's deliberately failing service.
-                    await services[0].completed;
+                    await deadline.wait(services[0].completed);
                 }
-                await Promise.all(endpoints.map(async (endpoint, index) => {
-                    await endpoint.connect();
+                await deadline.wait(Promise.all(endpoints.map(async (endpoint, index) => {
+                    await deadline.wait(endpoint.connect());
                     const size = sizes[(round + index) % sizes.length];
                     const iv = Buffer.alloc(16); iv.writeUInt32LE(round, 0); iv.writeUInt32LE(index, 4);
                     const payload = (round & 1) ? crypto.createCipheriv('aes-256-ctr', payloadKey, iv).update(Buffer.alloc(size)) : new Uint8Array(size).fill(index + 1);
-                    ++statistics.attempted;
+                    const operation = ++statistics.attempted;
+                    assert.ok(operation <= 0x3fffffff, 'Operation identifier exhausted');
+                    // Empty and one-byte requests carry their ID in the application type.
+                    // Longer requests retain the negotiated compression type and exact size.
+                    let type = 0x40000000 + operation;
+                    if (size >= 8) {
+                        type = 0x7345;
+                        const header = Buffer.from(payload.buffer, payload.byteOffset, 8);
+                        header.write('GWT1', 0, 'ascii');
+                        header.writeUInt32BE(operation, 4);
+                    }
+                    outcomes[operation] = 0;
                     const started = performance.now();
                     try {
-                        const request = endpoint.request(1, 0x7345, payload, 8000);
+                        const request = endpoint.request(1, type, payload, 8000);
                         if (round === 0) assert.deepEqual(request.requestId, [1, 0]);
-                        const response = await request;
+                        const response = await deadline.wait(request);
                         assert.ok(Buffer.from(response).equals(Buffer.from(payload)), 'Cross-client, truncated or altered business bytes');
+                        outcomes[operation] = 1;
                         ++statistics.received;
                         statistics.bytes += size;
                         faultPending.delete(index);
@@ -161,9 +208,10 @@ async function main() {
                         const expectedLoss = [-6, -7, -9, -10].includes(error.code) || [1, 3, 4].includes(error.status) ||
                             /TCP|socket|连接.*(?:断开|关闭|就绪)|网络.*就绪/i.test(error.message || '');
                         if (!faultPending.delete(index) || !expectedLoss || error.code === 'ERR_ASSERTION') throw error;
+                        outcomes[operation] = 2;
                         ++statistics.interrupted;
                     }
-                }));
+                })));
                 statistics.rounds = round + 1;
                 statistics.loadSeconds = (performance.now() - loadStarted) / 1000;
                 if ((round + 1) % 10 === 0) {
@@ -175,19 +223,19 @@ async function main() {
             for (const endpoint of endpoints) endpoint.dispose();
             if (runtimeKind === 'network') {
                 const end = performance.now() + 3000;
-                while (endpoints.some(endpoint => !endpoint.released) && performance.now() < end) await delay(5);
-                assert.ok(endpoints.every(endpoint => endpoint.released), 'All NetPeer handles must quiesce');
+                while (endpoints.some(endpoint => !endpoint.released) && performance.now() < end) await deadline.wait(delay(5));
+                assert.ok(performance.now() < end && endpoints.every(endpoint => endpoint.released), 'All NetPeer handles must quiesce');
                 assert.equal(runtime.hosts.size, 0);
             }
             clearInterval(sampleTimer);
-            if (duration) await delay(5000);
-            await sample('disconnected');
+            if (duration) await deadline.wait(delay(5000));
+            await deadline.wait(sample('disconnected'));
             for (let index = 0; index < nodes; ++index) {
                 fs.writeFileSync(path.join(output, 'service-' + index + '.stop'), '');
             }
             // Let services observe their own stop before stopping their gateway dependency.
             // Otherwise a normal batch teardown injects an unintended second node-loss fault.
-            const stoppedServices = await Promise.all(services.map(service => service.completed));
+            const stoppedServices = await deadline.wait(Promise.all(services.map(service => service.completed)));
             for (let index = 0; index < services.length; ++index) {
                 if (!faultInjected || index !== 0) {
                     assert.equal(stoppedServices[index].code, 0, stoppedServices[index].stderr);
@@ -196,37 +244,52 @@ async function main() {
             for (let index = 0; index < nodes; ++index) {
                 fs.writeFileSync(path.join(output, 'node-' + index + '.stop'), '');
             }
-            const finished = await Promise.all(children.map(child => child.completed));
+            const finished = await deadline.wait(Promise.all(children.map(child => child.completed)));
             const intentional = faultInjected ? services[0] : null;
             for (let index = 0; index < children.length; ++index) if (children[index] !== intentional) assert.equal(finished[index].code, 0);
-            const receipts = services.map((service, index) => {
-                const stdout = finished[children.indexOf(service)].stdout;
-                return (stdout.match(/SERVICE_PROBE_ECHO /g) || []).length;
-            });
+            const receipts = verifyReceipts(services.map(service => finished[children.indexOf(service)].stdout), outcomes);
             assert.ok(receipts.every(count => count > 0), 'Load selection never reached one of the registered nodes');
-            const executed = receipts.reduce((sum, count) => sum + count, 0);
-            assert.ok(executed >= statistics.received && executed <= statistics.attempted, 'An accepted operation was replayed');
             const percentile = fraction => { let count = 0; for (let index = 0; index < latency.length; ++index) { count += latency[index]; if (count >= Math.ceil(statistics.received * fraction)) return index + 1; } return null; };
             statistics.latencyMs = { p50Upper: percentile(.5), p95Upper: percentile(.95), p99Upper: percentile(.99), max: latencyMax, mean: latencySum / statistics.received };
-            fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ pass: true, plan, statistics, serviceReceipts: receipts,
-                resourceSamples: resources.length, resourceErrors: resources.filter(item => item.error).length }, null, 2));
-        })(), deadline]);
-        console.log('Bounded cluster pressure batch: PASS');
+            report = { pass: true, plan, statistics, serviceReceipts: receipts,
+                resourceSamples: resources.length, resourceErrors: resources.filter(item => item.error).length };
+        })();
     } catch (error) {
-        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ pass: false, plan, statistics, error: String(error.stack || error) }, null, 2));
-        throw error;
+        failure = error;
     } finally {
-        clearTimeout(timer);
+        deadline.close();
         clearInterval(sampleTimer);
-        if (sampling) await sampling;
-        for (const endpoint of endpoints) endpoint.dispose();
+        const cleanupErrors = [];
+        const clean = action => { try { action(); } catch (error) { cleanupErrors.push(error); } };
+        if (sampling) await sampling.catch(error => { cleanupErrors.push(error); });
+        if (samplingError && samplingError !== failure && !cleanupErrors.includes(samplingError)) cleanupErrors.push(samplingError);
+        for (const endpoint of endpoints) clean(() => endpoint.dispose());
         if (runtimeKind === 'network' && runtime) {
-            const end = performance.now() + 2000;
-            while (endpoints.some(endpoint => !endpoint.released) && performance.now() < end) await delay(5);
-            runtime.dispose();
+            try {
+                const end = performance.now() + 2000;
+                while (endpoints.some(endpoint => !endpoint.released) && performance.now() < end) await delay(5);
+            } catch (error) { cleanupErrors.push(error); }
+            clean(() => runtime.dispose());
         }
-        for (const child of children) if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill();
-        await Promise.all(children.map(child => child.completed.catch(() => {})));
+        for (const child of children) clean(() => {
+            child.cancel();
+        });
+        await Promise.all(children.map(child => child.completed.catch(error => { cleanupErrors.push(error); })));
+        if (cleanupErrors.length) {
+            const detail = cleanupErrors.map(error => error.stack || String(error)).join('\n');
+            if (failure) {
+                failure.cleanupErrors = cleanupErrors;
+                failure.stack = (failure.stack || String(failure)) + '\nCleanup failures:\n' + detail;
+            } else failure = new AggregateError(cleanupErrors, 'Cluster cleanup failures:\n' + detail);
+        }
     }
+    if (failure) {
+        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ pass: false, plan, statistics,
+            error: String(failure.stack || failure) }, null, 2));
+        throw failure;
+    }
+    fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(report, null, 2));
+    console.log('Bounded cluster pressure batch: PASS');
+
 }
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

@@ -113,8 +113,8 @@ async function peerFileHost(modulePath, reportPath) {
         const failedEntry = registrations[0], a = registrations[1], b = registrations[2];
         check(a.context !== b.context && a.context !== failedEntry.context, 'context IDs are unique and not reused');
         const invoke = (entry, name, ...args) => probe.table.get(ptr(entry[name]))(ptr(entry.context), ...args);
-        const generation = 0x20000000000001n;
-        const request = 0x20000000000003n;
+        const generation = 0xfedcba9876543201n;
+        const request = 0xfffffffffffffff0n;
         invoke(failedEntry, 'ready', generation, 4, 4096);
         check(firstEvents.length === 0, 'failed registration ignores late callback');
         invoke(a, 'ready', generation, 4, 4096);
@@ -129,7 +129,7 @@ async function peerFileHost(modulePath, reportPath) {
             invoke(a, 'result', generation, request + 1n, 101, 7, 0, ptr(payload), 3);
             check(firstEvents[1][2] === request && firstEvents[2][2] === request + 1n, 'adjacent uint64 request IDs remain exact');
             module.HEAPU8[payload] = 90;
-            check(firstEvents[1][6][0] === 65 && firstEvents[1][5] === -123, 'callback owns a copy and signed status is preserved');
+            check(firstEvents[1][6][0] === 65 && firstEvents[1][5] === 0xffffff85, 'callback owns a copy and uint32 status preserves all bits');
             view().setUint32(memory + offsets.frame_m_productId, 101, true);
             view().setBigUint64(memory + offsets.frame_m_requestId, request, true);
             view().setUint32(memory + offsets.frame_m_messageType, 7, true);
@@ -202,27 +202,38 @@ async function peerContract(modulePath, reportPath) {
             };
         }
     });
-    const publicMethods = ['prepareGateway', 'connectGateway', 'connectServiceGateway', 'configureCompression', 'pollGateway',
+    const publicMethods = ['controlGateway', 'pollGatewayControl', 'prepareGateway', 'connectGateway', 'connectServiceGateway', 'configureCompression', 'pollGateway',
         'beginRequest', 'sendRequest', 'postRequest', 'cancelRequest', 'sendData', 'postData', 'closeGateway', 'uninitGateway', 'createClient', 'destroyClient',
         'gatewayReady', 'gatewayGeneration', 'lastGatewayError'];
     check(publicMethods.every(name => typeof module.NetSender.prototype[name] === 'function'));
+    let callbackError = null;
+    const unexpected = message => { callbackError = callbackError || new Error(message); };
+    const observe = callback => (...args) => {
+        try { return callback(...args); }
+        catch (error) { callbackError = callbackError || error; }
+    };
     let closed = 0;
     let inside = false;
     const listener = {
-        onSessionReady() { throw new Error('mock raw TCP must not fabricate TLS ready'); },
-        onSessionResult() { throw new Error('no accepted business request'); },
-        onSessionFrame() { throw new Error('no authenticated application frame'); },
-        onSessionClosed(generation) {
+        onSessionReady() { unexpected('mock raw TCP must not fabricate TLS ready'); },
+        onSessionResult() { unexpected('no accepted business request'); },
+        onSessionFrame() { unexpected('no authenticated application frame'); return true; },
+        onSessionClosed: observe(generation => {
             check(generation > 0n);
             inside = true;
             sender.releaseGateway();
             check(sender.gatewayGeneration() === generation && sender.lastGatewayError() === -7);
             inside = false;
             ++closed;
-        }
+        })
     };
     const entry = module.NetSender.instance();
     check(entry === module.NetSender.instance() && Object.keys(entry).length === 0);
+    for (const action of [0, 1, 2, 3, 4]) check(entry.controlGateway(action) === 0);
+    for (const action of [-1, 5, 1.5, 4294967296, '0', null, undefined, NaN]) {
+        check(entry.controlGateway(action) === -1);
+    }
+    check(entry.pollGatewayControl() === 0);
     assert.throws(() => new module.NetSender(), /NetSender.instance/);
     const sender = entry.createClient(runtime, listener);
     check(entry.prepareGateway(sender) === 0);
@@ -238,17 +249,21 @@ async function peerContract(modulePath, reportPath) {
     check(sender.connectServiceGateway(101, Object.assign({ localGatewayPid: 1 }, options)) === -1);
     check(runtime.configureGateways(sender, 'invalid') === -1);
     check(runtime.configureGateways(sender, 'x'.repeat(4097)) === -1);
-    check(runtime.configureGateways(sender, Array.from({ length: 512 }, (_, i) => '127.0.0.1:' + (10000 + i)).join(',')) === 0);
+    const seeds = count => Array.from({ length: count }, (_, i) => '127.0.0.1:' + (10000 + i)).join(',');
+    check(seeds(256).length === 4095 && seeds(512).length === 8191);
+    check(runtime.configureGateways(sender, seeds(256)) === 0);
+    check(runtime.configureGateways(sender, seeds(512)) === -1);
     check(runtime.configureGateways(sender, '') === 0);
     check(runtime.configureGateways(sender, '127.0.0.1:1') === 0);
     check(sender.connectServiceGateway(101, options) === 0);
     check(runtime.configureGateways(sender, '127.0.0.1:2') === -7);
+    check(entry.controlGateway(4) === 0 && entry.pollGatewayControl() === 0);
     check(sender.gatewayGeneration() === 1n);
     sender.releaseGateway();
     check(sender.lastGatewayError() === -7 && sender.gatewayGeneration() === 1n);
     for (let i = 0; i < 8; ++i) sender.pollGateway();
     check(sockets > 0 && writes > 0 && !sender.gatewayReady());
-    check(sender.connectServiceGateway(101, options, Object.assign({}, listener, { onSessionClosed() { throw new Error('rejected listener changed live connection'); } })) === -7);
+    check(sender.connectServiceGateway(101, options, Object.assign({}, listener, { onSessionClosed() { unexpected('rejected listener changed live connection'); } })) === -7);
     sender.closeGateway(0);
     for (let i = 0; i < 8 && sender.pollGateway(); ++i) {}
     check(closed === 1 && !inside);
@@ -259,8 +274,9 @@ async function peerContract(modulePath, reportPath) {
     // A host factory can queue data and then fail; every copied lease must be returned.
     const liveInput = () => runtime.inputPool.reserved - runtime.inputPool.free.reduce(
         (bytes, list, index) => bytes + list.length * runtime.inputPool.classes[index], 0);
-    const emptyListener = { onSessionReady() { throw new Error('unexpected TLS ready'); },
-        onSessionClosed() {}, onSessionResult() {}, onSessionFrame() {} };
+    const emptyListener = { onSessionReady() { unexpected('unexpected TLS ready'); },
+        onSessionClosed() {}, onSessionResult() { unexpected('unexpected result'); },
+        onSessionFrame() { unexpected('unexpected frame'); return true; } };
     runtime.options.createSocket = events => { events.onData(new Uint8Array(100)); throw new Error('factory fault'); };
     const failed = entry.createClient(runtime, emptyListener);
     check(failed.prepareGateway() === 0);
@@ -284,6 +300,7 @@ async function peerContract(modulePath, reportPath) {
     // File-flow ABI is implemented by the outer module, not exported by NetInterface.
     check(typeof module._netPeerFileFlowCreateWire === 'function');
     check(typeof module._netPeerFileFlowDestroy === 'function');
+    if (callbackError) throw callbackError;
     const record = { status: 'PASS', bits, checks, sockets, disposed, writes, sdk: factory.sdk,
         scope: 'Node binding/ABI/lifecycle only; not a WeChat device result' };
     fs.mkdirSync(path.dirname(reportPath), { recursive: true });
@@ -372,10 +389,60 @@ async function accountBridge(peerEntry, accountEntry, reportPath, fileOnly = fal
 
 // Exercise the generated NetSender itself against owned TCP/TLS gateway/service
 // processes. The gate rejects raw writes without side effects until released.
+// Release each owned resource even when another cleanup operation throws.
+async function finishSenderDelivery(owners, children, directory, delay) {
+    const { performance } = require('node:perf_hooks');
+    const failures = [];
+    const attempt = async action => { try { return await action(); } catch (error) { failures.push(error); } };
+    for (const sender of owners) {
+        await attempt(async () => {
+            sender.closeGateway(0);
+            const until = performance.now() + 2000;
+            let active = sender.pollGateway();
+            while (active && performance.now() < until) { await delay(1); active = sender.pollGateway(); }
+            if (active) throw new Error('Sender cleanup did not become quiescent');
+        });
+        await attempt(() => sender.releaseGateway());
+    }
+    const wait = async items => {
+        let timer;
+        try {
+            return await Promise.race([Promise.allSettled(items.map(item => item.completed)),
+                new Promise(resolve => { timer = setTimeout(() => resolve(null), 3000); })]);
+        } finally { clearTimeout(timer); }
+    };
+    await attempt(() => fs.writeFileSync(path.join(directory, 'service.stop'), 'stop'));
+    if (children.length > 1) await wait([children[1]]);
+    await attempt(() => fs.writeFileSync(path.join(directory, 'node.stop'), 'stop'));
+    let results = await wait(children);
+    if (results === null) {
+        for (const item of children) if (item.child.exitCode === null && item.child.signalCode === null)
+            await attempt(() => item.child.kill('SIGKILL'));
+        results = await wait(children);
+    }
+    if (results === null) failures.push(new Error('Owned diagnostic process exit was not confirmed'));
+    else for (const result of results) {
+        if (result.status === 'rejected') failures.push(result.reason);
+        else if (result.value.code !== 0 || result.value.signal) failures.push(new Error('Owned diagnostic process failed'));
+    }
+    return failures.length ? new AggregateError(failures, 'Sender delivery cleanup failed') : null;
+}
+
+// reply是实际回调快照，expected是提交前独立保存的正文；返回成功状态及全部字节是否同时匹配。
+function senderReplyMatches(reply, expected) {
+    if (!reply || reply.status !== 0 || !(reply.bytes instanceof Uint8Array) ||
+        reply.bytes.length !== expected.length) return false;
+    for (let index = 0; index < expected.length; ++index) {
+        if (reply.bytes[index] !== expected[index]) return false;
+    }
+    return true;
+}
+
 async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = false) {
     const assert = require('node:assert/strict');
     const net = require('node:net');
     const crypto = require('node:crypto');
+    const { performance } = require('node:perf_hooks');
     const { start } = require('./local_link_gateway_process_test');
     const directory = path.dirname(reportPath);
     assert.ok(!fs.existsSync(reportPath), 'Use a fresh report');
@@ -424,35 +491,58 @@ async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = fal
     const owners = [];
     let finalRecord;
     let scenarioError = null;
+    let callbackError = null;
+    let childError = null;
+    let cleanupError = null;
     let checks = 0;
-    const check = (condition, detail) => { ++checks; assert.ok(condition, detail); };
+    const checkCallbacks = () => {
+        if (callbackError) throw callbackError;
+        if (childError) throw childError;
+        if (runtime.lastBindingError) throw runtime.lastBindingError;
+    };
+    // The binding contains callback exceptions; the independent test keeps its own first failure.
+    const observe = callback => (...args) => {
+        try { return callback(...args); }
+        catch (error) { if (!callbackError) callbackError = error; throw error; }
+    };
+    const check = (condition, detail) => { checkCallbacks(); ++checks; assert.ok(condition, detail); };
     const drive = async (sender, predicate, limit = 5000) => {
-        const end = Date.now() + limit;
-        while (!predicate() && Date.now() < end) { sender.pollGateway(); await delay(1); }
-        check(predicate(), 'bounded NetPeer progress; trace=' + JSON.stringify(trace));
+        const end = performance.now() + limit;
+        const completed = () => { checkCallbacks(); const result = predicate(); checkCallbacks(); return result; };
+        while (!completed() && performance.now() < end) { sender.pollGateway(); checkCallbacks(); await delay(1); }
+        check(completed() && performance.now() < end, 'bounded NetPeer progress; trace=' + JSON.stringify(trace));
     };
     try {
         const node = start(serverPath, ['--protocol=3', '--listen=127.0.0.1', '--port=0',
             '--identity-directory=' + path.join(directory, 'identity'), '--stop-file=' + path.join(directory, 'node.stop'), '--run-for-ms=30000'],
             'sender-node', directory, /GATEWAY_READY port=(\d+) pid=(\d+)/);
         children.push(node);
-        node.completed.then(result => note('node-exit', result.code));
+        node.completed.then(result => note('node-exit', result.code), error => { childError = childError || error; });
         const ready = await node.ready;
         const service = start(serverPath, ['--self-test-service=' + ready[2], '--stop-file=' + path.join(directory, 'service.stop'), '--run-for-ms=30000'],
             'sender-service', directory, /SERVICE_PROBE_READY pid=(\d+)/);
         children.push(service);
-        service.completed.then(result => note('service-exit', result.code));
+        service.completed.then(result => note('service-exit', result.code), error => { childError = childError || error; });
         await service.ready;
         const connect = async () => {
-            const observed = { ready: false, closed: 0, results: new Map(), reentry: null };
+            const observed = { ready: false, generation: null, closed: 0, expectedClose: 0, results: new Map(), reentry: null };
             const sender = runtime.createSender({
-                onSessionReady() { note('session-ready', owners.length); observed.ready = true; observed.reentry = sender.sendRequest(0n, new Uint8Array(0)); },
-                onSessionResult(generation, id, product, type, status, bytes) {
-                    check(!observed.results.has(id) && product === 1 && type === 0x7345, 'unique authenticated request identity');
+                onSessionReady: observe(generation => {
+                    check(!observed.ready, 'one ready callback per connection');
+                    note('session-ready', owners.length); observed.ready = true; observed.generation = generation;
+                    observed.reentry = sender.sendRequest(0n, new Uint8Array(0));
+                }),
+                onSessionResult: observe((generation, id, product, type, status, bytes) => {
+                    check(generation === observed.generation && !observed.closed && !observed.results.has(id) &&
+                        product === 1 && type === 0x7345, 'unique authenticated request identity');
                     observed.results.set(id, { status, bytes });
-                },
-                onSessionFrame() { throw new Error('Unexpected push'); },
-                onSessionClosed(generation, reason, detail) { note('session-closed', [owners.length, String(generation), reason, detail]); ++observed.closed; }
+                }),
+                onSessionFrame: observe(() => { throw new Error('Unexpected push'); }),
+                onSessionClosed: observe((generation, reason, detail) => {
+                    check(generation === observed.generation && observed.closed === 0 && reason === observed.expectedClose,
+                        'one close with the expected generation and reason');
+                    note('session-closed', [owners.length, String(generation), reason, detail]); ++observed.closed;
+                })
             });
             owners.push(sender);
             check(sender.prepareGateway() === 0, 'sender prepare');
@@ -477,7 +567,7 @@ async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = fal
         await delay(20);
         check(gate.writes === writes && !first.observed.results.has(postId), 'single-thread post needs a subsequent poll');
         await drive(first.sender, () => first.observed.results.has(postId));
-        assert.deepEqual(first.observed.results.get(postId).bytes, expected);
+        check(senderReplyMatches(first.observed.results.get(postId), expected), 'post result succeeds with the complete original body');
         const held = first.reserve();
         gate.hold = true;
         let resolved = false;
@@ -493,7 +583,7 @@ async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = fal
         gate.hold = false;
         check(await sending === 0 && await otherSending === 0 && gate.writes > beforeSend, 'concurrent sends complete only after actual network write calls');
         await drive(first.sender, () => [held, second, postedAlongside].every(id => first.observed.results.has(id)));
-        for (const id of [held, second, postedAlongside]) assert.deepEqual(first.observed.results.get(id).bytes, expected);
+        for (const id of [held, second, postedAlongside]) check(senderReplyMatches(first.observed.results.get(id), expected), 'each concurrent send/post result succeeds with the original body');
         // More than the former two-MiB queue budget is accepted. Exhaust the
         // actual large-body pool, then verify independent small-body capacity
         // and reclamation. The loop bound only prevents a broken test hanging.
@@ -549,10 +639,12 @@ async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = fal
         await drive(ordered.sender, () => ordered.observed.results.size === 6);
         const mixedArrived = [...ordered.observed.results.keys()].slice(3);
         check(mixedIds.every((id, position) => mixedArrived[position] === id), 'post/send/post retains same-executor order');
+        for (const id of mixedIds) check(senderReplyMatches(ordered.observed.results.get(id), expected), 'each ordered post/send/post result succeeds with the original body');
         ordered.sender.closeGateway(0);
         await drive(ordered.sender, () => !ordered.sender.pollGateway());
         ordered.sender.releaseGateway();
         const expired = await connect();
+        expired.observed.expectedClose = -9;
         gate.hold = true;
         const timeoutId = expired.reserve(30);
         check(await expired.sender.sendRequest(timeoutId, new Uint8Array([7])) === -9, 'sync delivery respects the original deadline');
@@ -579,11 +671,11 @@ async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = fal
         gate.hold = false;
         check(await gateSend === 0, 'earlier live request still hands off normally');
         await drive(queuedExpiry.sender, () => queuedExpiry.observed.results.has(gateRequest));
-        assert.deepEqual(queuedExpiry.observed.results.get(gateRequest).bytes, expected);
+        check(senderReplyMatches(queuedExpiry.observed.results.get(gateRequest), expected), 'live request succeeds after the separate stream expires');
         const followup = queuedExpiry.reserve();
         check(await queuedExpiry.sender.sendRequest(followup, expected) === 0, 'new request remains usable after stream expiry');
         await drive(queuedExpiry.sender, () => queuedExpiry.observed.results.has(followup));
-        check(queuedExpiry.observed.results.get(followup).status === 0 && queuedExpiry.observed.closed === 0,
+        check(senderReplyMatches(queuedExpiry.observed.results.get(followup), expected) && queuedExpiry.observed.closed === 0,
             'no delayed invalid stream frame leaked into the live service');
         queuedExpiry.sender.closeGateway(0);
         await drive(queuedExpiry.sender, () => !queuedExpiry.sender.pollGateway());
@@ -605,32 +697,23 @@ async function senderDelivery(modulePath, serverPath, reportPath, fileOnly = fal
         finalRecord = record;
     } catch (error) {
         scenarioError = error;
-        fs.writeFileSync(reportPath, JSON.stringify({ status: 'FAIL', bits: factory.sdk.bits, checks,
-            error: String(error && error.stack || error), scope: 'Actual generated NetSender and owned TCP gateways' }, null, 2));
-        throw error;
     } finally {
         gate.hold = false;
-        for (const sender of owners) {
-            sender.closeGateway(0);
-            const until = Date.now() + 2000;
-            while (sender.pollGateway() && Date.now() < until) await delay(1);
-            sender.releaseGateway();
-        }
-        // Stop the dependent service first; simultaneous shutdown can make an expected node close
-        // look like an unexpected service failure before its stop-file check runs.
-        fs.writeFileSync(path.join(directory, 'service.stop'), 'stop');
-        if (children.length > 1) await Promise.race([children[1].completed, delay(3000)]);
-        fs.writeFileSync(path.join(directory, 'node.stop'), 'stop');
-        await Promise.race([Promise.all(children.map(item => item.completed)), delay(3000)]);
-        for (const item of children) if (item.child.exitCode === null) item.child.kill();
-        const cleanup = await Promise.race([Promise.all(children.map(item => item.completed)), delay(3000).then(() => null)]);
-        // Preserve the primary assertion when a rejected frame also causes a service fixture to exit.
-        if (!scenarioError) check(cleanup !== null && cleanup.every(item => item.code === 0), 'owned diagnostic children stopped normally');
+        cleanupError = await finishSenderDelivery(owners, children, directory, delay);
+    }
+    if (scenarioError || cleanupError) {
+        const error = scenarioError || cleanupError;
+        fs.writeFileSync(reportPath, JSON.stringify({ status: 'FAIL', bits: factory.sdk.bits, checks,
+            error: String(error && error.stack || error),
+            cleanupError: cleanupError ? String(cleanupError.stack || cleanupError) : null,
+            scope: 'Actual generated NetSender and owned TCP gateways' }, null, 2));
+        throw error;
     }
     if (restricted) {
         check(restricted.probe.dynamicAttempts === 0, 'real delivery never dynamically compiles Wasm');
         finalRecord.fileOnlyHost = { fileLoads: restricted.probe.fileLoads, dynamicAttempts: restricted.probe.dynamicAttempts };
     }
+    checkCallbacks();
     finalRecord.checks = checks;
     fs.writeFileSync(reportPath, JSON.stringify(finalRecord, null, 2));
     console.log('NetPeer send/post real TLS: ' + checks + ' checks PASS (' + factory.sdk.bits + ' bit)');
@@ -719,7 +802,7 @@ async function main() {
     process.exitCode = exitCode;
 }
 
-main().catch(error => {
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => {
     console.error(error && error.stack ? error.stack : String(error));
     process.exitCode = 3;
 });

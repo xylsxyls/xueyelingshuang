@@ -30,8 +30,8 @@ async function exercise(modulePath, port, baseline, lifetime) {
     socket.on('error', () => { closed = true; });
     socket.on('close', () => { closed = true; });
     async function pump(predicate, timeout = 10000) {
-        const deadline = Date.now() + timeout;
-        while (!predicate() && !closed && Date.now() < deadline) {
+        const deadline = performance.now() + timeout;
+        while (!predicate() && !closed && performance.now() < deadline) {
             lifetime.check();
             if (connected) {
                 for (let step = 0; step < 64; ++step) {
@@ -59,7 +59,7 @@ async function exercise(modulePath, port, baseline, lifetime) {
             await lifetime.wait(runtime.prepare());
             await lifetime.wait(delay(1));
         }
-        return predicate();
+        return predicate() && performance.now() < deadline;
     }
     try {
         assert.ok(await pump(() => connected && link.progress(Math.floor(performance.now())) === 2));
@@ -128,9 +128,9 @@ async function main() {
         console.log(JSON.stringify(result));
     } finally {
         deadline.close();
-        if (gateway.child.exitCode === null && gateway.child.signalCode === null) gateway.child.kill();
+        gateway.cancel();
         await gateway.completed;
     }
 }
 
-main().catch(error => { console.error(error.stack); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack); process.exitCode = 1; });

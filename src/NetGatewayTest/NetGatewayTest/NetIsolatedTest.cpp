@@ -29,12 +29,10 @@ int32_t NetIsolatedTest::run(const char* argument, uint32_t timeoutMs)
         if (process.wait(timeoutMs, code) == 1)
         {
             result = code;
-#ifdef _WIN32
             if (process.waitTree(1000) != 1)
             {
                 result = 98;
             }
-#endif
         }
         else
         {

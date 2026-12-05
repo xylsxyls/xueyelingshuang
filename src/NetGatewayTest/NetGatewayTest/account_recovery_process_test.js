@@ -11,6 +11,7 @@ const { start } = require('./local_link_gateway_process_test');
 const { TcpSocketHost } = require('./service_gateway_process_test');
 const { NetPeerRuntime } = require('./NetInterfaceRuntime');
 const { readWasm } = require('./read_wasm');
+const NetTestDeadline = require('./NetTestDeadline');
 // The loopback-only fault proxy belongs to this integration scenario.
 // Loopback-only MySQL transport fixture. Never records packets, SQL, credentials or result rows.
 const net = require('node:net');
@@ -42,10 +43,12 @@ function sqlStage(text) {
 }
 
 class MysqlFaultProxy extends EventEmitter {
-    constructor(port) {
+    constructor(port, deadline) {
         super();
         if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Explicit loopback backend port required');
         this.port = port;
+        this.deadline = deadline;
+        this.closing = false;
         this.connections = new Set();
         this.fault = null;
         this.unavailable = false;
@@ -54,11 +57,18 @@ class MysqlFaultProxy extends EventEmitter {
         this.counts = { commit: 0, 'fulfill-write': 0, 'register-write': 0 };
     }
     async start() {
+        this.deadline.check();
         this.server = net.createServer(client => this.accept(client));
         await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(0, '127.0.0.1', resolve); });
+        if (this.closing || this.deadline.closed) {
+            this.server.close();
+            this.deadline.check();
+            throw new Error('MySQL proxy closed during startup');
+        }
         return this.server.address().port;
     }
     arm(stage, mode) {
+        this.deadline.check();
         if (this.fault) throw new Error('Previous transport fault not consumed');
         this.fault = { stage, mode };
     }
@@ -67,18 +77,20 @@ class MysqlFaultProxy extends EventEmitter {
         this.emit('fault', { stage, mode });
     }
     accept(client) {
+        if (this.closing || this.deadline.closed) { client.destroy(); return; }
         const connection = { client, upstream: null, statements: new Map(), preparing: '', current: '', rollbackDrop: false };
         this.connections.add(connection);
         const close = () => { client.destroy(); if (connection.upstream) connection.upstream.destroy(); this.connections.delete(connection); };
         client.on('error', close);
         client.on('close', close);
         this.emit('accepted');
-        if (this.unavailable) { close(); return; }
+        if (this.unavailable || this.closing || this.deadline.closed) { close(); return; }
         if (this.stall) return;
         const upstream = connection.upstream = net.connect({ host: '127.0.0.1', port: this.port });
         upstream.on('error', close);
         upstream.on('close', close);
         const clientPackets = new MysqlPackets((packet, body) => {
+            if (this.closing || this.deadline.closed) { close(); return; }
             let stage = '';
             connection.preparing = '';
             if (body[0] === 3 || body[0] === 22) {
@@ -111,6 +123,7 @@ class MysqlFaultProxy extends EventEmitter {
             upstream.write(packet);
         });
         const serverPackets = new MysqlPackets((packet, body) => {
+            if (this.closing || this.deadline.closed) { close(); return; }
             if (packet[3] === 1 && connection.preparing && body[0] === 0 && body.length >= 5) {
                 connection.statements.set(body.readUInt32LE(1), connection.preparing);
                 connection.preparing = '';
@@ -128,16 +141,23 @@ class MysqlFaultProxy extends EventEmitter {
         for (const connection of this.connections) { connection.client.destroy(); if (connection.upstream) connection.upstream.destroy(); }
     }
     async close() {
+        this.closing = true;
         this.dropAll();
         if (this.server) await new Promise(resolve => this.server.close(resolve));
     }
 }
 
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function bounded(promise, ms, reason) {
+async function delay(ms, deadline) {
     let timer;
-    try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(reason)), ms); })]); }
-    finally { clearTimeout(timer); }
+    try {
+        const pending = new Promise(resolve => { timer = setTimeout(resolve, ms); });
+        return await (deadline ? deadline.wait(pending) : pending);
+    } finally { clearTimeout(timer); }
+}
+async function bounded(promise, ms, reason, deadline) {
+    const local = new NetTestDeadline(ms, reason);
+    try { return await local.wait(deadline ? deadline.wait(promise) : promise); }
+    finally { local.close(); }
 }
 
 async function main() {
@@ -173,24 +193,40 @@ async function main() {
     const config = {};
     for (const line of source.split(/\r?\n/)) { const match = /^(Host|Port|User|Password)=(.*)$/.exec(line); if (match) config[match[1]] = match[2]; }
     assert.ok(['127.0.0.1', 'localhost', '::1'].includes(config.Host));
-    const proxy = new MysqlFaultProxy(Number(config.Port));
+    const lifecycle = new NetTestDeadline(150000, 'Recovery integration');
+    const wait = (pending, ms, reason) => bounded(pending, ms, reason, lifecycle);
+    const pause = ms => delay(ms, lifecycle);
+    const proxy = new MysqlFaultProxy(Number(config.Port), lifecycle);
     const children = [];
     const cases = [];
     let account, client, service, lumaService, pdfService, accountService, gateway, runtime;
     const productClients = [];
     const productAccounts = [];
     let diagnostics = '';
-    const run = (binary, args, name, ready) => { const child = start(binary, args, name, output, ready); children.push(child); return child; };
-    const stop = async (entry, name) => { fs.writeFileSync(path.join(output, name + '.stop'), ''); assert.equal((await bounded(entry.completed, 12000, 'Owned service stop timeout')).code, 0); };
+    let cancelled = false, failure, cleanupError, result;
+    const cancel = () => { cancelled = true; lifecycle.close(); };
+    process.on('SIGINT', cancel);
+    process.on('SIGTERM', cancel);
+    const run = (binary, args, name, ready) => {
+        lifecycle.check();
+        const child = start(binary, args, name, output, ready); children.push(child); return child;
+    };
+    const stop = async (entry, name, cleanup = false) => {
+        if (!cleanup) lifecycle.check();
+        fs.writeFileSync(path.join(output, name + '.stop'), '');
+        const stopped = await bounded(entry.completed, 12000, 'Owned service stop timeout', cleanup ? null : lifecycle);
+        assert.equal(stopped.code, 0);
+    };
     try {
-        const port = await proxy.start();
+        const port = await lifecycle.wait(proxy.start());
         const ini = createMysqlTestConfig(options['--mysql-config'], path.join(output, 'AccountServer.ini'));
         const original = fs.readFileSync(ini, 'utf8');
         const database = /^Database=(\w+)$/m.exec(original)[1];
         fs.writeFileSync(ini, original.replace(/^Port=\d+$/m, 'Port=' + port));
         const clientIni = path.join(output, 'mysql-client.ini');
         fs.writeFileSync(clientIni, `[client]\nhost=127.0.0.1\nport=${config.Port}\nuser=${config.User}\npassword=${config.Password}\nprotocol=TCP\n`, { mode: 0o600 });
-        const sql = statement => {
+        const sql = (statement, cleanup = false) => {
+            if (!cleanup) lifecycle.check();
             const result = spawnSync(options['--mysql-client'], ['--defaults-file=' + clientIni, '--batch', '--skip-column-names', '--database=' + database],
                 { input: statement, encoding: 'utf8', windowsHide: true, timeout: 7000 });
             assert.equal(result.status, 0, 'Owned MySQL inspection failed');
@@ -198,26 +234,32 @@ async function main() {
         };
         gateway = run(options['--gateway'], ['--protocol=3', '--listen=127.0.0.1', '--port=0', '--identity-directory=' + path.join(output, 'identity'),
             '--stop-file=' + path.join(output, 'gateway.stop'), '--run-for-ms=180000'], 'gateway', /GATEWAY_READY port=(\d+) pid=(\d+)/);
-        const ready = await bounded(gateway.ready, 20000, 'Gateway startup timeout');
+        const ready = await wait(gateway.ready, 20000, 'Gateway startup timeout');
         accountService = run(options['--account'], ['--protocol=3', '--database=' + ini, '--workers=2', '--gateway-pid=' + ready[2], '--math-vip=1',
             '--stop-file=' + path.join(output, 'account.stop'), '--run-for-ms=180000'], 'account', /ACCOUNT_READY endpoint=/);
         accountService.child.stderr.on('data', bytes => { diagnostics += bytes.toString('utf8'); });
-        await bounded(accountService.ready, 20000, 'Account startup timeout');
+        await wait(accountService.ready, 20000, 'Account startup timeout');
         service = run(options['--service'], ['--gateway-pid=' + ready[2], '--stop-file=' + path.join(output, 'service.stop'), '--run-for-ms=180000'],
             'service', /SPLITVIEWER_SERVICE_READY endpoint=/);
-        await bounded(service.ready, 20000, 'SplitViewer proxy startup timeout');
+        await wait(service.ready, 20000, 'SplitViewer proxy startup timeout');
         lumaService = run(options['--luma-service'], ['--gateway-pid=' + ready[2], '--stop-file=' + path.join(output, 'luma.stop'), '--run-for-ms=180000'], 'luma', /LUMA_SERVICE_READY endpoint=/);
         pdfService = run(options['--pdf-service'], ['--gateway-pid=' + ready[2], '--stop-file=' + path.join(output, 'pdf.stop'), '--run-for-ms=180000'], 'pdf', /PDF_SERVICE_READY endpoint=/);
-        await bounded(Promise.all([lumaService.ready, pdfService.ready]), 20000, 'Product proxies startup timeout');
-        runtime = await NetPeerRuntime.load(require(options['--module']), { createSocket: () => new TcpSocketHost(), clock: () => performance.now(), randomSource: async size => Uint8Array.from(crypto.randomBytes(size)),
+        await wait(Promise.all([lumaService.ready, pdfService.ready]), 20000, 'Product proxies startup timeout');
+        lifecycle.check();
+        const loading = NetPeerRuntime.load(require(options['--module']), { createSocket: () => { lifecycle.check(); return new TcpSocketHost(); }, clock: () => performance.now(), randomSource: async size => Uint8Array.from(crypto.randomBytes(size)),
             moduleOptions: { noInitialRun: true, wasmBinary: readWasm(options['--module']) } });
+        // Loading cannot be aborted inside Wasm. Reclaim a late result without resuming the test.
+        const loaded = loading.then(value => { if (lifecycle.closed) value.dispose(); return value; });
+        runtime = await lifecycle.wait(loaded);
         assert.equal(typeof runtime.module._netTestInterfaceMessageCreate, 'function', 'Select the complete NetPeer SDK with message ABI exports');
-        const business = await loadAccountRuntime(require(options['--account-module']), runtime, { noInitialRun: true, wasmBinary: readWasm(options['--account-module']) });
+        const business = await lifecycle.wait(loadAccountRuntime(require(options['--account-module']), runtime, { noInitialRun: true, wasmBinary: readWasm(options['--account-module']) }));
+        lifecycle.check();
         account = new NetAccountClient(business, 102);
         client = createServiceClient({ onFrame: frame => { if (frame.kind === 5 && frame.type === A.ACCOUNT_EVENT_SESSION_REPLACED) account.applyEvent(frame.payload); return true; }, runtime, protocol: 3, autoReconnect: false, serviceId: 102, address: '127.0.0.1', port: Number(ready[1]),
-            platform: 1, deviceId: Uint8Array.from(crypto.randomBytes(16)), createSocket: () => new TcpSocketHost(), clock: () => performance.now() });
+            platform: 1, deviceId: Uint8Array.from(crypto.randomBytes(16)), createSocket: () => { lifecycle.check(); return new TcpSocketHost(); }, clock: () => performance.now() });
         productClients.push(client);
-        await client.connect(); account.setConnection(1);
+        lifecycle.check();
+        await lifecycle.wait(client.connect()); account.setConnection(1);
         const read = bytes => {
             const message = new NetInterfaceMessage(runtime); message.parse(bytes);
             const value = key => { const item = message.getValue(0, key); if (!item) return undefined;
@@ -227,6 +269,7 @@ async function main() {
             message.dispose(); return result;
         };
         const request = async (operation, fields = {}, timeout = 10000) => {
+            lifecycle.check();
             const message = new NetInterfaceMessage(runtime);
             for (const [field, value] of Object.entries(fields)) {
                 const bytes = typeof value === 'string' ? Buffer.from(value) : Buffer.alloc(4);
@@ -234,11 +277,11 @@ async function main() {
                 message.setValue(0, Number(field), typeof value === 'string' ? 4 : 1, Uint8Array.from(bytes));
             }
             const body = message.encode(); message.dispose();
-            try { const result = await account.request(client, operation, body, timeout); return result.response.length ? read(result.response) : {}; }
+            try { const result = await lifecycle.wait(account.request(client, operation, body, timeout)); return result.response.length ? read(result.response) : {}; }
             finally { body.fill(0); }
         };
         const learned = performance.now() + 10000;
-        for (;;) { try { await request(A.ACCOUNT_QUERY_CHANNELS); break; } catch (error) { if (error.status !== 1 || performance.now() >= learned) throw error; await delay(50); } }
+        for (;;) { try { assert.ok(performance.now() < learned, 'Account route deadline'); await request(A.ACCOUNT_QUERY_CHANNELS); assert.ok(performance.now() < learned, 'Account route completed late'); break; } catch (error) { lifecycle.check(); if (error.status !== 1 || performance.now() >= learned) throw error; await pause(50); } }
         const login = 'recovery_' + crypto.randomBytes(8).toString('hex');
         const password = 'isolated-password-123';
         const credentials = { [A.ACCOUNT_FIELD_LOGIN]: login, [A.ACCOUNT_FIELD_PASSWORD]: password };
@@ -247,6 +290,7 @@ async function main() {
         const uid = user.USER_ID;
         // Real product proxies and separate authenticated roots, including device IDs that cannot be shared across apps.
         const openProduct = async (product, platform) => {
+            lifecycle.check();
             const identity = new NetAccountClient(business, product);
             productAccounts.push(identity);
             const events = [];
@@ -261,8 +305,10 @@ async function main() {
                     return true;
                 } });
             productClients.push(network);
-            await bounded(network.connect(), 12000, 'Product client connect'); identity.setConnection(1);
+            lifecycle.check();
+            await wait(network.connect(), 12000, 'Product client connect'); identity.setConnection(1);
             const call = async (operation, fields = {}) => {
+                lifecycle.check();
                 const message = new NetInterfaceMessage(runtime);
                 for (const [field, value] of Object.entries(fields)) {
                     const bytes = typeof value === 'string' ? Buffer.from(value) : Buffer.alloc(4);
@@ -270,11 +316,11 @@ async function main() {
                     message.setValue(0, Number(field), typeof value === 'string' ? 4 : 1, Uint8Array.from(bytes));
                 }
                 const body = message.encode(); message.dispose();
-                try { const result = await identity.request(network, operation, body); return result.response.length ? read(result.response) : {}; }
+                try { const result = await lifecycle.wait(identity.request(network, operation, body)); return result.response.length ? read(result.response) : {}; }
                 finally { body.fill(0); }
             };
             const deadline = performance.now() + 10000;
-            for (;;) { try { await call(A.ACCOUNT_QUERY_CHANNELS); break; } catch (error) { if (error.status !== 1 || performance.now() >= deadline) throw error; await delay(50); } }
+            for (;;) { try { assert.ok(performance.now() < deadline, 'Product discovery deadline'); await call(A.ACCOUNT_QUERY_CHANNELS); assert.ok(performance.now() < deadline, 'Product discovery completed late'); break; } catch (error) { lifecycle.check(); if (error.status !== 1 || performance.now() >= deadline) throw error; await pause(50); } }
             return { identity, network, events, call };
         };
         const lumaPhone = await openProduct(101, 2);
@@ -287,7 +333,8 @@ async function main() {
         const newLumaPhone = await openProduct(101, 3);
         assert.equal((await newLumaPhone.call(A.ACCOUNT_LOGIN_PASSWORD, credentials)).USER_ID, uid);
         const eventDeadline = performance.now() + 5000;
-        while (!lumaPhone.events.length && performance.now() < eventDeadline) await delay(10);
+        while (!lumaPhone.events.length && performance.now() < eventDeadline) await pause(10);
+        assert.ok(performance.now() < eventDeadline, 'Revocation arrived after deadline');
         assert.equal(lumaPhone.events.length, 1, 'Old same-product mobile did not receive revocation');
         assert.equal(lumaPhone.events[0].PRODUCT, 101);
         assert.ok(lumaPhone.events[0].GENERATION);
@@ -300,7 +347,10 @@ async function main() {
         await newLumaPhone.call(A.ACCOUNT_REFRESH_SESSION);
         const oldLogout = newLumaPhone.identity.authorization();
         await newLumaPhone.call(A.ACCOUNT_LOGOUT);
-        try { assert.equal(read(await newLumaPhone.network.requestWithBuilder(101, A.ACCOUNT_LOGOUT, () => oldLogout)).RESULT, A.ACCOUNT_OK); }
+        try {
+            lifecycle.check();
+            assert.equal(read(await lifecycle.wait(newLumaPhone.network.requestWithBuilder(101, A.ACCOUNT_LOGOUT, () => oldLogout))).RESULT, A.ACCOUNT_OK);
+        }
         finally { oldLogout.fill(0); }
         for (const peer of [pdfPhone, lumaPc, pdfPc]) assert.equal((await peer.call(A.ACCOUNT_QUERY_STATE)).USER_ID, uid);
         assert.equal(newLumaPhone.events.length, 0, 'Own logout/refresh event invalidated the pending successful RPC');
@@ -308,7 +358,8 @@ async function main() {
         // An authorization body from product 101 must fail when the trusted root is 103.
         const forged = lumaPc.identity.authorization();
         try {
-            const response = read(await pdfPc.network.requestWithBuilder(103, A.ACCOUNT_QUERY_STATE, () => forged));
+            lifecycle.check();
+            const response = read(await lifecycle.wait(pdfPc.network.requestWithBuilder(103, A.ACCOUNT_QUERY_STATE, () => forged)));
             assert.equal(response.RESULT, A.ACCOUNT_UNAUTHORIZED);
         } finally { forged.fill(0); }
         cases.push({ name: '101 refresh/logout/idempotent logout preserves 103, copied 101 authorization rejected at 103', pass: true });
@@ -358,14 +409,15 @@ async function main() {
         proxy.unavailable = false;
         let restored;
         const recoveryDeadline = performance.now() + 6000;
-        do { try { restored = await state(); } catch (error) { if (error.accountResult !== A.ACCOUNT_STORAGE_FAILED) throw error; await delay(100); } } while (!restored && performance.now() < recoveryDeadline);
+        do { try { restored = await state(); } catch (error) { lifecycle.check(); if (error.accountResult !== A.ACCOUNT_STORAGE_FAILED) throw error; await pause(100); } } while (!restored && performance.now() < recoveryDeadline);
+        assert.ok(performance.now() < recoveryDeadline, 'Account recovery completed late');
         assert.equal(restored && restored.USER_ID, uid);
         cases.push({ name: 'Persistent unavailable/backoff then recovery without process restart', pass: true });
         const readyMutator = async () => {
             const deadline = performance.now() + 6000;
             for (;;) {
-                try { await answer(lastOrder); return; }
-                catch (error) { if (error.accountResult !== A.ACCOUNT_STORAGE_FAILED || performance.now() >= deadline) throw error; await delay(100); }
+                try { assert.ok(performance.now() < deadline, 'Mutator recovery deadline'); await answer(lastOrder); assert.ok(performance.now() < deadline, 'Mutator recovered late'); return; }
+                catch (error) { lifecycle.check(); if (error.accountResult !== A.ACCOUNT_STORAGE_FAILED || performance.now() >= deadline) throw error; await pause(100); }
             }
         };
         await readyMutator();
@@ -375,7 +427,11 @@ async function main() {
             await assert.rejects(state(), error => error.accountResult === A.ACCOUNT_STORAGE_FAILED);
             assert.equal(sql("SELECT count(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='account_meta';"), '0');
             assert.equal(sql('SELECT count(*) FROM account_users;'), '1');
-        } finally { sql('RENAME TABLE recovery_meta_held TO account_meta;'); }
+        } finally {
+            try { sql('RENAME TABLE recovery_meta_held TO account_meta;', true); }
+            catch (error) { cleanupError = cleanupError || error; }
+        }
+        if (cleanupError) throw cleanupError;
         await readyMutator();
         cases.push({ name: 'Recovery rejects missing metadata without runtime table/database initialization', pass: true });
         for (const cancel of [true, false]) {
@@ -388,14 +444,16 @@ async function main() {
             const message = new NetInterfaceMessage(runtime);
             for (const [key, value] of Object.entries(parameters)) message.setValue(0, Number(key), 4, Uint8Array.from(Buffer.from(value)));
             const body = message.encode(); message.dispose();
+            lifecycle.check();
             const pending = account.request(client, A.ACCOUNT_REGISTER_PASSWORD, body, cancel ? 5000 : 250);
-            const rejected = assert.rejects(pending); await bounded(accepted, 4000, 'Reconnect not attempted');
+            const rejected = assert.rejects(pending); rejected.catch(() => {});
+            await wait(accepted, 4000, 'Reconnect not attempted');
             if (cancel) pending.cancel();
-            await rejected; proxy.stall = false; proxy.dropAll(); body.fill(0);
+            await lifecycle.wait(rejected); proxy.stall = false; proxy.dropAll(); body.fill(0);
             const settledBy = performance.now() + 5000;
             let settled = false;
-            do { try { await request(A.ACCOUNT_QUERY_CHANNELS); settled = true; } catch (_) { await delay(20); } } while (!settled && performance.now() < settledBy);
-            assert.ok(settled); assert.equal(sql(`SELECT count(*) FROM account_users WHERE login='${forbiddenLogin}';`), '0');
+            do { try { assert.ok(performance.now() < settledBy, 'Query recovery deadline'); await request(A.ACCOUNT_QUERY_CHANNELS); settled = performance.now() < settledBy; } catch (_) { lifecycle.check(); await pause(20); } } while (!settled && performance.now() < settledBy);
+            assert.ok(settled && performance.now() < settledBy); assert.equal(sql(`SELECT count(*) FROM account_users WHERE login='${forbiddenLogin}';`), '0');
             cases.push({ name: cancel ? 'Cancellation during reconnect never registers user' : 'Original deadline during reconnect never registers user', pass: true });
         }
         await readyMutator();
@@ -409,10 +467,11 @@ async function main() {
         stopMessage.setValue(0, A.ACCOUNT_FIELD_LOGIN, 4, Uint8Array.from(Buffer.from(stopLogin)));
         stopMessage.setValue(0, A.ACCOUNT_FIELD_PASSWORD, 4, Uint8Array.from(Buffer.from(password)));
         const stopBody = stopMessage.encode(); stopMessage.dispose();
+        lifecycle.check();
         const stoppedRequest = account.request(client, A.ACCOUNT_REGISTER_PASSWORD, stopBody, 5000);
-        const stoppedRejected = assert.rejects(stoppedRequest);
-        await bounded(accepted, 4000, 'Stop test did not enter reconnect');
-        await stop(accountService, 'account'); await stoppedRejected; stopBody.fill(0);
+        const stoppedRejected = assert.rejects(stoppedRequest); stoppedRejected.catch(() => {});
+        await wait(accepted, 4000, 'Stop test did not enter reconnect');
+        await stop(accountService, 'account'); await lifecycle.wait(stoppedRejected); stopBody.fill(0);
         assert.equal(sql(`SELECT count(*) FROM account_users WHERE login='${stopLogin}';`), '0');
         cases.push({ name: 'Stop during recovery reclaims owned workers without registering user', pass: true });
         account.dispose(); account = null; client.dispose(); client = null;
@@ -421,28 +480,47 @@ async function main() {
         assert.match(diagnostics, /operation=40007 phase=commit code=\d+ outcome=failed/);
         assert.match(diagnostics, /phase=rollback code=\d+ outcome=failed/);
         assert.match(diagnostics, /phase=reconnect code=0 outcome=ready/);
-        const result = { pass: true, product: 102, products: [101, 102, 103], cases, faults: proxy.events, counts: proxy.counts,
+        lifecycle.check();
+        result = { pass: true, product: 102, products: [101, 102, 103], cases, faults: proxy.events, counts: proxy.counts,
             gatewaySha256: crypto.createHash('sha256').update(fs.readFileSync(options['--gateway'])).digest('hex'),
             networkSdk: require(options['--module']).sdk, accountSdk: require(options['--account-module']).sdk, adapterSha256,
             accountSha256: crypto.createHash('sha256').update(fs.readFileSync(options['--account'])).digest('hex'),
             realServices: true, host: 'Production dual-Wasm and Node TCP; not GUI or real payment' };
-        fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(result, null, 2));
-        console.log('Account recovery and SplitViewer102 real service cases PASS=' + cases.length);
     } catch (error) {
-        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ error: error.stack, cases, faults: proxy.events }, null, 2));
-        throw error;
+        failure = error;
     } finally {
-        for (const identity of productAccounts) identity.dispose();
-        for (const network of productClients) network.dispose();
-        if (account) account.dispose(); if (client) client.dispose();
+        lifecycle.close();
+        for (const resource of new Set(productAccounts.concat(productClients, [account, client]).filter(Boolean))) {
+            try { resource.dispose(); } catch (error) { cleanupError = cleanupError || error; }
+        }
         for (const [entry, name] of [[lumaService, 'luma'], [pdfService, 'pdf'], [service, 'service'], [accountService, 'account'], [gateway, 'gateway']]) {
-            if (entry && entry.child.exitCode === null && entry.child.signalCode === null) {
-                try { await stop(entry, name); } catch (_) { entry.child.kill(); }
+            if (entry) {
+                try { await stop(entry, name, true); }
+                catch (error) {
+                    cleanupError = cleanupError || error;
+                    try { entry.cancel(); } catch (killError) { cleanupError = cleanupError || killError; }
+                }
             }
         }
-        await Promise.all(children.map(child => child.completed.catch(() => {}))); await proxy.close();
-        await bounded((async () => { while (productClients.some(network => !network.released)) await delay(10); })(), 5000, 'Network callers did not release');
-        if (runtime) runtime.dispose();
+        await Promise.all(children.map(child => child.completed.catch(error => { cleanupError = cleanupError || error; })));
+        try { await proxy.close(); } catch (error) { cleanupError = cleanupError || error; }
+        // The loop owns its deadline; a rejected outer race must not leave it polling forever.
+        const releaseBy = performance.now() + 5000;
+        while (productClients.some(network => !network.released) && performance.now() < releaseBy) await delay(10);
+        if (productClients.some(network => !network.released) || performance.now() >= releaseBy) cleanupError = cleanupError || new Error('Network callers did not release');
+        else if (runtime) {
+            try { runtime.dispose(); } catch (error) { cleanupError = cleanupError || error; }
+        }
+        process.off('SIGINT', cancel);
+        process.off('SIGTERM', cancel);
     }
+    if (cancelled && !failure) failure = new Error('Recovery integration cancelled');
+    if (failure || cleanupError) {
+        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ error: (failure || cleanupError).stack,
+            cleanupError: cleanupError && cleanupError.stack, cancelled, cases, faults: proxy.events }, null, 2));
+        throw failure || cleanupError;
+    }
+    fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(result, null, 2));
+    console.log('Account recovery and SplitViewer102 real service cases PASS=' + cases.length);
 }
-bounded(main(), 150000, 'Recovery integration deadline').catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

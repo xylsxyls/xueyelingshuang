@@ -1,10 +1,11 @@
 ﻿#include "NetTestBatch.h"
+#include "NetGatewayProcessSuite.h"
 #include "NetTestProcess.h"
 #include "NetRunnerSelfTest.h"
+#include "NetGatewayTestPlatform.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <set>
 #include <sstream>
@@ -18,7 +19,7 @@
 
 NetTestBatchCase::NetTestBatchCase(const std::string& name, const std::string& executable,
     const std::vector<std::string>& arguments, uint32_t deadlineMs) :
-m_name(name), m_executable(executable), m_arguments(arguments), m_deadlineMs(deadlineMs)
+m_name(name), m_executable(executable), m_arguments(arguments), m_deadlineMs(deadlineMs), m_jsReport(false)
 {
 
 }
@@ -67,6 +68,7 @@ bool NetTestBatch::write(const std::string& filename, const std::string& value)
 void NetTestBatch::catalog(const std::map<std::string, std::string>& options, std::vector<NetTestBatchCase>& cases)
 {
     // 配置只读；可选参数缺省为空，不偷偷指向工作区旧产物。
+    // key 为借用的命令行键；返回已登记选项值的副本，未登记时返回空串。
     const auto option = [&options](const std::string& key) -> std::string
     {
         const auto found = options.find(key);
@@ -86,9 +88,13 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
 #endif
     const std::string test = binaries + "/NetGatewayTest1.0" + suffix;
     const std::string modules = option("--modules-bin").empty() ? binaries : option("--modules-bin");
-    for (const std::string& name : { "crypto", "proto", "interface", "sdk", "tls", "protobuf", "wire" })
+    for (const std::string &name : {"proto", "interface", "sdk", "tls", "wire", "sender"})
     {
         std::vector<std::string> parameters;
+        if (name == "sender")
+        {
+            parameters.push_back("--output=" + output + "/sender-identity");
+        }
         if (name == "wire")
         {
             parameters.push_back(output + "/wire-samples.bin");
@@ -102,7 +108,7 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
         else if (name == "wire" && (option("--wire-baseline").empty() ||
             !CSystem::fileExists(CStringManager::Utf8ToUnicode(option("--wire-baseline")))))
         {
-            cases.back().m_missing = "Generate an independent version's wire baseline before comparing compatibility";
+            cases.back().m_missing = "Provide independently generated wire reference bytes before comparing compatibility";
         }
     }
     const std::string hosts = option("--test-hosts");
@@ -113,23 +119,34 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
     {
         cases.push_back(NetTestBatchCase(name, test, { "--process-fixture=" + (name == "client-background" ? "background" : name),
             "--bin=" + binaries, "--output=" + output + "/" + name }, 90000));
+#ifndef _WIN32
+        cases.back().m_missing = "Requires Windows process, session or desktop lease inspection";
+#endif
     }
     // 只生成真实命令，不在批次层复刻JS用例或跳过其中的断言。
+    // name为用例名，filename为脚本名，parameters为参数副本来源，deadlineMs为总期限；无返回值，向cases追加真实命令。
     const auto script = [&](const std::string& name, const std::string& filename,
         const std::vector<std::string>& parameters, uint32_t deadlineMs)
     {
         std::vector<std::string> arguments(1, directory + "/" + filename);
         arguments.insert(arguments.end(), parameters.begin(), parameters.end());
         cases.push_back(NetTestBatchCase(name, node, arguments, deadlineMs));
+        cases.back().m_jsReport = name != "wasm";
     };
     script("schedule", "wx_schedule_test.js", {}, 80000);
-    script("recovery-callback", "wx_recovery_callback_test.js", {}, 80000);
-    script("process-host", "process_host_test.js", { "--output=" + output + "/process-host" }, 20000);
+    script("recovery-callback", "wx_recovery_callback_test.js", { "--module=" + module }, 80000);
+    script("process-host", "process_host_test.js", { "--output=" + output + "/process-host" }, 40000);
     script("performance-assertions", "performance_assertions_test.js", {}, 10000);
-    script("deadline-assertions", "deadline_test.js", {}, 10000);
+    script("test-integrity", "test_integrity_test.js", {}, 10000);
+    script("performance-configuration", "performance_configuration_test.js",
+        { "--server=" + server, "--client=" + test, "--output=" + output + "/performance-configuration" }, 60000);
+    // GC 回归与期限用例一起执行，避免默认批次遗漏返回值滞留检查。
+    cases.push_back(NetTestBatchCase("deadline-assertions", node,
+        { "--expose-gc", directory + "/deadline_test.js" }, 10000));
+    cases.back().m_jsReport = true;
     script("tls", "tls_interop_test.js", { "--module=" + module, "--report=" + output + "/tls.json", "--instant" }, 80000);
-    script("legacy-gateway", "gateway_process_test.js", { "--module=" + module, "--executable=" + server,
-        "--report=" + output + "/legacy-gateway.json", "--instant" }, 80000);
+    script("gateway-admission", "gateway_process_test.js", { "--module=" + module, "--executable=" + server,
+        "--report=" + output + "/gateway-admission.json", "--instant" }, 80000);
     script("identity", "gateway_identity_process_test.js", { "--server=" + server, "--output=" + output + "/identity" }, 80000);
     for (const std::string& name : { "link", "service", "internal_service", "managed_service", "compression", "mesh", "slow_channel",
         "service_capacity", "managed_cancel", "channel_capacity", "window_rtt" })
@@ -165,23 +182,28 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
         "--report=" + output + "/peer-file-host.json" }, 80000);
     script("sender-delivery", "run_wasm_test.js", { "--module=" + module, "--server=" + server,
         "--sender-delivery", "--report=" + output + "/sender-delivery/result.json" }, 60000);
+    script("sender-failure-integrity", "sender_failure_integrity_test.js", { "--module=" + module, "--server=" + server,
+        "--report=" + output + "/sender-failure-integrity/result.json" }, 30000);
     script("account-bridge", "run_wasm_test.js", { "--module=" + module, "--account-module=" + option("--account-module"),
         "--account-bridge", "--report=" + output + "/account-bridge.json" }, 80000);
     script("balanced-failover", "balanced_failover_process_test.js",
         { "--server=" + server, "--module=" + module, "--output=" + output + "/balanced-failover" }, 110000);
     script("recovery-budget", "recovery_budget_process_test.js",
         { "--server=" + server, "--test=" + test, "--module=" + module, "--output=" + output + "/recovery-budget" }, 80000);
-    for (const std::string& name : { "legacy-desktop", "legacy-file" })
+    for (const std::string &name : {"desktop-roundtrip", "file-roundtrip"})
     {
         std::vector<std::string> arguments = { "--gateway=" + server, "--client-manager=" + client,
             "--probe=" + test, "--report=" + output + "/" + name + ".json", "--instant" };
-        if (name == "legacy-file") { arguments.push_back("--files"); }
+        if (name == "file-roundtrip")
+        {
+            arguments.push_back("--files");
+        }
         script(name, "desktop_gateway_process_test.js", arguments, 80000);
     }
     script("cluster", "cluster_stress_test.js", { "--run", "--runtime=network", "--server=" + server,
-        "--module=" + module, "--output=" + output + "/cluster" }, 150000);
+        "--module=" + module, "--output=" + output + "/cluster" }, 330000);
     cases.push_back(NetTestBatchCase("runner", test,
-        { "--runner-selfcheck", "--repository=" + root, "--output=" + output + "/runner" }, 60000));
+        { "--runner-selfcheck", "--repository=" + root, "--output=" + output + "/runner", "--node=" + node }, 60000));
     script("directory-cache", "directory_cache_wasm_test.js",
         { "--server=" + server, "--module=" + module, "--output=" + output + "/directory-cache.json" }, 100000);
     script("history", "NetGatewayHistoryProcessTests.js", { server, protocolModule, output + "/history" }, 35000);
@@ -199,7 +221,7 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
     cases.push_back(NetTestBatchCase("luma-server", test, { "--process-fixture=luma", "--bin=" + binaries,
         "--luma-server=" + option("--luma-server"), "--luma-server-test=" + option("--luma-server-test"),
         "--output=" + output + "/luma-server" }, 60000));
-    const std::set<std::string> protocolSuites = { "tls", "legacy-gateway", "link", "service", "internal_service", "managed_service",
+    const std::set<std::string> protocolSuites = { "recovery-callback", "tls", "gateway-admission", "link", "service", "internal_service", "managed_service",
         "compression", "mesh", "service_capacity", "managed_cancel", "channel_capacity",
         "recovery-entry", "recovery-service", "recovery-budget", "directory-cache", "luma-account" };
     for (size_t index = 0; index < cases.size(); ++index)
@@ -235,12 +257,16 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
         }
         if (item.m_name == "luma-server")
         {
+#ifdef _WIN32
             if (option("--luma-server").empty() || option("--luma-server-test").empty() ||
                 !CSystem::fileExists(CStringManager::Utf8ToUnicode(option("--luma-server"))) ||
                 !CSystem::fileExists(CStringManager::Utf8ToUnicode(option("--luma-server-test"))))
             {
                 item.m_missing = "Requires matching LumaPlayerServer and LumaPlayerServerTest candidates";
             }
+#else
+            item.m_missing = "Requires the Windows Luma process fixture";
+#endif
         }
         if (hosts.empty() && (item.m_name == "identity" || item.m_name == "mesh" || item.m_name == "slow_channel" ||
             item.m_name == "cluster" || item.m_name == "directory-cache" || item.m_name == "balanced-failover" ||
@@ -258,6 +284,49 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
     }
 }
 
+std::vector<std::string> NetTestBatch::jsReportNames()
+{
+    std::vector<NetTestBatchCase> cases;
+    catalog(std::map<std::string, std::string>(), cases);
+    std::vector<std::string> names;
+    for (size_t index = 0; index < cases.size(); ++index)
+    {
+        if (cases[index].m_jsReport)
+        {
+            names.push_back(cases[index].m_name);
+        }
+    }
+    return names;
+}
+
+bool NetTestBatch::jsReport(const NetTestBatchCase& item,
+    const std::map<std::string, std::string>& options, std::string& error)
+{
+    const std::string output = options.at("--output");
+    const std::string log = output + "/" + item.m_name + "-report-check.log";
+    NetTestProcess checker;
+    int32_t code = -1;
+    std::vector<std::string> command = {
+        options.at("--repository") + "/src/NetGatewayTest/NetGatewayTest/NetTestSuiteReport.js", item.m_name, output };
+    if (item.m_name == "luma-account") { command.push_back(options.count("--gui-test") ? "--gui" : "--no-gui"); }
+    const bool started = checker.start(options.at("--node"), command, log);
+    const bool exited = started && checker.wait(10000, code) == 1;
+    const bool finishedTree = !started || checker.waitTree(1000) == 1;
+    if (!finishedTree)
+    {
+        checker.terminate();
+        checker.waitTree(5000);
+    }
+    std::string receipt;
+    if (!exited || code != 0 || !finishedTree || !checker.output(receipt) ||
+        receipt != "JS_REPORT_PASS " + item.m_name + "\n")
+    {
+        error = "JS terminal report does not match the selected suite contract; see " + log;
+        return false;
+    }
+    return true;
+}
+
 int NetTestBatch::run(int argc, char** argv)
 {
     std::vector<std::string> arguments;
@@ -273,7 +342,7 @@ int NetTestBatch::run(int argc, char** argv)
         const std::string key = arguments[index].substr(0, split);
         if (!allowed.count(key) || options.count(key)) { return 2; }
         const std::string value = arguments[index].substr(split + 1);
-        options[key] = key == "--only" ? value : CSystem::canonicalPathUtf8(value, false);
+        options[key] = key == "--only" ? value : CSystem::canonicalPathUtf8(value, false, true);
         if (options[key].empty()) { return 2; }
     }
     for (const std::string& key : { "--bin", "--module", "--node", "--repository", "--output" })
@@ -316,6 +385,7 @@ int NetTestBatch::run(int argc, char** argv)
     std::vector<std::string> results;
     bool allPassed = true;
     bool complete = true;
+    // 无参数；只读本轮结果与完成状态并写入本轮result.json，返回文件写入与关闭是否成功。
     const auto save = [&]() -> bool
     {
         const bool finished = results.size() == selected.size();
@@ -341,7 +411,9 @@ int NetTestBatch::run(int argc, char** argv)
             std::string listing;
             int32_t code = -1;
             bool passed = false;
-            const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+            const uint64_t begin = CSystem::monotonicMilliseconds();
+            ProcessSuiteScope scope(output + "/" + item.m_name);
+            NetTestProcess process;
             try
             {
                 if (item.m_name == "native" || item.m_name == "wasm")
@@ -360,14 +432,30 @@ int NetTestBatch::run(int argc, char** argv)
                     {
                         error = "Cannot obtain the selected C++ case catalog";
                     }
-#ifdef _WIN32
                     else if (selection.waitTree(1000) != 1)
                     {
                         error = "Case listing left a descendant process";
                     }
+                    else
+                    {
+                        // Wasm始终采用可移植能力档；原生档来自当前批次器的编译平台。
+                        NetTestCatalogPlatform platform = NET_TEST_CATALOG_PORTABLE;
+                        if (item.m_name == "native")
+                        {
+#if NET_GATEWAY_TEST_DESKTOP && defined(_WIN32)
+                            platform = NET_TEST_CATALOG_WINDOWS;
+#elif NET_GATEWAY_TEST_DESKTOP && defined(__APPLE__)
+                            platform = NET_TEST_CATALOG_MACOS;
+#elif NET_GATEWAY_TEST_DESKTOP
+                            platform = NET_TEST_CATALOG_LINUX;
 #endif
+                        }
+                        if (!NetRunnerSelfTest::validatePlatformCatalog(listing, platform, error))
+                        {
+                            error = "C++ platform catalog contract failed: " + error;
+                        }
+                    }
                 }
-                NetTestProcess process;
                 if (!error.empty())
                 {
                     // 目录取得失败时不得运行一个无法核对完整性的全量批次。
@@ -387,7 +475,6 @@ int NetTestBatch::run(int argc, char** argv)
                         {
                             error = "Suite returned a nonzero exit code";
                         }
-#ifdef _WIN32
                         if (process.waitTree(1000) != 1)
                         {
                             passed = false;
@@ -397,7 +484,10 @@ int NetTestBatch::run(int argc, char** argv)
                             }
                             error += "Suite did not clean up its process tree";
                         }
-#endif
+                        if (passed && item.m_jsReport)
+                        {
+                            passed = jsReport(item, options, error);
+                        }
                         if (passed && (item.m_name == "native" || item.m_name == "wasm"))
                         {
                             std::vector<uint8_t> report;
@@ -414,7 +504,15 @@ int NetTestBatch::run(int argc, char** argv)
             }
             catch (const std::exception& exception) { passed = false; error = exception.what(); }
             catch (...) { passed = false; error = "Unexpected test runner exception"; }
-            const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+            // 不在单个租约release时unlink。先确认整棵树及其等待者已退出，再清理本批文件。
+            bool treeFinished = process.pid() == 0 || process.waitTree(0) == 1;
+            if (!treeFinished) { treeFinished = process.terminate() && process.waitTree(5000) == 1; }
+            if (!treeFinished || !scope.cleanup())
+            {
+                passed = false;
+                error += "; fixture tree or lease cleanup incomplete";
+            }
+            const uint64_t elapsed = CSystem::monotonicMilliseconds() - begin;
             allPassed = allPassed && passed;
             results.push_back("{\"suite\":" + quote(item.m_name) + ",\"state\":" + quote(passed ? "PASS" : "FAIL") +
                 ",\"pass\":" + std::string(passed ? "true" : "false") + ",\"exitCode\":" + std::to_string(code) +

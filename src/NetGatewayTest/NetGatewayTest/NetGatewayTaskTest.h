@@ -5,13 +5,13 @@
 class NetGatewayTaskTest
 {
 public:
-    /** 创建独立子进程验证任务退出码和收尾
+    /** 在独立子进程检查任务就绪、外部停止和宿主故障，超时回收子进程和本轮目录
     */
     static void run();
 
-    /** 在首次宿主登记前执行两种协议的五种故障模式
-    @param [in] root 当前子进程独占的节点身份目录
+    /** 使用独占宿主表分别经 std::thread 和真实 CTask 调度验证两种协议的六种终态，共 24 场景；核对线程注销和任务释放
+    @param [in] token 父进程已排他创建的身份目录标记，必须是 32 位小写十六进制
     @return 0通过，非0失败
     */
-    static int check(const std::string& root);
+    static int check(const std::string& token);
 };

@@ -1,18 +1,25 @@
-﻿// Explicit instantiation is confined to the white-box test target.
-template<class Tag, typename Tag::Type Member>
-struct NetServiceTestMember
+﻿// 仅测试持有成员地址；不增加生产字段、友元或可见入口。
+template<class Tag>
+typename Tag::Type& NetServiceTestRegistry<Tag>::member()
 {
-public:
-    /** Return the original member without changing access or symbol decoration.
-    @param [in] tag Member type selector
-    @return Original member pointer
-    */
-    friend typename Tag::Type netServiceTestMember(Tag tag)
+    static typename Tag::Type s_member = nullptr;
+    return s_member;
+}
+
+template<class Tag, typename Tag::Type Member>
+const typename Tag::Type NetServiceTestMember<Tag, Member>::m_member =
+    (NetServiceTestRegistry<Tag>::member() = Member);
+
+template<class Tag>
+typename Tag::Type netServiceTestMember(Tag tag)
+{
+    (void)tag;
+    if (NetServiceTestRegistry<Tag>::member() == nullptr)
     {
-        (void)tag;
-        return Member;
+        throw std::runtime_error("White-box test member was not registered");
     }
-};
+    return NetServiceTestRegistry<Tag>::member();
+}
 
 template struct NetServiceTestMember<NetServiceTestProxyState, &NetSenderServiceProxy::m_state>;
 template struct NetServiceTestMember<NetServiceTestServiceState, &NetSenderService::m_state>;

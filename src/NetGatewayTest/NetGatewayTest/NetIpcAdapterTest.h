@@ -12,7 +12,7 @@ public:
     */
     static void publication();
 
-    /** Hub内外部所有权、重复attach、64租约和最后一项释放
+    /** Hub内外部所有权、重复attach、1025个并存租约和最后一项释放
     */
     static void lifecycle();
 

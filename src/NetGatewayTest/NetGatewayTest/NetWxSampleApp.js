@@ -20,6 +20,7 @@ App({
                 wasm: typeof WXWebAssembly, tcp: typeof wx.createTCPSocket,
                 random: typeof wx.getRandomValues, clock: typeof clock.now, system: wx.getSystemInfoSync()
             };
+            const loadedBy = clock.now() + 10000;
             let loadTimer, rejectLoad;
             const failed = new Promise((resolve, reject) => {
                 rejectLoad = reject;
@@ -37,6 +38,7 @@ App({
                     onAbort: reason => rejectLoad(new Error(String(reason)))
                 })]);
             } finally { clearTimeout(loadTimer); }
+            if (clock.now() >= loadedBy) throw new Error("Module loaded after deadline");
             const host = module.NetPeerRuntime.wxOptions(wx);
             runtime = await module.NetPeerRuntime.create(host);
             report.cases.push({ id: 400, name: '平台Wasm加载、时钟及强随机源', state: 'PASS' });
@@ -74,10 +76,10 @@ App({
                 }
                 await delay();
             }
-            if (failure || !received) throw failure || new Error('Actual response timed out');
+            if (failure || !received || clock.now() >= deadline) throw failure || new Error('Actual response timed out');
             sender.closeGateway(0);
             while (sender.pollGateway() && clock.now() < deadline) await delay();
-            if (failure || closed !== 1 || sender.releaseGateway() !== 0 || runtime.clients !== 0 || runtime.hosts.size !== 0) {
+            if (failure || closed !== 1 || clock.now() >= deadline || sender.releaseGateway() !== 0 || runtime.clients !== 0 || runtime.hosts.size !== 0) {
                 throw failure || new Error('Lifecycle did not quiesce');
             }
             sender = null;

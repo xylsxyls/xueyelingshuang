@@ -26,6 +26,9 @@ class NetWxGatewaySocket {
         this.outgoing = [];
         this.outgoingBytes = 0;
         this.step = 0;
+        this.tcpEnded = false;
+        this.tcpEndedAt = 0;
+        this.tcpError = null;
         this.directoryAt = 0;
         this.directorySentAt = 0;
         this.directoryRequest = 0;
@@ -49,9 +52,9 @@ class NetWxGatewaySocket {
         this.link = new NetInterfaceLink(this.runtime);
         this.credit = new NetInterfaceCredit(this.runtime);
         this.socket = this.options.createSocket();
-        this.socket.onConnect(() => { if (!this.closed) { this.connected = true; this.pump(); } });
+        this.socket.onConnect(() => { if (!this.closed && !this.tcpEnded) { this.connected = true; this.pump(); } });
         this.socket.onMessage(event => {
-            if (this.closed) return;
+            if (this.closed || this.tcpEnded) return;
             try {
                 const value = event.message;
                 const view = ArrayBuffer.isView(value);
@@ -65,13 +68,23 @@ class NetWxGatewaySocket {
                 this.pump();
             } catch (error) { this.fail(error); }
         });
-        this.socket.onError(event => this.fail(new Error(event.errMsg || '管理连接失败')));
-        this.socket.onClose(() => { if (!this.closed) this.fail(new Error('管理连接已关闭')); });
+        this.socket.onError(event => this.endInput(new Error(event && event.errMsg || '管理连接失败')));
+        this.socket.onClose(() => this.endInput(new Error('管理连接已关闭')));
         this.socket.connect(address);
     }
 
+    // 固定首次EOF的截止时间，保留已接纳前缀；重复终态和迟到字节不得重新启动连接。
+    endInput(error) {
+        if (this.closed || this.tcpEnded) return;
+        this.tcpEnded = true;
+        this.tcpEndedAt = this.options.clock();
+        this.tcpError = error;
+        if (!this.connected) this.fail(error);
+        else this.pump();
+    }
+
     canWrite(size) {
-        return !this.closed && this.ready && size <= 16384 && this.outgoing.length < 32 && this.outgoingBytes + size <= 65536;
+        return !this.closed && !this.tcpEnded && this.ready && size <= 16384 && this.outgoing.length < 32 && this.outgoingBytes + size <= 65536;
     }
 
     write(value) {
@@ -102,7 +115,14 @@ class NetWxGatewaySocket {
         this.timer = setTimeout(() => { this.timer = null; this.pump(); }, delay);
     }
 
+    // 使用请求发出时的固定期限；解码及宿主回调不会延长刷新等待。
+    checkDirectoryDeadline() {
+        if (this.directoryRequest !== 0 && this.options.clock() - this.directorySentAt >= 5000)
+            throw new Error('节点列表刷新超时');
+    }
+
     management(message) {
+        this.checkDirectoryDeadline();
         const frame = message.fields;
         if (frame[0] === 4 && frame[1] === 0 && frame[3] === 0 && frame[4] === 0x4e470001 &&
             this.directoryRequest !== 0 && frame[2] === this.directoryRequest) {
@@ -172,9 +192,17 @@ class NetWxGatewaySocket {
     acceptNodes(bytes) {
         const directory = new NetInterfaceDirectory(this.runtime, bytes);
         try {
-            if (typeof this.options.onNodes === 'function') this.options.onNodes(bytes.slice(), directory.points(), directory.cache());
-            this.directoryAt = this.options.clock();
+            const points = directory.points(), cache = directory.cache();
+            this.checkDirectoryDeadline();
+            if (typeof this.options.onNodes === 'function') this.options.onNodes(bytes.slice(), points, cache);
+            this.checkDirectoryDeadline();
+            if (!this.closed) this.directoryAt = this.options.clock();
         } finally { directory.dispose(); }
+    }
+
+    // 只用于已经收到首次EOF的排空路径；解码、控制处理和用户回调都计入同一期限。
+    checkDrainDeadline() {
+        if (this.options.clock() - this.tcpEndedAt >= 5000) throw this.tcpError;
     }
 
     pump() {
@@ -184,7 +212,7 @@ class NetWxGatewaySocket {
         let writes = [];
         let writeBytes = 0;
         const flush = () => {
-            if (!writeBytes || this.closed) return;
+            if (!writeBytes || this.closed || this.tcpEnded) return;
             const bytes = new Uint8Array(writeBytes);
             let offset = 0;
             for (const part of writes) { bytes.set(part, offset); offset += part.length; }
@@ -195,6 +223,7 @@ class NetWxGatewaySocket {
         try {
             for (let count = 0; count < 64 && !this.closed; ++count) {
                 let current = false;
+                if (this.tcpEnded) this.checkDrainDeadline();
                 if (this.incoming.length) {
                     const first = this.incoming[0];
                     const consumed = this.link.feed(first.bytes.subarray(first.offset));
@@ -203,11 +232,16 @@ class NetWxGatewaySocket {
                     if (first.offset === first.bytes.length) this.incoming.shift();
                     current = consumed !== 0;
                 }
-                const status = this.link.progress(Math.floor(this.options.clock()));
-                if (status === 2 && this.step === 0) {
+                if (this.tcpEnded) this.checkDrainDeadline();
+                this.checkDirectoryDeadline();
+                const now = Math.floor(this.options.clock());
+                const status = this.tcpEnded && this.incoming.length === 0 ?
+                    this.link.drainInput(now) : this.link.progress(now);
+                if (this.tcpEnded) this.checkDrainDeadline();
+                if (!this.tcpEnded && status === 2 && this.step === 0) {
                     if (this.link.sendControl([3, 0, 1, 0, 0x4e470001], new Uint8Array(0))) { this.step = 1; current = true; }
                 }
-                if (this.step === 2) {
+                if (!this.tcpEnded && this.step === 2) {
                     const open = new NetInterfaceMessage(this.runtime);
                     try {
                         const window = this.options.windowBytes === undefined ? 1048576 : this.options.windowBytes;
@@ -225,13 +259,17 @@ class NetWxGatewaySocket {
                     } finally { open.dispose(); }
                 }
                 for (let i = 0; i < 16 && !this.closed; ++i) {
+                    if (this.tcpEnded) this.checkDrainDeadline();
                     const message = this.link.takeControl();
+                    if (this.tcpEnded) this.checkDrainDeadline();
                     if (!message) break;
                     this.management(message);
                     current = true;
                 }
                 for (let i = 0; i < 16 && this.ready && !this.closed; ++i) {
+                    if (this.tcpEnded) this.checkDrainDeadline();
                     const message = this.link.takeRecord();
+                    if (this.tcpEnded) this.checkDrainDeadline();
                     if (!message) break;
                     const frame = message.fields;
                     if (frame[1] !== this.options.serviceId || frame[2] !== 1 || frame[3] !== 0 || frame[0] !== 3) {
@@ -247,9 +285,9 @@ class NetWxGatewaySocket {
                     current = true;
                 }
                 if (this.closed) break;
-                if (this.ready) {
+                if (this.ready && !this.tcpEnded) {
                     const now = this.options.clock();
-                    if (this.directoryRequest !== 0 && now - this.directorySentAt >= 5000) throw new Error('节点列表刷新超时');
+                    this.checkDirectoryDeadline();
                     if (this.directoryRequest === 0 && now - this.directoryAt >= 5000) {
                         if (this.nextManagementRequest >= 0xffffffff) throw new Error('管理请求编号已耗尽');
                         const request = this.nextManagementRequest;
@@ -261,7 +299,7 @@ class NetWxGatewaySocket {
                         }
                     }
                 }
-                if (this.credit.pending() !== 0) {
+                if (!this.tcpEnded && this.credit.pending() !== 0) {
                     const pending = this.credit.pending();
                     const grant = new NetInterfaceMessage(this.runtime);
                     try {
@@ -274,14 +312,14 @@ class NetWxGatewaySocket {
                         if (this.link.sendControl([5, 0, 0, 0, 0x4e470005], grant.encode())) { this.credit.consume(pending); current = true; }
                     } finally { grant.dispose(); }
                 }
-                if (this.outgoing.length && this.outgoing[0].length <= this.credit.available() &&
+                if (!this.tcpEnded && this.outgoing.length && this.outgoing[0].length <= this.credit.available() &&
                     this.link.sendRecord([3, this.options.serviceId, 1, 0], this.outgoing[0])) {
                     this.credit.sent(this.outgoing[0].length);
                     this.outgoingBytes -= this.outgoing[0].length;
                     this.outgoing.shift();
                     current = true;
                 }
-                const bytes = this.link.pullOutput();
+                const bytes = this.tcpEnded ? null : this.link.pullOutput();
                 if (bytes) {
                     // Preserve record order while avoiding a native socket call for every
                     // small credit/control record. Never wait on a timer to flush a batch.
@@ -295,10 +333,10 @@ class NetWxGatewaySocket {
                 if (!current) break;
             }
             flush();
-            if (!this.closed && this.runtime.random.length - this.runtime.randomOffset < 1024) {
+            if (!this.closed && !this.tcpEnded && this.runtime.random.length - this.runtime.randomOffset < 1024) {
                 this.runtime.prepare().catch(error => this.fail(error));
             }
-        } catch (error) { this.fail(error); }
+        } catch (error) { this.fail(this.tcpError || error); }
         finally { this.pumping = false; }
         if (!this.closed) this.schedule(moved || this.outgoing.length || this.incoming.length ? 1 : 25);
     }

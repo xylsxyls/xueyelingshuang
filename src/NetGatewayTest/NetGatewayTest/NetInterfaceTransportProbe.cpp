@@ -2,6 +2,7 @@
 #include "NetInterfaceTlsTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #include "NetInterfaceTcpProbe.h"
+#include "libuv/uv.h"
 #include <stdexcept>
 
 NetInterfaceTransportProbe::NetInterfaceTransportProbe() :
@@ -57,9 +58,20 @@ bool NetInterfaceTransportProbe::onFrame(uint64_t peer, const NetInterfaceFrame&
 
 void NetInterfaceTransportProbe::onClosed(uint64_t peer, int32_t reason, int32_t detail)
 {
-    (void)detail;
     ++m_closed[peer];
     m_reasons[peer] = reason;
+    m_details[peer] = detail;
+}
+
+bool NetInterfaceTransportProbe::closedOnce() const
+{
+    if (m_ready.empty() || m_closed.size() != m_ready.size()) { return false; }
+    for (uint64_t id : m_ready)
+    {
+        const auto closed = m_closed.find(id);
+        if (id == 0 || closed == m_closed.end() || closed->second != 1) { return false; }
+    }
+    return true;
 }
 
 /** 取得真实证书配置，使用产品内的原生系统随机函数
@@ -201,12 +213,24 @@ void NetInterfaceTransportTestCases::transportFailures()
         netTestCheckpoint();
         live.poll();
     }
-    NetInterfaceTlsTestPair::require(liveEvents.m_reasons[liveId] == NET_INTERFACE_TLS_TRUNCATED &&
-        liveEvents.m_closed[liveId] == 1, "bare TCP EOF accepted or close duplicated");
+    // 本用例的真实 libuv 宿主以 UV_EOF 报告断流，运输层必须保留首个宿主错误及诊断。
+    // reason=0 的原始 EOF 仍由 TLS 认证关闭；其截断判定由真实 TLS 和排空边界用例验证。
+    NetInterfaceTlsTestPair::require(liveEvents.m_reasons[liveId] == NI_INVALID_STATE &&
+        liveEvents.m_details[liveId] == UV_EOF && liveEvents.m_closed[liveId] == 1,
+        "native EOF reason/detail lost or close duplicated");
 }
 
 void NetInterfaceTransportTestCases::transportLifetime()
 {
+    // 两个连接种类不代表两个唯一终态；同一替代连接重复关闭必须被拒绝。
+    NetInterfaceTransportProbe duplicate;
+    duplicate.onReady(7);
+    duplicate.onReady(8);
+    duplicate.onClosed(7, NI_INVALID_STATE, 0);
+    duplicate.onClosed(8, NI_OK, 0);
+    duplicate.onClosed(8, NI_OK, 0);
+    NetInterfaceTlsTestPair::require(!duplicate.closedOnce(), "transport observer accepted duplicate replacement close");
+
     NetInterfaceTransportProbe serverEvents;
     NetInterfaceTransportProbe firstEvents;
     NetInterfaceTransportProbe secondEvents;
@@ -244,6 +268,9 @@ void NetInterfaceTransportTestCases::transportLifetime()
         server.poll();
         second.poll();
     }
+    uint64_t replacementId = 0;
+    for (uint64_t id : serverEvents.m_ready) { if (id != oldId) { replacementId = id; } }
+    NetInterfaceTlsTestPair::require(replacementId != 0 && replacementId != oldId, "replacement peer identity missing");
     NetInterfaceTlsTestPair::require(server.send(oldId, frame) == NI_INVALID_STATE &&
         second.send(secondId, frame) == NI_OK, "stale transport ID reused");
     while (serverEvents.m_closed.size() < 2)
@@ -253,5 +280,6 @@ void NetInterfaceTransportTestCases::transportLifetime()
         second.poll();
     }
     NetInterfaceTlsTestPair::require(!server.poll() && server.peerCount() == 0 &&
-        serverEvents.m_attempts == 2, "callback shutdown failed to converge");
+        serverEvents.m_attempts == 2 && serverEvents.closedOnce() &&
+        serverEvents.m_closed[replacementId] == 1, "callback shutdown failed to converge with unique closes");
 }

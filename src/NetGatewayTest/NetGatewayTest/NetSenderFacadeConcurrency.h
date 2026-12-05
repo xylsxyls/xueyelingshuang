@@ -3,7 +3,7 @@
 #include "NetPeerTestAccess.h"
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include <atomic>
-#include <mutex>
+#include "NetTestSubmissionLog.h"
 #include <map>
 #include <vector>
 
@@ -51,6 +51,10 @@ public:
     bool m_verifyOrder;
     // 四个生产者各自下一条预期到达序号
     uint32_t m_next[4];
+    // 仅本测试业务回包注入：0正常，1将第一条成功改取消，2篡改第一条正文
+    uint32_t m_responseFault;
+    // 实际完成一次回复注入，不随重试重复修改
+    bool m_faultInjected;
 };
 
 // C消费句柄的公开不透明类型，布局由提供方隐藏
@@ -82,14 +86,14 @@ public:
     bool m_throwReady;
     // 启动前固定，四个生产者各发送带独立递增序号的正文。
     bool m_verifyOrder;
-    // 只保护测试的有界编号集合
-    std::mutex m_mutex;
-    // 同步send真实调用耗时，单位微秒，仅在生产者回收后统计，不作为时延硬阈值。
-    std::vector<uint32_t> m_sendMicros;
-    // 本用例成功接纳的请求号集合，用于与实际终态逐项对照
-    std::vector<uint64_t> m_accepted;
-    // 请求号到实际终态次数的映射，用于发现漏回调和重复回调
+    // 本连接整代固定发送类别；false 为 send，true 为 post。
+    bool m_usePost;
+    // 每个生产者独占自己的编号及同步计时槽，回调按实际正文定位并核对请求。
+    NetTestSubmissionLog m_log;
+    // 只有回调线程写此表，主线程在回调收敛后核对全部实际终态。
     std::map<uint64_t, uint32_t> m_terminal;
+    // 错误状态或正文的独立失败证据，不被外层生产异常边界吞掉
+    std::atomic<bool> m_responseMismatch;
 
 public:
     /** 清零独占句柄及观察计数
@@ -97,7 +101,7 @@ public:
     NetSenderFacadeConcurrencyContext();
 
     /** 记录真实握手、回调线程并核对禁止回调中销毁／重入
-    @param [in] context 本测试借用上下文，生命周期覆盖回调；随机填充入口不使用该值
+    @param [in] context 本测试借用的非空观察者上下文，适配函数读取并更新它，生命周期覆盖回调
     @param [in] generation 实际会话代次，由被测实现提供
     @param [in] requests 本轮协商后的最大在途请求数
     @param [in] chunk 本轮协商后的最大块字节数
@@ -139,11 +143,12 @@ class NetSenderFacadeConcurrencyProducer : public CTask
 public:
     /** 借用本轮观察状态至任务退出
     @param [in] context 生命期main保留
+    @param [in] round 本次连接在用例中的轮次
     @param [in] producer 本轮生产者编号，保序测试为0至3
     */
-    explicit NetSenderFacadeConcurrencyProducer(NetSenderFacadeConcurrencyContext* context, uint32_t producer = 0);
+    explicit NetSenderFacadeConcurrencyProducer(NetSenderFacadeConcurrencyContext* context, uint32_t producer, uint32_t round);
 
-    /** 独立提交8次send／post混合请求，每三次取消一次；同步交付不持测试锁
+    /** 独立提交8次同类别请求；是否取消由用例指定，提交期间不持测试锁
     */
     virtual void doTask();
 private:
@@ -151,6 +156,8 @@ private:
     NetSenderFacadeConcurrencyContext* m_context;
     // 当前CTask固定的生产者下标0至3，不使用系统线程ID作为协议字段。
     uint32_t m_producer;
+    // 所属连接轮次，从零开始。
+    uint32_t m_round;
 };
 // 本用例独占的生命期owner，异常时先停止生产者、收敛网络再回收句柄。
 class NetSenderFacadeConcurrencyOwner
@@ -189,4 +196,11 @@ public:
     /** 共同C接口经C++门面验证真实TLS、多生产者send/post保序及回调重入拒绝
     */
     static void workConcurrency();
+
+private:
+    /** 执行原完整负载或验证真实回复中的受控错误被识别
+    @param [in] responseFault 0正常，1错误取消，2错误正文
+    @param [in] usePost 本轮整代是否固定使用 post；false 固定使用 send
+    */
+    static void run(uint32_t responseFault, bool usePost);
 };

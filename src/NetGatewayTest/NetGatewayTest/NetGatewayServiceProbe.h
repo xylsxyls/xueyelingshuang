@@ -54,7 +54,22 @@ public:
     */
     static int run(int32_t pid, const std::string& stopFile, uint32_t duration, uint32_t product = 1, bool internalTest = false);
 
+    /** 无网络核对正常停止必须有一次真实终态，异常、重复和业务失败均不能通过
+    */
+    static void observerContract();
+
 private:
+    /** 汇总业务阶段固定结果与服务终态，不允许清理把业务失败改为成功
+    @param [in] businessResult 清理开始前固定的业务阶段结果，0表示已完成
+    @return 0通过，1失败
+    */
+    int finalResult(int businessResult) const;
+
+    /** 检查本轮内部业务请求完成后是否收到了唯一合法关闭
+    @return 完成、代次及唯一终态均有效且没有失败标志时返回true
+    */
+    bool internalClosed() const;
+
     /** 记录实际会话就绪及本用例的握手约束
     @param [in] generation 当前会话代次，用于核对陈旧回调不会进入新会话
     @param [in] maxRequests 已协商的最大在途请求数
@@ -114,6 +129,10 @@ private:
     std::set<uint64_t> m_stalled;
     // 本轮实际分配的请求号，回包必须精确匹配
     uint64_t m_request;
+    // 当前内部会话在就绪回调中确认的代次，每轮回收后清零
+    uint64_t m_sessionGeneration;
+    // 本轮内部会话实际关闭通知数，必须恰好一次
+    uint32_t m_sessionCloses;
     // 本用例固定的服务产品号，不从回包中反推期望值
     uint32_t m_product;
     // 已完成内部依赖往返轮数，本测试目标为2轮
@@ -128,6 +147,10 @@ private:
     bool m_done;
     // 本用例观察到的实际就绪状态，不代替业务响应成功
     bool m_ready;
+    // 本服务注册连接实际收到的终态次数和首次原因。
+    uint32_t m_serviceCloses;
+    // 首次关闭回调报告的 NI 状态。
+    int32_t m_closeReason;
     // 本用例首次失败后保留的错误标志，后续成功不能清除
     bool m_failed;
 };

@@ -51,12 +51,14 @@ public:
 public:
     // 借用至本轮测试析构
     NetSenderServiceOutgoingTransport* m_transport;
-    // 模式：0正常、1就绪抛异常、2就绪停止、3背压、4控制停止、5/6/7控制/密文/关闭抛异常
+    // 模式：0正常、1就绪抛异常、2就绪停止、3背压、4控制停止、5/6/7控制/密文/关闭抛异常、8回应缺少状态、9回应NI_NOT_FOUND
     uint32_t m_mode;
     // 已观察到的就绪次数
     uint32_t m_ready;
     // 已观察到的终态次数
     uint32_t m_closed;
+    // 上一次关闭回调给出的真实原因。
+    int32_t m_closeReason;
     // 已观察到的控制帧次数
     uint32_t m_controls;
     // 已观察到的密文次数

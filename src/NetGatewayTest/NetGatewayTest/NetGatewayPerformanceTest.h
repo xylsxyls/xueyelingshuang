@@ -23,6 +23,8 @@ public:
     NetHostClosed m_closed;
     // 统计拥有者，晚于所有宿主销毁
     NetGatewayPerformanceTest* m_owner;
+    // 仅创建时写入；所有生产者退出前不摘除节点。
+    NetGatewayPerformanceObserver* m_next;
 };
 
 // 一个生产者独占槽；发布编号前填好时间，回调清零后才能复用
@@ -50,12 +52,20 @@ public:
     */
     NetGatewayPerformanceTest();
 
+    /** 回调与宿主均收敛后释放所有观察记录。 */
+    ~NetGatewayPerformanceTest();
+
     /** 执行有界跨进程收发对比；正文完整校验，统计不包含连接准备
     @param [in] argc RPC共6项，单向共7项，均包含程序名
     @param [in] argv port、正文长度、总数、生产线程数(1/4)、send/post或data-send/data-post；单向追加停止文件
     @return 0全部校验及清理成功，非零本轮不可用于性能结论
     */
     static int run(int argc, char** argv);
+
+    /** 四个执行线程同时创建并销毁真实宿主，检查全部观察上下文唯一且保留完整。
+    失败抛出测试异常；仅验证测试设施归属，不输出性能指标。
+    */
+    static void observerConcurrency();
 
     /** 记录真实握手就绪，不在回调中发送
     @param [in] generation 当前代次
@@ -91,6 +101,16 @@ public:
     virtual void onSessionClosed(uint64_t generation, int32_t reason, int32_t detail);
 
 private:
+    /** 销毁句柄后核对已就绪代次的唯一正常关闭通知。
+    @return 当前代次正常收尾且没有记录错误时为 true
+    */
+    bool closedOnce() const;
+
+    /** 发起主动关闭，推进至终态并持有观察器直至客户端实际释放。
+    @return 首次退出和销毁正常、已就绪代次通知完整时为 true
+    */
+    bool finishClient();
+
     /** 建立只读观测回调并透传实际LibuvTcp创建
     @param [in] providerContext 本次性能测试
     @param [in] observerContext 原宿主观察上下文
@@ -180,8 +200,8 @@ private:
     static NetGatewayPerformanceTest* s_active;
     // 实际网络库接受的TCP出站字节，含协议密文、无IP/TCP头
     std::atomic<uint64_t> m_wireSent;
-    // 宿主观察包装，执行者收敛后随测试销毁
-    std::vector<std::unique_ptr<NetGatewayPerformanceObserver>> m_observers;
+    // 多个执行者仅原子追加节点，宿主收敛后由测试线程统一释放。
+    std::atomic<NetGatewayPerformanceObserver*> m_observers;
     // 实际TCP入站字节，包含TLS和网关控制帧，不包含IP/TCP头
     std::atomic<uint64_t> m_wireReceived;
     // 生命周期owner持有，生产者与回调收敛后释放
@@ -198,8 +218,12 @@ private:
     Semaphore m_progress[5];
     // 回调唯一写入，完成计数release后由owner读取
     std::vector<uint64_t> m_latency;
+    // 就绪回调实际执行的线程，用于在计时前验证worker数量和串行/并行配置
+    std::atomic<uint32_t> m_callbackThread;
     // 当前握手代次
     std::atomic<uint64_t> m_generation;
+    // 本实例实际收到的关闭回调次数；调用销毁后检查恰好一次。
+    std::atomic<uint32_t> m_closes;
     // 本批次已验证响应数
     std::atomic<uint32_t> m_completed;
     // 首次协议或提交错误，不把失败计为吞吐
@@ -210,4 +234,17 @@ private:
     std::atomic<uint32_t> m_submitted;
     // 各生产者独占记录容量背压次数，join后汇总
     uint64_t m_backpressure[4];
+    /** 等待当前批次全部生产者完成创建及本线程准备。
+    @param [in] deadline 本批次的单调微秒期限
+    @return 全部就绪且没有执行错误时为true
+    */
+    bool awaitProducers(uint64_t deadline);
+    // 尚未就绪的生产者数；创建失败由现有的批次错误状态释放等待者。
+    std::atomic<uint32_t> m_producersPrepared;
+    // 每个生产者首次发起接口调用的时间；由本线程独写，join后取最早值。
+    uint64_t m_firstSubmission[4];
+    // RPC最后一个通过业务校验的响应时间，由回调写入并通过m_completed发布。
+    uint64_t m_lastResponse;
+    // 单向测试各生产者最后一次提交完成的时间，join后取最大值。
+    uint64_t m_lastSubmission[4];
 };

@@ -3,9 +3,8 @@
 #include <stdexcept>
 #include "../../NetServerManager/NetServerManager/NetGatewayPeerHistory.h"
 #include <cstdio>
-#include <stdexcept>
 
-/** 检查实际四域水位；默认关闭，验证时仅在隔离副本启用main。
+/** 核对统一 runner 用例210的实际四域水位；失败交由runner报告。
 @param [in] value 独立预期
 @return 通过断言数1，失败抛出
 */
@@ -18,7 +17,7 @@ static uint32_t CheckHistory(bool value)
     return 1;
 }
 
-/** 超过旧8192上限、跳号、四域隔离、未来号及物理代次重新开始。
+/** 连续超过8192个通道、跳号、四域隔离、未来号及物理代次重新开始。
 @return 0通过，1失败
 */
 int NetGatewayHistoryTest::check()

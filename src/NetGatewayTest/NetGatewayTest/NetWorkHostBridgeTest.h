@@ -7,7 +7,7 @@
 struct NetWorkHostBridgeTest
 {
 public:
-    /** 将audit结果交给统一测试runner，失败抛出测试异常
+    /** 在独立子进程执行audit，隔离全局堆钩子；失败抛出测试异常
     */
     static void run();
 
@@ -39,7 +39,7 @@ public:
     uint32_t m_closes;
     // 实际调用原始宿主停止入口的次数，用于检查幂等
     uint32_t m_stops;
-    // 原始connect分配计数，验证256上限在宿主调用前生效
+    // 原始 connect 分配计数，验证配置允许时接纳第1025个连接，不保留旧固定数量上限
     uint64_t m_allocated;
     // 前两连接的输入和关闭次数，用于隔离断言
     uint32_t m_peerInputs[2];
@@ -83,6 +83,7 @@ public:
     int32_t destroy();
 
     /** 构造不分配系统资源的完整函数表
+    @return 借用本测试对象的完整 v1 表，生命周期覆盖桥接器
     */
     NetHostFunctions functions();
 

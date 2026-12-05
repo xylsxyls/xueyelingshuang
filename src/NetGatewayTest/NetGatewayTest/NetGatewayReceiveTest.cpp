@@ -1,5 +1,6 @@
 ﻿#include "NetGatewayReceiveTest.h"
 #include "NetGatewaySuiteCases.h"
+#include "../../NetSenderTest/NetSenderTest/NetSenderManagedAccountCase.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "../../NetServerManager/NetServerManager/NetGatewayAuthority.h"
 #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
@@ -19,7 +20,8 @@ static void CheckGatewayReceive(bool value, const char* message)
     }
 }
 
-NetGatewayReceiveTest::NetGatewayReceiveTest() :
+NetGatewayReceiveTest::NetGatewayReceiveTest(uint32_t product) :
+m_product(product),
 m_channel(nullptr),
 m_open(false),
 m_reject(false),
@@ -31,9 +33,10 @@ m_closed(0),
 m_reason(NI_OK)
 {
     std::string request;
-    CheckGatewayReceive(NetInterfaceCertificate::createRequest("service.101", NetInterfaceTlsTestPair::strongRandom,
+    const std::string name = "service." + std::to_string(product);
+    CheckGatewayReceive(NetInterfaceCertificate::createRequest(name, NetInterfaceTlsTestPair::strongRandom,
         nullptr, m_key, request) == NI_OK, "receive test CSR");
-    CheckGatewayReceive(NetGatewayAuthority::issueLocalIdentity("service.101", request, NetInterfaceTlsTestPair::strongRandom,
+    CheckGatewayReceive(NetGatewayAuthority::issueLocalIdentity(name, request, NetInterfaceTlsTestPair::strongRandom,
         nullptr, m_certificate) == NI_OK, "receive test service identity");
     NetInterfaceTlsOptions options = {};
     options.server = 1;
@@ -67,8 +70,8 @@ bool NetGatewayReceiveTest::poll()
         m_open = false;
         ProtoMessage message;
         message.setCode(NI_OK);
-        message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(static_cast<uint64_t>(1)));
-        message.setKeyValue(NI_GATEWAY_WINDOW, Variant(static_cast<int32_t>(65536)));
+        message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(std::string("\x01\x00\x00\x00\x00\x00\x00\x00", 8), Variant::UINT64, true));
+        message.setKeyValue(NI_GATEWAY_WINDOW, Variant(std::string("\x00\x00\x01\x00", 4), Variant::INT32, true));
         std::string payload;
         CheckGatewayReceive(message.toString(payload), "receive test OPEN encode");
         NetInterfaceFrame reply = {};
@@ -87,7 +90,7 @@ bool NetGatewayReceiveTest::poll()
     {
         NetInterfaceTunnelRecord record = {};
         record.m_kind = NI_TUNNEL_BYTES;
-        record.m_product = 101;
+        record.m_product = m_product;
         record.m_channel = 1;
         record.m_data = data;
         record.m_size = (std::min)(size, 16384U);
@@ -145,6 +148,10 @@ bool NetGatewayReceiveTest::onFrame(uint64_t peer, const NetInterfaceFrame& fram
     {
         throw std::runtime_error("injected receive callback");
     }
+    if (m_mode == 4)
+    {
+        throw std::bad_alloc();
+    }
     return true;
 }
 
@@ -158,7 +165,8 @@ void NetGatewayReceiveTest::onClosed(uint64_t peer, int32_t reason, int32_t deta
 
 void NetGatewayReceiveTest::run()
 {
-    for (uint32_t mode = 0; mode < 4; ++mode)
+    NetSenderManagedAccountCase::run();
+    for (uint32_t mode = 0; mode < 5; ++mode)
     {
         NetGatewayReceiveTest test;
         NetGatewayClientChannel channel(101, &test);
@@ -207,7 +215,8 @@ void NetGatewayReceiveTest::run()
         {
             CheckGatewayReceive(test.m_received == 1 && test.m_closed == 1 && !channel.poll(),
                 "receive delivered after callback close/exception");
-            CheckGatewayReceive(test.m_reason == (mode == 2 ? NI_CANCELLED : NI_NO_MEMORY), "receive lost first close reason");
+            const int32_t reasons[] = { NI_CANCELLED, NI_INVALID_STATE, NI_NO_MEMORY };
+            CheckGatewayReceive(test.m_reason == reasons[mode - 2], "receive lost first close reason");
         }
         channel.shutdown();
         CheckGatewayReceive(test.m_closed == 1, "receive duplicate close");

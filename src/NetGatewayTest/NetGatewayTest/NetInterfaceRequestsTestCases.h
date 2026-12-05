@@ -8,7 +8,7 @@ public:
     */
     static void nestedRouting();
 
-    /** 全局及端点并发容量、重复请求和重复回复
+    /** 全局及握手并发提示与等待表总容量、重复请求和重复回复
     */
     static void budgets();
 

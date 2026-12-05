@@ -5,7 +5,28 @@ const path = require('node:path');
 const net = require('node:net');
 const tls = require('node:tls');
 const { spawn } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
 const { attachApplicationEcho } = require('./application_echo');
+
+// All automation waits retain their original monotonic deadline and cancellation state.
+async function waitAutomation(pending, end, signal) {
+    const observed = Promise.resolve(pending);
+    observed.catch(() => {});
+    const check = () => {
+        if (signal.aborted) throw new Error('Automation cancelled');
+        if (performance.now() >= end) throw new Error('Automation deadline exceeded');
+    };
+    check();
+    let timer;
+    let abort;
+    const failed = new Promise((resolve, reject) => {
+        abort = () => reject(new Error('Automation cancelled'));
+        signal.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(() => reject(new Error('Automation deadline exceeded')), Math.max(1, end - performance.now()));
+    });
+    try { const value = await Promise.race([observed, failed]); check(); return value; }
+    finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+}
 
 // Source assets stay flat; only the owned runtime output uses WeChat's required page layout.
 function prepareSampleProject(project) {
@@ -76,60 +97,97 @@ async function main() {
         });
     });
     server.on('tlsClientError', error => { evidence.peerTlsError = error.message; });
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-    fs.writeFileSync(path.join(project, 'test-config.js'), 'module.exports = ' + JSON.stringify({
-        address: '127.0.0.1', port: server.address().port,
-        authorityPem: fs.readFileSync(path.join(certRoot, 'NetTestTlsAuthority.crt'), 'ascii')
-    }));
-    fs.writeFileSync(path.join(project, 'project.config.json'), JSON.stringify({
-        appid: args['--appid'] || 'touristappid', compileType: 'miniprogram', miniprogramRoot: './',
-        projectname: 'NetGatewayTest', libVersion: '3.17.0',
-        setting: { es6: true, enhance: true, urlCheck: false, minified: false }
-    }, null, 2));
-    const { connectBounded } = require(args['--helper']);
     const cancelled = new AbortController();
     const cancel = () => cancelled.abort();
     process.once('SIGINT', cancel);
+    process.once('SIGTERM', cancel);
     let mini;
-    async function cli(argumentsList, name, timeoutMs) {
+    let automationStarted = false;
+    let automationFinished = false;
+    const automationConnections = new Set();
+    async function cli(argumentsList, name, timeoutMs, allowCancellation = true) {
+        if (allowCancellation && cancelled.signal.aborted) throw new Error(name + ' cancelled');
         // Match the official cli.bat: the launcher resolves its package relative
         // to the bundled node.exe, not the test runner's arbitrary Node version.
         const executable = process.platform === 'win32' ? path.join(path.dirname(args['--cli']), 'node.exe') : process.execPath;
         if (!fs.existsSync(executable)) throw new Error('Missing official CLI runtime: ' + executable);
         const log = fs.openSync(path.join(output, name + '.log'), 'w');
-        const child = spawn(executable, [args['--cli']].concat(argumentsList),
-            { windowsHide: true, stdio: ['ignore', log, log] });
-        fs.closeSync(log);
+        let child;
+        try { child = spawn(executable, [args['--cli']].concat(argumentsList),
+            { windowsHide: true, stdio: ['ignore', log, log] }); }
+        finally { fs.closeSync(log); }
         await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => { child.kill(); reject(new Error(name + ' timeout')); }, timeoutMs);
-            child.once('error', error => { clearTimeout(timer); reject(error); });
-            child.once('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(name + ' exit ' + code)); });
+            let failure, force, confirmation;
+            const finish = error => {
+                clearTimeout(timer);
+                clearTimeout(force);
+                clearTimeout(confirmation);
+                cancelled.signal.removeEventListener('abort', abort);
+                if (failure || error) reject(failure || error); else resolve();
+            };
+            const stop = reason => {
+                if (failure) return;
+                failure = new Error(name + reason);
+                force = setTimeout(() => child.kill('SIGKILL'), 1000);
+                confirmation = setTimeout(() => {
+                    child.unref();
+                    finish(new Error(name + ' exit not confirmed'));
+                }, 3000);
+                child.kill();
+            };
+            const abort = () => stop(' cancelled');
+            const timer = setTimeout(() => stop(' timeout'), timeoutMs);
+            child.once('error', finish);
+            child.once('exit', code => finish(code === 0 ? null : new Error(name + ' exit ' + code)));
+            if (allowCancellation) {
+                cancelled.signal.addEventListener('abort', abort, { once: true });
+                if (cancelled.signal.aborted) abort();
+            }
         });
     }
     try {
+        await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+        fs.writeFileSync(path.join(project, 'test-config.js'), 'module.exports = ' + JSON.stringify({
+            address: '127.0.0.1', port: server.address().port,
+            authorityPem: fs.readFileSync(path.join(certRoot, 'NetTestTlsAuthority.crt'), 'ascii')
+        }));
+        fs.writeFileSync(path.join(project, 'project.config.json'), JSON.stringify({
+            appid: args['--appid'] || 'touristappid', compileType: 'miniprogram', miniprogramRoot: './',
+            projectname: 'NetGatewayTest', libVersion: '3.17.0',
+            setting: { es6: true, enhance: true, urlCheck: false, minified: false }
+        }, null, 2));
+        const { connectBounded } = require(args['--helper']);
+        automationStarted = true;
         await cli(['auto', '--project', project, '--auto-port', String(port), '--trust-project'], 'auto', 45000);
-        const connectDeadline = Date.now() + 30000;
+        const connectDeadline = performance.now() + 30000;
         let connectError;
-        while (!mini && Date.now() < connectDeadline && !cancelled.signal.aborted) {
+        while (!mini && performance.now() < connectDeadline && !cancelled.signal.aborted) {
             try {
-                mini = await connectBounded('ws://127.0.0.1:' + port,
-                    Math.min(4000, connectDeadline - Date.now()), cancelled.signal, 30000);
+                const pending = Promise.resolve(connectBounded('ws://127.0.0.1:' + port,
+                    Math.min(4000, connectDeadline - performance.now()), cancelled.signal, 30000)).then(value => {
+                    // Retain ownership even if cancellation wins between resolution and awaiting it.
+                    if (automationFinished) value.disconnect();
+                    else automationConnections.add(value);
+                    return value;
+                });
+                mini = await waitAutomation(pending, connectDeadline, cancelled.signal);
             } catch (error) {
                 connectError = error;
-                await new Promise(resolve => setTimeout(resolve, 250));
+                await waitAutomation(new Promise(resolve => setTimeout(resolve, 250)), connectDeadline, cancelled.signal);
             }
         }
         if (!mini) throw connectError || new Error('Automation connection cancelled');
         mini.on('exception', error => {
             evidence.exceptions = (evidence.exceptions || []).concat([error]);
         });
-        evidence.tool = await mini.send('Tool.getInfo');
-        const deadline = Date.now() + 30000;
-        while (Date.now() < deadline && !cancelled.signal.aborted) {
-            evidence.app = await mini.evaluate(() => getApp().globalData.netInterfaceReport);
+        evidence.tool = await waitAutomation(mini.send('Tool.getInfo'), performance.now() + 30000, cancelled.signal);
+        const deadline = performance.now() + 30000;
+        while (performance.now() < deadline && !cancelled.signal.aborted) {
+            evidence.app = await waitAutomation(mini.evaluate(() => getApp().globalData.netInterfaceReport), deadline, cancelled.signal);
             if (evidence.app && evidence.app.state !== 'RUNNING') break;
-            await new Promise(resolve => setTimeout(resolve, 250));
+            await waitAutomation(new Promise(resolve => setTimeout(resolve, 250)), deadline, cancelled.signal);
         }
+        if (cancelled.signal.aborted || performance.now() >= deadline) throw new Error('Automation cancelled or deadline exceeded');
         if (!evidence.app || evidence.app.state === 'RUNNING') throw new Error('Actual mini-program did not finish before timeout');
         evidence.state = evidence.app.state;
         if (evidence.state === 'PASS' && (evidence.tlsConnections !== 1 || evidence.receivedBytes !== 65584 || evidence.requests !== 1)) {
@@ -140,12 +198,19 @@ async function main() {
         evidence.state = 'FAIL';
         evidence.error = error.stack;
     } finally {
-        if (mini) mini.disconnect();
-        try { await cli(['close', '--project', project], 'close', 15000); }
+        automationFinished = true;
+        for (const connection of automationConnections) {
+            try { connection.disconnect(); }
+            catch (error) { evidence.disconnectError = error.message; evidence.state = 'FAIL'; }
+        }
+        automationConnections.clear();
+        try { if (automationStarted) await cli(['close', '--project', project], 'close', 15000, false); }
         catch (error) { evidence.closeError = error.message; evidence.state = 'FAIL'; }
         peers.forEach(socket => socket.destroy());
         await new Promise(resolve => server.close(resolve));
+        if (cancelled.signal.aborted) { evidence.state = 'FAIL'; evidence.error = evidence.error || 'Automation cancelled'; }
         process.removeListener('SIGINT', cancel);
+        process.removeListener('SIGTERM', cancel);
         fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(evidence, null, 2));
     }
     console.log(JSON.stringify(evidence, null, 2));
@@ -154,4 +219,4 @@ async function main() {
 }
 
 module.exports = { prepareSampleProject };
-if (require.main === module) main().catch(error => { console.error(error.stack); process.exitCode = 2; });
+if (require.main === module) { process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack); process.exitCode = 2; }); }

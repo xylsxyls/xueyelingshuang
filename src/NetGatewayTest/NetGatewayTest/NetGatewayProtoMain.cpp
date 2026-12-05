@@ -12,7 +12,7 @@ static std::chrono::steady_clock::time_point g_protoDeadline;
 */
 void netTestCheckpoint()
 {
-    if (std::chrono::steady_clock::now() > g_protoDeadline)
+    if (std::chrono::steady_clock::now() >= g_protoDeadline)
     {
         throw std::runtime_error("protobuf regression deadline");
     }
@@ -36,6 +36,7 @@ int main()
         try
         {
             cases[index]();
+            netTestCheckpoint();
             std::printf("PASS %s\n", names[index]);
         }
         catch (const std::exception& error)

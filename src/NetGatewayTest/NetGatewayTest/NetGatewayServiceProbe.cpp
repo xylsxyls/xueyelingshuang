@@ -3,14 +3,14 @@
 #include "../../NetServerManager/NetServerManager/NetServerEnrollment.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <stdexcept>
 
 NetGatewayServiceProbe::NetGatewayServiceProbe() : m_service(nullptr), m_echoSummary(false), m_echoCount(0), m_echoBytes(0),
-    m_request(0), m_product(1), m_round(0),
-    m_internalTest(false), m_sessionReady(false), m_sent(false), m_done(false), m_ready(false), m_failed(false)
+    m_request(0), m_sessionGeneration(0), m_sessionCloses(0), m_product(1), m_round(0),
+    m_internalTest(false), m_sessionReady(false), m_sent(false), m_done(false), m_ready(false), m_serviceCloses(0), m_closeReason(0), m_failed(false)
 {
 
 }
@@ -19,7 +19,14 @@ void NetGatewayServiceProbe::onGatewayServiceReady()
 {
     m_failed = m_failed || m_ready;
     m_ready = true;
-    std::printf("SERVICE_PROBE_READY pid=%u\n", static_cast<uint32_t>(CSystem::currentProcessPid()));
+    const uint32_t pid = CSystem::currentProcessPid();
+    uint64_t birth = 0;
+    if (!CSystem::processIdentity(pid, birth) || birth == 0)
+    {
+        m_failed = true;
+        return;
+    }
+    std::printf("SERVICE_PROBE_READY pid=%u birth=%llu\n", pid, static_cast<unsigned long long>(birth));
     std::fflush(stdout);
 }
 
@@ -107,8 +114,25 @@ bool NetGatewayServiceProbe::onGatewayClientFrame(uint64_t channel, uint32_t rol
     m_echoBytes += rpc.m_size;
     if (!m_echoSummary)
     {
-        std::printf("%s pid=%u size=%u\n", m_oneWay.enabled() ? "ONEWAY_WARMUP_ECHO" : "SERVICE_PROBE_ECHO",
-            static_cast<uint32_t>(CSystem::currentProcessPid()), rpc.m_size);
+        uint32_t operation = 0;
+        if (rpc.m_size <= 1 && frame.m_messageType > 0x40000000U && frame.m_messageType < 0x80000000U)
+        {
+            operation = frame.m_messageType - 0x40000000U;
+        }
+        else if (frame.m_messageType == 0x7345 && rpc.m_size >= 8 && std::memcmp(rpc.m_data, "GWT1", 4) == 0)
+        {
+            for (uint32_t index = 4; index < 8; ++index) { operation = (operation << 8) | rpc.m_data[index]; }
+        }
+        if (operation != 0 && !m_oneWay.enabled())
+        {
+            std::printf("SERVICE_PROBE_ECHO pid=%u size=%u op=%u\n", static_cast<uint32_t>(CSystem::currentProcessPid()),
+                rpc.m_size, operation);
+        }
+        else
+        {
+            std::printf("%s pid=%u size=%u\n", m_oneWay.enabled() ? "ONEWAY_WARMUP_ECHO" : "SERVICE_PROBE_ECHO",
+                static_cast<uint32_t>(CSystem::currentProcessPid()), rpc.m_size);
+        }
         std::fflush(stdout);
     }
     return true;
@@ -127,24 +151,24 @@ void NetGatewayServiceProbe::onGatewayClientClosed(uint64_t channel, int32_t rea
 
 void NetGatewayServiceProbe::onGatewayServiceClosed(int32_t reason)
 {
-    if (reason != 0)
-    {
-        std::fprintf(stderr, "SERVICE_PROBE_CLOSED reason=%d\n", reason);
-        m_failed = true;
-    }
+    if (++m_serviceCloses != 1) { m_failed = true; return; }
+    m_closeReason = reason;
+    if (reason != 0) { std::fprintf(stderr, "SERVICE_PROBE_CLOSED reason=%d\n", reason); }
 }
 
 void NetGatewayServiceProbe::onSessionReady(uint64_t generation, uint32_t maxRequests, uint32_t maxChunk)
 {
     if (generation == 0 || maxRequests == 0 || maxChunk < 1024 || m_sessionReady ||
         m_session->beginRequest(1, 0x7346, 5000, m_request) != NI_OK) { m_failed = true; return; }
+    m_sessionGeneration = generation;
     m_sessionReady = true;
 }
 
 void NetGatewayServiceProbe::onSessionResult(uint64_t generation, uint64_t requestId, uint32_t product, uint32_t type,
     uint32_t status, const uint8_t* bytes, uint32_t size)
 {
-    if (generation == 0 || requestId != m_request || product != 1 || type != 0x7346 || status != NI_RPC_SUCCESS ||
+    if (generation == 0 || generation != m_sessionGeneration || !m_sessionReady || m_sessionCloses != 0 ||
+        requestId != m_request || product != 1 || type != 0x7346 || status != NI_RPC_SUCCESS ||
         m_done || bytes == nullptr || size != m_payload.size() || std::memcmp(bytes, m_payload.data(), size) != 0)
     {
         m_failed = true;
@@ -162,8 +186,7 @@ bool NetGatewayServiceProbe::onSessionFrame(uint64_t generation, const NetInterf
 
 void NetGatewayServiceProbe::onSessionClosed(uint64_t generation, int32_t reason, int32_t detail)
 {
-    (void)generation;
-    if (!m_done || reason != 0)
+    if (++m_sessionCloses != 1 || generation == 0 || generation != m_sessionGeneration || !m_done || reason != 0)
     {
         m_failed = true;
         std::fprintf(stderr, "Internal service client failed: reason=%d detail=%d round=%u\n", reason, detail, m_round);
@@ -206,13 +229,16 @@ void NetGatewayServiceProbe::pollInternal()
     if (m_done && !m_failed)
     {
         m_session->shutdown();
+        if (!internalClosed()) { m_failed = true; }
         m_session.reset();
         m_channel.reset();
         m_transport.reset();
         m_sessionReady = false;
         m_sent = false;
         m_done = false;
-        ++m_round;
+        m_sessionGeneration = 0;
+        m_sessionCloses = 0;
+        if (!m_failed) { ++m_round; }
         if (m_round == 2 && !m_failed) { std::puts("SERVICE_PROBE_INTERNAL_PASS rounds=2"); std::fflush(stdout); }
     }
 }
@@ -225,7 +251,11 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
         return 2;
     }
     NetExecution execution;
-    if (execution.status() != NI_OK) { return 1; }
+    if (execution.status() != NI_OK)
+    {
+        std::fprintf(stderr, "SERVICE_PROBE_EXECUTION result=%d\n", execution.status());
+        return 1;
+    }
     NetExecutionScope scope(execution);
     NetSenderLocalInbox inbox;
     NetGatewayServiceProbe probe;
@@ -273,9 +303,10 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
     probe.m_service = &service;
     probe.m_product = product;
     probe.m_internalTest = internalTest;
-    ProcessWork::instance().addProcessReceiveCallback(&inbox);
+    if (!ProcessWork::instance().addProcessReceiveCallback(&inbox)) { return 1; }
     if (!ProcessWork::instance().initReceive(16452, 64))
     {
+        std::fputs("SERVICE_PROBE_INIT_RECEIVE_FAILED\n", stderr);
         ProcessWork::instance().uninitReceive();
         return 1;
     }
@@ -283,19 +314,24 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
     try
     {
         const uint32_t publicType = 0x7345;
-        if (service.configureCompression(&publicType, 1) == NI_OK &&
-            service.connect(pid, product, NetServerEnrollment::proof, nullptr, &probe, 128, 1, channels) == NI_OK)
+        const int32_t configured = service.configureCompression(&publicType, 1);
+        const int32_t connected = configured == NI_OK ?
+            service.connect(pid, product, NetServerEnrollment::proof, nullptr, &probe, 128, 1, channels) : configured;
+        if (connected != NI_OK)
         {
-            const auto started = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "SERVICE_PROBE_CONNECT result=%d\n", connected);
+        }
+        if (connected == NI_OK)
+        {
+            const uint64_t started = CSystem::monotonicMilliseconds();
             const std::wstring stopPath = CStringManager::Utf8ToUnicode(stopFile);
             const std::wstring pausePath = CStringManager::Utf8ToUnicode(stopFile + ".pause");
             uint64_t nextControlCheck = 0;
             bool pause = false;
-            while (!probe.m_failed)
+            while (!probe.m_failed && probe.m_serviceCloses == 0)
             {
                 execution.begin();
-                const uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - started).count());
+                const uint64_t elapsed = CSystem::monotonicMilliseconds() - started;
                 if (elapsed >= duration)
                 {
                     break;
@@ -318,7 +354,11 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
                 }
                 NetExecution::deadline(nextControlCheck, elapsed);
                 if (pause) { CSystem::sleepPrecise(1); continue; }
-                if (!service.poll()) { break; }
+                if (!service.poll())
+                {
+                    if (probe.m_serviceCloses != 1) { probe.m_failed = true; }
+                    break;
+                }
                 probe.pollInternal();
                 const int32_t waited = execution.wait(100);
                 if (waited == NI_NEED_MORE) { CSystem::sleepPrecise(1); }
@@ -328,7 +368,9 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
                 (!probe.m_oneWay.enabled() || probe.m_oneWay.complete()) ? 0 : 1;
         }
     }
-    catch (...) { }
+    catch (const std::exception& error) { std::fprintf(stderr, "SERVICE_PROBE_EXCEPTION %s\n", error.what()); }
+    catch (...) { std::fputs("SERVICE_PROBE_EXCEPTION unexpected\n", stderr); }
+    const uint32_t remoteCloses = probe.m_serviceCloses;
     if (probe.m_session) { probe.m_session->shutdown(); }
     probe.m_session.reset();
     probe.m_channel.reset();
@@ -341,5 +383,55 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
             static_cast<unsigned long long>(probe.m_echoCount), static_cast<unsigned long long>(probe.m_echoBytes));
         std::fflush(stdout);
     }
-    return result == 0 && !probe.m_failed ? 0 : 1;
+    std::printf("SERVICE_PROBE_TERMINAL remote=%u total=%u reason=%d business=%u\n",
+        remoteCloses, probe.m_serviceCloses, probe.m_closeReason, result == 0 && !probe.m_failed ? 1U : 0U);
+    return probe.finalResult(result);
+}
+int NetGatewayServiceProbe::finalResult(int businessResult) const
+{
+    return businessResult == 0 && !m_failed && m_serviceCloses == 1 && m_closeReason == 0 ? 0 : 1;
+}
+
+bool NetGatewayServiceProbe::internalClosed() const
+{
+    return m_done && !m_failed && m_sessionGeneration != 0 && m_sessionCloses == 1;
+}
+
+void NetGatewayServiceProbe::observerContract()
+{
+    for (uint32_t scenario = 0; scenario < 6; ++scenario)
+    {
+        NetGatewayServiceProbe probe;
+        int businessResult = 0;
+        if (scenario != 0)
+        {
+            probe.onGatewayServiceClosed(scenario == 2 ? NI_TIMEOUT : NI_OK);
+        }
+        if (scenario == 3) { probe.onGatewayServiceClosed(NI_OK); }
+        if (scenario == 4) { businessResult = 1; }
+        if (scenario == 5) { probe.m_failed = true; }
+        const int expected = scenario == 1 ? 0 : 1;
+        if (probe.finalResult(businessResult) != expected)
+        {
+            throw std::runtime_error("service observer accepted missing duplicate failed or nonzero terminal");
+        }
+    }
+    // 各轮单独构造观察器，不借用外部网络；只注入已完成业务所需的独立观察状态。
+    for (uint32_t scenario = 0; scenario < 7; ++scenario)
+    {
+        NetGatewayServiceProbe probe;
+        probe.m_done = scenario != 6;
+        probe.m_sessionReady = true;
+        probe.m_sessionGeneration = 7;
+        if (scenario != 0)
+        {
+            const uint64_t generation = scenario == 2 ? 0 : scenario == 3 ? 8 : 7;
+            probe.onSessionClosed(generation, scenario == 5 ? NI_TIMEOUT : NI_OK, 0);
+        }
+        if (scenario == 4) { probe.onSessionClosed(7, NI_OK, 0); }
+        if (probe.internalClosed() != (scenario == 1))
+        {
+            throw std::runtime_error("internal service observer accepted missing duplicate stale or failed terminal");
+        }
+    }
 }

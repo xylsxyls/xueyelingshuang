@@ -1,4 +1,5 @@
 ﻿#include "NetInterfaceNativeTestCases.h"
+#include "NetNativeFileTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #include "libuv/uv.h"
 #include "NetInterfaceTcpProbe.h"
@@ -10,6 +11,7 @@
 #include <thread>
 #include "NetGatewayTestAccess.h"
 #include <cstring>
+#include <cstdio>
 #include <cerrno>
 #ifdef __linux__
 #include <fstream>
@@ -17,6 +19,9 @@
 #include "CStringManager/CStringManagerAPI.h"
 #ifdef _WIN32
 #include <Windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 /** 检查真实传输预期，所有循环都有统一取消及期限
@@ -457,17 +462,8 @@ void NetInterfaceNativeTestCases::sharedMemoryCapacity()
 
 void NetInterfaceNativeTestCases::durableFile()
 {
-    uint8_t random[8] = {};
-    CheckTcp(NetTransport::randomBytes(random, sizeof(random)) == NI_OK, "file fixture random");
-    std::ostringstream name;
-    name << "NifFile65_" << CSystem::currentProcessPid() << '_';
-    for (uint32_t index = 0; index < sizeof(random); ++index) name << std::hex << static_cast<uint32_t>(random[index]);
-    std::string parent = CSystem::GetCurrentExePath();
-#ifdef _WIN32
-    parent = CStringManager::AnsiToUtf8(parent);
-#endif
-    const std::string directory = CSystem::joinPath(parent, name.str());
-    CheckTcp(CSystem::createDirectoriesUtf8(directory), "file fixture directory");
+    NetNativeFileTestDirectory files("owned.part", "owned.bin", "another.part");
+    const std::string& directory = files.m_directory;
     const std::string part = CSystem::joinPath(directory, "owned.part");
     const std::string final = CSystem::joinPath(directory, "owned.bin");
     const std::string another = CSystem::joinPath(directory, "another.part");
@@ -493,7 +489,7 @@ void NetInterfaceNativeTestCases::durableFile()
         CSystem::readFileHandle(reader.m_handle, 0, received, sizeof(received), &count) && std::memcmp(received, expected, 3) == 0,
         "default publish overwrote an existing file");
     CSystem::closeFileHandle(&reader.m_handle);
-    // The isolated files remain beside the test executable as inspection artifacts.
+    CheckTcp(files.finish(), "file fixture cleanup");
 }
 
 void NetInterfaceNativeTestCases::asyncFileTransfer()
@@ -519,19 +515,15 @@ void NetInterfaceNativeTestCases::fileTransferIdentity()
     }
 }
 
-void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation, uint32_t resumeOffset, uint32_t failureMode)
+void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation, uint32_t resumeOffset, uint32_t failureMode,
+    bool* cleanupObserved, std::string* directoryObserved)
 {
-    std::string parent = CSystem::GetCurrentExePath();
-#ifdef _WIN32
-    parent = CStringManager::AnsiToUtf8(parent);
-#endif
-    uint8_t random[8] = {};
-    CheckTcp(NetTransport::randomBytes(random, sizeof(random)) == NI_OK, "transfer random");
-    std::ostringstream name;
-    name << "NifAsync66_" << CSystem::currentProcessPid() << '_';
-    for (uint32_t index = 0; index < sizeof(random); ++index) name << std::hex << static_cast<uint32_t>(random[index]);
-    const std::string directory = CSystem::joinPath(parent, name.str());
-    CheckTcp(CSystem::createDirectoriesUtf8(directory), "transfer directory");
+    NetNativeFileTestDirectory files("source.bin", "receive.part", "receive.bin");
+    if (directoryObserved != nullptr)
+    {
+        *directoryObserved = files.m_directory;
+    }
+    const std::string& directory = files.m_directory;
     const std::string source = CSystem::joinPath(directory, "source.bin");
     const std::string part = CSystem::joinPath(directory, "receive.part");
     const std::string final = CSystem::joinPath(directory, "receive.bin");
@@ -548,6 +540,9 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
             CSystem::flushFileHandle(fixture.m_handle) && CSystem::closeFileHandle(&fixture.m_handle), "transfer resume prefix");
     }
     NetFileIo io;
+    NetFileTransfer sender;
+    NetFileTransfer receiver;
+    NetNativeFileTransferCleanup cleanup(io, sender, receiver, cleanupObserved);
     CheckTcp(io.init() == NI_OK, "transfer io init");
     uint64_t sourceFile = 0;
     uint64_t destinationFile = 0;
@@ -565,7 +560,7 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
             CheckTcp(FileTransferTestNow() < deadline, "transfer open timeout");
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        CheckTcp(result.id == request.id && result.result == NI_OK && result.file != 0, "transfer actual open");
+        CheckTcp(FileTransferTestNow() < deadline && result.id == request.id && result.result == NI_OK && result.file != 0, "transfer actual open");
         if (index == 0) sourceFile = result.file;
         else destinationFile = result.file;
         CheckTcp(io.consume(result.id) == NI_OK, "transfer consume open");
@@ -582,8 +577,6 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
     info.transfer[0] = 1;
     info.token[0] = 2;
     CheckTcp(NetInterface::sha256(expected.data(), static_cast<uint32_t>(expected.size()), info.hash, 32) == NI_OK, "transfer fixture hash");
-    NetFileTransfer sender;
-    NetFileTransfer receiver;
     CheckTcp(sender.start(io, sourceFile, info, 7, true, nullptr, nullptr, FileTransferTestNow()) == NI_OK &&
         receiver.start(io, destinationFile, info, 7, false, part.c_str(), final.c_str(), FileTransferTestNow()) == NI_OK,
         "transfer start actual handles");
@@ -595,8 +588,14 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
         NetFileIoResult result = {};
         while (io.peek(result) == NI_READY)
         {
+            if ((failureMode == 4 && result.operation == NET_FILE_IO_READ) ||
+                (failureMode == 5 && result.operation == NET_FILE_IO_WRITE))
+            {
+                CheckTcp(result.result == NI_OK && !sender.done() && !receiver.done(), "file unwind real pending result");
+                CheckTcp(false, "intentional file test interruption");
+            }
             bool handled = false;
-            if (failureMode != 0 && !injected && result.operation == NET_FILE_IO_READ && result.file == sourceFile)
+            if (failureMode != 0 && failureMode <= 3 && !injected && result.operation == NET_FILE_IO_READ && result.file == sourceFile)
             {
                 NetFileIoResult invalid = result;
                 if (failureMode == 1) { ++invalid.file; }
@@ -631,6 +630,7 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    CheckTcp(FileTransferTestNow() < deadline, "transfer completed after deadline");
     NetInterfaceFileInfo snapshot = {};
     int32_t status = 0;
     sender.snapshot(snapshot, status);
@@ -658,22 +658,16 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
                 netTestCheckpoint();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            CheckTcp(ready == NI_READY && result.id == request.id && result.result < 0, "flow retained file after done");
+            CheckTcp(FileTransferTestNow() < until && ready == NI_READY && result.id == request.id && result.result < 0, "flow retained file after done");
             CheckTcp(io.consume(result.id) == NI_OK, "closed file probe consume");
         }
     }
-    io.stop();
-    while (!io.done())
-    {
-        netTestCheckpoint();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    io.uninit();
-    CheckTcp(io.status() == NI_OK, "file backend final release");
+    CheckTcp(cleanup.finish(), "file backend and both flows final release");
     if (failureMode != 0)
     {
         fixture.m_handle = CSystem::openFileHandle(part.c_str(), 1);
         CheckTcp(fixture.m_handle == -1, "cancelled owned temporary survived flow cleanup");
+        CheckTcp(files.finish(), "cancelled transfer fixture cleanup");
         return;
     }
     uint64_t size = 0;
@@ -682,6 +676,7 @@ void NetInterfaceNativeTestCases::runAsyncFileTransfer(uint32_t createOperation,
     CheckTcp(((fixture.m_handle = CSystem::openFileHandle(final.c_str(), 1)) != -1) && CSystem::fileHandleSize(fixture.m_handle, &size) && size == expected.size() &&
         CSystem::readFileHandle(fixture.m_handle, 0, received.data(), static_cast<uint32_t>(received.size()), &count) &&
         count == expected.size() && received == expected && CSystem::closeFileHandle(&fixture.m_handle), "transfer actual published bytes");
+    CheckTcp(files.finish(), "transfer fixture cleanup");
 }
 
 NetNativeFileTestOwner::NetNativeFileTestOwner() : m_handle(-1)
@@ -692,4 +687,131 @@ NetNativeFileTestOwner::NetNativeFileTestOwner() : m_handle(-1)
 NetNativeFileTestOwner::~NetNativeFileTestOwner()
 {
     CSystem::closeFileHandle(&m_handle);
+}
+
+
+NetNativeFileTransferCleanup::NetNativeFileTransferCleanup(NetFileIo& io, NetFileTransfer& sender, NetFileTransfer& receiver,
+    bool* observed) :
+m_io(&io),
+m_sender(&sender),
+m_receiver(&receiver),
+m_observed(observed),
+m_started(false),
+m_settled(false),
+m_passed(false)
+{
+
+}
+
+NetNativeFileTransferCleanup::~NetNativeFileTransferCleanup()
+{
+    if (!finish())
+    {
+        std::fputs("FILE_TRANSFER_CLEANUP_FAILED\n", stderr);
+    }
+    // 有界观察已失败，仍必须保持借用对象活到磁盘工作交还所有权
+    while (!m_settled)
+    {
+        step();
+        if (!m_settled)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    if (m_observed != nullptr)
+    {
+        *m_observed = m_passed && m_settled;
+    }
+}
+
+bool NetNativeFileTransferCleanup::finish()
+{
+    if (m_started)
+    {
+        return m_passed;
+    }
+    m_started = true;
+    m_sender->cancel();
+    m_receiver->cancel();
+    m_io->stop();
+    const uint64_t deadline = FileTransferTestNow() + 5000;
+    do
+    {
+        const bool settled = step();
+        if (FileTransferTestNow() >= deadline)
+        {
+            return false;
+        }
+        if (settled)
+        {
+            m_passed = m_io->status() == NI_OK;
+            return m_passed;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    while (FileTransferTestNow() < deadline);
+    return false;
+}
+
+bool NetNativeFileTransferCleanup::step()
+{
+    if (m_settled)
+    {
+        return true;
+    }
+    if (m_io->released())
+    {
+        m_settled = m_sender->done() && m_receiver->done();
+        return m_settled;
+    }
+    NetFileIoResult result = {};
+    while (m_io->peek(result) == NI_READY)
+    {
+        if (!m_sender->onIoResult(result))
+        {
+            m_receiver->onIoResult(result);
+        }
+        if (m_io->consume(result.id) != NI_OK)
+        {
+            return false;
+        }
+    }
+    m_sender->poll(FileTransferTestNow());
+    m_receiver->poll(FileTransferTestNow());
+    if (m_sender->done() && m_receiver->done() && m_io->done() && m_io->peek(result) == NI_NEED_MORE)
+    {
+        m_io->uninit();
+        m_settled = m_io->released();
+    }
+    return m_settled;
+}
+
+void NetInterfaceNativeTestCases::fileTransferCleanup()
+{
+    for (uint32_t mode = 4; mode <= 5; ++mode)
+    {
+        bool observed = false;
+        bool interrupted = false;
+        std::string directory;
+        try
+        {
+            runAsyncFileTransfer(NET_FILE_IO_OPEN_TEMPORARY, 0, mode, &observed, &directory);
+        }
+        catch (const std::runtime_error& error)
+        {
+            interrupted = std::strcmp(error.what(), "intentional file test interruption") == 0;
+        }
+        CheckTcp(interrupted && observed && !directory.empty(), "file unwind keeps both flows and backend until settled");
+#ifdef _WIN32
+        const DWORD attributes = GetFileAttributesW(CStringManager::Utf8ToUnicode(directory).c_str());
+        const DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        CheckTcp(attributes == INVALID_FILE_ATTRIBUTES &&
+            (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND), "file unwind directory cleanup");
+#else
+        struct stat entry = {};
+        const int queried = lstat(directory.c_str(), &entry);
+        CheckTcp(queried != 0 && errno == ENOENT, "file unwind directory cleanup");
+#endif
+    }
+    std::puts("FILE_TRANSFER_UNWIND_PASS operations=READ,WRITE");
 }

@@ -1,18 +1,29 @@
-﻿#include "NetInterfaceTestAccess.h"
-#define NET_FILE_AUDIT_NO_HEAP 1
+﻿#include "NetFacadeTestOwner.h"
+#include "NetInterfaceTestAccess.h"
+#include <atomic>
+#include <memory>
+#if defined(_WIN32) && defined(_DEBUG)
+#include <crtdbg.h>
+#include <malloc.h>
+// 当前隔离审计线程；堆钩子不访问其他执行者的分配。
+static std::atomic<uint32_t> s_fileAuditOwner(0);
+#endif
 uint32_t NetInterfaceFileAuditTest::m_checks = 0;
 
 #define FILE_VERIFY(condition) { ++m_checks; if (!(condition)) { std::printf("FAIL %u %s\n", static_cast<uint32_t>(__LINE__), #condition); return false; } }
 
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_FILE_AUDIT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 int32_t NetInterfaceFileAuditTest::m_rejectAfter = -1;
 uint32_t NetInterfaceFileAuditTest::m_allocations = 0;
 uint32_t NetInterfaceFileAuditTest::m_exposed = 0;
+uintptr_t NetInterfaceFileAuditTest::m_watchedAddress = 0;
+uint32_t NetInterfaceFileAuditTest::m_watchedSize = 0;
+uint32_t NetInterfaceFileAuditTest::m_observedFree = 0;
 
 #endif
 
 #include <LibuvTcp/LibuvTcpAPI.h>
-#include "NetWorkConcurrencyTestCases.h"
+#include "NetGatewayCrtHookScope.h"
 #include "NetGatewayTestAccess.h"
 #include "NetSenderTestAccess.h"
 #include "NetTestTlsCertificates.h"
@@ -262,13 +273,42 @@ bool NetInterfaceFileAuditTest::boundaries()
     return true;
 }
 
+/** 释放当前用例独占的静止句柄并清空输出
+@param [in,out] handle 当前句柄，允许空
+@return NI_OK
+*/
+static int32_t ReleaseFileFlowTest(NetInterfaceFileFlowHandle& handle)
+{
+    NetInterface::fileFlowDestroy(handle);
+    handle = nullptr;
+    return NI_OK;
+}
+
 bool NetInterfaceFileAuditTest::cApi()
 {
     NetInterfaceFileInfo metadata = info(0, 1024, 2, 0);
     FILE_VERIFY(NetInterface::sha256(nullptr, 0, metadata.hash, 32) == NI_OK);
     uint8_t wire[160] = {};
     FILE_VERIFY(NetInterfaceFile::encodeInfo(metadata, wire, sizeof(wire)) == NI_OK);
+    {
+        NetInterfaceFileFlowHandle interrupted = nullptr;
+        bool injected = false;
+        try
+        {
+            NetFacadeTestOwner<NetInterfaceFileFlowHandle> cleanup(interrupted, ReleaseFileFlowTest);
+            if (NetInterface::fileFlowCreateWire(wire, 160, 7, 0, 1000, 0, 1000, &interrupted) == NI_OK && interrupted != nullptr)
+            {
+                injected = true;
+                throw std::runtime_error("intentional handle test interruption");
+            }
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        FILE_VERIFY(injected && interrupted == nullptr);
+    }
     NetInterfaceFileFlowHandle receiver = nullptr;
+    NetFacadeTestOwner<NetInterfaceFileFlowHandle> owner(receiver, ReleaseFileFlowTest);
     FILE_VERIFY(NetInterface::fileFlowCreateWire(wire, 159, 7, 0, 1000, 0, 1000, &receiver) == NI_PROTOCOL_ERROR && receiver == nullptr);
     FILE_VERIFY(NetInterface::fileFlowCreate(&metadata, 7, 2, 1000, 0, 1000, &receiver) == NI_INVALID_ARGUMENT && receiver == nullptr);
     FILE_VERIFY(NetInterface::fileFlowCreateWire(wire, 160, 7, 0, 1000, 0, 1000, &receiver) == NI_OK && receiver != nullptr);
@@ -292,16 +332,21 @@ bool NetInterfaceFileAuditTest::cApi()
     FILE_VERIFY(NetInterfaceFile::parseAck(frame(metadata, NI_DATA_ACK, bytes, fields[5]), ack) == NI_OK && ack.flags == 2 && ack.result == NI_CANCELLED);
     FILE_VERIFY(NetInterface::fileFlowConsume(receiver) == NI_OK);
     FILE_VERIFY(NetInterface::fileFlowPeek(receiver, fields, &bytes) == NI_CANCELLED && bytes == nullptr && fields[5] == 0);
-    NetInterface::fileFlowDestroy(receiver);
+    ReleaseFileFlowTest(receiver);
     FILE_VERIFY(NetInterface::fileFlowRead(nullptr, fields) == NI_INVALID_ARGUMENT && fields[0] == 0);
     FILE_VERIFY(NetInterface::fileFlowConsume(nullptr) == NI_INVALID_ARGUMENT);
     NetInterface::fileFlowDestroy(nullptr);
     return true;
 }
 
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_FILE_AUDIT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 int __cdecl NetInterfaceFileAuditTest::memoryHook(int operation, void* bytes, size_t, int block, long, const unsigned char*, int)
 {
+    if (s_fileAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     if (block != _NORMAL_BLOCK)
     {
         return 1;
@@ -318,24 +363,46 @@ int __cdecl NetInterfaceFileAuditTest::memoryHook(int operation, void* bytes, si
             --m_rejectAfter;
         }
     }
-    if (operation == _HOOK_FREE && bytes != nullptr && _msize_dbg(bytes, _NORMAL_BLOCK) >= 32)
+    if (operation == _HOOK_FREE && bytes != nullptr)
     {
+        const size_t capacity = _msize_dbg(bytes, _NORMAL_BLOCK);
         const uint8_t* value = static_cast<const uint8_t*>(bytes);
-        uint32_t index = 0;
-        while (index < 32 && value[index] == 0x5a)
+        if (capacity >= 32)
         {
-            ++index;
+            uint32_t index = 0;
+            while (index < 32 && value[index] == 0x5a)
+            {
+                ++index;
+            }
+            if (index == 32)
+            {
+                ++m_exposed;
+            }
         }
-        if (index == 32)
+        const uintptr_t start = reinterpret_cast<uintptr_t>(bytes);
+        if (m_watchedAddress != 0 && m_watchedAddress >= start &&
+            m_watchedAddress - start <= capacity &&
+            m_watchedSize <= capacity - (m_watchedAddress - start))
         {
-            ++m_exposed;
+            ++m_observedFree;
+            const size_t offset = static_cast<size_t>(m_watchedAddress - start);
+            for (uint32_t index = 0; index < m_watchedSize; ++index)
+            {
+                if (value[offset + index] != 0)
+                {
+                    ++m_exposed;
+                    break;
+                }
+            }
+            m_watchedAddress = 0;
+            m_watchedSize = 0;
         }
     }
     return 1;
 }
 #endif
 
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_FILE_AUDIT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 bool NetInterfaceFileAuditTest::memory()
 {
     NetInterfaceFileInfo metadata = info(524288, 1024, 2, 0);
@@ -384,12 +451,14 @@ bool NetInterfaceFileAuditTest::memory()
     m_exposed = 0;
     uint32_t warmAllocations = 0;
     {
+        // 先建立钩子作用域，再创建流；包括异常早退在内，观察必须持续到真实流析构。
+        NetGatewayCrtHookScope hooks;
+        _CrtSetAllocHook(memoryHook);
         NetInterfaceFileFlow receiver(metadata, 7, false, 1000);
         FILE_VERIFY(receiver.setWriteBatchChunks(2) == NI_OK);
         for (uint32_t batch = 0; batch < 256; ++batch)
         {
             m_allocations = 0;
-            const _CRT_ALLOC_HOOK previous = _CrtSetAllocHook(memoryHook);
             bool valid = true;
             for (uint32_t index = 0; index < 2; ++index)
             {
@@ -404,7 +473,6 @@ bool NetInterfaceFileAuditTest::memory()
             valid = valid && receiver.written(offset, size, NI_OK) == NI_OK;
             NetInterfaceFrame ack = {};
             valid = valid && receiver.peekOutput(ack) == NI_READY && receiver.consumeOutput() == NI_OK;
-            _CrtSetAllocHook(previous);
             FILE_VERIFY(valid);
             if (batch != 0)
             {
@@ -413,18 +481,70 @@ bool NetInterfaceFileAuditTest::memory()
         }
     }
     FILE_VERIFY(m_exposed == 0 && warmAllocations == 0);
+    // 独立负对照：释放未擦除的真实分配，证明观察器确实能看到目标正文。
+    m_exposed = 0;
+    m_observedFree = 0;
+    {
+        NetGatewayCrtHookScope hooks;
+        _CrtSetAllocHook(memoryHook);
+        std::unique_ptr<uint8_t[]> unprotected(new uint8_t[64]);
+        std::memset(unprotected.get(), 0x5a, 64);
+        m_watchedAddress = reinterpret_cast<uintptr_t>(unprotected.get());
+        m_watchedSize = 64;
+    }
+    FILE_VERIFY(m_observedFree == 1 && m_watchedAddress == 0 && m_exposed != 0);
+    data.offset = 0;
+    FILE_VERIFY(NetInterfaceFile::encodeData(data, wire, sizeof(wire), required) == NI_OK);
+    for (uint32_t role = 0; role < 2; ++role)
+    {
+        m_exposed = 0;
+        m_observedFree = 0;
+        {
+            NetGatewayCrtHookScope hooks;
+            _CrtSetAllocHook(memoryHook);
+            NetInterfaceFileFlow flow(metadata, 7, role != 0, 1000);
+            const uint8_t* pending = nullptr;
+            uint32_t pendingSize = 0;
+            if (role != 0)
+            {
+                FILE_VERIFY(flow.produced(0, payload, sizeof(payload)) == NI_OK);
+                NetInterfaceFrame output = {};
+                NetInterfaceFileData decoded = {};
+                FILE_VERIFY(flow.peekOutput(output) == NI_READY &&
+                    NetInterfaceFile::parseData(output, decoded) == NI_OK);
+                pending = decoded.bytes;
+                pendingSize = decoded.size;
+            }
+            else
+            {
+                FILE_VERIFY(flow.accept(frame(metadata, NI_DATA, wire, sizeof(wire))) == NI_OK);
+                uint64_t offset = 0;
+                FILE_VERIFY(flow.writeRequest(offset, pending, pendingSize) == NI_READY && offset == 0);
+            }
+            FILE_VERIFY(pending != nullptr && pendingSize == sizeof(payload) &&
+                std::memcmp(pending, payload, sizeof(payload)) == 0);
+            m_watchedAddress = reinterpret_cast<uintptr_t>(pending);
+            m_watchedSize = pendingSize;
+            // 不调用 written 或 consumeOutput，正文保留到流析构时才清理。
+        }
+        FILE_VERIFY(m_observedFree == 1 && m_watchedAddress == 0 && m_exposed == 0);
+    }
     return true;
 }
 #endif
 
 bool NetInterfaceFileAuditTest::run()
 {
+#if defined(_WIN32) && defined(_DEBUG)
+    NetGatewayCrtHookScope hooks;
+    s_fileAuditOwner.store(CSystem::SystemThreadId(), std::memory_order_relaxed);
+#endif
     m_checks=0;
 #if defined(_WIN32) && defined(_DEBUG)
     // 精确CRT差量及故障注入仅在隔离main中执行。
 #endif
     FILE_VERIFY(codec() && boundaries() && cApi());
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_FILE_AUDIT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
     FILE_VERIFY(memory());
 #endif
     const uint32_t lengths[]={0,1,1023,1024,1025,8193,65537,262145};

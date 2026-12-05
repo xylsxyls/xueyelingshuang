@@ -15,6 +15,8 @@ struct NetTestBatchCase
     std::vector<std::string> m_arguments;
     // 完整套件最大等待毫秒
     uint32_t m_deadlineMs;
+    // JS子套件必须校验独立终态报告；原生/Wasm CSV沿用既有判定
+    bool m_jsReport;
     // 非空时记录NOT_RUN，不能执行后冒充通过
     std::string m_missing;
 
@@ -39,6 +41,11 @@ public:
     */
     static int run(int argc, char** argv);
 
+    /** 从实际批次目录提取全部需要JS终态报告的套件，不启动任何业务进程
+    @return 包括缺环境场景的稳定名称；供独立报告规则完整性自检
+    */
+    static std::vector<std::string> jsReportNames();
+
 private:
     /** 建立全目录，缺前提仍保留场景，不能靠删除用例使全量通过
     @param [in] options 已校验的独立参数
@@ -51,6 +58,15 @@ private:
     @return 带引号的JSON字符串
     */
     static std::string quote(const std::string& value);
+
+    /** 子树退出后验证JS终态报告，不执行或重试业务用例
+    @param [in] item 固定JS套件身份
+    @param [in] options 本批独占目录、Node和源码根
+    @param [out] error 失败原因，附独立校验器日志路径
+    @return 校验器按期限退出0、子树回收且输出唯一的本套件成功凭据时返回true
+    */
+    static bool jsReport(const NetTestBatchCase& item, const std::map<std::string, std::string>& options,
+        std::string& error);
 
     /** 覆盖本批次自有报告，并核对完整写入及关闭
     @param [in] filename 新批次目录下文件路径

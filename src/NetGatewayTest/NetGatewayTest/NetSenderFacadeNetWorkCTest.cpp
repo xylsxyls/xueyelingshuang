@@ -2,6 +2,7 @@
 #include "NetWork/NetSenderAPI.h"
 #include "NetSenderFacadeNetWorkCTest.h"
 #include "NetGatewaySuiteCases.h"
+#include "NetFacadeTestOwner.h"
 #include <cstdio>
 #include <stdexcept>
 
@@ -68,6 +69,17 @@ static void SenderUnitClosed(void* context, uint64_t generation, int32_t reason,
     ++static_cast<uint32_t*>(context)[3];
 }
 
+/** 销毁本用例未连接的客户端，成功后清空唯一拥有变量；不执行checkpoint
+@param [in,out] client 本提供方静止客户端
+@return 原始销毁结果
+*/
+static int32_t FacadeDestroyClient(NetSenderClientHandle& client)
+{
+    const int32_t result = netSenderClientDestroy(client);
+    if (result == NI_OK) { client = nullptr; }
+    return result;
+}
+
 void NetSenderFacadeNetWorkCTest::workC()
 {
     uint32_t checks = 0;
@@ -85,6 +97,7 @@ void NetSenderFacadeNetWorkCTest::workC()
     callbacks.frame = SenderUnitFrame;
     callbacks.closed = SenderUnitClosed;
     NetSenderClientHandle invalid = nullptr;
+    NetFacadeTestOwner<NetSenderClientHandle> invalidOwner(invalid, FacadeDestroyClient);
     SENDER_CHECK(netSenderClientCreate(nullptr, &invalid) == NI_INVALID_ARGUMENT && invalid == nullptr);
     SENDER_CHECK(netSenderClientCreate(&callbacks, nullptr) == NI_INVALID_ARGUMENT);
     callbacks.version = 0;
@@ -99,6 +112,8 @@ void NetSenderFacadeNetWorkCTest::workC()
     {
         NetSenderClientHandle first = nullptr;
         NetSenderClientHandle second = nullptr;
+        NetFacadeTestOwner<NetSenderClientHandle> firstOwner(first, FacadeDestroyClient);
+        NetFacadeTestOwner<NetSenderClientHandle> secondOwner(second, FacadeDestroyClient);
         SENDER_CHECK(netSenderClientCreate(&callbacks, &first) == NI_OK && first != nullptr);
         SENDER_CHECK(netSenderClientCreate(&callbacks, &second) == NI_OK && second != first);
         int32_t value = 1;
@@ -126,9 +141,28 @@ void NetSenderFacadeNetWorkCTest::workC()
         SENDER_CHECK(netSenderClientPostData(first, nullptr) == NI_INVALID_ARGUMENT);
         SENDER_CHECK(netSenderClientSendData(first, nullptr) == NI_INVALID_ARGUMENT);
         SENDER_CHECK(netSenderClientPoll(first) == NI_OK);
-        SENDER_CHECK(netSenderClientDestroy(first) == NI_OK);
+        SENDER_CHECK(FacadeDestroyClient(first) == NI_OK);
         SENDER_CHECK(netSenderClientState(second, &generation, &value) == NI_OK && generation == 0 && value == 0);
-        SENDER_CHECK(netSenderClientDestroy(second) == NI_OK);
+        SENDER_CHECK(FacadeDestroyClient(second) == NI_OK);
+    }
+    // 在真实创建/准备之后展开与取消、期限异常相同的栈，必须恢复拥有变量。
+    for (uint32_t phase = 0; phase < 2; ++phase)
+    {
+        NetSenderClientHandle unwound = nullptr;
+        try
+        {
+            NetFacadeTestOwner<NetSenderClientHandle> owner(unwound, FacadeDestroyClient);
+            SENDER_CHECK(netSenderClientCreate(&callbacks, &unwound) == NI_OK && unwound != nullptr);
+            if (phase != 0) { SENDER_CHECK(netSenderClientConfigureGateways(unwound, "127.0.0.1:1", nullptr) == NI_OK); }
+            throw 37;
+        }
+        catch (int marker)
+        {
+            if (marker != 37) { throw; }
+        }
+        const bool released = unwound == nullptr;
+        if (unwound != nullptr) { FacadeDestroyClient(unwound); }
+        SENDER_CHECK(released);
     }
     SENDER_CHECK(events[0] == 0 && events[1] == 0 && events[2] == 0 && events[3] == 0);
     #undef SENDER_CHECK

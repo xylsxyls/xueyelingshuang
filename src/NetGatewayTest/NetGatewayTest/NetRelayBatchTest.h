@@ -49,4 +49,6 @@ public:
     uint32_t m_limit;
     // 累计尚可接纳的容量，默认UINT32_MAX
     uint32_t m_budget;
+    // 首次宿主写返回前等待到的绝对毫秒，零表示不延迟
+    uint64_t m_writeReturnAt;
 };

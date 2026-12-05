@@ -39,6 +39,7 @@ void NetInterfaceConnectionTestCases::discoverySelection()
     NetInterfaceTlsOptions tls = {};
     uint32_t entropyCalls = 0;
     tls.entropyContext = &entropyCalls;
+    // context 借用 uint32_t 调用计数；未命名输出指针和长度不使用；计数后返回 NI_INVALID_STATE。
     tls.entropy = [](void* context, uint8_t*, uint32_t) -> int32_t
     {
         ++*static_cast<uint32_t*>(context);
@@ -517,7 +518,7 @@ void NetInterfaceConnectionTestCases::gatewayChannelLifecycle()
             NetInterfaceTlsTestPair::require(connected == NI_OK && peer == 1, "channel connect");
             if (mode == 1) { channel.close(1, NI_CANCELLED); }
             NetInterfaceTlsTestPair::require(!channel.poll() && listener.m_closed == 1 &&
-                listener.m_reason == (mode == 0 ? NI_NO_MEMORY : NI_CANCELLED), "double exception lost close or first reason");
+                listener.m_reason == (mode == 0 ? NI_INVALID_STATE : NI_CANCELLED), "double exception lost close or first reason");
         }
         for (uint32_t index = 0; index < 1000; ++index)
         {
@@ -576,7 +577,7 @@ void NetInterfaceConnectionTestCases::recoveryLifecycle()
         d.m_drain = true;
         RECOVERY_CHECK(s.bindGateway(&f, &d) == NI_OK);
         RECOVERY_CHECK(s.connectService(101, "127.0.0.1", 1, tls, hello, &l) ==
-            (index < 2 ? NI_NO_MEMORY : NI_INVALID_ARGUMENT));
+            (index < 2 ? NI_INVALID_STATE : NI_INVALID_ARGUMENT));
         RECOVERY_CHECK(s.generation() == 0 && l.m_generations.empty() && c.m_created == 0);
         RECOVERY_CHECK(!s.quiescent() && s.bindGateway(nullptr) == NI_INVALID_STATE);
         RECOVERY_CHECK(s.poll() && !s.poll() && s.quiescent());
@@ -603,7 +604,7 @@ void NetInterfaceConnectionTestCases::recoveryLifecycle()
             s.close(NI_TIMEOUT);
         }
         RECOVERY_CHECK(s.poll() && l.m_generations.size() == 1 && l.m_generations[0] == 1 &&
-            l.m_reasons[0] == (index < 2 ? NI_NO_MEMORY : NI_CANCELLED));
+            l.m_reasons[0] == (index < 2 ? NI_INVALID_STATE : NI_CANCELLED));
         for (uint32_t loop = 0; loop < 8; ++loop)
         {
             s.poll();
@@ -633,6 +634,45 @@ void NetInterfaceConnectionTestCases::recoveryLifecycle()
     RECOVERY_CHECK(fixedSession.sendData(wrongProduct) == NI_INVALID_ARGUMENT && unusedDiscovery.m_fault == 1);
     fixedSession.close(NI_CANCELLED);
     RECOVERY_CHECK(!fixedSession.poll() && fixedListener.m_generations.size() == 1);
+#ifndef __EMSCRIPTEN__
+    // 两次真实运输创建失败共用首次连接的预算；不写生产时钟或私有恢复状态。
+    NetClientSessionTestCounters retryCounters = {};
+    retryCounters.m_connectResult = NI_NOT_FOUND;
+    NetClientSessionTestFactory retryFactory(retryCounters);
+    NetClientSessionTestListener retryListener;
+    NetClientSession retrySession;
+    RECOVERY_CHECK(retrySession.bindGateway(&retryFactory) == NI_OK &&
+        retrySession.configureRecovery(1000, 1, 2) == NI_OK);
+    const uint64_t started = NetInterfaceConnectionTestCasesHelper::recoveryTestNow();
+    RECOVERY_CHECK(retrySession.connectService(101, "127.0.0.1", 1, tls, hello, &retryListener) == NI_OK);
+    while (retryCounters.m_connected < 2 &&
+        NetInterfaceConnectionTestCasesHelper::recoveryTestNow() - started < 750)
+    {
+        netTestCheckpoint();
+        retrySession.poll();
+        RECOVERY_CHECK(!retrySession.ready() && retryListener.m_other == 0);
+        CSystem::Sleep(1);
+    }
+    RECOVERY_CHECK(retryCounters.m_connected == 2 && retryCounters.m_created == 2 &&
+        retryListener.m_reasons.size() == 2 && retryListener.m_reasons[0] == NI_NOT_FOUND &&
+        retryListener.m_reasons[1] == NI_NOT_FOUND);
+    // 到首次预算后才再次poll，第二次失败不能把总预算顺延或创建第三条运输。
+    while (NetInterfaceConnectionTestCasesHelper::recoveryTestNow() - started < 1010)
+    {
+        netTestCheckpoint();
+        CSystem::Sleep(1);
+    }
+    for (uint32_t step = 0; !retrySession.quiescent() && step < 8; ++step)
+    {
+        retrySession.poll();
+    }
+    RECOVERY_CHECK(retrySession.quiescent() && retryCounters.m_created == 2 &&
+        retryCounters.m_destroyed == 2 && retryListener.m_reasons.size() == 3 &&
+        retryListener.m_reasons.back() == NI_TIMEOUT && retryListener.m_other == 0);
+    retrySession.shutdown();
+    RECOVERY_CHECK(!retrySession.poll() && retryListener.m_reasons.size() == 3);
+#endif
+
 #undef RECOVERY_CHECK
 }
 
@@ -733,7 +773,8 @@ void NetInterfaceConnectionTestCases::protocolSessionLifecycle()
         else if (mode == 4)
         {
             session.close(NI_CANCELLED);
-            P_CHECK(!session.ready() && listener.m_generations.size() == 1);
+            P_CHECK(!session.ready() && listener.m_generations.empty());
+            P_CHECK(!session.poll() && listener.m_generations.size() == 1 && listener.m_reasons[0] == NI_CANCELLED);
         }
         else if (mode == 5)
         {
@@ -769,8 +810,8 @@ void NetInterfaceConnectionTestCases::protocolSessionLifecycle()
         session.shutdown();
         P_CHECK(listener.m_generations.size() == 1 && listener.m_events.size() == 4);
     }
-    const uint32_t connectFaults[] = { 128, 256, 512 };
-    for (uint32_t index = 0; index < 3; ++index)
+    const uint32_t connectFaults[] = { 128, 256, 512, 2048 };
+    for (uint32_t index = 0; index < 4; ++index)
     {
         NetClientSessionTestChannel channel(server);
         NetClientSessionTestListener listener;
@@ -778,7 +819,7 @@ void NetInterfaceConnectionTestCases::protocolSessionLifecycle()
         channel.m_fault = connectFaults[index];
         P_CHECK(session.bindChannel(&channel) == NI_OK);
         P_CHECK(session.connect("mock", 1, tls, hello, &listener) ==
-            (index == 0 ? NI_PROTOCOL_ERROR : index == 1 ? NI_NO_MEMORY : NI_NOT_FOUND));
+            (index == 0 ? NI_PROTOCOL_ERROR : index == 1 ? NI_INVALID_STATE : index == 2 ? NI_NOT_FOUND : NI_NO_MEMORY));
         session.shutdown();
         P_CHECK(!session.poll() && listener.m_generations.empty() && listener.m_resultIds.empty() && listener.m_other == 0);
     }
@@ -837,7 +878,11 @@ void NetInterfaceConnectionTestCases::protocolSessionLifecycle()
         {
             session.poll();
         }
-        for (uint32_t index = 0; index < 128; ++index)
+        const uint64_t received = NetInterfaceConnectionTestCasesHelper::recoveryTestNow();
+        uint64_t forwarded = 99;
+        P_CHECK(received > 1 && session.beginForwardedRequest(101, 11, received - 1, 1, forwarded) == NI_TIMEOUT && forwarded == 0);
+        P_CHECK(session.beginForwardedRequest(101, 11, received, 60000, forwarded) == NI_OK && forwarded == 1);
+        for (uint32_t index = 1; index < 128; ++index)
         {
             uint64_t id = 0;
             P_CHECK(session.beginRequest(101, 11, 60000, id) == NI_OK && id == index + 1);

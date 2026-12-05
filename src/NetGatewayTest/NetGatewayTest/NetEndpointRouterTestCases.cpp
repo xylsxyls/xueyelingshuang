@@ -303,6 +303,7 @@ void NetEndpointRouterTestCases::routerLifecycle()
         NetEndpointRouter router(&services);
         NetInterfaceTlsOptions tls = {};
         tls.entropy = RouterTestEntropy;
+        tls.server = 1;
         R_CHECK(router.bindTransport(&transport) == NI_OK && router.localPort() == 0);
         transport.m_fault = 64;
         R_CHECK(router.poll()); // 尚未监听时，宿主静止不代表故障。

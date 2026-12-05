@@ -9,7 +9,7 @@
   <PropertyGroup Label="Globals">
     <ProjectGuid>{15F63186-3556-460F-A526-3B5F5363A3D4}</ProjectGuid>
     <RootNamespace>NetGatewayTestModules</RootNamespace>
-    <TestModule Condition="'$(TestModule)'==''">crypto</TestModule>
+    <TestModule Condition="'$(TestModule)'==''">proto</TestModule>
     <TestSdk Condition="'$(TestSdk)'==''">$(MSBuildThisFileDirectory)..\..\..</TestSdk>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -21,6 +21,32 @@
     <UseDebugLibraries Condition="'$(Configuration)'!='Debug'">false</UseDebugLibraries>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <NetGatewayFixtureRepository Condition="'$(NetGatewayFixtureRepository)'==''">$(MSBuildThisFileDirectory)..\..\..</NetGatewayFixtureRepository>
+    <NetGatewayFixtureGeneratedDir Condition="'$(NetGatewayFixtureGeneratedDir)'==''">$(NetGatewayFixtureRepository)\src\temp\NetGatewayTest\fixtures\shared\generated</NetGatewayFixtureGeneratedDir>
+    <NetGatewayFixtureCmake Condition="'$(NetGatewayFixtureCmake)'==''">$(PLATFORM_TEST_CMAKE)</NetGatewayFixtureCmake>
+    <NetGatewayFixtureCmake Condition="'$(NetGatewayFixtureCmake)'==''">cmake</NetGatewayFixtureCmake>
+    <NetGatewayFixtureOpenSsl Condition="'$(NetGatewayFixtureOpenSsl)'==''">$(NET_GATEWAY_TEST_OPENSSL)</NetGatewayFixtureOpenSsl>
+    <NetGatewayFixtureOpenSslArgument Condition="'$(NetGatewayFixtureOpenSsl)'!=''">"-DNET_PEER_FIXTURE_OPENSSL=$(NetGatewayFixtureOpenSsl)"</NetGatewayFixtureOpenSslArgument>
+    <NetGatewayFixtureGenerator Condition="'$(NetGatewayFixtureGenerator)'==''">$(MSBuildThisFileDirectory)NetGatewayFixtureSources.cmake</NetGatewayFixtureGenerator>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(NetGatewayFixtureRepository)\src\NetInterface\NetInterface\src;$(NetGatewayFixtureRepository)\src\NetServerManager\NetServerManager;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <Target Name="PrepareGatewayFixtureSources" BeforeTargets="ClCompile">
+    <Exec Command="&quot;$(NetGatewayFixtureCmake)&quot; &quot;-DNET_GATEWAY_REPOSITORY=$(NetGatewayFixtureRepository)&quot; &quot;-DNET_GATEWAY_FIXTURE_DIR=$(NetGatewayFixtureGeneratedDir)&quot; $(NetGatewayFixtureOpenSslArgument) -P &quot;$(NetGatewayFixtureGenerator)&quot;" />
+  </Target>
+  <ItemGroup>
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetInterface.cpp" Condition="'$(TestModule)'!='wire'" />
+    <None Include="NetGatewayFixtureSources.cmake" />
+    <None Include="NetGatewayFixtureClient.vcxproj" />
+    <None Include="NetGatewayFixtureServer.vcxproj" />
+    <None Include="NetGatewayFixtureGuard.vcxproj" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutDir>$(TestSdk)\lib\</OutDir>
     <IntDir>$(TestSdk)\src\temp\NetGatewayTestModules\$(Platform)\$(Configuration)\$(TestModule)\</IntDir>
@@ -38,7 +64,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <ProgramDataBaseFileName>$(IntDir)compiler.pdb</ProgramDataBaseFileName>
-      <AdditionalIncludeDirectories>$(TestSdk)\include;$(TestSdk)\include\protobuf;$(TestSdk)\include\mbedtls;$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetSenderTest\NetSenderTest;$(TestSdk)\include;$(TestSdk)\include\protobuf;$(TestSdk)\include\mbedtls;$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -47,12 +73,6 @@
       <AdditionalLibraryDirectories>$(TestSdk)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
-  <ItemGroup Condition="'$(TestModule)'=='crypto'">
-    <ClCompile Include="NetCryptoMain.cpp" />
-    <ClCompile Include="NetCryptoTestCases.cpp" />
-    <ClCompile Include="NetCryptoCertificateTest.cpp" />
-    <ClCompile Include="NetTestTlsCertificates.c" />
-  </ItemGroup>
   <ItemGroup Condition="'$(TestModule)'=='proto'">
     <ClCompile Include="NetGatewayProtoMain.cpp" />
     <ClCompile Include="NetInterfaceProtoTestCases.cpp" />
@@ -61,7 +81,6 @@
     <ClCompile Include="NetInterfaceModuleMain.cpp" />
     <ClCompile Include="NetInterfaceCppProbe.cpp" />
     <ClCompile Include="NetSenderProviderCProbe.c" />
-    <ClCompile Include="NetCryptoTestCases.cpp" />
     <ClCompile Include="NetInterfaceProtoTestCases.cpp" />
     <ClCompile Include="NetGatewaySuiteCases.cpp" />
   </ItemGroup>
@@ -77,17 +96,52 @@
     <ClCompile Include="NetTlsConsumerMain.cpp" />
     <ClCompile Include="NetInterfaceTlsTestCases.cpp" />
     <ClCompile Include="NetCompactTest.cpp" />
-    <ClCompile Include="NetCryptoTestCases.cpp" />
     <ClCompile Include="NetTestTlsCertificates.c" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(TestModule)'=='protobuf'">
-    <ClCompile Include="ProtoMessageManagerTest.cpp" />
   </ItemGroup>
   <ItemGroup Condition="'$(TestModule)'=='wire'">
     <ClCompile Include="ProtoMessageManagerWireTest.cpp" />
   </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(TestModule)'=='sender'">
+    <ClCompile>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetSenderTest\NetSenderTest;$(TestSdk)\include\libuv;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(TestModule)'=='sender'">
+    <ClCompile Include="NetIsolatedTest.cpp" />
+    <ClCompile Include="NetGatewayCrtHookScope.cpp" />
+    <ClInclude Include="NetGatewayCrtHookScope.h" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderGatewayModuleMain.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderInboundGatewayCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderManagedAccountCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderServiceWhiteBoxCases.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderTlsDeadlineCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderLinkOrderCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderLinkIdentityCase.cpp" />
+    <ClCompile Include="..\..\NetSenderTest\NetSenderTest\NetSenderPreparedLinkCase.cpp" />
+    <ClInclude Include="..\..\NetSenderTest\NetSenderTest\NetSenderPreparedLinkCase.h" />
+    <ClCompile Include="NetGatewayReceiveTest.cpp" />
+    <ClCompile Include="NetSenderServiceQueueTest.cpp" />
+    <ClCompile Include="NetSenderServiceProxyTest.cpp" />
+    <ClCompile Include="NetSenderServiceGatewayTest.cpp" />
+    <ClCompile Include="NetSenderServiceOutgoingTest.cpp" />
+    <ClCompile Include="NetClientSessionTest.cpp" />
+    <ClCompile Include="NetInterfaceConnectionTestCasesHelper.cpp" />
+    <ClCompile Include="NetInterfaceTlsTestCases.cpp" />
+    <ClCompile Include="NetLinkTestCases.cpp" />
+    <ClCompile Include="NetInterfaceLinkAuthTest.cpp" />
+    <ClCompile Include="NetInterfaceLinkAuditTest.cpp" />
+    <ClCompile Include="NetSenderLinkAuditTest.cpp" />
+    <ClCompile Include="NetTestTlsCertificates.c" />
+    <ClCompile Include="NetTestProcess.cpp" />
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetGatewayAuthority.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayIdentity.cpp" />
+  </ItemGroup>
   <Target Name="ValidateTestModule" BeforeTargets="ClCompile">
-    <Error Condition="!('$(TestModule)'=='crypto' Or '$(TestModule)'=='proto' Or '$(TestModule)'=='interface' Or '$(TestModule)'=='sdk' Or '$(TestModule)'=='tls' Or '$(TestModule)'=='protobuf' Or '$(TestModule)'=='wire')" Text="Unknown TestModule; select crypto/proto/interface/sdk/tls/protobuf/wire" />
+    <Error Condition="!('$(TestModule)'=='proto' Or '$(TestModule)'=='interface' Or '$(TestModule)'=='sdk' Or '$(TestModule)'=='tls' Or '$(TestModule)'=='wire' Or '$(TestModule)'=='sender')" Text="Unknown TestModule; select proto/interface/sdk/tls/wire/sender" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

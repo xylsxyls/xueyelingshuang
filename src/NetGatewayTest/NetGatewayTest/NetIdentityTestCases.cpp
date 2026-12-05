@@ -1,20 +1,10 @@
-﻿#include "NetIdentityTestCases.h"
+﻿#include "NetGatewayTestPlatform.h"
+#include "NetIdentityTestCases.h"
 #include "NetGatewayAuthorityTest.h"
 #include "NetGatewaySuiteCases.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "NetInterfaceTestAccess.h"
 #include <cstring>
-#ifndef __EMSCRIPTEN__
-#include "CSystem/CSystemAPI.h"
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <unistd.h>
-#include <sys/wait.h>
-#include <signal.h>
-#include <chrono>
-#endif
-#endif
 
 void NetIdentityTestCases::portableIdentity()
 {
@@ -43,6 +33,7 @@ void NetIdentityTestCases::portableIdentity()
         nullptr, key, request) != NI_OK && key.empty() && request.empty(), "entropy failure did not clear outputs");
 }
 
+#if NET_GATEWAY_TEST_DESKTOP
 void NetIdentityTestCases::authorityAndTls()
 {
     NetInterfaceTlsTestPair::require(NetGatewayAuthorityTest::identity() == NI_OK, "gateway identity audit failed");
@@ -52,3 +43,4 @@ void NetIdentityTestCases::managementAuthentication()
 {
     NetInterfaceTlsTestPair::require(NetGatewayAuthorityTest::management() == NI_OK, "gateway management audit failed");
 }
+#endif

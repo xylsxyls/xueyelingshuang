@@ -43,6 +43,8 @@ async function exercise(module, port) {
         allocations.push(pointer);
         return pointer;
     };
+    let link = 0, decoder = 0, socket = null;
+    try {
     const pointerBytes = memory.pointerBytes(module);
     const handles = allocate(pointerBytes * 2);
     const fields = allocate(24);
@@ -53,10 +55,10 @@ async function exercise(module, port) {
     const messageValue = allocate(4096);
     module.HEAPU8.fill(0, handles, handles + pointerBytes * 2);
     check(module._netTestInterfaceWasmLinkCreateClient(0, 0, 5000, handles) === 1, 'Create actual production Wasm link failed');
-    const link = memory.readPointer(module, handles);
+    link = memory.readPointer(module, handles);
     check(module._netTestInterfaceTunnelCreate(handles + pointerBytes) === 0, 'Create Wasm outer decoder failed');
-    const decoder = memory.readPointer(module, handles + pointerBytes);
-    const socket = new net.Socket();
+    decoder = memory.readPointer(module, handles + pointerBytes);
+    socket = new net.Socket();
     const chunks = [];
     let offset = 0;
     let inputBytes = 0;
@@ -94,7 +96,6 @@ async function exercise(module, port) {
         return Buffer.from(module.HEAPU8.subarray(messageValue, messageValue + size)).toString('utf8');
     };
 
-    try {
         while (!unavailable) {
             if (failure) throw failure;
             check(performance.now() < deadline, 'Production Wasm gateway test timed out');
@@ -184,11 +185,12 @@ async function exercise(module, port) {
             }
             if (!unavailable) await new Promise(resolve => setTimeout(resolve, 2));
         }
+        check(performance.now() < deadline, "Protocol reply completed after local deadline");
         return { pass: true, discovery, requestHigh: '81234567', requestLow: '89abcdef', unregisteredServiceRejected: true };
     } finally {
-        socket.destroy();
-        module._netTestInterfaceLinkDestroy(link);
-        module._netTestInterfaceTunnelDestroy(decoder);
+        if (socket) socket.destroy();
+        if (link) module._netTestInterfaceLinkDestroy(link);
+        if (decoder) module._netTestInterfaceTunnelDestroy(decoder);
         for (const pointer of allocations) module._free(pointer);
     }
 }
@@ -220,11 +222,11 @@ async function main() {
         check(stopped.code === 0 && !stopped.signal, 'Native v3 gateway did not stop normally');
     } finally {
         deadline.close();
-        if (gateway.child.exitCode === null && gateway.child.signalCode === null) gateway.child.kill();
+        gateway.cancel();
         await gateway.completed;
     }
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(result, null, 2));
     console.log('C++ protocol through test-only Wasm -> real TCP -> native v3 gateway: PASS');
 }
 
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

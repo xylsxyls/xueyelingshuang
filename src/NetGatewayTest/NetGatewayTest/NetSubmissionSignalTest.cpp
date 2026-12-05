@@ -41,6 +41,7 @@ bool NetSubmissionSignalTest::check()
             if (iteration % 3 == 2)
             {
                 // 输入均借用至join；只登记通知，不从第二线程驱动协议。
+                // 无参数、无返回值；从旁支线程登记同步票据观察者，将实际结果保存到 registered。
                 observer = std::thread([&]() { registered = queue.observeSynchronous(ticket, signal); });
             }
             NetSenderSubmissionCommand command = {};

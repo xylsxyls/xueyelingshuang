@@ -2,6 +2,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include "NetInterface/NetInterfaceAPI.h"
+#include "NetInterface/NetInterfaceMessage.h"
 #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
 #include "NetClientSessionTest.h"
 #include <cstdio>
@@ -12,6 +13,7 @@
 int NetGatewayChannelStateTest::check()
 {
     uint32_t checks = 0;
+    // pass 为独立预期，message 为借用说明；无返回值，累计检查数，失败抛出 runtime_error。
     const auto Check = [&checks](bool pass, const char* message)
     {
         ++checks;
@@ -19,6 +21,7 @@ int NetGatewayChannelStateTest::check()
     };
     NetInterfaceTlsOptions options = {};
     options.handshakeTimeoutMs = 5000;
+    // 未命名 context 不使用；向 bytes 的 size 字节填入固定测试值，返回 NI_OK，不用于安全身份。
     options.entropy = [](void*, uint8_t* bytes, uint32_t size) -> int32_t { std::memset(bytes, 0x41, size); return NI_OK; };
     try
     {
@@ -45,7 +48,7 @@ int NetGatewayChannelStateTest::check()
             {
                 Check(connected == NI_OK && peer == 1, "accepted connect");
                 if (mode == 1) { channel.close(1, NI_CANCELLED); }
-                Check(!channel.poll() && listener.m_closed == 1 && listener.m_reason == (mode == 0 ? NI_NO_MEMORY : NI_CANCELLED),
+                Check(!channel.poll() && listener.m_closed == 1 && listener.m_reason == (mode == 0 ? NI_INVALID_STATE : NI_CANCELLED),
                     "shutdown exception lost terminal or first reason");
             }
             for (uint32_t index = 0; index < 1000; ++index)
@@ -68,6 +71,16 @@ int NetGatewayChannelStateTest::check()
             std::memcpy(expected, transport.m_control, expectedSize);
 #if defined(_MSC_VER) && defined(_DEBUG)
             static uint32_t s_allocations = 0;
+            /** 仅统计普通分配，允许真实 CRT 操作继续。
+                @param [in] operation CRT 分配、重分配或释放操作
+                @param [in] 未命名指针 CRT 借用原块地址，本钩子不读取
+                @param [in] 未命名大小 CRT 请求字节数，本钩子不使用
+                @param [in] block CRT 块类别，仅统计 _NORMAL_BLOCK
+                @param [in] 未命名请求号 CRT 分配序号，本钩子不使用
+                @param [in] 未命名文件名 CRT 借用源文件名，本钩子不读取
+                @param [in] 未命名行号 CRT 源文件行号，本钩子不使用
+                @return 固定1，允许本次CRT操作
+            */
             const auto Hook = [](int operation, void*, size_t, int block, long, const unsigned char*, int) -> int
             {
                 if (operation == _HOOK_ALLOC && block == _NORMAL_BLOCK) { ++s_allocations; }
@@ -92,7 +105,7 @@ int NetGatewayChannelStateTest::check()
             channel.shutdown();
             Check(listener.m_closed == 1 && listener.m_reason == NI_OK, "normal close result");
         }
-        for (uint32_t mode = 0; mode < 10; ++mode)
+        for (uint32_t mode = 0; mode < 11; ++mode)
         {
             NetGatewayChannelTestTransport transport;
             NetGatewayChannelTestListener listener;
@@ -100,9 +113,12 @@ int NetGatewayChannelStateTest::check()
             uint64_t peer = 0;
             Check(channel.connect("127.0.0.1", 1, options, &listener, peer) == NI_OK && channel.poll(), "response setup");
             ProtoMessage message;
-            message.setCode(NI_OK);
-            message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(static_cast<uint64_t>(mode == 3 ? 2 : 1)));
-            message.setKeyValue(NI_GATEWAY_WINDOW, Variant(static_cast<int32_t>(mode == 4 ? 65537 : 65536)));
+            if (mode != 10)
+            {
+                message.setCode(NI_OK);
+            }
+            message.setKeyValue(NI_GATEWAY_CHANNEL, NetInterfaceMessage::encodeInteger(static_cast<uint64_t>(mode == 3 ? 2 : 1)));
+            message.setKeyValue(NI_GATEWAY_WINDOW, NetInterfaceMessage::encodeInteger(static_cast<int32_t>(mode == 4 ? 65537 : 65536)));
             std::string body;
             Check(message.toString(body), "response encoding");
             NetInterfaceFrame frame = {};
@@ -116,7 +132,7 @@ int NetGatewayChannelStateTest::check()
             if (mode == 2) { frame.m_payload = nullptr; }
             if (mode == 5) { frame.m_payloadSize = 16385; }
             Check(transport.m_listener->onLinkControl(7, frame), "response consumption");
-            if (mode >= 6)
+            if (mode >= 6 && mode < 10)
             {
                 if (mode == 6)
                 {
@@ -134,8 +150,11 @@ int NetGatewayChannelStateTest::check()
                 }
                 else
                 {
-                    message.setKeyValue(NI_GATEWAY_CREDIT_BYTES, Variant(static_cast<int32_t>(1)));
-                    if (mode == 9) { message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(static_cast<uint64_t>(2))); }
+                    message.setKeyValue(NI_GATEWAY_CREDIT_BYTES, NetInterfaceMessage::encodeInteger(static_cast<int32_t>(1)));
+                    if (mode == 9)
+                    {
+                        message.setKeyValue(NI_GATEWAY_CHANNEL, NetInterfaceMessage::encodeInteger(static_cast<uint64_t>(2)));
+                    }
                     Check(message.toString(body), "event encoding");
                     frame.m_kind = NI_EVENT;
                     frame.m_requestId = 0;

@@ -1,7 +1,9 @@
 ﻿#include "NetSenderTestClient.h"
 #include "NetServiceTestCases.h"
+#include "../../NetServerManager/NetServerManager/NetServerEnrollment.h"
 #ifdef _WIN32
 #include "NetGatewayTestCases.h"
+#include "NetServiceTestAccess.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #include "../../NetServerManager/NetServerManager/NetGatewayLocalServer.h"
@@ -50,6 +52,158 @@ static NetGatewayServiceCredential TestCredential(uint32_t product)
         credential.m_secret[index] = static_cast<uint8_t>(index * 7 + product * 31 + 1);
     }
     return credential;
+}
+
+template struct NetServiceTestMember<NetServiceLocalTransportTag, &NetGatewayLocalServer::m_local>;
+template struct NetServiceTestMember<NetServiceLocalStateTag, &NetSenderLocal::m_state>;
+
+NetServiceRegistrationEvent::NetServiceRegistrationEvent() :
+m_peer(0), m_pid(0), m_readies(0), m_frames(0), m_closes(0), m_reason(0),
+m_product(0), m_registration(false), m_body()
+{
+}
+
+bool NetServiceRegistrationEvent::rejected(uint32_t product, uint32_t mode) const
+{
+    if ((mode != 2 && mode != 3) || m_peer == 0 || m_pid <= 0 || m_readies != 1 ||
+        m_frames != 1 || m_closes != 1 || !m_registration || m_product != product ||
+        m_reason != (mode == 2 ? NI_PROTOCOL_ERROR : NI_INVALID_ARGUMENT))
+    {
+        return false;
+    }
+    const uint8_t prefix[] = { 'N', 'I', 'S', '2', 0, 0, 0, 32 };
+    if (std::memcmp(m_body, prefix, sizeof(prefix)) != 0) { return false; }
+    for (uint32_t index = 0; index < 32; ++index)
+    {
+        uint8_t expected = static_cast<uint8_t>(index * 7 + product * 31 + 1);
+        if (mode == 2 && index == 0) { expected ^= 0xff; }
+        if (m_body[8 + index] != expected) { return false; }
+    }
+    for (uint32_t index = 40; index < 48; ++index)
+    {
+        if (m_body[index] != 0) { return false; }
+    }
+    return true;
+}
+
+NetServiceRegistrationObserver::NetServiceRegistrationObserver(NetGatewayLocalServer& gateway) :
+m_state(nullptr), m_previous(nullptr), m_count(0), m_bad(false)
+{
+    NetSenderLocal& local = gateway.*netServiceTestMember(NetServiceLocalTransportTag());
+    m_state = local.*netServiceTestMember(NetServiceLocalStateTag());
+    if (m_state == nullptr || m_state->m_listener == nullptr)
+    {
+        throw std::runtime_error("Registration observer requires a live original listener");
+    }
+    m_previous = m_state->m_listener;
+    m_state->m_listener = this;
+}
+
+NetServiceRegistrationObserver::~NetServiceRegistrationObserver()
+{
+    if (m_state->m_listener == this) { m_state->m_listener = m_previous; }
+}
+
+NetServiceRegistrationEvent* NetServiceRegistrationObserver::find(uint64_t peer)
+{
+    for (uint32_t index = 0; index < m_count; ++index)
+    {
+        if (m_events[index].m_peer == peer) { return &m_events[index]; }
+    }
+    m_bad = true;
+    return nullptr;
+}
+
+void NetServiceRegistrationObserver::onLocalReady(uint64_t peer, int32_t pid)
+{
+    bool duplicate = false;
+    for (uint32_t index = 0; index < m_count; ++index)
+    {
+        if (m_events[index].m_peer == peer || m_events[index].m_pid == pid) { duplicate = true; }
+    }
+    if (peer == 0 || pid <= 0 || duplicate || m_count == 3) { m_bad = true; }
+    else
+    {
+        NetServiceRegistrationEvent& event = m_events[m_count++];
+        event.m_peer = peer;
+        event.m_pid = pid;
+        event.m_readies = 1;
+    }
+    m_previous->onLocalReady(peer, pid);
+}
+
+bool NetServiceRegistrationObserver::onLocalFrame(uint64_t peer, const NetInterfaceFrame& frame)
+{
+    NetServiceRegistrationEvent* event = find(peer);
+    if (event != nullptr)
+    {
+        ++event->m_frames;
+        event->m_product = frame.m_productId;
+        event->m_registration = frame.m_kind == NI_HELLO && frame.m_messageType == 3 &&
+            frame.m_requestId == 0 && frame.m_payload != nullptr && frame.m_payloadSize == 48;
+        if (event->m_registration) { std::memcpy(event->m_body, frame.m_payload, sizeof(event->m_body)); }
+    }
+    return m_previous->onLocalFrame(peer, frame);
+}
+
+void NetServiceRegistrationObserver::onLocalClosed(uint64_t peer, int32_t reason)
+{
+    NetServiceRegistrationEvent* event = find(peer);
+    if (event != nullptr)
+    {
+        ++event->m_closes;
+        event->m_reason = reason;
+        if (event->m_closes != 1) { m_bad = true; }
+    }
+    m_previous->onLocalClosed(peer, reason);
+}
+
+bool NetServiceRegistrationObserver::rejected(int32_t pid, uint32_t product, uint32_t mode) const
+{
+    if (m_bad || pid <= 0) { return false; }
+    for (uint32_t index = 0; index < m_count; ++index)
+    {
+        if (m_events[index].m_pid == pid) { return m_events[index].rejected(product, mode); }
+    }
+    return false;
+}
+
+void NetServiceRegistrationObserver::checkContract()
+{
+    for (uint32_t mode = 2; mode <= 3; ++mode)
+    {
+        NetServiceRegistrationEvent valid;
+        valid.m_peer = 7; valid.m_pid = 17; valid.m_readies = valid.m_frames = valid.m_closes = 1;
+        valid.m_registration = true;
+        valid.m_product = mode == 2 ? 0 : 4;
+        valid.m_reason = mode == 2 ? NI_PROTOCOL_ERROR : NI_INVALID_ARGUMENT;
+        const uint8_t prefix[] = { 'N', 'I', 'S', '2', 0, 0, 0, 32 };
+        std::memcpy(valid.m_body, prefix, sizeof(prefix));
+        for (uint32_t index = 0; index < 32; ++index)
+        {
+            valid.m_body[8 + index] = static_cast<uint8_t>(index * 7 + valid.m_product * 31 + 1);
+        }
+        if (mode == 2) { valid.m_body[8] ^= 0xff; }
+        CheckService(valid.rejected(valid.m_product, mode), "registration observer valid refusal");
+        const int32_t reasons[] = { NI_OK, NI_TIMEOUT, NI_INVALID_STATE, NET_INTERFACE_TLS_TIMEOUT };
+        for (int32_t reason : reasons)
+        {
+            NetServiceRegistrationEvent invalid = valid;
+            invalid.m_reason = reason;
+            CheckService(!invalid.rejected(valid.m_product, mode), "registration observer accepted unrelated close");
+        }
+        for (uint32_t fault = 0; fault < 6; ++fault)
+        {
+            NetServiceRegistrationEvent invalid = valid;
+            if (fault == 0) { invalid.m_closes = 0; }
+            if (fault == 1) { invalid.m_closes = 2; }
+            if (fault == 2) { invalid.m_frames = 0; }
+            if (fault == 3) { invalid.m_body[7] ^= 1; }
+            if (fault == 4) { invalid.m_body[8] ^= 1; }
+            if (fault == 5) { invalid.m_body[47] = 1; }
+            CheckService(!invalid.rejected(valid.m_product, mode), "registration observer accepted missing or invalid evidence");
+        }
+    }
 }
 
 NetServiceTestProbe::NetServiceTestProbe(uint32_t product, Semaphore& ready) : m_service(nullptr), m_readySignal(&ready),
@@ -190,18 +344,25 @@ int NetServiceTestCases::childMain(int32_t parent, uint32_t product, uint32_t mo
         }
         if (host.m_probe.m_closed)
         {
-            return mode != 1 && !host.m_probe.m_ready ? 0 : 42;
+            return mode != 1 && !host.m_probe.m_ready &&
+                std::chrono::steady_clock::now() - start < std::chrono::seconds(9) ? 0 : 42;
         }
         if (stop.processWait(0))
         {
-            return mode == 1 && host.m_probe.m_ready && !host.m_probe.m_pending ? 0 : 43;
+            return mode == 1 && host.m_probe.m_ready && !host.m_probe.m_pending &&
+                std::chrono::steady_clock::now() - start < std::chrono::seconds(9) ? 0 : 43;
         }
         Sleep(1);
     }
     return 44;
 }
 
-NetServiceTestChild::NetServiceTestChild(uint32_t product, uint32_t mode) : m_process(nullptr), m_ready(false)
+int32_t NetServiceTestChild::pid() const
+{
+    return static_cast<int32_t>(m_child.information().dwProcessId);
+}
+
+NetServiceTestChild::NetServiceTestChild(uint32_t product, uint32_t mode) : m_ready(false)
 {
     const int32_t pid = CSystem::currentProcessPid();
     m_readySignal.createProcessSemaphore(ServiceSignalName("ready", pid, product, mode), 1);
@@ -213,28 +374,17 @@ NetServiceTestChild::NetServiceTestChild(uint32_t product, uint32_t mode) : m_pr
     args << L'"' << path << L"\" --service-child=" << pid << L" --service-product=" << product <<
         L" --service-mode=" << mode;
     std::wstring command = args.str();
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION child = {};
-    CheckService(CreateProcessW(path, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &startup, &child) != FALSE, "service test child create");
-    CloseHandle(child.hThread);
-    m_process = child.hProcess;
+    CheckService(m_child.start(path, command), "service test child create");
 }
 
 NetServiceTestChild::~NetServiceTestChild()
 {
-    if (m_process != nullptr)
+    const HANDLE process = m_child.information().hProcess;
+    if (process != nullptr && WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
     {
         m_stopSignal.tryProcessSignal();
-        if (WaitForSingleObject(m_process, 2000) == WAIT_TIMEOUT)
-        {
-            TerminateProcess(m_process, 45);
-            WaitForSingleObject(m_process, 2000);
-        }
-        CloseHandle(m_process);
+        // 先给服务正常收尾的机会；成员拥有者随后确认整棵进程树退出。
+        WaitForSingleObject(process, 2000);
     }
 }
 
@@ -247,14 +397,14 @@ bool NetServiceTestChild::ready()
 uint32_t NetServiceTestChild::exitCode() const
 {
     DWORD code = 0;
-    CheckService(GetExitCodeProcess(m_process, &code) != FALSE, "service test child status");
+    CheckService(GetExitCodeProcess(m_child.information().hProcess, &code) != FALSE, "service test child status");
     return code;
 }
 
 uint32_t NetServiceTestChild::stop()
 {
     CheckService(m_stopSignal.tryProcessSignal() == 0, "service test stop signal");
-    CheckService(WaitForSingleObject(m_process, 2000) == WAIT_OBJECT_0, "service test stop timeout");
+    CheckService(WaitForSingleObject(m_child.information().hProcess, 2000) == WAIT_OBJECT_0, "service test stop timeout");
     return exitCode();
 }
 
@@ -329,8 +479,10 @@ void NetServiceTestCases::nestedProcesses()
 
 void NetServiceTestCases::rejectedServices()
 {
+    NetServiceRegistrationObserver::checkContract();
     NetGatewayLocalServer runtime;
     StartServiceGateway(runtime);
+    NetServiceRegistrationObserver observer(runtime);
     NetServiceTestChild product(4, 1);
     while (!product.ready())
     {
@@ -348,7 +500,9 @@ void NetServiceTestCases::rejectedServices()
         Sleep(1);
     }
     CheckService(wrong.exitCode() == 0 && duplicate.exitCode() == 0 && runtime.serviceCount() == 1 &&
-        product.exitCode() == STILL_ACTIVE, "rejected service registered or replaced live product");
+        product.exitCode() == STILL_ACTIVE &&
+        observer.rejected(wrong.pid(), 0, 2) && observer.rejected(duplicate.pid(), 4, 3),
+        "service refusal lacks exact server authentication or duplicate-product evidence");
     CheckService(product.stop() == 0, "original service lost authentication");
     runtime.shutdown();
 }
@@ -359,10 +513,8 @@ int NetServiceTestCases::standaloneMain(int32_t gatewayPid, uint32_t product)
     ready.createProcessSemaphore(ServiceSignalName("standalone", CSystem::currentProcessPid(), product, 4), 1);
     NetServiceTestHost host(product, ready);
     host.m_probe.m_expectedPlatform = 1;
-    const auto credential = TestCredential(product);
-    auto tls = NetInterfaceTlsTestPair::options(false, "localhost");
-    CheckService(host.m_service.connect(gatewayPid, tls, product, credential.m_secret, &host.m_probe) == NI_OK,
-        "standalone service connect");
+    CheckService(host.m_service.connectManaged(gatewayPid, product, NetServerEnrollment::proof, nullptr, &host.m_probe) == NI_OK,
+        "standalone managed service connect");
     const auto start = std::chrono::steady_clock::now();
     bool announced = false;
     while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 10000)
@@ -445,11 +597,7 @@ int NetServiceTestCases::desktopClientMain(int32_t gatewayPid)
             throw std::runtime_error("desktop gateway backend configuration");
         }
         std::memset(options.m_network.device, 0x42, 16);
-        auto tls = NetInterfaceTlsTestPair::options(false, "localhost");
-        tls.entropy = nullptr;
-        tls.entropyContext = nullptr;
-        options.m_network.tls = tls;
-        CheckService(sender.connectGateway(options, &events) == NI_OK, "desktop NetSenderTestClient<NetSender, NetSenderClient> gateway connect");
+        CheckService(sender.connectServiceGateway(4, options, &events) == NI_OK, "desktop service gateway connect");
         const auto start = std::chrono::steady_clock::now();
         while (events.m_results == 0 && !events.m_bad && events.m_closes == 0 &&
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 9000)
@@ -457,6 +605,8 @@ int NetServiceTestCases::desktopClientMain(int32_t gatewayPid)
             sender.pollGateway();
             Sleep(1);
         }
+        const bool delivered = !events.m_bad && events.m_results == 1 &&
+            std::chrono::steady_clock::now() - start < std::chrono::seconds(9);
         sender.closeGateway(0);
         while (events.m_closes == 0 &&
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 9500)
@@ -464,8 +614,10 @@ int NetServiceTestCases::desktopClientMain(int32_t gatewayPid)
             sender.pollGateway();
             Sleep(1);
         }
+        const bool completed = delivered && !events.m_bad && events.m_results == 1 && events.m_closes == 1 &&
+            std::chrono::steady_clock::now() - start < std::chrono::milliseconds(9500);
         sender.uninitGateway();
-        if (!events.m_bad && events.m_results == 1 && events.m_closes == 1) result = 0;
+        if (completed && !events.m_bad && events.m_results == 1 && events.m_closes == 1) result = 0;
         std::printf("DESKTOP_CLIENT_RESULT code=%d results=%u closes=%u bad=%u\n", result,
             events.m_results, events.m_closes, events.m_bad ? 1U : 0U);
         std::fflush(stdout);

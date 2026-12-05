@@ -26,6 +26,8 @@ public:
     std::atomic<uint32_t> m_received[16];
     // 每个生产者真实提交回调的次数，结束时核对不遗漏。
     std::atomic<uint32_t> m_sent[16];
+    // 每个生产者允许的未消费包数；正常为四包，停止后的拒绝验证放行余量
+    std::atomic<uint32_t> m_window;
     // 任务完成计数，不代替join。
     std::atomic<uint32_t> m_done;
     // 所有任务进入后统一放行，避免把线程创建先后误记为并发公平性。

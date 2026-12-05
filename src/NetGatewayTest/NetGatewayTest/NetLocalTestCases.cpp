@@ -1,4 +1,5 @@
-﻿#include "NetLocalTestCases.h"
+﻿#include "NetInterfaceIpcAuditOwner.h"
+#include "NetLocalTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "CSystem/CSystemAPI.h"
@@ -105,6 +106,11 @@ void NetLocalTestProbe::onLocalClosed(uint64_t peer, int32_t reason)
     m_reason = reason;
 }
 
+bool NetLocalTestProbe::rejectedCertificate() const
+{
+    return !m_bad && !m_ready && m_received == 0 && m_closed == 1 && m_reason == NET_INTERFACE_TLS_PROTOCOL;
+}
+
 NetLocalTestHost::NetLocalTestHost(bool server) : m_probe(server), m_local(m_inbox)
 {
     m_probe.m_local = &m_local;
@@ -134,6 +140,7 @@ int NetLocalTestCases::childMain(int32_t parent, int32_t mode)
     NetInterfaceTlsOptions options = NetInterfaceTlsTestPair::options(false, "localhost", mode == 2);
     uint64_t peer = 0;
     CheckLocal(host.m_local.connect(parent, options, &host.m_probe, peer) == NI_OK, "local client connect");
+    host.m_probe.m_peer = peer;
     const uint64_t deadline = LocalTestNow() + 9000;
     uint32_t sent = 0;
     bool bye = false;
@@ -144,7 +151,7 @@ int NetLocalTestCases::childMain(int32_t parent, int32_t mode)
         CheckLocal(!host.m_probe.m_bad, "local client invalid response");
         if (mode == 2 && host.m_probe.m_closed != 0)
         {
-            return !host.m_probe.m_ready && host.m_probe.m_received == 0 && host.m_probe.m_reason < 0 ? 0 : 21;
+            return host.m_probe.rejectedCertificate() && LocalTestNow() < deadline ? 0 : 21;
         }
         if (mode == 1 && host.m_probe.m_ready && host.m_probe.m_closed == 0)
         {
@@ -182,7 +189,7 @@ int NetLocalTestCases::childMain(int32_t parent, int32_t mode)
             }
             if (host.m_probe.m_done)
             {
-                return sawBusy ? 0 : 22;
+                return sawBusy && LocalTestNow() < deadline ? 0 : 22;
             }
         }
         if (host.m_probe.m_closed != 0)
@@ -208,63 +215,47 @@ static void RunLocalChild(int32_t mode)
     std::wostringstream args;
     args << L'"' << path << L"\" --local-child=" << CSystem::currentProcessPid() << L" --local-mode=" << mode;
     std::wstring command = args.str();
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION child = {};
-    CheckLocal(CreateProcessW(path, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &startup, &child) != FALSE, "local child create");
-    CloseHandle(child.hThread);
+    NetInterfaceIpcAuditOwner owner;
+    CheckLocal(owner.start(path, command), "local child create");
+    const PROCESS_INFORMATION& child = owner.information();
     bool terminated = false;
-    try
+    for (;;)
     {
-        while (WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT ||
-            (mode == 3 && host.m_probe.m_closed == 0))
+        const DWORD waited = WaitForSingleObject(child.hProcess, 0);
+        CheckLocal(waited == WAIT_TIMEOUT || waited == WAIT_OBJECT_0, "observe owned local child");
+        if (waited == WAIT_OBJECT_0 && (mode != 3 || host.m_probe.m_closed != 0)) { break; }
+        netTestCheckpoint();
+        host.m_local.poll();
+        CheckLocal(!host.m_probe.m_bad, "local server invalid message");
+        if (mode == 3 && host.m_probe.m_ready && !terminated)
         {
-            netTestCheckpoint();
-            host.m_local.poll();
-            CheckLocal(!host.m_probe.m_bad, "local server invalid message");
-            if (mode == 3 && host.m_probe.m_ready && !terminated)
-            {
-                // 只结束本用例创建的进程，然后产生待确认密文，验证固定5秒期限。
-                CheckLocal(TerminateProcess(child.hProcess, 31) != FALSE, "terminate owned local child");
-                WaitForSingleObject(child.hProcess, 2000);
-                terminated = true;
-                std::vector<uint8_t> payload(1048576, 0x72);
-                NetInterfaceFrame frame = {};
-                frame.m_kind = NI_EVENT;
-                frame.m_payload = payload.data();
-                frame.m_payloadSize = static_cast<uint32_t>(payload.size());
-                CheckLocal(host.m_local.send(host.m_probe.m_peer, frame) == NI_OK, "local dead peer queue");
-            }
-            Sleep(1);
+            // 只结束本用例创建的进程，然后产生待确认密文，验证固定5秒期限。
+            CheckLocal(TerminateProcess(child.hProcess, 31) != FALSE, "terminate owned local child");
+            CheckLocal(WaitForSingleObject(child.hProcess, 2000) == WAIT_OBJECT_0, "confirm local child exit");
+            terminated = true;
+            std::vector<uint8_t> payload(1048576, 0x72);
+            NetInterfaceFrame frame = {};
+            frame.m_kind = NI_EVENT;
+            frame.m_payload = payload.data();
+            frame.m_payloadSize = static_cast<uint32_t>(payload.size());
+            CheckLocal(host.m_local.send(host.m_probe.m_peer, frame) == NI_OK, "local dead peer queue");
         }
-        DWORD exitCode = 0;
-        CheckLocal(GetExitCodeProcess(child.hProcess, &exitCode) != FALSE, "local child exit code");
-        if (mode == 3)
-        {
-            CheckLocal(terminated && host.m_probe.m_closed == 1 && host.m_probe.m_reason < 0 &&
-                host.m_local.peerCount() == 0, "local dead peer not reclaimed");
-        }
-        else
-        {
-            CheckLocal(exitCode == 0, "local child rejected TLS transfer");
-            CheckLocal(mode == 2 ? host.m_probe.m_received == 0 : host.m_probe.m_done && host.m_probe.m_received == 8,
-                "local transfer incomplete");
-        }
+        Sleep(1);
     }
-    catch (...)
+    DWORD exitCode = 0;
+    CheckLocal(GetExitCodeProcess(child.hProcess, &exitCode) != FALSE, "local child exit code");
+    if (mode == 3)
     {
-        if (WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT)
-        {
-            TerminateProcess(child.hProcess, 32);
-            WaitForSingleObject(child.hProcess, 2000);
-        }
-        CloseHandle(child.hProcess);
-        throw;
+        CheckLocal(terminated && exitCode == 31 && host.m_probe.m_closed == 1 && host.m_probe.m_reason < 0 &&
+            host.m_local.peerCount() == 0, "local dead peer not reclaimed");
     }
-    CloseHandle(child.hProcess);
+    else
+    {
+        CheckLocal(exitCode == 0, "local child rejected TLS transfer");
+        CheckLocal(mode == 2 ? host.m_probe.m_received == 0 : host.m_probe.m_done && host.m_probe.m_received == 8,
+            "local transfer incomplete");
+    }
+    CheckLocal(owner.close(), "reap local IPC test child");
 }
 
 void NetLocalTestCases::transfer()
@@ -274,6 +265,21 @@ void NetLocalTestCases::transfer()
 
 void NetLocalTestCases::certificateRejection()
 {
+    const int32_t unrelated[] = { NI_TIMEOUT, NI_INVALID_STATE, NI_PROTOCOL_ERROR, NET_INTERFACE_TLS_TIMEOUT,
+        NET_INTERFACE_TLS_MEMORY, NET_INTERFACE_TLS_TRUNCATED, NET_INTERFACE_TLS_STATE };
+    for (int32_t reason : unrelated)
+    {
+        NetLocalTestProbe probe(false);
+        probe.onLocalClosed(7, reason);
+        CheckLocal(!probe.rejectedCertificate(), "wrong-root observer accepted an unrelated failure");
+    }
+    NetLocalTestProbe probe(false);
+    CheckLocal(!probe.rejectedCertificate(), "wrong-root observer accepted a missing terminal");
+    probe.onLocalClosed(7, NET_INTERFACE_TLS_PROTOCOL);
+    CheckLocal(probe.rejectedCertificate(), "wrong-root observer rejected the expected unique TLS failure");
+    probe.onLocalClosed(7, NET_INTERFACE_TLS_PROTOCOL);
+    CheckLocal(!probe.rejectedCertificate(), "wrong-root observer accepted duplicate terminal");
+
     RunLocalChild(2);
 }
 

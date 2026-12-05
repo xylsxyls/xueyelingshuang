@@ -77,6 +77,12 @@ public:
     static uint32_t m_allocations;
     // 释放钩子发现仍包含测试明文标记的内存块次数，期望为0
     static uint32_t m_exposed;
+    // 本轮公共接口借用正文的地址，只在其所属分配释放前核对；0 表示未登记或已经观察释放
+    static uintptr_t m_watchedAddress;
+    // 本轮正文视图的有效字节数，不包含分配器保留的额外容量
+    static uint32_t m_watchedSize;
+    // 释放钩子实际命中本轮正文视图的次数，必须恰好为 1
+    static uint32_t m_observedFree;
 #endif
 
 public:

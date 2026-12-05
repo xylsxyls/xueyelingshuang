@@ -6,8 +6,11 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { start: observe } = require('./NetTestProcessHost');
+const { start: gatewayStart } = require('./local_link_gateway_process_test');
+const fixture = require('./NetGatewayFixture');
 const { performance } = require('node:perf_hooks');
+const NetTestDeadline = require('./NetTestDeadline');
 
 // Shared fixtures for account process tests; importing this file does not start processes.
 // Test databases are always random and separate from the production account schema.
@@ -44,6 +47,7 @@ async function probePasswordRoute(runtime, network, product, deadline, protocol)
         [A.ACCOUNT_VERIFY_PASSWORD_SMS, [[A.ACCOUNT_FIELD_CHALLENGE, 'b'.repeat(32)], [A.ACCOUNT_FIELD_CODE, '123456']]]
     ];
     for (const [operation, fields] of cases) {
+        if (deadline) deadline.check();
         const message = new NetInterfaceMessage(runtime);
         let body;
         try {
@@ -66,13 +70,10 @@ async function probePasswordRoute(runtime, network, product, deadline, protocol)
     }
 }
 
-async function bounded(promise, ms, label) {
-    let timer;
-    try {
-        return await Promise.race([promise, new Promise((resolve, reject) => {
-            timer = setTimeout(() => reject(new Error(label + ' timeout')), ms);
-        })]);
-    } finally { clearTimeout(timer); }
+async function bounded(promise, ms, label, deadline) {
+    const local = new NetTestDeadline(ms, label);
+    try { return await local.wait(deadline ? deadline.wait(promise) : promise); }
+    finally { local.close(); }
 }
 
 async function main() {
@@ -89,117 +90,104 @@ async function main() {
     if (!args['--instant'] || ['--gateway', '--account', '--report'].some(key => !path.isAbsolute(args[key] || ''))) {
         throw new Error('Required absolute --gateway, --account, --report and --instant');
     }
-    const root = path.resolve(__dirname, '../../..');
-    const certificates = path.join(root, 'src/NetGatewayTest/NetGatewayTest');
-    const directory = path.join(path.dirname(args['--report']), 'owned-' + crypto.randomBytes(8).toString('hex'));
-    fs.mkdirSync(directory, { recursive: true });
-    const secret = crypto.randomBytes(32).toString('hex');
-    const secretFile = path.join(directory, 'account-secret.txt');
-    const servicesFile = path.join(directory, 'gateway-services.txt');
+    assert.ok(!fs.existsSync(args['--report']), 'Use a fresh report');
+    const directory = args['--report'] + '.owned';
+    fs.mkdirSync(directory);
     const database = createMysqlTestConfig(args['--mysql-config'], path.join(directory, 'AccountServer.ini'));
-    fs.writeFileSync(secretFile, secret, { flag: 'wx', mode: 0o600 });
-    fs.writeFileSync(servicesFile, '0=' + secret, { flag: 'wx', mode: 0o600 });
     const children = new Set();
-    const report = { engine: 'actual Windows gateway and AccountServer IPC/TLS', cases: [], artifacts: directory };
+    const report = { engine: 'actual NTW3 gateway and AccountServer IPC/TLS', cases: [], artifacts: directory };
+    const deadline = new NetTestDeadline(90000, 'Account service process test');
+    const wait = (pending, ms, label) => bounded(pending, ms, label, deadline);
     let cancelled = false;
     const cancel = () => {
         cancelled = true;
-        for (const child of children) fs.writeFileSync(child.stopFile, 'cancel');
+        deadline.close();
+        for (const child of children) {
+            try { fs.writeFileSync(child.stopFile, 'cancel'); } catch (error) { report.cleanupError = error.message; }
+        }
     };
     process.on('SIGINT', cancel);
     process.on('SIGTERM', cancel);
 
-    function start(executable, options, expression, name) {
+    function start(executable, options, expression, name, manager = false) {
+        deadline.check();
+        fixture.verify(executable);
+        deadline.check();
         const stopFile = path.join(directory, name + '-stop.txt');
-        const child = spawn(executable, options.concat(['--stop-file=' + stopFile, '--run-for-ms=30000']),
-            { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], cwd: path.dirname(executable) });
-        const record = { child, stopFile, stdout: '', stderr: '', exited: false };
-        let readyResolve;
-        let readyReject;
-        record.ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
-        record.exit = new Promise((resolve, reject) => {
-            child.on('error', error => { readyReject(error); reject(error); });
-            child.on('exit', (code, signal) => {
-                record.exited = true;
-                readyReject(new Error(`${name} exited ${code} ${signal}: ${record.stderr}`));
-                resolve({ code, signal });
-            });
-        });
-        record.exit.catch(() => {});
-        record.ready.catch(() => {});
-        child.stdout.on('data', bytes => {
-            record.stdout += bytes.toString();
-            const match = expression.exec(record.stdout);
-            if (match) readyResolve(match);
-        });
-        child.stderr.on('data', bytes => { record.stderr += bytes.toString(); });
+        const record = (manager ? gatewayStart : observe)(executable,
+            options.concat(['--stop-file=' + stopFile, '--run-for-ms=30000']), name, directory, expression);
+        record.stopFile = stopFile;
         children.add(record);
         return record;
     }
 
     async function stop(record, name) {
+        deadline.check();
         const began = performance.now();
         fs.writeFileSync(record.stopFile, 'stop');
-        // The legacy IPC host takes about five seconds to drain; keep a bounded
-        // deadline with cleanup margin, as in the account recovery process test.
-        const result = await bounded(record.exit, 12000, name + ' graceful exit');
-        assert.equal(result.code, 0, record.stderr);
+        const result = await wait(record.completed, 12000, name + ' graceful exit');
+        assert.equal(result.code, 0, result.stdout + result.stderr);
         assert.equal(result.signal, null);
         children.delete(record);
         report[name] = { pid: record.child.pid, stopElapsedMs: Math.round(performance.now() - began),
-            stdout: record.stdout, stderr: record.stderr };
+            stdout: result.stdout, stderr: result.stderr };
+        return result;
     }
 
     const began = performance.now();
     const entry = { id: 1, name: '实际账号服务认证注册、重启恢复与有序退出', state: 'PASS' };
     try {
-        const gateway = start(args['--gateway'], ['--protocol=2', '--listen=127.0.0.1', '--port=0', '--services=' + servicesFile,
-            '--certificate=' + path.join(certificates, 'NetTestTlsServer.crt'),
-            '--private-key=' + path.join(certificates, 'NetTestTlsServer.key')], /GATEWAY_READY port=(\d+) pid=(\d+)/, 'gateway');
-        const listening = await bounded(gateway.ready, 10000, 'gateway registration startup');
+        const gateway = start(args['--gateway'], ['--protocol=3', '--listen=127.0.0.1', '--port=0',
+            '--identity-directory=' + path.join(directory, 'identity')],
+            /^GATEWAY_READY port=(\d+) pid=(\d+)\r?$/m, 'gateway', true);
+        const listening = await wait(gateway.ready, 10000, 'gateway registration startup');
         assert.equal(Number(listening[2]), gateway.child.pid);
-        const options = ['--protocol=2', '--database=' + database, '--authority=' + path.join(certificates, 'NetTestTlsAuthority.crt'),
-            '--hostname=localhost', '--secret-file=' + secretFile, '--gateway-pid=' + gateway.child.pid];
-        const first = start(args['--account'], options, /ACCOUNT_READY endpoint=(\d+) pid=(\d+)/, 'account-first');
-        const authenticated = await bounded(first.ready, 10000, 'actual AccountServer registration');
+        const options = ['--protocol=3', '--database=' + database, '--gateway-pid=' + gateway.child.pid];
+        const first = start(args['--account'], options, /^ACCOUNT_READY endpoint=(\d+) pid=(\d+)\r?$/m, 'account-first');
+        const authenticated = await wait(first.ready, 10000, 'actual AccountServer registration');
         assert.equal(Number(authenticated[2]), first.child.pid);
         assert(fs.statSync(database).size > 0);
         const previous = Number(authenticated[1]);
-        await stop(first, 'account-first');
-        assert(first.stdout.includes('ACCOUNT_STOPPED'));
-        const second = start(args['--account'], options, /ACCOUNT_READY endpoint=(\d+) pid=(\d+)/, 'account-second');
-        const replaced = await bounded(second.ready, 10000, 'AccountServer reopen and register');
+        const stopped = await stop(first, 'account-first');
+        assert.ok(stopped.stdout.includes('ACCOUNT_STOPPED'));
+        const second = start(args['--account'], options, /^ACCOUNT_READY endpoint=(\d+) pid=(\d+)\r?$/m, 'account-second');
+        const replaced = await wait(second.ready, 10000, 'AccountServer reopen and register');
         assert(Number(replaced[1]) > previous, 'new service reused old gateway endpoint');
         assert.equal(Number(replaced[2]), second.child.pid);
         assert.equal(cancelled, false);
         await stop(second, 'account-second');
         await stop(gateway, 'gateway');
+        deadline.check();
     } catch (error) {
         entry.state = cancelled ? 'CANCELLED' : 'FAIL';
         entry.error = error.stack;
     } finally {
+        deadline.close();
         for (const record of children) {
             try {
                 fs.writeFileSync(record.stopFile, 'test-finish');
-                await bounded(record.exit, 12000, 'owned child cleanup');
-            } catch (_) {
-                if (!record.exited) record.child.kill();
+                const result = await bounded(record.completed, 12000, 'owned child cleanup');
+                report['unfinished-' + record.child.pid] = result;
+            } catch (error) {
+                try { record.cancel(); } catch (killError) { report.cleanupError = killError.message; }
+                await record.completed.catch(() => {});
+                report.cleanupError = error.message;
             }
-            report['unfinished-' + record.child.pid] = { stdout: record.stdout, stderr: record.stderr };
         }
         process.off('SIGINT', cancel);
         process.off('SIGTERM', cancel);
+        if (cancelled && entry.state === 'PASS') entry.state = 'CANCELLED';
     }
     entry.elapsed_ms = Math.round(performance.now() - began);
     report.cases.push(entry);
     fs.writeFileSync(args['--report'], JSON.stringify(report, null, 2));
     console.log(`${entry.id} ${entry.name} ${entry.state}`);
     if (entry.error) console.error(entry.error);
-    process.exitCode = entry.state === 'PASS' ? 0 : 1;
+    process.exitCode = entry.state === 'PASS' && !report.cleanupError ? 0 : 1;
 }
 
 module.exports = { createMysqlTestConfig, probePasswordRoute };
 
 if (require.main === module) {
-    main().catch(error => { console.error(error.stack); process.exitCode = 2; });
+    process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack); process.exitCode = 2; });
 }

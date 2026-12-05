@@ -12,7 +12,7 @@ public:
     */
     static void authorityAndTls();
 
-    /** 真实网关进程执行管理认证、节点证明和授权服务首次签发
+    /** 进程内真实 TLS 管理链路验证认证、节点证明和授权服务首次签发；注册证明由测试回调提供
     */
     static void managementAuthentication();
 };

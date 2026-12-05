@@ -18,7 +18,8 @@
 int NetDirectoryFormatTest::check()
 {
     uint32_t checks = 0;
-    // condition为断言结果，message为静态说明；本测试main捕获失败异常。
+    // condition为断言结果，message为静态说明；本测试check捕获失败异常。
+    // condition 为独立预期，message 为借用说明；无返回值，失败抛出异常，由本测试统一捕获。
     const auto Check = [&checks](bool condition, const char* message)
     {
         ++checks;
@@ -104,7 +105,16 @@ int NetDirectoryFormatTest::check()
                 parsed[index].m_port == points[index].m_port && parsed[index].m_boot == points[index].m_boot, "full directory identity changed");
         }
         points.push_back(point);
-        Check(NetInterfaceDirectory::encode(points, cache) == NI_INVALID_ARGUMENT && cache.empty(), "65th node accepted");
+        Check(NetInterfaceDirectory::encode(points, cache) == NI_INVALID_ARGUMENT && cache.empty(), "duplicate endpoint accepted");
+        points.back().m_name[35] = '4';
+        points.back().m_name[36] = '0';
+        points.back().m_port += 64;
+        points.back().m_boot += 64;
+        Check(NetInterfaceDirectory::encode(points, cache) == NI_OK &&
+            NetInterfaceDirectory::parse(reinterpret_cast<const uint8_t*>(cache.data()), static_cast<uint32_t>(cache.size()), parsed) == NI_OK &&
+            parsed.size() == 65 && parsed.back().m_name == points.back().m_name &&
+            parsed.back().m_port == points.back().m_port && parsed.back().m_boot == points.back().m_boot,
+            "distinct 65th node within encoded byte budget rejected");
         points.pop_back();
         for (uint32_t size = 0; size < encoded.size(); size += static_cast<uint32_t>(encoded.size() / 64 + 1))
         {
@@ -147,7 +157,16 @@ int NetDirectoryFormatTest::check()
         _CrtMemCheckpoint(&before);
         static uint32_t s_failAt = 0;
         static uint32_t s_seen = 0;
-        // 标准CRT钩子参数；仅拒绝第s_failAt次普通分配，其余保持真实分配器。
+        /** 仅拒绝第 s_failAt 次普通分配，其余保持真实分配器。
+            @param [in] operation CRT 分配、重分配或释放操作
+            @param [in] 未命名指针 CRT 借用的原块地址，本钩子不读取
+            @param [in] 未命名大小 CRT 请求的字节数，本钩子不使用
+            @param [in] block CRT 块类别，只统计 _NORMAL_BLOCK
+            @param [in] 未命名请求号 CRT 分配序号，本钩子不使用
+            @param [in] 未命名文件名 CRT 借用的源文件名，本钩子不读取
+            @param [in] 未命名行号 CRT 源文件行号，本钩子不使用
+            @return 0 拒绝指定普通分配，1 允许本次 CRT 操作
+        */
         const auto Hook = [](int operation, void*, size_t, int block, long, const unsigned char*, int) -> int
         {
             if (operation == _HOOK_ALLOC && block == _NORMAL_BLOCK)

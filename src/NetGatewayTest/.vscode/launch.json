@@ -1,29 +1,50 @@
 {
-    // 使用 IntelliSense 了解相关属性。 
-    // 悬停以查看现有属性的描述。
-    // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "g++ - 生成和调试活动文件",
+            "name": "NetGatewayTest Windows 已构建程序",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${input:gatewayTestExecutable}",
+            "args": [
+                "--instant"
+            ],
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "externalConsole": false
+        },
+        {
+            "name": "NetGatewayTest Linux 已构建程序",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/../../lib/",
-            "args": [],
-            "stopAtEntry": false,
+            "program": "${input:gatewayTestExecutable}",
+            "args": [
+                "--instant"
+            ],
             "cwd": "${workspaceFolder}",
             "environment": [],
             "externalConsole": false,
-            "MIMode": "gdb",
-            "setupCommands": [
-                {
-                    "description": "为 gdb 启用整齐打印",
-                    "text": "-enable-pretty-printing",
-                    "ignoreFailures": true
-                }
+            "MIMode": "gdb"
+        },
+        {
+            "name": "NetGatewayTest macOS 已构建程序",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${input:gatewayTestExecutable}",
+            "args": [
+                "--instant"
             ],
-            "preLaunchTask": "C/C++: g++ build active file",
-            "miDebuggerPath": "/usr/bin/gdb",
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "externalConsole": false,
+            "MIMode": "lldb"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "gatewayTestExecutable",
+            "type": "promptString",
+            "description": "选择与当前 SDK 匹配、已构建的 NetGatewayTest 可执行文件绝对路径"
         }
     ]
 }

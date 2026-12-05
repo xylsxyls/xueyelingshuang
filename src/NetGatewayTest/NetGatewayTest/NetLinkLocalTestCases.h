@@ -48,13 +48,24 @@ public:
     */
     static int serviceGrantChildMain(int32_t pid);
 
+private:
+    /** 用合法与缺状态的响应，以及零次/一次/重复关闭验证本探针判定器
+    @return 畸形响应和缺失、重复终态都被拒绝时返回 true
+    */
+    static bool verifyChecks();
+
+    /** 检查完整往返与唯一正常关闭均已发生
+    @return 就绪、两次控制响应和恰好一次正常关闭全部满足时返回 true
+    */
+    bool completed() const;
+
 public:
-    // 借用本用例实际本机管理链路，监听者先于它构造
-    NetSenderLink* m_link;
     // 当前用例使用的真实运输代次，不以PID替代
     uint64_t m_peer;
     // 当前受控握手或控制往返步骤
     uint32_t m_step;
+    // 当前连接已观察到的关闭回调次数，成功要求恰好一次
+    uint32_t m_closed;
     // 本用例首次失败后保留的错误标志，后续成功不能清除
     bool m_failed;
     // 本用例观察到的实际就绪状态，不代替业务响应成功

@@ -40,6 +40,13 @@ class RealTcpAdapter {
     close() { if (this.socket) this.socket.destroy(); }
 }
 
+/** Complete file retry only before the original deadline, including asynchronous final results. */
+async function finishFileRetry(sender, receiver, deadline, clock = () => performance.now()) {
+    assert.ok(sender.done() && receiver.done() && clock() < deadline, 'File retry completion deadline');
+    assert.deepEqual(await Promise.all([sender.wait(), receiver.wait()]), [0, 0]);
+    assert.ok(clock() < deadline, 'File retry results completed after deadline');
+}
+
 async function main() {
     const args = {};
     for (const argument of process.argv.slice(2)) {
@@ -57,10 +64,12 @@ async function main() {
     }
     const selectedIds = args['--cases'] ? args['--cases'].split(',').map(Number) : null;
     if (selectedIds && (new Set(selectedIds).size !== selectedIds.length ||
-        selectedIds.some(id => id < 201 || id > 217))) throw new Error('Unknown or duplicate case ID');
+        selectedIds.some(id => id < 201 || id > 218))) throw new Error('Unknown or duplicate case ID');
     if (!path.isAbsolute(args['--module'] || '') || !path.isAbsolute(args['--report'] || '')) {
         throw new Error('Required: --module=<absolute generated JS> --report=<absolute JSON>');
     }
+    // Setup failures must happen before an owned listener is started.
+    fs.mkdirSync(path.dirname(args['--report']), { recursive: true });
     const root = path.resolve(__dirname, '../../..');
     // Mbed TLS 3.6.7 framework test certificates; independent of SDK build caches.
     const certificates = path.join(root, 'src/NetGatewayTest/NetGatewayTest');
@@ -89,17 +98,13 @@ async function main() {
         nextServerMode = 'normal';
     });
     server.on('tlsClientError', () => {});
-    await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-    });
     const report = { node: process.version, openssl: process.versions.openssl,
         engine: 'WebAssembly in Node, real TCP, independent OpenSSL server', cases: [] };
     const clients = new Set();
     const options = {
         runtime, authorityPem, address: '127.0.0.1', hostname: 'localhost',
         deviceId: Uint8Array.from(crypto.randomBytes(16)),
-        port: server.address().port, clock: () => performance.now(),
+        port: 0, clock: () => performance.now(),
         createSocket: () => new RealTcpAdapter()
     };
     function client(overrides) {
@@ -108,6 +113,67 @@ async function main() {
         return connection;
     }
     const cases = [
+
+        [218, 'Real Wasm send backpressure retains file END and retries once', async () => {
+            const { NetWxFileFlow } = require('./NetWxFileFlow');
+            let sender, receiver, consumed = 0, committed = 0;
+            const connection = client({ onFrame(frame) {
+                if (frame.type === 42) return true;
+                return (frame.kind === 10 ? sender : receiver).accept(frame);
+            } });
+            await connection.connect();
+            const schedule = connection.schedulePump;
+            connection.schedulePump = () => {};
+            clearTimeout(connection.pumpTimer); connection.pumpTimer = null;
+            const originalConsume = runtime.module._netTestInterfaceFileFlowConsume;
+            let full = false, fillers = 0;
+            try {
+                for (; fillers < 100000; ++fillers) {
+                    try { connection.session.sendFrame([9, 4, 0, 0, 42], new Uint8Array(88)); }
+                    catch (error) { assert.equal(error.code, 'BACKPRESSURE'); full = true; break; }
+                }
+                assert.ok(full, 'Actual bounded output pool must become full');
+                const info = Buffer.alloc(160);
+                info.write('NFI2');
+                for (const [offset, value] of [[4, 2], [8, 2], [12, 2], [16, 1024], [20, 2]]) info.writeUInt32BE(value, offset);
+                info.writeBigUInt64BE(123n, 40);
+                info.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000) + 60), 48);
+                crypto.randomBytes(16).copy(info, 56); crypto.randomBytes(32).copy(info, 72);
+                crypto.createHash('sha256').update(Buffer.alloc(0)).digest().copy(info, 104);
+                sender = new NetWxFileFlow(connection, new Uint8Array(info), 4, true, {
+                    async read() { throw new Error('Empty file cannot read'); }, async close() {}
+                });
+                receiver = new NetWxFileFlow(connection, new Uint8Array(info), 4, false, {
+                    async read() { throw new Error('Empty file cannot read'); },
+                    async write() { throw new Error('Empty file cannot write'); },
+                    async flush() {}, async close() {}, async commit() { ++committed; }
+                });
+                runtime.module._netTestInterfaceFileFlowConsume = handle => {
+                    if (handle === sender.handle) ++consumed;
+                    return originalConsume(handle);
+                };
+                sender.poll();
+                assert.equal(sender.closed, false, 'Queue full is retryable, not file cancellation');
+                assert.equal(consumed, 0, 'Rejected file END remains in the actual C++ output queue');
+                assert.equal(sender.error, null);
+                connection.schedulePump = schedule;
+                connection.schedulePump();
+                const deadline = performance.now() + 10000;
+                while ((!sender.done() || !receiver.done()) && performance.now() < deadline)
+                    await new Promise(resolve => setTimeout(resolve, 2));
+                await finishFileRetry(sender, receiver, deadline);
+                assert.equal(consumed, 1, 'Same pending END consumed exactly once after recovery');
+                assert.equal(committed, 1);
+                console.log('FILE_BACKPRESSURE actual queued fillers=' + fillers);
+            } finally {
+                connection.schedulePump = schedule;
+                runtime.module._netTestInterfaceFileFlowConsume = originalConsume;
+                for (const flow of [sender, receiver]) if (flow) flow.cancel();
+                await Promise.all([sender, receiver].filter(Boolean).map(flow => flow.wait()));
+                connection.dispose();
+            }
+        }],
+
         [201, 'OpenSSL TCP binary frames and uint64 identity', async () => {
             let receive;
             const connection = client({ onFrame: frame => { if (receive) receive(frame); } });
@@ -322,6 +388,7 @@ async function main() {
             while (pongCount === before && performance.now() < deadline) {
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
+            assert.ok(performance.now() < deadline, 'Heartbeat reply exceeded its local deadline');
             assert.equal(pongCount, before + 1);
             assert.equal(business, 0);
             assert.equal(connection.ready, true);
@@ -332,8 +399,12 @@ async function main() {
     if (selectedIds) {
         selected = cases.filter(entry => selectedIds.includes(entry[0]));
     }
-    fs.mkdirSync(path.dirname(args['--report']), { recursive: true });
     try {
+        await new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', resolve);
+        });
+        options.port = server.address().port;
         for (const [id, name, run] of selected) {
             const started = performance.now();
             const result = { id, name, state: 'PASS' };
@@ -355,7 +426,7 @@ async function main() {
     process.exitCode = report.failed ? 1 : 0;
 }
 
-module.exports = { RealTcpAdapter };
+module.exports = { RealTcpAdapter, finishFileRetry };
 if (require.main === module) {
-    main().catch(error => { console.error(error.stack); process.exitCode = 2; });
+    process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack); process.exitCode = 2; });
 }

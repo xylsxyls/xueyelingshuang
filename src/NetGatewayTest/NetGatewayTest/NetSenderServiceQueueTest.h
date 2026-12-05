@@ -8,7 +8,7 @@ class NetSenderServiceManaged;
 class NetSenderServiceQueueTest : public NetSenderServiceListener
 {
 public:
-    /** 初始让来源41背压，来源42始终接纳；同一执行者访问全部观察状态。
+    /** 初始让来源41背压，来源42始终接纳；同一执行者访问全部观察状态
     */
     NetSenderServiceQueueTest();
 
@@ -17,8 +17,8 @@ public:
     */
     virtual void onServiceReady(uint64_t endpoint);
 
-    /** 记录非预期关闭回调
-    @param [in] reason 非预期关闭原因
+    /** 模式3允许回调内主动关闭产生唯一终态；其他模式的关闭视为失败
+    @param [in] reason 模式3必须为NI_CANCELLED，其他模式不应收到关闭
     */
     virtual void onServiceClosed(int32_t reason);
 
@@ -29,7 +29,7 @@ public:
     */
     virtual bool onServiceFrame(const NetInterfaceFrame& frame, const NetInterfaceOrigin& origin);
 
-    /** 同来源100条消息超过32条单次预算，另一来源仍须前进，恢复后严格FIFO。
+    /** 同来源100条消息超过32条单次预算，另一来源仍须前进，恢复后严格FIFO
     */
     static void run();
 
@@ -40,6 +40,11 @@ public:
     /** 真实路由与两个本地索引一致登记；失败后能释放和重新登记，关闭不分配
     */
     static void registration();
+
+    /** 独立子进程检查真实登记回滚与清理；Windows Debug逐分配位置注入失败
+    @return 0通过，异常由隔离入口转换为失败；其他平台明确报告故障注入未执行
+    */
+    static int32_t registrationAudit();
 private:
     // 0执行FIFO，1条数重入，2字节重入，3回调关闭，4回调异常
     uint32_t m_mode;

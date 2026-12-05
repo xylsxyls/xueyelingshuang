@@ -4,6 +4,116 @@
 #include "NetSenderTestAccess.h"
 #include "Semaphore/SemaphoreAPI.h"
 #include <windows.h>
+#include "NetInterfaceIpcAuditOwner.h"
+
+class NetGatewayLocalServer;
+
+// 两个精确成员指针仅在本测试翻译单元取得，生产声明和ABI保持不变。
+struct NetServiceLocalTransportTag
+{
+    typedef NetSenderLocal NetGatewayLocalServer::*Type;
+};
+// 本地运输状态指针，只供借用并转发原始监听器。
+struct NetServiceLocalStateTag
+{
+    typedef NetSenderLocalState* NetSenderLocal::*Type;
+};
+
+// 一条真实本机服务的TLS就绪、登记帧和原始关闭原因，固定存储不影响被测分配行为
+struct NetServiceRegistrationEvent
+{
+    /** 清空尚未观察到任何事件的记录 */
+    NetServiceRegistrationEvent();
+    // 本机运输代次，零表示空槽
+    uint64_t m_peer;
+    // 实际TLS就绪事件给出的子进程号
+    int32_t m_pid;
+    // 该代次实际TLS就绪通知次数
+    uint32_t m_readies;
+    // 该代次实际业务帧次数，拒绝场景只允许一份登记帧
+    uint32_t m_frames;
+    // 该代次实际关闭通知次数
+    uint32_t m_closes;
+    // 服务端本地运输保留的原始关闭原因
+    int32_t m_reason;
+    // 登记帧中的产品号
+    uint32_t m_product;
+    // 原始登记帧的类型、编号及长度是否符合协议
+    bool m_registration;
+    // 实际48字节登记正文，不调用被测编码器生成预期
+    uint8_t m_body[48];
+
+    /** 核对受控错误凭据或重复产品实际触发对应服务端拒绝
+    @param [in] product 独立预期产品，错误凭据为0，重复产品为4
+    @param [in] mode 2错误凭据，3重复产品；其他值拒绝
+    @return 完整登记输入、唯一终态及准确原因均匹配时true
+    */
+    bool rejected(uint32_t product, uint32_t mode) const;
+};
+
+// 只在测试侧转发真实监听回调并保留证据，不替换认证、路由或本机运输实现
+class NetServiceRegistrationObserver : public NetSenderLocalListener
+{
+public:
+    /** 在已经启动的本机网关运输上串行借用原监听器
+    @param [in,out] gateway 必须比本观察器更早构造、更晚销毁
+    */
+    explicit NetServiceRegistrationObserver(NetGatewayLocalServer& gateway);
+    /** 恢复原监听器；不销毁任何生产资源 */
+    ~NetServiceRegistrationObserver();
+
+    /** 记录实际TLS身份并原样转交原监听器
+    @param [in] peer 实际非零运输代次
+    @param [in] pid 实际对端进程号
+    */
+    void onLocalReady(uint64_t peer, int32_t pid) override;
+    /** 保存原始登记输入并调用真实服务认证
+    @param [in] peer 实际运输代次
+    @param [in] frame 借用到返回的真实帧
+    @return 原监听器的消费结果
+    */
+    bool onLocalFrame(uint64_t peer, const NetInterfaceFrame& frame) override;
+    /** 记录服务端原始原因，随后调用真实资源回收监听器
+    @param [in] peer 实际运输代次
+    @param [in] reason 服务端本地关闭原因，尚未经过无原因END转换
+    */
+    void onLocalClosed(uint64_t peer, int32_t reason) override;
+    /** 按独立子进程身份检查拒绝，不接受其他进程的关闭
+    @param [in] pid 本用例拥有的子进程号
+    @param [in] product 独立预期产品
+    @param [in] mode 2错误凭据或3重复产品
+    @return 找到唯一匹配记录且拒绝原因准确时true
+    */
+    bool rejected(int32_t pid, uint32_t product, uint32_t mode) const;
+    /** 无网络负对照：超时、无原因、重复/漏掉终态及损坏登记都不能冒充指定拒绝 */
+    static void checkContract();
+
+private:
+    /** 禁止复制借用监听器，避免多个观察器争用同一恢复责任
+    @param [in] other 不允许复制的观察器
+    */
+    NetServiceRegistrationObserver(const NetServiceRegistrationObserver& other) = delete;
+    /** 禁止覆盖借用监听器的恢复责任
+    @param [in] other 不允许赋值的观察器
+    @return 不提供赋值操作
+    */
+    NetServiceRegistrationObserver& operator=(const NetServiceRegistrationObserver& other) = delete;
+    /** 查找已观察到TLS就绪的代次
+    @param [in] peer 本机运输代次
+    @return 自有记录或空；找不到时记录失败
+    */
+    NetServiceRegistrationEvent* find(uint64_t peer);
+    // 借用至析构的真实运输状态
+    NetSenderLocalState* m_state;
+    // 被转发的原始生产监听器，归网关拥有
+    NetSenderLocalListener* m_previous;
+    // 原合法服务及两条拒绝服务的固定观察记录
+    NetServiceRegistrationEvent m_events[3];
+    // 已分配的记录数，不能超过三
+    uint32_t m_count;
+    // 任何身份或回调重复错误后保持true
+    bool m_bad;
+};
 
 // 两级业务与Account请求的实际服务观察者
 class NetServiceTestProbe : public NetSenderServiceListener
@@ -104,20 +214,25 @@ public:
     */
     uint32_t exitCode() const;
 
+    /** 读取本对象拥有的子进程号，不凭名称查询其他进程
+    @return 实际PID；系统查询失败为0
+    */
+    int32_t pid() const;
+
     /** 发停止信号并等待子进程正常退出
     @return 正常退出0
     */
     uint32_t stop();
 
 private:
-    // 本用例启动并拥有的进程句柄，禁止据此清理其他业务进程
-    HANDLE m_process;
     // 测试子进程已完成真实认证的通知信号
     Semaphore m_readySignal;
     // 拥有者请求本测试子进程正常停止的通知信号
     Semaphore m_stopSignal;
     // 本用例观察到的实际就绪状态，不代替业务响应成功
     bool m_ready;
+    // 最后构造，先于两个信号销毁；负责确认本轮直接子进程及后代已回收。
+    NetInterfaceIpcAuditOwner m_child;
 };
 
 // 多进程业务与内部服务测试集合，逐用例独立建立预期并检查实际结果

@@ -8,7 +8,7 @@ public:
     */
     static void run();
 
-    /** 编码并解析50万条完整正文，记录模块耗时
+    /** 计时外编码一次1024字节正文；预热并自适应校准后，采集九轮feed、peek、正文校验及consume的每条耗时
     */
     static void benchmark();
 

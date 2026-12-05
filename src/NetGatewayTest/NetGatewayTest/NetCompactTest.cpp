@@ -6,7 +6,6 @@
 #include <vector>
 #include <atomic>
 #include <thread>
-#include <chrono>
 #include <cstdio>
 
 /** 检查独立预期，失败由统一测试执行器捕获
@@ -22,7 +21,8 @@ static void CompactCheck(bool passed, const char* detail)
 }
 
 NetCompactDrainProbe::NetCompactDrainProbe(NetSenderSubmission* submission) :
-m_submission(submission), m_result(NI_OK), m_calls(0), m_close(false), m_throw(false)
+m_submission(submission), m_result(NI_OK), m_calls(0), m_close(false), m_throw(false),
+m_bad(false), m_throwCalls(0)
 {
 
 }
@@ -54,18 +54,30 @@ int32_t NetCompactDrainProbe::consume(void* context, const NetInterfaceFrame& fr
 {
     NetCompactDrainProbe& probe = *static_cast<NetCompactDrainProbe*>(context);
     ++probe.m_calls;
-    CompactCheck(probe.m_submission->nextData() == nullptr, "drain allowed nested borrowing");
+    if (probe.m_submission->nextData() != nullptr)
+    {
+        probe.m_bad = true;
+    }
     if (probe.m_close)
     {
         probe.m_submission->disconnected(1);
     }
-    CompactCheck(frame.m_payloadSize == 6 && std::memcmp(frame.m_payload, "123456", 6) == 0,
-        "drain callback lost borrowed content");
+    if (frame.m_payloadSize != 6 || frame.m_payload == nullptr ||
+        std::memcmp(frame.m_payload, "123456", 6) != 0)
+    {
+        probe.m_bad = true;
+    }
     if (probe.m_throw)
     {
+        ++probe.m_throwCalls;
         throw std::runtime_error("test consumer failure");
     }
     return probe.m_result;
+}
+
+void NetCompactDrainProbe::check() const
+{
+    CompactCheck(!m_bad, "drain callback content or borrowing check failed");
 }
 
 void NetCompactTest::run()
@@ -112,6 +124,38 @@ void NetCompactTest::run()
         CompactCheck(decoder.peek(borrowed) == NI_NEED_MORE && borrowed == nullptr,
             "consumed frame still observable");
         CompactCheck(decoder.finish() == NI_OK, "compact consume boundary");
+    }
+    // 两个解码器分别代表独立流/方向；未consume的队首不能让别的流获得增量上下文。
+    {
+        NetInterface first, second, fresh;
+        first.allowCompact(true); second.allowCompact(true); fresh.allowCompact(true);
+        uint32_t used = 0;
+        uint8_t other[sizeof(expected)];
+        std::memcpy(other, expected, sizeof(other));
+        other[2] = 9; other[14] = 41;
+        const uint8_t next[] = {0x81, 0x5a};
+        CompactCheck(first.feed(expected, sizeof(expected), used) == NI_READY, "first independent full frame");
+        CompactCheck(second.feed(other, sizeof(other), used) == NI_READY && second.consume() == NI_OK,
+            "second independent full frame");
+        CompactCheck(first.feed(next, sizeof(next), used) == NI_READY && used == 0,
+            "held first frame must not accept next bytes");
+        CompactCheck(second.feed(next, sizeof(next), used) == NI_READY && used == sizeof(next),
+            "second stream progresses independently");
+        NetInterfaceFrame value = {};
+        CompactCheck(second.peek(value) == NI_READY && value.m_productId == 9 &&
+            value.m_requestId == ((UINT64_C(1) << 48) | 42), "second compact context contaminated");
+        CompactCheck(first.consume() == NI_OK && first.feed(next, sizeof(next), used) == NI_READY &&
+            first.peek(value) == NI_READY && value.m_productId == 1 &&
+            value.m_requestId == ((UINT64_C(1) << 48) | 2), "first compact context contaminated");
+        CompactCheck(fresh.feed(next, sizeof(next), used) == NI_PROTOCOL_ERROR,
+            "fresh stream inherited another decoder context");
+        first.reset();
+        CompactCheck(first.feed(next, sizeof(next), used) == NI_PROTOCOL_ERROR, "new generation inherited old compact context");
+        first.reset();
+        CompactCheck(first.feed(other, sizeof(other), used) == NI_READY && first.consume() == NI_OK &&
+            first.feed(next, sizeof(next), used) == NI_READY && first.peek(value) == NI_READY &&
+            value.m_productId == 9 && value.m_requestId == ((UINT64_C(1) << 48) | 42),
+            "new generation cannot establish its own context");
     }
     const uint32_t values[] = {0, 1, 127, 128, 16383, 16384, 0x0fffffff, 0x10000000, UINT32_MAX};
     for (uint32_t index = 0; index < sizeof(values) / sizeof(values[0]); ++index)
@@ -594,7 +638,7 @@ void NetCompactTest::drainConcurrent()
         {
             for (uint32_t producer = 0; producer < producers; ++producer)
             {
-                // 每个生产者提交独立递增序号，接收端必须逐条验证，不能只统计入队次数。
+                // 无参数、无返回值；每个生产者提交独立递增序号，接收端必须逐条验证，不能只统计入队次数。
                 threads.emplace_back([&, producer]()
                 {
                     while (!go.load(std::memory_order_acquire)) { std::this_thread::yield(); }
@@ -626,7 +670,7 @@ void NetCompactTest::drainConcurrent()
             throw;
         }
         uint64_t total = 0;
-        const auto started = std::chrono::steady_clock::now();
+        const uint64_t started = NetInterface::monotonicMilliseconds();
         go.store(true, std::memory_order_release);
         while (total < 1000000 && !failed.load())
         {
@@ -639,18 +683,20 @@ void NetCompactTest::drainConcurrent()
                 break;
             }
             total += messages;
-            if (std::chrono::steady_clock::now() - started > std::chrono::seconds(30)) { failed.store(true); }
+            if (NetInterface::monotonicMilliseconds() - started > 30000)
+            {
+                failed.store(true);
+            }
             if (messages == 0) { std::this_thread::yield(); }
         }
-        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
         for (size_t index = 0; index < threads.size(); ++index) { threads[index].join(); }
         CompactCheck(!failed.load() && queue.idle() && queue.queuedBytes() == 0, "direct concurrent FIFO/accounting");
         for (uint32_t index = 0; index < producers; ++index)
         {
             CompactCheck(probe.m_received[index] == perProducer, "direct concurrent producer starvation/loss");
         }
-        std::printf("SUBMISSION_DRAIN body=%u producers=%u count=%llu elapsedUs=%lld messagesPerSecond=%.2f\n", bodySize, producers,
-            static_cast<unsigned long long>(total), static_cast<long long>(elapsed), static_cast<double>(total) * 1000000 / elapsed);
+        std::printf("SUBMISSION_DRAIN body=%u producers=%u count=%llu FIFO/accounting PASS\n", bodySize, producers,
+            static_cast<unsigned long long>(total));
     }
 }
 
@@ -807,6 +853,7 @@ void NetCompactTest::submission()
             switching.finish(NI_OK);
         }
         CompactCheck(switching.idle() && switching.queuedBytes() == 0, "switching leaked bytes");
+        probe.check();
         frame.m_requestId = 1;
     }
     // 回调恰好在消息量子末尾关闭时，也必须立即归还未发送的直接前缀。
@@ -828,6 +875,37 @@ void NetCompactTest::submission()
         const uint32_t accepted = probe.m_result == NI_OK ? 1 : 0;
         CompactCheck(messages == accepted && bytes == accepted * 6 && probe.m_calls == 1 &&
             closing.idle() && closing.queuedBytes() == 0, "close quantum ownership/accounting");
+        probe.check();
+    }
+    // 用真实消费入口传递错误正文；预期错误码不能掩盖回调观察失败。
+    for (uint32_t mode = 0; mode < 3; ++mode)
+    {
+        NetSenderSubmission invalidBody;
+        NetCompactDrainProbe probe(&invalidBody);
+        probe.m_close = mode != 2;
+        probe.m_result = NI_INVALID_STATE;
+        probe.m_throw = mode == 2;
+        NetInterfaceFrame wrong = frame;
+        wrong.m_payload = reinterpret_cast<const uint8_t*>("654321");
+        CompactCheck(invalidBody.start(1, 101) == NI_OK && invalidBody.ready(1, 128, 4096) == NI_OK &&
+            invalidBody.data(wrong) == NI_OK && invalidBody.beginPoll() == NI_OK, "drain oracle setup");
+        uint32_t messages = 99;
+        uint64_t bytes = 99;
+        CompactCheck(invalidBody.drainData(&probe, NetCompactDrainProbe::consume, mode == 0 ? 1 : 32,
+            4096, messages, bytes) == NI_INVALID_STATE && messages == 0 && bytes == 0 &&
+            probe.m_calls == 1 && probe.m_throwCalls == (mode == 2 ? 1u : 0u), "drain oracle trigger");
+        bool rejected = false;
+        try
+        {
+            probe.check();
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        CompactCheck(rejected && probe.m_bad, "drain oracle swallowed invalid content");
+        invalidBody.disconnected(1);
+        CompactCheck(invalidBody.idle() && invalidBody.queuedBytes() == 0, "drain oracle cleanup");
     }
     // 多批前缀交错零字节、内联、独占正文和控制帧，源缓冲每次立即覆写。
     {
@@ -895,12 +973,15 @@ void NetCompactTest::submission()
         CompactCheck(drained.data(frame) == NI_OK && drained.beginPoll() == NI_OK, "drain exception input");
         probe.m_throw = true;
         CompactCheck(drained.drainData(&probe, NetCompactDrainProbe::consume, 1, 6, messages, bytes) == NI_INVALID_STATE &&
-            messages == 0 && bytes == 0, "drain exception escaped or counted acceptance");
+            messages == 0 && bytes == 0 && probe.m_throwCalls == 1,
+            "drain exception escaped, counted acceptance or missed injection");
+        probe.check();
         probe.m_throw = false;
         probe.m_close = true;
         CompactCheck(drained.beginPoll() == NI_OK &&
             drained.drainData(&probe, NetCompactDrainProbe::consume, 10, 60, messages, bytes) == NI_OK && messages == 1 &&
             bytes == 6 && drained.idle() && drained.queuedBytes() == 0, "drain close invalidated borrow or leaked input");
+        probe.check();
     }
     {
         NetSenderSubmission submission;
@@ -950,6 +1031,7 @@ void NetCompactTest::submission()
         {
             for (uint32_t producer = 0; producer < producers; ++producer)
             {
+                // 无参数、无返回值；提交带生产者编号的递增帧，容量不足时重试，其他错误发布失败状态。
                 threads.emplace_back([&, producer]()
                 {
                     while (!go.load(std::memory_order_acquire)) { std::this_thread::yield(); }
@@ -977,7 +1059,7 @@ void NetCompactTest::submission()
         }
         uint32_t received[4] = {};
         uint64_t total = 0;
-        const auto started = std::chrono::steady_clock::now();
+        const uint64_t started = NetInterface::monotonicMilliseconds();
         go.store(true, std::memory_order_release);
         while (total < static_cast<uint64_t>(producers) * perProducer && !failed.load())
         {
@@ -998,13 +1080,15 @@ void NetCompactTest::submission()
                 ++received[source - 1]; ++total;
                 queue.finish(NI_OK);
             }
-            if (std::chrono::steady_clock::now() - started > std::chrono::seconds(30)) { failed.store(true); }
+            if (NetInterface::monotonicMilliseconds() - started > 30000)
+            {
+                failed.store(true);
+            }
             if (drained == 0) { std::this_thread::yield(); }
         }
-        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
         for (size_t index = 0; index < threads.size(); ++index) { threads[index].join(); }
         CompactCheck(!failed.load() && queue.idle() && queue.queuedBytes() == 0, "inline concurrent FIFO/accounting/termination");
-        std::printf("SUBMISSION_DATA producers=%u count=%llu elapsedUs=%lld messagesPerSecond=%.2f\n", producers,
-            static_cast<unsigned long long>(total), static_cast<long long>(elapsed), static_cast<double>(total) * 1000000 / elapsed);
+        std::printf("SUBMISSION_DATA producers=%u count=%llu FIFO/accounting PASS\n", producers,
+            static_cast<unsigned long long>(total));
     }
 }

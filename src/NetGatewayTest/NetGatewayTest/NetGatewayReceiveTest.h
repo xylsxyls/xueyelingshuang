@@ -8,8 +8,9 @@ class NetGatewayReceiveTest : public NetGatewayChannelTestTransport, public NetT
 {
 public:
     /** 创建独立服务端证书和实际TLS连接
+    @param [in] product 证书和隧道使用的产品号，0 表示 Account
     */
-    NetGatewayReceiveTest();
+    explicit NetGatewayReceiveTest(uint32_t product = 101);
 
     /** 清理测试私钥副本；外层通道须先析构
     */
@@ -60,7 +61,9 @@ public:
 public:
     // 当前测试的服务端私钥，仅本对象拥有
     std::string m_key;
-    // 与私钥匹配的service.101证书
+    // 本机测试证书和隧道共同使用的产品身份。
+    uint32_t m_product;
+    // 与私钥匹配的服务证书
     std::string m_certificate;
     // 真实服务端TLS和NIF2封装
     std::unique_ptr<NetInterfaceConnection> m_server;
@@ -70,7 +73,7 @@ public:
     bool m_open;
     // 拒收当前帧且保持借用
     bool m_reject;
-    // 0正常、1先拒收、2回调关闭、3回调抛出
+    // 0正常、1先拒收、2回调关闭、3普通异常、4内存不足
     uint32_t m_mode;
     // 已收到就绪次数
     uint32_t m_ready;

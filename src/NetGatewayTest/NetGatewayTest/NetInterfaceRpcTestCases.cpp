@@ -125,6 +125,24 @@ void NetInterfaceRpcTestCases::wireVectors()
     CheckRpc(NetInterfaceRpc::parse(frame, view) == NI_OK && view.m_value == 1000 &&
         view.m_parent == UINT64_C(0xfedcba9876543210) && view.m_size == 4 &&
         std::memcmp(view.m_data, request + 16, 4) == 0, "request view mismatch");
+    for (uint32_t offset = 0; offset != 8; ++offset)
+    {
+        uint8_t storage[sizeof(request) + 16];
+        std::memset(storage, 0xa5, sizeof(storage));
+        CheckRpc(NetInterfaceRpc::encode(NI_REQUEST, 1000, UINT64_C(0xfedcba9876543210),
+            request + 16, 4, storage + offset + 1, sizeof(request), required) == NI_OK &&
+            required == sizeof(request) && std::memcmp(storage + offset + 1, request, sizeof(request)) == 0,
+            "unaligned RPC byte output differs from golden");
+        for (size_t index = 0; index < sizeof(storage); ++index)
+        {
+            CheckRpc((index >= offset + 1 && index < offset + 1 + sizeof(request)) || storage[index] == 0xa5,
+                "unaligned RPC encoder changed a canary");
+        }
+        frame.m_payload = storage + offset + 1;
+        CheckRpc(NetInterfaceRpc::parse(frame, view) == NI_OK && view.m_value == 1000 &&
+            view.m_parent == UINT64_C(0xfedcba9876543210) && view.m_size == 4 &&
+            std::memcmp(view.m_data, request + 16, 4) == 0, "unaligned RPC byte input lost field or body");
+    }
     const uint8_t response[] = { 'N', 'R', 'P', '2', 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0 };
     CheckRpc(NetInterfaceRpc::encode(NI_RESPONSE, NI_RPC_TIMEOUT, 0, nullptr, 0,
         bytes, sizeof(bytes), required) == NI_OK && required == sizeof(response) &&

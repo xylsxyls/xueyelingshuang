@@ -5,8 +5,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 
-NetGatewayManagedProbe::NetGatewayManagedProbe() : m_service(nullptr), m_proxy(nullptr), m_held(false), m_internal(false), m_ready(false), m_failed(false)
+NetGatewayManagedProbe::NetGatewayManagedProbe() : m_service(nullptr), m_proxy(nullptr), m_held(false), m_internal(false), m_ready(false), m_failed(false), m_closedCount(0)
 {
 
 }
@@ -98,11 +99,34 @@ bool NetGatewayManagedProbe::onServiceFrame(const NetInterfaceFrame& frame, cons
 
 void NetGatewayManagedProbe::onServiceClosed(int32_t reason)
 {
+    ++m_closedCount;
+    m_failed = m_failed || !m_ready || m_closedCount != 1;
     if (m_proxy != nullptr) { m_proxy->reset(); }
     if (reason != 0)
     {
         m_failed = true;
         std::fprintf(stderr, "Managed service closed: internal=%u reason=%d\n", m_internal ? 1U : 0U, reason);
+    }
+}
+
+bool NetGatewayManagedProbe::closedSuccessfully() const
+{
+    return m_ready && !m_failed && m_closedCount == 1;
+}
+
+void NetGatewayManagedProbe::observerContract()
+{
+    for (uint32_t scenario = 0; scenario < 6; ++scenario)
+    {
+        NetGatewayManagedProbe probe;
+        probe.m_ready = scenario != 5;
+        if (scenario != 1) { probe.onServiceClosed(scenario == 3 ? NI_TRUNCATED : NI_OK); }
+        if (scenario == 2) { probe.onServiceClosed(NI_OK); }
+        if (scenario == 4) { probe.m_failed = true; }
+        if (probe.closedSuccessfully() != (scenario == 0))
+        {
+            throw std::runtime_error("managed observer accepted missing duplicate error or unready close");
+        }
     }
 }
 
@@ -139,7 +163,7 @@ int NetGatewayManagedProbe::run(int32_t pid, const std::string& stopFile, uint32
     probe.m_service = &service;
     probe.m_internal = internal;
     probe.m_holdFile = stopFile + ".hold";
-    ProcessWork::instance().addProcessReceiveCallback(&inbox);
+    if (!ProcessWork::instance().addProcessReceiveCallback(&inbox)) { return 1; }
     if (!ProcessWork::instance().initReceive(16452, 64))
     {
         ProcessWork::instance().uninitReceive(); return 1;
@@ -164,5 +188,5 @@ int NetGatewayManagedProbe::run(int32_t pid, const std::string& stopFile, uint32
     proxy.reset();
     probe.m_proxy = nullptr;
     ProcessWork::instance().uninitReceive();
-    return result;
+    return result == 0 && probe.closedSuccessfully() ? 0 : 1;
 }

@@ -1,178 +1,201 @@
 ﻿#include "NetGatewayLaunchTest.h"
-#include "../../NetSender/NetSender/src/NetSenderGatewayLaunch.h"
-#include "CSystem/CSystemAPI.h"
-#include "CStringManager/CStringManagerAPI.h"
-#include "NetInterface/NetInterfaceAPI.h"
-#include <stdexcept>
-
-// 仅本测试翻译单元替换系统调用；生产源码和ABI保持不变。
-#define NetSenderGatewayLaunch NetGatewayLaunchSubject
-#define CSystem NetGatewayLaunchSystem
-#define CStringManager NetGatewayLaunchString
-#include "../../NetSender/NetSender/src/NetSenderGatewayLaunch.cpp"
-#undef CStringManager
-#undef CSystem
-#undef NetSenderGatewayLaunch
-
-#include "../../NetSender/NetSender/src/NetSenderGatewayLaunch.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "NetInterface/NetInterfaceAPI.h"
 #include <algorithm>
 #include <cstdio>
+#include <stdexcept>
 
-// 仅STATIC_LIB隔离单元的OS查询替身，不启动/关闭进程或注册开机项
-static std::vector<uint32_t> s_launchTestMains;
-static std::vector<uint32_t> s_launchTestGuards;
-static std::vector<std::string> s_launchTestQueries;
-static bool s_launchTestMainReady = true;
-static bool s_launchTestGuardReady = true;
-static bool s_launchTestSibling = false;
-static bool s_launchTestFlat = false;
-static uint32_t s_launchTestStarts = 0;
-static uint32_t s_launchTestPathQueries = 0;
-static uint32_t s_launchTestMonitorCloses = 0;
-static uint32_t s_launchTestStartError = 0;
-static std::string s_launchTestExecutable;
-static std::vector<std::string> s_launchTestArguments;
+// 生产启动算法保持原样，仅替换系统和控制快照边界；不替换整个业务启动结果。
+#define NetSenderGatewaySupervisor NetGatewayLaunchSupervisor
+#define NetSenderGatewayLaunch NetGatewayLaunchSubject
+#define NetSenderGatewayPendingProcess NetGatewayLaunchPending
+#define NetSenderGatewayPermit NetGatewayLaunchPermit
+#define CSystem NetGatewayLaunchSystem
+#define CStringManager NetGatewayLaunchString
+#include "../../NetSender/NetSender/src/NetSenderGatewayLaunch.cpp"
+#undef CStringManager
+#undef CSystem
+#undef NetSenderGatewayPermit
+#undef NetSenderGatewayPendingProcess
+#undef NetSenderGatewayLaunch
+#undef NetSenderGatewaySupervisor
 
-std::vector<uint32_t> NetGatewayLaunchSystem::processPid(const std::string& processName)
+// 每例独占的完整预设控制状态。
+static NetSenderGatewayRuntime s_runtime = {};
+// 预设查询错误，不把错误快照当成空状态。
+static int32_t s_query = NI_OK;
+// 模拟业务票据是否仍有效。
+static bool s_bound = false;
+// 两种部署位置是否存在。
+static bool s_sibling = false, s_flat = false;
+// 实际启动、路径查询、有效监视关闭和绑定调用计数。
+static uint32_t s_starts = 0, s_paths = 0, s_closes = 0, s_binds = 0;
+// 注入启动系统错误。
+static uint32_t s_startError = 0;
+// 注入子进程监视状态及退出码。
+static int32_t s_monitorState = 0, s_exitCode = 0;
+// 实际进程路径和参数副本。
+static std::string s_executable;
+static std::vector<std::string> s_arguments;
+
+int32_t NetGatewayLaunchSupervisor::open(bool create) { (void)create; return NI_OK; }
+int32_t NetGatewayLaunchSupervisor::reconcile() { return NI_OK; }
+int32_t NetGatewayLaunchSupervisor::query(NetSenderGatewayRuntime& runtime)
 {
-    s_launchTestQueries.push_back(processName);
-    return processName == "NetClientManager1.1.exe" ? s_launchTestMains :
-        processName == "NetClientManagerGuard1.1.exe" ? s_launchTestGuards : std::vector<uint32_t>();
+    if (s_query == NI_OK) { runtime = s_runtime; }
+    return s_query;
+}
+int32_t NetGatewayLaunchSupervisor::bind(uint32_t pid, uint64_t birth, const char* request, bool automatic,
+    uint64_t epoch, uint64_t revision, uint64_t& ticket)
+{
+    (void)automatic;
+    ++s_binds;
+    if (pid != 123 || birth != 1123 || request == nullptr || !*request ||
+        epoch != s_runtime.m_epoch || revision != s_runtime.m_revision) { return NI_INVALID_STATE; }
+    s_bound = true; ticket = 71; return NI_OK;
+}
+int32_t NetGatewayLaunchSupervisor::prepareStart(uint32_t pid, uint64_t birth, const char* request, bool automatic,
+    uint64_t epoch, uint64_t revision, bool replace, uint64_t& ticket, NetSenderGatewayRuntime& runtime)
+{
+    if (replace || s_runtime.m_guardPid == 0) { return NI_READY; }
+    runtime = s_runtime;
+    return bind(pid, birth, request, automatic, epoch, revision, ticket);
+}
+int32_t NetGatewayLaunchSupervisor::queryBound(uint32_t pid, uint64_t birth, uint64_t epoch, uint64_t ticket,
+    NetSenderGatewayRuntime& runtime)
+{
+    if (!s_bound || pid != 123 || birth != 1123 || epoch != s_runtime.m_epoch || ticket != 71) { return NI_CANCELLED; }
+    return query(runtime);
+}
+int32_t NetGatewayLaunchSupervisor::ticket(uint32_t pid, uint64_t birth, uint64_t& ticket)
+{
+    if (!s_bound || pid != 123 || birth != 1123) { return NI_NOT_FOUND; }
+    ticket = 71; return NI_OK;
+}
+int32_t NetGatewayLaunchSupervisor::release(uint32_t pid, uint64_t birth, uint64_t ticket, bool stop)
+{
+    (void)pid; (void)birth; (void)ticket; (void)stop; s_bound = false; return NI_OK;
+}
+int32_t NetGatewayLaunchSupervisor::destroy() { s_bound = false; ++s_runtime.m_epoch; return NI_OK; }
+int32_t NetGatewayLaunchSupervisor::alive(uint32_t pid, uint64_t birth)
+{
+    return pid != 0 && pid <= INT32_MAX && birth == 1000ULL + pid ? 1 : 0;
 }
 
-bool NetGatewayLaunchSystem::isProcessLeaseReady(const std::string& name, uint32_t pid)
+uint32_t NetGatewayLaunchSystem::currentProcessPid() { return 123; }
+bool NetGatewayLaunchSystem::processIdentity(uint32_t pid, uint64_t& birth)
 {
-    return name == "NetClientManager" ? s_launchTestMainReady &&
-        std::find(s_launchTestMains.begin(), s_launchTestMains.end(), pid) != s_launchTestMains.end() :
-        name == "NetClientManagerSupervisor" && s_launchTestGuardReady &&
-        std::find(s_launchTestGuards.begin(), s_launchTestGuards.end(), pid) != s_launchTestGuards.end();
+    if (pid == 0 || pid > INT32_MAX) { return false; }
+    birth = 1000ULL + pid; return true;
 }
-
+std::string NetGatewayLaunchSystem::uuid(int32_t mode) { (void)mode; return "request"; }
 std::string NetGatewayLaunchSystem::currentExecutablePathUtf8()
 {
-    ++s_launchTestPathQueries;
-    return "C:/suite/Product/Product.exe";
-}
-
-std::string NetGatewayLaunchSystem::GetName(const std::string& path, int32_t flag)
-{
-    (void)path;
+    ++s_paths;
 #ifdef _WIN32
-    return flag == 4 ? "C:/suite/Product" : "";
+    return "/suite/Product/Product";
 #else
-    return flag == 4 ? "/suite/Product" : "";
+    // POSIX业务文件名可以含字面反斜杠，Guard仍在Product部署目录查找。
+    return "/suite/Product/client\\worker";
 #endif
 }
-
-std::string NetGatewayLaunchSystem::joinPath(const std::string& directory, const std::string& name)
+std::string NetGatewayLaunchSystem::parentDirectoryUtf8(const std::string& path)
 {
-    return directory + "/" + name;
+    return CSystem::parentDirectoryUtf8(path);
 }
-
 std::wstring NetGatewayLaunchString::Utf8ToUnicode(const std::string& input)
 {
-    // 本探针仅提供ASCII固定夹具，不验证UTF8转换
     return std::wstring(input.begin(), input.end());
 }
-
 bool NetGatewayLaunchSystem::fileExists(const std::wstring& path)
 {
 #ifdef _WIN32
-    return (s_launchTestSibling && path == L"C:/suite/Product/../NetClientManager/NetClientManager1.1.exe") ||
-        (s_launchTestFlat && path == L"C:/suite/Product/NetClientManager1.1.exe");
+    const std::wstring name = L"NetClientManagerGuard1.1.exe";
 #else
-    return (s_launchTestSibling && path == L"/suite/Product/../NetClientManager/NetClientManager1.1") ||
-        (s_launchTestFlat && path == L"/suite/Product/NetClientManager1.1");
+    const std::wstring name = L"NetClientManagerGuard1.1";
 #endif
+    return (s_sibling && path == L"/suite/Product/../NetClientManager/" + name) ||
+        (s_flat && path == L"/suite/Product/" + name);
 }
-
-uint32_t NetGatewayLaunchSystem::startDetachedProcess(const std::string& executable, const std::vector<std::string>& arguments,
-    uint32_t& pid, uint64_t& monitor)
+uint32_t NetGatewayLaunchSystem::startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
+    uint32_t& pid, uint64_t& monitor, bool breakaway)
 {
-    ++s_launchTestStarts;
-    s_launchTestExecutable = executable;
-    s_launchTestArguments = arguments;
-    pid = s_launchTestStartError == 0 ? 99 : 0;
-    monitor = s_launchTestStartError == 0 ? 900 : 0;
-    return s_launchTestStartError;
+    (void)breakaway; ++s_starts; s_executable = executable; s_arguments = arguments;
+    pid = s_startError == 0 ? 99 : 0; monitor = s_startError == 0 ? 900 : 0; return s_startError;
 }
-
+int32_t NetGatewayLaunchSystem::pollProcessMonitor(uint64_t monitor, int32_t& code)
+{
+    code = s_exitCode; return monitor == 900 ? s_monitorState : -1;
+}
 void NetGatewayLaunchSystem::closeProcessMonitor(uint64_t& monitor)
 {
-    ++s_launchTestMonitorCloses;
-    monitor = 0;
+    if (monitor != 0) { ++s_closes; monitor = 0; }
 }
 
-/** Windows启动策略探针，精确检查独立Guard文件名及不抢原配置；无真实OS副作用
-@return 0通过，1失败
-*/
 int NetGatewayLaunchTest::check()
 {
-    s_launchTestMains.clear();
-    s_launchTestGuards.clear();
-    s_launchTestQueries.clear();
-    s_launchTestMainReady = true;
-    s_launchTestGuardReady = true;
-    s_launchTestSibling = false;
-    s_launchTestFlat = false;
-    s_launchTestStarts = 0;
-    s_launchTestPathQueries = 0;
-    s_launchTestMonitorCloses = 0;
-    s_launchTestStartError = 0;
-    s_launchTestExecutable.clear();
-    s_launchTestArguments.clear();
-    uint32_t assertions = 0;
-#define LAUNCH_CHECK(condition) { ++assertions; if (!(condition)) { std::printf("FAIL line %u: %s\n", static_cast<uint32_t>(__LINE__), #condition); return 1; } }
-    uint32_t pid = 0;
+    s_runtime = NetSenderGatewayRuntime(); s_runtime.m_epoch = 1; s_runtime.m_revision = 3;
+    s_query = NI_OK; s_bound = false; s_sibling = false; s_flat = false;
+    s_starts = 0; s_paths = 0; s_closes = 0; s_binds = 0; s_startError = 0;
+    s_monitorState = 0; s_exitCode = 0;
+    uint32_t assertions = 0, pid = 99;
+#define LAUNCH_CHECK(condition) do { ++assertions; if (!(condition)) { std::printf("FAIL line %u: %s\n", static_cast<uint32_t>(__LINE__), #condition); return 1; } } while (false)
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ready(pid) == NI_NOT_FOUND && pid == 0);
+    s_runtime.m_guardPid = 42; s_runtime.m_guardBirth = 1042;
+    s_runtime.m_managerPid = 7; s_runtime.m_managerBirth = 1007; s_runtime.m_phase = 2; s_runtime.m_flags = 4;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ready(pid) == NI_OK && pid == 7);
+    s_runtime.m_managerBirth = 1008;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ready(pid) == NI_NOT_FOUND && pid == 0);
+    s_runtime.m_managerBirth = 1007; s_query = NI_INVALID_STATE;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ready(pid) == NI_INVALID_STATE && pid == 0);
+    s_query = NI_OK; s_runtime.m_flags = 0;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ready(pid) == NI_NOT_FOUND && pid == 0 && s_starts == 0 && s_paths == 0);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 42 && s_starts == 0 && s_paths == 0);
+    s_runtime.m_flags = 4;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 7 && s_starts == 0);
+    std::shared_ptr<NetGatewayLaunchPermit> permit;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::acquire(permit) == NI_OK && permit && permit->ready(pid) == NI_OK && pid == 7);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_DETACH) == NI_OK && permit->ready(pid) == NI_CANCELLED);
+    permit.reset();
+    s_runtime.m_guardPid = 0; s_runtime.m_managerPid = 0; s_runtime.m_flags = 0; s_runtime.m_phase = 0;
+    const uint32_t binds = s_binds;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_NOT_FOUND && pid == 0 && s_starts == 0 && s_binds == binds);
+    s_sibling = true; s_flat = true;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::acquire(permit) == NI_OK && permit && s_starts == 1 && s_closes == 0);
+    LAUNCH_CHECK(s_executable.find("/../NetClientManager/NetClientManagerGuard1.1") != std::string::npos &&
+        s_arguments.size() == 2 && s_arguments[1] == "--epoch=1:123:1123:3:1:automatic");
 #ifdef _WIN32
-    s_launchTestGuards.push_back(42);
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 42);
-    LAUNCH_CHECK(s_launchTestQueries.size() == 2 && s_launchTestQueries[0] == "NetClientManager1.1.exe" &&
-        s_launchTestQueries[1] == "NetClientManagerGuard1.1.exe");
-    LAUNCH_CHECK(s_launchTestStarts == 0 && s_launchTestPathQueries == 0 && s_launchTestMonitorCloses == 0);
-    s_launchTestMains.push_back(7);
-    s_launchTestQueries.clear();
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 7);
-    LAUNCH_CHECK(s_launchTestQueries.size() == 1 && s_launchTestStarts == 0);
-    s_launchTestMains.push_back(8);
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && pid == 0 && s_launchTestStarts == 0);
-    s_launchTestMains.resize(1);
-    s_launchTestMainReady = false;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 42 && s_launchTestStarts == 0);
-    s_launchTestGuards.push_back(43);
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && pid == 0 && s_launchTestStarts == 0);
-    s_launchTestGuards.resize(1);
-    s_launchTestGuardReady = false;
-    s_launchTestSibling = true;
-    s_launchTestFlat = true;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 99 && s_launchTestStarts == 1);
-    LAUNCH_CHECK(s_launchTestExecutable == "C:/suite/Product/../NetClientManager/NetClientManager1.1.exe" &&
-        s_launchTestArguments.size() == 1 && s_launchTestArguments[0] == "--background");
-    LAUNCH_CHECK(s_launchTestMonitorCloses == 1 && s_launchTestPathQueries == 1);
-    s_launchTestSibling = false;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 99 && s_launchTestStarts == 2 &&
-        s_launchTestExecutable == "C:/suite/Product/NetClientManager1.1.exe");
-    s_launchTestFlat = false;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_NOT_FOUND && pid == 0 && s_launchTestStarts == 2);
-    s_launchTestFlat = true;
-    s_launchTestStartError = 5;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && pid == 0 && s_launchTestStarts == 3);
-    LAUNCH_CHECK(s_launchTestMonitorCloses == 3);
+    LAUNCH_CHECK(s_arguments[0] == "--daemon");
 #else
-    // 桌面 POSIX 由服务管理器启动，业务库只负责解析部署路径。
-    pid = 42;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && pid == 0);
-    LAUNCH_CHECK(s_launchTestQueries.empty() && s_launchTestStarts == 0 && s_launchTestMonitorCloses == 0);
-    const std::string business = "/suite/Product/Product";
-    LAUNCH_CHECK(NetGatewayLaunchSubject::find(business).empty());
-    s_launchTestFlat = true;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::find(business) == "/suite/Product/NetClientManager1.1");
-    s_launchTestSibling = true;
-    LAUNCH_CHECK(NetGatewayLaunchSubject::find(business) == "/suite/Product/../NetClientManager/NetClientManager1.1");
+    LAUNCH_CHECK(s_arguments[0] == "--bootstrap");
 #endif
+    LAUNCH_CHECK(permit->ready(pid) == NI_READY && pid == 0 && NetGatewayLaunchSubject::poll() == NI_READY);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && pid == 0 && s_starts == 1);
+    s_monitorState = 1;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_OK && s_closes == 1 && permit->ready(pid) == NI_READY);
+    permit.reset(); s_sibling = false; s_monitorState = 0;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && s_starts == 2 &&
+        s_executable.find("/Product/NetClientManagerGuard1.1") != std::string::npos);
+    s_monitorState = 1; s_exitCode = 2;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_INVALID_STATE && s_closes == 2);
+    s_exitCode = 0; s_startError = 5;
+    s_bound = false;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && !s_bound && s_starts == 3);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_INVALID_STATE && s_closes == 2);
+    s_startError = 0; s_monitorState = 0;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_REPLACE) == NI_OK && s_starts == 4 &&
+        s_arguments.size() == 3 && s_arguments.back() == "--replace");
+    s_monitorState = 1;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_OK && s_closes == 3);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_DESTROY) == NI_OK && s_starts == 4);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(static_cast<NetSenderGatewayControl>(99)) == NI_INVALID_ARGUMENT);
+    s_monitorState = 0;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_START) == NI_OK && s_starts == 5);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_DETACH) == NI_OK && !s_bound);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_START) == NI_OK && s_starts == 6);
+    s_monitorState = 1;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_OK && s_closes == 5);
     std::printf("Gateway launch policy assertions=%u PASS\n", assertions);
     return 0;
 #undef LAUNCH_CHECK
@@ -180,8 +203,5 @@ int NetGatewayLaunchTest::check()
 
 void NetGatewayLaunchTest::run()
 {
-    if (check() != 0)
-    {
-        throw std::runtime_error("NetGatewayLaunchTest failed");
-    }
+    if (check() != 0) { throw std::runtime_error("NetGatewayLaunchTest failed"); }
 }

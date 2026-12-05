@@ -29,6 +29,14 @@ public:
     */
     virtual int32_t consume(uint64_t id);
 
+    /** 记录真实停止通知次数，仍由用例单独控制done
+    */
+    virtual void stop();
+
+    /** 记录uninit成功返回次数，不自行宣告done
+    */
+    virtual void uninit();
+
     /** 填写受控完成；bytes由用例保持到consume。
     @param [in] result 后端完成码
     @param [in] file 文件能力号
@@ -44,6 +52,10 @@ public:
     static NetFileIoBackend* create();
 
 public:
+    // 成功执行uninit的累计次数，跨析构供用例检查释放协议。
+    static uint32_t m_uninitialized;
+    // 本实例收到的停止通知次数。
+    uint32_t m_stopCalls;
     // 尚需拒绝的提交次数。
     uint32_t m_busy;
     // 已接纳次数，不包含忙。

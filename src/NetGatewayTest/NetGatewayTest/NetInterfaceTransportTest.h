@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "NetInterface/NetInterfaceAPI.h"
 
-// 只为同名cpp的禁用main提供最小独立消费者，不实现业务协议
+// 为网关测试提供最小独立传输消费者，不实现业务协议
 class NetInterfaceTransportTestChannel : public NetClientChannel
 {
 public:

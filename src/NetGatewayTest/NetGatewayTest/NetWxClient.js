@@ -67,6 +67,7 @@ class NetWxClient {
         this.pumpTimerAt = 0;
         this.pumpQueued = false;
         this.deadlineTimer = null;
+        this.connectDeadline = null;
         this.connectPromise = null;
         this.resolveConnect = null;
         this.rejectConnect = null;
@@ -83,10 +84,21 @@ class NetWxClient {
         this.connectPromise = new Promise((resolve, reject) => {
             this.resolveConnect = resolve;
             this.rejectConnect = reject;
+            const started = Math.floor(this.options.clock());
+            if (!Number.isSafeInteger(started) || started < 0) throw new Error('连接时间非法');
+            this.connectDeadline = started + 10000;
             this.deadlineTimer = setTimeout(() => this.fail(new Error('网关连接超时')), 10000);
             this.open().catch(error => this.fail(error));
         });
         return this.connectPromise;
+    }
+
+    // 定时器仅唤醒；异步准备、同步工厂和协议派发共用首次connect的单调截止。
+    checkConnectDeadline() {
+        if (this.connectDeadline == null) return;
+        const now = Math.floor(this.options.clock());
+        if (!Number.isSafeInteger(now) || now < this.connectDeadline - 10000) throw new Error('连接时间非法');
+        if (now >= this.connectDeadline) throw new Error('网关连接超时');
     }
 
     async open() {
@@ -97,14 +109,18 @@ class NetWxClient {
         }
         await this.runtime.prepare();
         if (this.disposed) return;
+        this.checkConnectDeadline();
         this.deviceId = typeof options.loadDevice === 'function' ? await options.loadDevice() : options.deviceId;
         if (this.disposed) return;
+        this.checkConnectDeadline();
         if (!(this.deviceId instanceof Uint8Array) || this.deviceId.length !== 16) {
             throw new Error('网关设备标识未配置');
         }
         this.deviceId = this.deviceId.slice();
+        this.checkConnectDeadline();
         this.session = options.protocol === 3 ? this.runtime.createServiceSession(options.serviceId, 10000) :
             this.runtime.createSession(options.authorityPem, options.hostname, 10000);
+        this.checkConnectDeadline();
         this.socket = options.createSocket();
         this.listeners = {
             connect: () => {
@@ -158,6 +174,7 @@ class NetWxClient {
         this.socket.onMessage(this.listeners.message);
         this.socket.onError(this.listeners.error);
         this.socket.onClose(this.listeners.close);
+        this.checkConnectDeadline();
         this.socket.connect({ address: options.address || options.hostname, port: options.port });
     }
 
@@ -179,7 +196,9 @@ class NetWxClient {
     requestWithBuilder(product, type, builder, timeout = 10000) {
         if (!this.ready || this.disposed) throw new Error('网关尚未连接');
         if (typeof builder !== 'function') throw new Error('请求构造器非法');
-        const record = this.requests.begin(product, type, timeout, Math.floor(this.options.clock()));
+        const started = Math.floor(this.options.clock());
+        const record = this.requests.begin(product, type, timeout, started);
+        const deadline = started + timeout;
         const key = `${record[4]}:${record[5]}`;
         let resolveRequest;
         let rejectRequest;
@@ -193,14 +212,24 @@ class NetWxClient {
                 this.sendCancellation(cancelled);
             }
         };
+        promise.requestId = [record[4], record[5]];
         try {
-            const body = this.requests.encode(timeout, builder([record[4], record[5]]));
+            const payload = builder([record[4], record[5]]);
+            // The builder may reenter, cancel, dispose, or consume the original budget.
+            if (this.disposed || !this.callbacks.has(key)) return promise;
+            const now = Math.floor(this.options.clock());
+            if (!Number.isSafeInteger(now) || now < started) throw new Error('请求时间非法');
+            if (now >= deadline) throw this.rpcError(-9);
+            const body = this.requests.encode(deadline - now, payload);
+            const submitted = Math.floor(this.options.clock());
+            if (!Number.isSafeInteger(submitted) || submitted < now) throw new Error('请求时间非法');
+            if (submitted >= deadline) throw this.rpcError(-9);
+            if (submitted !== now) this.requests.updateTimeout(body, deadline - submitted);
             this.sendFrame([3, product, record[4], record[5], type], body);
         } catch (error) {
-            this.requests.cancel(record);
+            if (this.requests && !this.disposed) this.requests.cancel(record);
             this.finishRequest(record, error);
         }
-        promise.requestId = [record[4], record[5]];
         return promise;
     }
 
@@ -231,12 +260,20 @@ class NetWxClient {
         }
     }
 
-    acceptBusiness(frame, now) {
+    // 到期检查先于控制帧处理；迟到PONG不能清除已经失效的等待。
+    checkHeartbeat() {
+        const now = Math.floor(this.options.clock());
+        if (this.pingOutstanding && now - this.lastPing >= 60000) throw new Error('网关心跳超时');
+        return now;
+    }
+
+    acceptBusiness(frame) {
+        const now = this.checkHeartbeat();
         if (frame.kind === 7 || frame.kind === 8) {
             const reply = this.requests.control(frame);
             if (reply) this.sendFrame(reply, new Uint8Array(0));
             if (frame.kind === 8 && this.pingOutstanding && frame.requestLow === this.pingLow && frame.requestHigh === this.pingHigh) {
-                this.lastPong = now;
+                this.lastPong = this.checkHeartbeat();
                 this.pingOutstanding = false;
             }
         } else if (frame.kind === 4) {
@@ -286,6 +323,7 @@ class NetWxClient {
         let reschedule = false;
         try {
             for (let step = 0; step < 64 && !this.disposed; ++step) {
+                this.checkConnectDeadline();
                 let moved = false;
                 if (this.incoming.length) {
                     const first = this.incoming[0];
@@ -297,7 +335,7 @@ class NetWxClient {
                 } else if (this.tcpEnded) {
                     this.session.finishInput();
                 }
-                const now = Math.floor(this.options.clock());
+                const now = this.checkHeartbeat();
                 const state = this.session.progress(now);
                 if (state === 2) {
                     if (!this.application) {
@@ -315,7 +353,7 @@ class NetWxClient {
                     if (frame) {
                         moved = true;
                         if (this.pendingFrame || this.application.accept(frame, now)) {
-                            if (!this.acceptBusiness(frame, now)) {
+                            if (!this.acceptBusiness(frame)) {
                                 this.pendingFrame = frame;
                                 moved = false;
                             } else this.pendingFrame = null;
@@ -326,8 +364,10 @@ class NetWxClient {
                         this.negotiated = this.application.peerInfo();
                         if ((this.negotiated.capabilities & 8) !== 0)
                             this.session.configureCompression(this.options.compressionTypes || [], true);
+                        this.requests = new NetInterfaceRequests(this.runtime, this.negotiated.maxRequests, this.options.clock);
+                        this.checkConnectDeadline();
+                        this.connectDeadline = null;
                         this.ready = true;
-                        this.requests = new NetInterfaceRequests(this.runtime, this.negotiated.maxRequests);
                         this.lastPing = this.lastPong = now;
                         clearTimeout(this.deadlineTimer);
                         this.deadlineTimer = null;
@@ -361,8 +401,7 @@ class NetWxClient {
                 this.runtime.prepare().catch(error => this.fail(error));
             }
             if (!this.disposed && this.requests) {
-                const now = Math.floor(this.options.clock());
-                if (this.pingOutstanding && now - this.lastPing >= 60000) throw new Error('网关心跳超时');
+                const now = this.checkHeartbeat();
                 if (!this.pingOutstanding && now - this.lastPing >= 30000) {
                     this.pingLow = (this.pingLow + 1) >>> 0;
                     if (!this.pingLow) this.pingHigh = (this.pingHigh + 1) >>> 0;
@@ -401,6 +440,7 @@ class NetWxClient {
         clearTimeout(this.deadlineTimer);
         clearTimeout(this.pumpTimer);
         this.deadlineTimer = this.pumpTimer = null;
+        this.connectDeadline = null;
         if (this.rejectConnect) this.rejectConnect(reason || new Error('连接已取消'));
         this.resolveConnect = this.rejectConnect = null;
         if (this.socket) {

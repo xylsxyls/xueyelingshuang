@@ -138,8 +138,30 @@ public:
 private:
     /** 共用真实发送／文件夹具，按选择验证基础交付或混合业务接收顺序
     @param [in] orderedMix 是否检查RPC、授权DATA和后续RPC的提交顺序
+    @param [in] failAfterReady 就绪后抛出受控测试异常，验证会话先于其写回调观察者收尾
     */
-    static void runSenderDelivery(bool orderedMix);
+    static void runSenderDelivery(bool orderedMix, bool failAfterReady = false);
+};
+
+// 每条真实结果的独立快照，保留所有请求身份、状态和正文。
+struct NetGatewaySessionResult
+{
+    /** 初始化空的观察记录，正文由回调复制
+    */
+    NetGatewaySessionResult();
+
+    // 回调所属连接代次
+    uint64_t m_generation;
+    // 回调原始请求号
+    uint64_t m_id;
+    // 回调的产品号
+    uint32_t m_product;
+    // 回调的消息类型
+    uint32_t m_type;
+    // 回调的RPC终态状态
+    uint32_t m_status;
+    // 回调正文的独占副本
+    std::vector<uint8_t> m_body;
 };
 
 // 原生C会话回调观察者，独立核对编号、正文和终态次数
@@ -211,8 +233,14 @@ public:
     uint32_t m_status;
     // 回调借用正文的独占副本，用于回调外逐字节验证
     std::vector<uint8_t> m_body;
+    // 按实际回调顺序保留全部结果，禁止仅检查最后一条
+    std::vector<NetGatewaySessionResult> m_results;
+    // 已关闭的代次，拒绝重复关闭及关闭后迟到结果
+    std::set<uint64_t> m_closedGenerations;
     // 输入、顺序、线程或回调次数不符合用例独立预期时置位
     bool m_bad;
+    // 文件组合用例显式允许OPEN结果，仍保留并校验其原始消息类型
+    bool m_allowFileOpen;
     // 受控超时回调只预留一次新的独立请求
     bool m_reissueOnTimeout;
     // 回调中创建的新请求及接纳结果
@@ -248,10 +276,10 @@ public:
     */
     virtual void onSessionResult(uint64_t generation, uint64_t id, uint32_t product, uint32_t type, uint32_t status, const uint8_t* bytes, uint32_t size);
 
-    /** 记录经真实网关授权转发的定向事件，mode2抛出受控异常
+    /** 核对真实网关定向事件后抛出受控异常，验证生产异常隔离
     @param [in] generation 当前代次
     @param [in] frame 单字节7的事件
-    @return true已消费
+    @return 不正常返回；固定抛出受控异常
     */
     virtual bool onSessionFrame(uint64_t generation, const NetInterfaceFrame& frame);
 

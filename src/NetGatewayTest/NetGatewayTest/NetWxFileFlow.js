@@ -66,6 +66,12 @@ class NetWxFileFlow {
         return [now >>> 0, Math.floor(now / 4294967296)];
     }
 
+    // Network arrivals and async results must not wait for an idle timer.
+    checkProgress() {
+        const now = this.time();
+        return this.check(this.module._netTestInterfaceFileFlowProgress(this.handle, now[0], now[1]));
+    }
+
     safeOffset(low, high) {
         const value = low + high * 4294967296;
         if (!Number.isSafeInteger(value)) throw new Error('Host filesystem offset exceeds its safe range');
@@ -81,6 +87,8 @@ class NetWxFileFlow {
         if (!(bytes instanceof Uint8Array) || bytes.length > 65624) throw new Error('File frame exceeds budget');
         this.module.HEAPU32.set([frame.kind, frame.product, frame.requestLow, frame.requestHigh, frame.type, bytes.length], this.memory >>> 2);
         this.module.HEAPU8.set(bytes, this.memory + 320);
+        try { this.checkProgress(); }
+        catch (error) { this.error = error; this.cancel(error.code < 0 ? error.code : -4); return true; }
         const result = this.module._netTestInterfaceFileFlowAccept(this.handle, this.memory, this.memory + 320);
         if (result === -3) return false;
         this.check(result);
@@ -102,11 +110,20 @@ class NetWxFileFlow {
         if (!this.closed && this.timer === null) this.timer = setTimeout(() => { this.timer = null; this.poll(); }, 25);
     }
 
-    job(work, completed) {
+    // release归还预先准备的副本，未进入work的取消或超时也执行
+    job(work, completed, release) {
         this.busy = true;
-        Promise.resolve().then(work).then(value => {
-            if (!this.closed) completed(value);
+        Promise.resolve().then(() => {
+            if (this.closed) return;
+            this.checkProgress();
+            return work();
+        }).then(value => {
+            if (!this.closed) {
+                this.checkProgress();
+                completed(value);
+            }
         }).catch(error => { this.error = error; this.cancel(error.code < 0 ? error.code : -4); }).finally(() => {
+            if (release) release();
             this.busy = false;
             if (!this.closed) { this.client.schedulePump(); this.poll(); }
             else if (this.finishing) this.closeFinished();
@@ -149,17 +166,23 @@ class NetWxFileFlow {
                     const pointer = readPointer(this.module, this.memory + 24);
                     const bytes = this.module.HEAPU8.slice(pointer, pointer + fields[2]);
                     const offset = this.safeOffset(fields[0], fields[1]);
-                    this.job(async () => { await this.io.write(offset, bytes); await this.io.flush(); }, () => {
-                        bytes.fill(0);
+                    this.job(async () => {
+                        await this.io.write(offset, bytes);
+                        if (this.closed) return;
+                        this.checkProgress();
+                        await this.io.flush();
+                    }, () => {
                         this.check(this.module._netTestInterfaceFileFlowWritten(this.handle, fields[0], fields[1], fields[2], 0));
-                    });
+                    }, () => { bytes.fill(0); });
                 } else if (this.module._netTestInterfaceFileFlowTakeCommit(this.handle) === 2) {
                     this.job(async () => {
                         await this.io.flush();
                         if (this.closed) return;
+                        this.checkProgress();
                         await this.io.close();
                         this.ioClosed = true;
                         if (this.closed) return;
+                        this.checkProgress();
                         await this.io.commit();
                     }, () => {
                         this.check(this.module._netTestInterfaceFileFlowCommitted(this.handle, 0));
@@ -176,7 +199,7 @@ class NetWxFileFlow {
                     this.client.sendFrame(fields.slice(0, 5), bytes);
                     this.check(this.module._netTestInterfaceFileFlowConsume(this.handle));
                 } catch (error) {
-                    if (error.code !== -3) throw error;
+                    if (error.code !== -3 && error.code !== 'BACKPRESSURE') throw error;
                 } finally { bytes.fill(0); }
             } else if (progress === 2 && !this.busy) {
                 this.terminal = 0;

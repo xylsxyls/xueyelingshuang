@@ -1,4 +1,5 @@
 'use strict';
+const Deadline = require('./NetTestDeadline');
 // Real TCP/native gateways/Wasm with a deterministic 50 ms delivery delay in each direction.
 // This is an injected RTT test, not a public-Internet bandwidth benchmark.
 const fs = require('node:fs');
@@ -32,24 +33,28 @@ async function main() {
     for (const key of ['--server', '--module', '--output']) assert.ok(args[key], key);
     const output = path.resolve(args['--output']);
     assert.ok(!fs.existsSync(output)); fs.mkdirSync(output, { recursive: true });
+    let report;
+    let failure;
     const children = [], clients = [];
-    let timer;
+    const deadline = new Deadline(50000, "window_rtt test");
+    // 所有启动均属于本轮；超时或取消后不得在清理快照之外新增子进程。
+    const ownedStart = (...parameters) => { deadline.check(); return start(...parameters); };
     const launch = (name, parameters, ready, environment) => {
-        const child = start(path.resolve(args['--server']), parameters.concat([
+        const child = ownedStart(path.resolve(args['--server']), parameters.concat([
             '--stop-file=' + path.join(output, name + '.stop'), '--run-for-ms=55000']), name, output, ready, environment);
         children.push(child); return child;
     };
     try {
-        await Promise.race([(async () => {
+        await (async () => {
             const gateway = launch('gateway', ['--listen=127.0.0.1', '--port=0', '--identity-directory=' + path.join(output, 'identity')],
                 /GATEWAY_READY port=(\d+) pid=(\d+)/);
-            const ready = await gateway.ready;
+            const ready = await deadline.wait(gateway.ready);
             const entry = path.resolve(args['--module']);
-            const runtime = await NetPeerRuntime.load(require(entry), {
+            const runtime = await deadline.wait(NetPeerRuntime.load(require(entry), {
                 randomSource: async size => Uint8Array.from(crypto.randomBytes(size)),
                 createSocket: () => new DelayedSocket(),
                 moduleOptions: { wasmBinary: require('./read_wasm').readWasm(entry) }
-            });
+            }));
             const payload = Uint8Array.from(crypto.randomBytes(786432));
             const measurements = [];
             for (const windowBytes of [65536, 1048576]) {
@@ -57,32 +62,38 @@ async function main() {
                 const serviceName = 'service-' + windowBytes;
                 const service = launch(serviceName, ['--self-test-service=' + ready[2]], /SERVICE_PROBE_READY/,
                     { NET_GATEWAY_TEST_WINDOW_BYTES: String(windowBytes) });
-                await service.ready;
+                await deadline.wait(service.ready);
                 const client = createServiceClient({ runtime, protocol: 3, autoReconnect: false, serviceId: 1,
                     address: '127.0.0.1', port: Number(ready[1]), platform: 2, deviceId: Uint8Array.from(crypto.randomBytes(16)),
                     createSocket: () => new DelayedSocket(), clock: () => performance.now() });
-                clients.push(client); await client.connect();
+                clients.push(client); await deadline.wait(client.connect());
                 const began = performance.now();
                 for (let round = 0; round < 4; ++round)
-                    assert.deepEqual(Buffer.from(await client.request(1, 0x7345, payload, 10000)), Buffer.from(payload));
+                    assert.deepEqual(Buffer.from(await deadline.wait(client.request(1, 0x7345, payload, 10000))), Buffer.from(payload));
                 const elapsedMs = Math.round(performance.now() - began);
                 measurements.push({ windowBytes, elapsedMs, uploadBytes: payload.length * 4, downloadBytes: payload.length * 4 });
                 client.dispose();
                 fs.writeFileSync(path.join(output, serviceName + '.stop'), '');
-                const stopped = await service.completed;
+                const stopped = await deadline.wait(service.completed);
                 assert.equal(stopped.code, 0);
                 const observed = [...stopped.stdout.matchAll(/SERVICE_PROBE_WINDOW channel=\d+ bytes=(\d+)/g)].map(match => Number(match[1]));
                 assert.ok(observed.length > 0 && observed.every(bytes => bytes === windowBytes), 'Actual negotiated window must match the fixture');
             }
             assert.ok(measurements[1].elapsedMs < measurements[0].elapsedMs * 0.7, 'Negotiated window did not remove the injected RTT bottleneck');
-            fs.writeFileSync(path.join(output, 'gateway.stop'), ''); assert.equal((await gateway.completed).code, 0);
-            fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ pass: true, injectedRttMs: 100, measurements }, null, 2));
-            console.log(JSON.stringify(measurements));
-        })(), new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('RTT test deadline')), 50000); })]);
-    } finally {
-        clearTimeout(timer); clients.forEach(client => client.dispose());
-        for (const child of children) if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill();
-        await Promise.all(children.map(child => child.completed.catch(() => {})));
+            fs.writeFileSync(path.join(output, 'gateway.stop'), ''); assert.equal((await deadline.wait(gateway.completed)).code, 0);
+            report = JSON.stringify({ pass: true, injectedRttMs: 100, measurements }, null, 2);
+
+        })();
+    } catch (error) {
+        failure = error;
     }
+    try {
+        await Deadline.finish(deadline, clients, children, failure);
+    } catch (error) {
+        fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ error: String(error.stack || error) }, null, 2));
+        throw error;
+    }
+    fs.writeFileSync(path.join(output, 'result.json'), report);
+    console.log(JSON.stringify(JSON.parse(report).measurements));
 }
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

@@ -7,7 +7,13 @@
 extern "C"
 {
 
-/** 握手共同确认位8后启用有界解压；仅白名单类型会自动尝试压缩，默认全部关闭。 */
+/** 握手共同确认位8后启用有界解压；仅白名单类型会自动尝试压缩，默认全部关闭
+@param [in] handle 本模块尚未关闭的连接句柄，不可空
+@param [in] types 仅在调用期间借用的类型数组；count 为零时可空
+@param [in] count 类型数量，沿用正式连接配置器的容量与去重校验
+@param [in] negotiated 非零表示双方已协商压缩能力
+@return 正式连接配置结果；非法句柄或参数返回对应负数错误
+*/
 EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceConnectionConfigureCompression(NetInterfaceConnectionHandle handle,
         const uint32_t* types, uint32_t count, int32_t negotiated);
 
@@ -152,7 +158,7 @@ EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceDirectoryCache(NetInterfaceDirector
 
 /** 查询已验证的完整候选数量
     @param [in] handle 有效句柄
-    @param [out] count 成功1至64，失败0
+    @param [out] count 成功返回经过完整校验的候选数，失败为0
     @return NI_OK或错误
     */
 EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceDirectoryCount(NetInterfaceDirectoryHandle handle, uint32_t* count);
@@ -461,6 +467,14 @@ EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceLinkPeekRecord(NetInterfaceLinkHand
     */
 EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceLinkProgress(NetInterfaceLinkHandle handle, uint32_t low, uint32_t high);
 
+/** 原始运输结束后推进正式管理协议的有界排空，不制造成功关闭
+@param [in] handle 本测试模块创建的有效管理连接句柄
+@param [in] low 单调毫秒低32位
+@param [in] high 单调毫秒高32位
+@return NI_READY仍有输入可交付，负数为最终协议状态
+*/
+EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceLinkDrainInput(NetInterfaceLinkHandle handle, uint32_t low, uint32_t high);
+
 /** 排队认证管理消息
     @param [in] handle 实例
     @param [in] fields 六项kind/product/requestLow/requestHigh/type/size
@@ -611,12 +625,12 @@ EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceRequestsComplete(NetInterfaceReques
 
 /** 查询在途数
     @param [in] handle 有效实例
-    @return 0至4096，空句柄INVALID_ARGUMENT
+    @return 非负在途数，超过 INT32_MAX 时饱和为 INT32_MAX；空句柄 INVALID_ARGUMENT
     */
 EMSCRIPTEN_KEEPALIVE int32_t netTestInterfaceRequestsCount(NetInterfaceRequestsHandle handle);
 
 /** 创建等待表
-    @param [in] capacity 1至4096
+    @param [in] capacity 非零物理容量，同时作为请求池和提前取消池的最大容量
     @param [out] handle 不可空，失败清空
     @return OK或负数错误
     */

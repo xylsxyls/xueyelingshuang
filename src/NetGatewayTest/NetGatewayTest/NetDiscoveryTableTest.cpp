@@ -16,6 +16,7 @@
 int NetDiscoveryTableTest::check()
 {
     uint32_t checks = 0;
+    // passed 为独立预期，message 为借用说明；无返回值，失败抛出 runtime_error。
     const auto Check = [&checks](bool passed, const char* message)
     {
         ++checks;
@@ -52,8 +53,8 @@ int NetDiscoveryTableTest::check()
 
 #if defined(STATIC_LIB)
         {
-            NetGatewayDiscoveryState table;
-            table.m_seedCount = table.m_nodeCount = 64;
+            const NetGatewayDiscoveryConfig config;
+            NetGatewayDiscoveryState table(config);
             table.m_seeds.resize(64);
             table.m_nodes.resize(64);
             for (uint32_t index = 0; index < 64; ++index)
@@ -64,8 +65,8 @@ int NetDiscoveryTableTest::check()
                 std::strcpy(table.m_nodes[index].m_address, "::ffff:7f00:1");
                 table.m_nodes[index].m_port = 20000 + index;
             }
-            table.rebuild();
-            Check(table.m_candidateCount == 128, "full candidate bound");
+            Check(table.rebuild() == NI_OK, "rebuild discovery candidates");
+            Check(table.m_candidates.size() == 128, "full candidate bound");
             for (uint32_t index = 0; index < 128; ++index)
             {
                 Check(table.m_candidates[index].m_point.m_port == (index < 64 ? 10000 + index : 20000 + index - 64) &&
@@ -77,24 +78,22 @@ int NetDiscoveryTableTest::check()
                 table.m_nodes[index].m_port = 10032 + index;
             }
             table.m_next = UINT32_MAX;
-            table.rebuild();
-            Check(table.m_candidateCount == 96 && table.m_next < 96, "mapped dedup/cursor bound");
+            Check(table.rebuild() == NI_OK, "rebuild discovery candidates");
+            Check(table.m_candidates.size() == 96 && table.m_next < 96, "mapped dedup/cursor bound");
             for (uint32_t index = 0; index < 96; ++index)
             {
                 Check(table.m_candidates[index].m_point.m_port == 10000 + index, "merge dropped seed or new node");
                 Check(table.m_candidates[index].m_failedUntil == (index == 63 ? UINT64_MAX : index < 64 ? 5000 + index : 0),
                     "numeric key did not retain failure deadline");
             }
-            table.m_nodeCount = 0;
             table.m_nodes.clear();
-            table.rebuild();
-            Check(table.m_candidateCount == 64, "empty directory removed seeds");
-            table.m_nodeCount = 1;
+            Check(table.rebuild() == NI_OK, "rebuild discovery candidates");
+            Check(table.m_candidates.size() == 64, "empty directory removed seeds");
             table.m_nodes.resize(1);
             std::strcpy(table.m_nodes[0].m_address, "127.0.0.1");
             table.m_nodes[0].m_port = 20000;
-            table.rebuild();
-            Check(table.m_candidateCount == 65 && table.m_candidates[64].m_failedUntil == 0, "removed node retained stale failure");
+            Check(table.rebuild() == NI_OK, "rebuild discovery candidates");
+            Check(table.m_candidates.size() == 65 && table.m_candidates[64].m_failedUntil == 0, "removed node retained stale failure");
         }
         std::vector<NetGatewayAddress> alias(1);
         alias[0].m_address = "127.0.0.1:12345,[2001:db8::1]:23456";
@@ -123,6 +122,7 @@ int NetDiscoveryTableTest::check()
         NetInterfaceTlsOptions tls = {};
         uint32_t entropyCalls = 0;
         tls.entropyContext = &entropyCalls;
+        // context 借用熵调用计数，bytes 指向 size 字节可写输出；计数并填零，返回 NI_OK，仅用于测试。
         tls.entropy = [](void* context, uint8_t* bytes, uint32_t size) -> int32_t
         {
             ++*static_cast<uint32_t*>(context);
@@ -159,6 +159,7 @@ int NetDiscoveryTableTest::check()
         discovery.shutdown();
         Check(discovery.stopped() && !discovery.poll() && !discovery.choose(output) && discovery.discovered() == 0, "stop not idempotent");
 
+        // context 借用熵调用计数；未命名输出指针及长度不使用；无正常返回，计数后抛出受控异常 7。
         tls.entropy = [](void* context, uint8_t*, uint32_t) -> int32_t
         {
             ++*static_cast<uint32_t*>(context);
@@ -186,6 +187,16 @@ int NetDiscoveryTableTest::check()
         Check(discovery.start(seeds, "", tls) == NI_OK, "64 seeds rejected");
 #if defined(_MSC_VER) && defined(_DEBUG)
         static uint32_t s_allocations = 0;
+        /** 仅统计普通分配，允许真实 CRT 操作继续。
+            @param [in] operation CRT 分配、重分配或释放操作
+            @param [in] 未命名指针 CRT 借用原块地址，本钩子不读取
+            @param [in] 未命名大小 CRT 请求字节数，本钩子不使用
+            @param [in] block CRT 块类别，仅统计 _NORMAL_BLOCK
+            @param [in] 未命名请求号 CRT 分配序号，本钩子不使用
+            @param [in] 未命名文件名 CRT 借用源文件名，本钩子不读取
+            @param [in] 未命名行号 CRT 源文件行号，本钩子不使用
+            @return 固定1，允许本次CRT操作
+        */
         const auto Hook = [](int operation, void*, size_t, int block, long, const unsigned char*, int) -> int
         {
             if (operation == _HOOK_ALLOC && block == _NORMAL_BLOCK) { ++s_allocations; }

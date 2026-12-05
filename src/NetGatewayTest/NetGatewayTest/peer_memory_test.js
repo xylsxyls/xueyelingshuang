@@ -139,4 +139,4 @@ async function main() {
     } finally { fs.closeSync(report); }
 }
 
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

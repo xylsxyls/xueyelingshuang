@@ -15,6 +15,7 @@ static const uint8_t g_clientHello[64] = {
     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
     0, 0, 0, 0, 0, 0, 0, 0
 };
+// 独立编写的服务器握手固定线向量，逐字节检查编码及大小端。
 static const uint8_t g_serverHello[64] = {
     0x4E, 0x48, 0x52, 0x32, 0, 0, 0, 2,
     0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 16, 0, 0, 16, 0,
@@ -313,10 +314,10 @@ void NetInterfaceHandshakeTestCases::cBoundary()
     NetInterfaceHandshakeHandle handle = nullptr;
     CheckHello(NetInterface::handshakeCreate(options, 5, identities, 32, 0xFFFFFFFEU, 8, &handle) == NI_INVALID_ARGUMENT &&
         handle == nullptr, "C HELLO option width");
-    CheckHello(NetInterface::handshakeCreate(options, 6, identities, 32, 0xFFFFFFFEU, 8, &handle) == NI_NEED_MORE &&
-        handle != nullptr, "C HELLO allocation");
     try
     {
+        CheckHello(NetInterface::handshakeCreate(options, 6, identities, 32, 0xFFFFFFFEU, 8, &handle) == NI_NEED_MORE &&
+            handle != nullptr, "C HELLO allocation");
         uint32_t fields[6] = {};
         const uint8_t* payload = nullptr;
         CheckHello(NetInterface::handshakePeekOutput(handle, fields, &payload) == NI_READY && fields[0] == NI_HELLO &&

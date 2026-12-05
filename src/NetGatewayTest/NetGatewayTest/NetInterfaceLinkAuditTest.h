@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetInterface/NetInterface.h"
+#include <cstdio>
 #include <memory>
 #include <string>
 
@@ -20,6 +21,12 @@ public:
     @return 是否读取成功，不输出身份内容
     */
     bool load(const char* path);
+
+    /** 从 UTF-8 路径读取同一格式的隔离身份，Windows 使用宽字符文件名
+    @param [in] path 已解码的非空身份文件路径
+    @return 是否通过有界读取和摘要校验
+    */
+    bool loadUtf8(const char* path);
 
     /** 生成仅供可重复测试的字节
     @param [in] context 本测试身份
@@ -44,6 +51,13 @@ public:
     std::string m_certificate;
     // 可预测随机状态，不用于任何真实连接
     uint32_t m_seed;
+
+private:
+    /** 校验已打开的身份并关闭文件
+    @param [in] file 取得所有权的二进制输入流，空指针表示打开失败
+    @return 是否读取成功
+    */
+    bool readIdentity(FILE* file);
 };
 
 // 同一线程的真实TLS管理对，桥只转交外层记录，不模拟认证实现
@@ -59,6 +73,12 @@ public:
     @return 是否就绪
     */
     bool handshake();
+
+    /** 认证完成密文与首条业务记录同批抵达，先背压而非误报协议错误
+    @param [in,out] identity 隔离测试身份及随机状态
+    @return 认证后原记录完整交付，且无前置认证输入的记录仍被拒绝时true
+    */
+    static bool authenticationBatch(NetInterfaceLinkTestIdentity& identity);
 
     /** 转交一条已编码外层记录；目的端不主动推进，便于制造EOF同批输入
     @param [in,out] from 源协议

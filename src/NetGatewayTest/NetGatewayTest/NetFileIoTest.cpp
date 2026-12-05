@@ -46,10 +46,19 @@ int32_t NetFileIoTestBackend::nextRequestId(uint64_t& id)
 
 int32_t NetFileIoTestBackend::submit(const NetFileIoRequest& request)
 {
-    (void)request;
     ++m_submitted;
     if (m_mode == 8) { throw 8; }
     if (m_mode == 9) { return NI_READY; }
+    if (m_mode == 21 && request.id != UINT64_MAX)
+    {
+        NetFileIoRequest nested = request;
+        nested.id = UINT64_MAX;
+        uint64_t id = 9;
+        if (m_owner->nextRequestId(id) != NI_INVALID_STATE || id != 0 || m_owner->submit(nested) != NI_INVALID_STATE)
+        {
+            return NI_PROTOCOL_ERROR;
+        }
+    }
     if (m_mode == 18)
     {
         m_owner->uninit();

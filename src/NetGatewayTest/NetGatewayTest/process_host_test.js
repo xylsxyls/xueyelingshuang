@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { start } = require('./local_link_gateway_process_test');
+const { start } = require('./NetTestProcessHost');
 
 async function main() {
     const args = process.argv.slice(2);
@@ -65,6 +65,37 @@ async function main() {
             }
             assert.throws(() => readAccountProtocol(path.join(output, 'missing', 'AccountAPI.js')), /Cannot find module/);
         });
+        await check('desktop cleanup waits for pipe close after direct exit', async () => {
+            const vm = require('node:vm');
+            const { EventEmitter } = require('node:events');
+            const entry = path.join(__dirname, 'desktop_gateway_process_test.js');
+            const report = path.join(output, 'desktop-closed-process.json');
+            const host = new EventEmitter();
+            host.argv = ['node', entry, '--instant', '--gateway=' + entry, '--client-manager=' + entry,
+                '--probe=' + entry, '--report=' + report];
+            let release;
+            const completed = new Promise(resolve => { release = resolve; });
+            let cancellations = 0;
+            const child = { child: { exitCode: 0, signalCode: null }, completed,
+                ready: Promise.reject(new Error('fixture exited before readiness')),
+                cancel() { ++cancellations; release({ code: 0, signal: null }); } };
+            const modules = key => {
+                if (key === './NetGatewayFixture') return { scope() {}, verify() {} };
+                if (key === './local_link_gateway_process_test') return { start: () => child };
+                return require(key);
+            };
+            const source = fs.readFileSync(entry, 'utf8').replace(/^process[.]exitCode = 125; main\(\).*$/m, '');
+            const rescue = setTimeout(() => release({ code: 0, signal: null }), 1000);
+            try {
+                await vm.runInNewContext(source + '\nmain();', { require: modules, process: host,
+                    console: { log() {} } }, { filename: entry });
+            } finally { clearTimeout(rescue); }
+            assert.equal(cancellations, 1);
+            assert.equal(host.exitCode, 1);
+            const result = JSON.parse(fs.readFileSync(report, 'utf8'));
+            assert.equal(result.cases[0].state, 'FAIL');
+            assert.match(result.cases[0].error, /fixture exited before readiness/);
+        });
         await check('fragmented complete readiness identity', async () => {
             const process = launch('fragment', "process.stdout.write('PROBE_READY pid=12'); setTimeout(() => process.stdout.write('345\\n'), 100)");
             assert.equal((await process.ready)[1], '12345');
@@ -105,6 +136,11 @@ async function main() {
             const process = launch('duplicate', "console.log('STATS {}\\nSTATS {}')");
             await process.completed;
             await assert.rejects(process.record('STATS'), /Duplicate/);
+            // The acknowledgement makes the second record arrive after the first read resolves.
+            const late = launch('late-duplicate', "console.log('STATS {}');process.once('message',()=>{console.log('STATS {}');process.disconnect();})");
+            await late.record('STATS');
+            late.child.send('continue');
+            await assert.rejects(late.completed, /Duplicate/);
         });
         await check('spawn failure rejects all observations', async () => {
             const process = start(path.join(output, 'absent.exe'), [], 'absent', output, /READY/);
@@ -126,25 +162,109 @@ async function main() {
             fs.mkdirSync(file);
             await assert.rejects(process.completed);
         });
+
+        for (const fault of ['second-open', 'first-flow', 'second-flow']) await check('partial file flow releases real file handles ' + fault, async () => {
+            const vm = require('node:vm');
+            const fsp = require('node:fs/promises');
+            const handles = [];
+            let opens = 0, flows = 0;
+            const owned = path.join(output, 'partial-' + fault);
+            fs.mkdirSync(owned);
+            const modulePath = path.join(owned, 'controlled-module.js');
+            const failure = new Error('controlled ' + fault);
+            const filesystem = Object.assign({}, fsp, { async open(...args) {
+                if (++opens === 2 && fault === 'second-open') throw failure;
+                const handle = await fsp.open(...args); handles.push(handle); return handle;
+            } });
+            const factory = async () => ({ NetFileTransfer: class {
+                constructor(client, metadata, request, sending, host) {
+                    if (++flows === (fault === 'first-flow' ? 1 : 2)) throw failure;
+                    this.host = host;
+                }
+                cancel() { this.closed = this.host.close(); }
+                wait() { return this.closed || Promise.resolve(-10); }
+            } });
+            const probeRequire = name => {
+                if (name === 'node:fs/promises') return filesystem;
+                if (name === modulePath) return factory;
+                if (name === './WasmMemory') return { setModuleBits: value => value };
+                if (name === './read_wasm') return { readWasm: () => Buffer.alloc(0) };
+                return require(name);
+            };
+            const entry = path.join(__dirname, 'wasm_file_flow_host_test.js');
+            const script = fs.readFileSync(entry, 'utf8').replace(/^process[.]exitCode = 125; main\(\).*$/m, '');
+            const context = { require: probeRequire, process: { argv: ['node', entry, '--module=' + modulePath,
+                '--report=' + path.join(owned, 'never-created.json')] }, Buffer, Uint8Array, console, setTimeout, clearTimeout };
+            const operation = vm.runInNewContext(script + '\nmain();', context, { filename: entry });
+            await assert.rejects(operation, error => error === failure);
+            assert.equal(handles.length, fault === 'second-open' ? 1 : 2);
+            for (const handle of handles) await assert.rejects(handle.read(Buffer.alloc(1), 0, 1, 0), error => error.code === 'EBADF');
+            assert.equal(fs.existsSync(path.join(owned, 'never-created.json')), false);
+        });
+
+        await check('private cancellation crosses a nested Node host before exit', async () => {
+            const hostPath = JSON.stringify(path.resolve(__dirname, 'NetTestProcessHost.js'));
+            const destination = JSON.stringify(output);
+            const leaf = "console.log('LEAF_READY'); const timer=setInterval(()=>{},1000); process.on('message', value=>{ if(value.netGatewayTestCancel){ clearInterval(timer); process.exitCode=1; process.disconnect(); }});";
+            const middle = "const host=require(" + hostPath + ");process.exitCode=125;" +
+                "const child=host.start(process.execPath,['-e'," + JSON.stringify(leaf) + "],'nested-leaf'," + destination + ",/^LEAF_READY$/m);" +
+                "child.ready.then(()=>console.log('MIDDLE_READY'),()=>{});" +
+                "child.completed.then(result=>{if(result.code===1&&!result.signal)console.log('INNER_REAPED');else process.exitCode=2;},()=>{process.exitCode=2;});";
+            const script = "const assert=require('node:assert/strict'),host=require(" + hostPath + ");process.exitCode=125;" +
+                "(async()=>{const child=host.start(process.execPath,['-e'," + JSON.stringify(middle) + "],'nested-middle'," + destination + ",/^MIDDLE_READY$/m);" +
+                "await child.ready;process.emit('SIGTERM');const result=await child.completed;" +
+                "assert.equal(result.code,1);assert.equal(result.signal,null);assert.match(result.stdout,/INNER_REAPED/);console.log('NESTED_REAPED');" +
+                "})().catch(error=>{console.error(error);process.exitCode=2;});";
+            const child = launch('cancel-nested', script, /^NESTED_REAPED$/m);
+            const result = await child.completed;
+            assert.equal(result.code, 1, result.stderr);
+            assert.equal(result.signal, null);
+            await child.ready;
+        });
+        for (const signal of ['SIGINT', 'SIGTERM']) await check('host cancellation reaps owned children ' + signal, async () => {
+            const script = [
+                "const assert = require('node:assert/strict');",
+                "const host = require(" + JSON.stringify(path.resolve(__dirname, 'NetTestProcessHost.js')) + ");",
+                "process.exitCode = 125;",
+                "(async () => {",
+                " const leaf = \"process.on('SIGTERM', () => {}); console.log('LEAF_READY'); setInterval(() => {}, 1000);\";",
+                " const children = [0, 1].map(index => host.start(process.execPath, ['-e', leaf], " +
+                    JSON.stringify(signal + '-leaf-') + " + index, " + JSON.stringify(output) + ", /^LEAF_READY$/m));",
+                " await Promise.all(children.map(child => child.ready));",
+                " process.emit(" + JSON.stringify(signal) + ");",
+                " const results = await Promise.all(children.map(child => child.completed));",
+                " assert.ok(results.every(value => value.signal || value.code !== 0));",
+                " assert.throws(() => host.start(process.execPath, [], 'late', " + JSON.stringify(output) + ", /READY/), /cancelled/);",
+                " assert.equal(process.exitCode, 1);",
+                " console.log('CANCEL_REAPED count=' + results.length);",
+                "})().catch(error => { console.error(error); process.exitCode = 2; });"
+            ].join('\n');
+            const child = launch('cancel-' + signal, script, /^CANCEL_REAPED count=2$/m);
+            const result = await child.completed;
+            assert.equal(result.code, 1, result.stderr);
+            assert.equal(result.signal, null);
+            await child.ready;
+        });
+
     };
     try {
         await Promise.race([body(), new Promise((resolve, reject) => {
-            deadline = setTimeout(() => reject(new Error('Process observer self-test deadline')), 15000);
+            deadline = setTimeout(() => reject(new Error('Process observer self-test deadline')), 30000);
         })]);
     } finally {
         cancelled = true;
         clearTimeout(deadline);
         for (const child of children) {
-            if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill();
+            child.cancel();
         }
         await Promise.all(children.map(child => child.completed.catch(() => {})));
         fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({
-            pass: results.length === 14 && results.every(result => result.state === 'PASS'), results
+            pass: results.length === 21 && results.every(result => result.state === 'PASS'), results
         }, null, 2));
     }
     for (const result of results) console.log(result.state, result.name, result.error || '');
-    assert.equal(results.length, 14);
+    assert.equal(results.length, 21);
     assert.ok(results.every(result => result.state === 'PASS'));
 }
 
-if (require.main === module) main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+if (require.main === module) { process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || error); process.exitCode = 1; }); }

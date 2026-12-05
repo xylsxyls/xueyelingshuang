@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert').strict;
 const crypto = require('crypto');
-const { spawnSync } = require('child_process');
+const { start } = require('./NetTestProcessHost');
+const Deadline = require('./NetTestDeadline');
 const { NetInterfaceRuntime } = require('./NetInterfaceRuntime');
 const { NetInterfaceDirectory } = require('./NetInterfaceDirectory');
 
@@ -24,11 +25,22 @@ async function main() {
     const modulePath = path.resolve(options['--module']);
     if (options['--server']) {
         const fixture = path.resolve(options['--output'] + '.fixture');
-        const result = spawnSync(process.execPath, [path.join(__dirname, 'mesh_gateway_process_test.js'),
+        const output = path.resolve(options['--output'] + '.host');
+        fs.mkdirSync(output);
+        const child = start(process.execPath, [path.join(__dirname, 'mesh_gateway_process_test.js'),
             '--server=' + path.resolve(options['--server']), '--module=' + modulePath, '--output=' + fixture],
-            { timeout: 75000, windowsHide: true, encoding: 'utf8' });
-        fs.writeFileSync(options['--output'] + '.fixture.log', (result.stdout || '') + (result.stderr || ''));
-        assert.equal(result.status, 0, 'Native cache fixture failed: ' + (result.error || result.signal || result.status));
+            'mesh', output, /Authenticated two-node mesh/);
+        const deadline = new Deadline(75000, 'Native directory cache fixture');
+        try {
+            const result = await deadline.wait(child.completed);
+            fs.writeFileSync(options['--output'] + '.fixture.log', result.stdout + result.stderr);
+            assert.equal(result.code, 0, 'Native cache fixture failed');
+            assert.ok(!result.signal, 'Native cache fixture was terminated');
+        } finally {
+            deadline.close();
+            child.cancel();
+            await child.completed;
+        }
         options['--cache'] = path.join(fixture, 'nodes-live.cache');
     }
     const runtime = await NetInterfaceRuntime.load(require(modulePath), {
@@ -61,4 +73,4 @@ async function main() {
     console.log('Native directory cache and test-only Wasm binding interoperability: PASS');
 }
 
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

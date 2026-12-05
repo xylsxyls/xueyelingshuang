@@ -28,12 +28,6 @@ public:
     */
     ~NetGatewayWindowsProbe();
 
-    /** 验证映像的PE可选头确实选择GUI子系统
-    @param [in] executable 被测映像路径
-    @return PE头完整且为GUI返回true，损坏或读取失败返回false
-    */
-    static bool guiImage(const std::string& executable);
-
     /** 查找自有进程的唯一隐藏生命周期窗口，并拒绝任意可见顶层窗口
     @param [in] owner 拥有该进程的测试作业
     @param [in] executable 必须匹配的映像
@@ -52,10 +46,9 @@ public:
     static uintptr_t message(HWND window, uint32_t pid, uint32_t message, uintptr_t value = 0);
 
     /** 只读白盒检查ProcessWork当前名称目录，结构使用当前头文件，不能写成功状态
-    @param [in] name IPC逻辑名称
     @return 无目录为0，完整有效目录为PID；损坏或无法读取抛出测试异常
     */
-    static uint32_t receiver(const std::string& name);
+    static uint32_t receiver();
 
 private:
     /** EnumWindows回调，仅记录原生字段，不在Win32回调边界抛异常
@@ -78,26 +71,26 @@ private:
     bool m_invalid;
 };
 
-// 只备份及恢复本产品的当前用户登录项；测试失败也不能残留测试启动路径
+// 检查测试宿主收到的登录命令；读写仅限本批次私有测试键，不访问系统Run键
 class NetTestStartupEntry
 {
 public:
-    /** 打开Run键并备份NetClientManager原值和类型；其他值不读取或修改
+    /** 打开本批次测试键并保存命令值和类型；不打开登录启动键
     @param [in] backupFile 本批次独占的原始值证据路径
     */
     explicit NetTestStartupEntry(const std::string& backupFile);
 
-    /** 兜底恢复原值，显式restore的结果仍需由用例检查
+    /** 兜底恢复并释放本夹具资源，正常路径必须显式检查cleanup的结果
     */
     ~NetTestStartupEntry();
 
-    /** 验证生产程序写入的REG_SZ内容
+    /** 验证隔离系统适配器收到并写入测试键的REG_SZ命令
     @param [in] value 预期完整启动命令
     @return 类型、长度、终止符和内容完全匹配返回true
     */
     bool matches(const std::wstring& value) const;
 
-    /** 验证生产程序确实移除该值，权限失败不能当作不存在
+    /** 验证测试宿主确实移除该命令值，权限失败不能当作不存在
     @return 查询明确返回ERROR_FILE_NOT_FOUND时为true
     */
     bool absent() const;
@@ -106,6 +99,11 @@ public:
     @return 恢复成功返回true
     */
     bool restore();
+
+    /** 恢复原值、关闭句柄并删除本对象新建的隔离键，可在删除失败后重试
+    @return 全部成功或已完成返回true；恢复、关闭或删除失败返回false
+    */
+    bool cleanup();
 
 private:
     /** 禁止复制注册表恢复责任
@@ -119,7 +117,11 @@ private:
     */
     NetTestStartupEntry& operator=(const NetTestStartupEntry& other);
 
-    // 仅当前用户Run键
+    // 构造时捕获的隔离键路径，清理不依赖后续环境变量
+    std::wstring m_keyName;
+    // 本对象新建且仍需删除的键，不删除构造前已经存在的键
+    bool m_removeKey;
+    // 当前批次独占测试键
     HKEY m_key;
     // 原值是否存在
     bool m_present;

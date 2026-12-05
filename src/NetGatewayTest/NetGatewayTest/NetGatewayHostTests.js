@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
+const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
 const { readWasm } = require('./read_wasm');
 
@@ -38,7 +39,7 @@ async function checkModule(entry) {
                 connect(address, port) { slot.address = { address, port }; },
                 write(bytes) {
                     slot.writes.push(bytes.slice());
-                    if (holdWrites) return new Promise(resolve => pending.push({ resolve, bytes }));
+                    if (holdWrites) return new Promise((resolve, reject) => pending.push({ resolve, reject, bytes }));
                 },
                 close() { events.onClose(0); },
                 dispose() { slot.disposed = true; }
@@ -81,8 +82,15 @@ async function checkModule(entry) {
         for (let platform = 1; platform <= 3; ++platform) {
             equal(sender.connectServiceGateway(101, { ...options, platform }), 0);
             equal(sender.gatewayGeneration(), BigInt(platform));
+            if (platform === 2) {
+                for (const invalid of ['-10', 1.5, 2147483648, -2147483649, {}]) {
+                    sender.closeGateway(invalid);
+                    equal(sender.lastGatewayError(), -1, 'invalid close reason');
+                    equal(closed.length, platform - 1, 'invalid close leaves the connection owned');
+                }
+            }
             sender.closeGateway(-10);
-            equal(sender.lastGatewayError(), 0);
+            equal(sender.lastGatewayError(), platform === 2 ? -1 : 0, 'valid close preserves the last diagnostic');
             equal(sender.pollGateway(), false);
             equal(closed[platform - 1], { generation: BigInt(platform), reason: -10 });
         }
@@ -136,10 +144,48 @@ async function checkModule(entry) {
         equal(runtime.hosts.size, 0);
         check(slot.disposed, 'raw host disposal');
         equal(liveBytes(runtime.outputPool), 131072, 'close must retain buffers borrowed by unfinished writes');
-        for (const item of pending) item.resolve();
-        await Promise.resolve();
-        equal(liveBytes(runtime.outputPool), 0);
-        check(pending.every(item => item.bytes.every(value => value === 0)), 'returned buffers are wiped');
+        // 未完成写跨越真实Wasm增长和新宿主代次：借用归旧写所有，迟到拒绝不得污染新宿主。
+        const borrowed = pending.slice(1).map(item => item.bytes.slice());
+        const beforePendingGrowth = module.HEAPU8.buffer;
+        const pendingGrowth = Number(module._malloc(module.HEAPU8.length + 65536));
+        check(pendingGrowth > 0 && module.HEAPU8.buffer !== beforePendingGrowth,
+            'actual memory growth while old writes are pending');
+        try {
+            pending.slice(1).forEach((item, index) => equal(item.bytes, borrowed[index], 'growth preserves exact pending borrow'));
+            pending[1].resolve();
+            await Promise.resolve();
+            equal(liveBytes(runtime.outputPool), 98304);
+            holdWrites = false;
+            const beforeNewSlots = slots.length, beforeNewClosed = closed.length;
+            equal(sender.prepareGateway(), 0);
+            equal(sender.connectServiceGateway(101, options), 0);
+            sender.pollGateway();
+            const next = slots.slice(beforeNewSlots).find(value => value.address !== null);
+            check(next && next.id !== slot.id, 'new connection owns a distinct actual host');
+            next.events.onConnect();
+            for (let count = 0; count < 8; ++count) sender.pollGateway();
+            const nextHost = runtime.hosts.get(next.id);
+            check(nextHost && !next.disposed && next.writes.length > 0, 'new raw host progresses while old writes remain borrowed');
+            for (let index = 2; index < pending.length; ++index) {
+                if (index % 2) pending[index].resolve();
+                else pending[index].reject(new Error('controlled old-generation write rejection'));
+            }
+            await new Promise(resolve => setImmediate(resolve));
+            equal(liveBytes(runtime.outputPool), 0, 'all old resolve/reject paths return their own blocks');
+            check(pending.every(item => item.bytes.every(value => value === 0)), 'all settled old buffers are wiped');
+            equal(closed.length, beforeNewClosed, 'old rejection cannot close new session');
+            check(runtime.hosts.get(next.id) === nextHost && !next.disposed && !nextHost.fault,
+                'old rejection cannot mutate new host');
+            next.events.onData(Uint8Array.of(0x4e, 0x54, 0x57));
+            for (let count = 0; count < 8; ++count) sender.pollGateway();
+            check(runtime.hosts.has(next.id) && !next.disposed, 'new valid partial header remains owned after old completion');
+            sender.closeGateway(-10);
+            for (let count = 0; count < 8; ++count) sender.pollGateway();
+            equal(sender.releaseGateway(), 0);
+            equal(runtime.hosts.size, 0); equal(runtime.clients, 0);
+        } finally {
+            module._free(pendingGrowth);
+        }
         slot.events.onConnect(); slot.events.onData(new Uint8Array(2097153)); slot.events.onClose(-99);
         equal(runtime.hosts.size, 0, 'stale callbacks cannot resurrect a host');
         equal(liveBytes(runtime.inputPool), 0);
@@ -206,7 +252,11 @@ async function checkModule(entry) {
     await assert.rejects(rejectedModule.NetPeerRuntime.create({ randomSource: () => new Uint8Array(8191), createSocket() {} }), /short buffer/);
     ++checks;
     // 平台时钟通过模块参数借用；不向宿主全局写入performance，也不使用可回拨的Date.now。
-    const sandbox = { module: { exports: {} }, WebAssembly, console };
+    // The generated Node module still needs its real CommonJS loader and timers;
+    // keep these independent of the deliberately absent global performance object.
+    const sandbox = { module: { exports: {} }, WebAssembly, console,
+        require: createRequire(entry), __filename: entry, __dirname: path.dirname(entry),
+        process: { argv: [process.execPath, entry], exitCode: 0 }, setTimeout, clearTimeout };
     sandbox.exports = sandbox.module.exports;
     vm.runInNewContext(fs.readFileSync(entry, 'utf8'), sandbox, { filename: 'NetPeer-without-global-clock.js' });
     check(sandbox.performance === undefined && typeof sandbox.module.exports === 'function', 'clock-free host loader');
@@ -228,6 +278,7 @@ async function checkModule(entry) {
         onSessionFrame() { isolatedUnexpected = true; },
         onSessionClosed() { ++isolatedClosed; }
     });
+    const clockCallsBeforeLifecycle = clockCalls;
     try {
         equal(isolatedSender.prepareGateway(), 0);
         equal(isolatedSender.connectServiceGateway(101, { ...options,
@@ -242,9 +293,124 @@ async function checkModule(entry) {
         equal(isolatedSender.releaseGateway(), 0);
     }
     check(isolatedRuntime.clients === 0 && isolatedRuntime.hosts.size === 0 && sandbox.performance === undefined);
-    check(clockCalls > 0, 'native lifecycle actually uses the injected monotonic clock');
+    check(clockCalls > clockCallsBeforeLifecycle, 'native lifecycle actually uses the injected monotonic clock');
+    equal(sandbox.process.exitCode, 0, 'isolated CommonJS module did not request a failing process exit');
     check(!isolatedUnexpected, 'raw clock fixture cannot synthesize authenticated callbacks');
     return { pass: true, bits, checks, scope: 'raw-host pool, lifecycle and ABI; no TLS-ready or official-device claim' };
+}
+
+
+/** 使用实际Wasm宿主表，仅隔离时钟与timer调度，观察原生回调调用及其原因。 */
+async function checkDrainCutoffs(entry, rows) {
+    let now = 1000, nextTimer = 0;
+    const timers = new Map(), slots = [];
+    const sandbox = { module: { exports: {} }, WebAssembly, console,
+        require: createRequire(entry), __filename: entry, __dirname: path.dirname(entry),
+        process: { argv: [process.execPath, entry], exitCode: 0 },
+        setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
+        clearTimeout(id) { timers.delete(id); } };
+    sandbox.exports = sandbox.module.exports;
+    vm.runInNewContext(fs.readFileSync(entry, 'utf8'), sandbox, { filename: 'NetPeer-drain-clock.js' });
+    let table, currentHost = null, dataCalls = 0, closeCalls = 0, closeReason = null, callbackAdvance = null;
+    const module = await sandbox.module.exports({
+        wasmApi: WebAssembly, performance: Object.freeze({ now() { return now; } }),
+        instantiateWasm(imports, receive) {
+            const compiled = new WebAssembly.Module(readWasm(entry));
+            const instance = new WebAssembly.Instance(compiled, imports);
+            table = Object.values(instance.exports).find(value => value instanceof WebAssembly.Table);
+            const get = table.get.bind(table);
+            // 包装真实回调只记录观测值，仍将每次调用原样转发至当前Wasm实例。
+            table.get = function(index) {
+                const fn = get(index);
+                return function(...args) {
+                    if (currentHost && Number(index) === Number(currentHost.data)) {
+                        ++dataCalls;
+                        if (dataCalls === 1 && callbackAdvance !== null) now = callbackAdvance;
+                    }
+                    if (currentHost && Number(index) === Number(currentHost.closed)) {
+                        ++closeCalls; closeReason = args[2];
+                    }
+                    return fn(...args);
+                };
+            };
+            receive(instance, compiled); return instance.exports;
+        }
+    });
+    const bits = module.netPeerABI.pointerBytes * 8;
+    const pointer = value => bits === 64 ? BigInt(value) : Number(value);
+    const runtime = await module.NetPeerRuntime.create({
+        hostDrainTimeoutMs: 100,
+        randomSource: size => crypto.randomFillSync(vm.runInContext('new Uint8Array(' + size + ')', sandbox)),
+        createSocket(events) {
+            const slot = { events, disposed: false }; slots.push(slot);
+            return { connect() {}, write() {}, close() { events.onClose(0); }, dispose() { slot.disposed = true; } };
+        }
+    });
+    const callback = name => {
+        const view = new DataView(module.HEAPU8.buffer);
+        const at = runtime.memory + module.netPeerABI.offsets['host_' + name];
+        const index = bits === 64 ? Number(view.getBigUint64(at, true)) : view.getUint32(at, true);
+        return table.get(pointer(index));
+    };
+    let cases = 0, failures = 0;
+    for (const mode of ['late-timer', 'fired-timer', 'data-callback']) {
+        for (const boundary of [-1, 0, 1]) {
+            if (mode === 'fired-timer' && boundary < 0) continue;
+            for (const reason of [0, -7]) {
+                now = 1000 + cases * 1000;
+                const begin = now;
+                dataCalls = 0; closeCalls = 0; closeReason = null; callbackAdvance = null;
+                const previousFailures = failures;
+                let invalidReady = false;
+                const sender = runtime.createSender({
+                    onSessionReady() { invalidReady = true; }, onSessionResult() { invalidReady = true; },
+                    onSessionFrame() { invalidReady = true; }, onSessionClosed() {}
+                });
+                let host, slot;
+                try {
+                    assert.equal(sender.prepareGateway(), 0);
+                    assert.equal(sender.connectServiceGateway(101, { address: '127.0.0.1', port: 14230, platform: 3,
+                        device: vm.runInContext('new Uint8Array(16).fill(0x31)', sandbox), timeoutMs: 1000 }), 0);
+                    sender.pollGateway();
+                    slot = slots[slots.length - 1];
+                    host = runtime.hosts.get(runtime.nextHost); currentHost = host;
+                    assert.ok(host && slot);
+                    slot.events.onConnect();
+                    assert.equal(callback('poll')(pointer(host.id)), 1);
+                    assert.equal(callback('pauseRead')(pointer(host.id), 1n, 1), 0);
+                    slot.events.onData(vm.runInContext('new Uint8Array(20000).fill(0x52)', sandbox));
+                    slot.events.onClose(reason);
+                    assert.equal(callback('poll')(pointer(host.id)), 1);
+                    assert.equal(dataCalls, 0);
+                    now = mode === 'data-callback' ? begin + 99 : begin + 100 + boundary;
+                    if (mode === 'data-callback') callbackAdvance = begin + 100 + boundary;
+                    if (mode === 'fired-timer') {
+                        for (const fn of [...timers.values()]) fn();
+                    }
+                    assert.equal(callback('pauseRead')(pointer(host.id), 1n, 0), 0);
+                    callback('poll')(pointer(host.id));
+                    const expectedData = boundary < 0 ? 2 : mode === 'data-callback' ? 1 : 0;
+                    const expectedReason = boundary < 0 ? reason : reason || -6;
+                    const passed = dataCalls === expectedData && closeCalls === 1 && closeReason === expectedReason && !invalidReady;
+                    console.log(JSON.stringify({ test: 'host-drain', bits, mode, boundary, reason,
+                        dataCalls, expectedData, closeCalls, closeReason, expectedReason, passed }));
+                    if (!passed) ++failures;
+                } finally {
+                    currentHost = null; callbackAdvance = null;
+                    sender.closeGateway(-10);
+                    for (let i = 0; i < 8; ++i) sender.pollGateway();
+                    assert.equal(sender.releaseGateway(), 0);
+                    assert.equal(runtime.hosts.size, 0);
+                    assert.ok(slot && slot.disposed);
+                    assert.equal(timers.size, 0);
+                }
+                rows.push({ id: 'drain:' + mode + ':' + boundary + ':' + reason, state: failures === previousFailures ? 'PASS' : 'FAIL' });
+                ++cases;
+            }
+        }
+    }
+    assert.equal(failures, 0, 'EOF drain must not resume or continue after its fixed cutoff');
+    return cases;
 }
 
 async function main() {
@@ -252,8 +418,13 @@ async function main() {
     assert.equal(process.argv.length, 4);
     assert.ok(path.isAbsolute(entry) && path.isAbsolute(report) && !fs.existsSync(report));
     const result = await checkModule(entry);
+    result.suite = 'peer-host';
+    result.complete = false;
+    result.rows = [{ id: 'raw-host-lifecycle', state: 'PASS' }];
+    result.drainCases = await checkDrainCutoffs(entry, result.rows);
+    result.complete = true;
     fs.writeFileSync(report, JSON.stringify(result, null, 2), { flag: 'wx' });
     console.log(JSON.stringify(result));
 }
 
-main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || error); process.exitCode = 1; });

@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetTestProcess.h"
+#include "NetSender/NetSenderGatewaySupervisor.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,7 +26,20 @@ public:
     */
     static int run(int argc, char** argv);
 
+    /** 验证根进程已退出但后代驻留时不能通过，并在析构后确认自有后代已回收
+    @param [in] executable 当前测试EXE完整路径
+    @param [in] output 本次独占目录
+    @return 拒绝遗留且最终没有自有进程残留时true；仅Windows运行
+    */
+    static bool finalizationProbe(const std::string& executable, const std::string& output);
+
 private:
+    /** 通知驻留进程退出并在一个固定期限内核对每个自有作业树
+    @param [in] timeoutMs 总等待毫秒，0仅查询
+    @return 全部树已收敛才true；失败不会因之后强制清理变为通过
+    */
+    bool finish(uint32_t timeoutMs);
+
     /** 禁止复制运行进程的所有权
     @param [in] other 原对象
     */
@@ -37,10 +51,9 @@ private:
     */
     NetGatewayProcessSuite& operator=(const NetGatewayProcessSuite& other);
 
-    /** 验证生产单例租约未被其他进程占用，不发送替换或停止消息
-    @return 能证明客户端、服务端和守护租约均空闲返回true
+    /** 核对三个候选程序均为隔离夹具入口，避免把普通部署程序当测试宿主
     */
-    static bool leasesFree();
+    void verifyHosts();
 
     /** 启动一个候选进程并登记终止所有权
     @param [in] name 本用例日志和停止文件的唯一名称
@@ -63,13 +76,21 @@ private:
     NetTestProcess& launchPath(const std::string& name, const std::string& executable,
         const std::vector<std::string>& arguments, bool normalStartup = false);
 
+    /** 对已确认退出的子进程读取最终完整日志行
+    @param [in,out] process 已由 exited 或 wait 检查结束的进程
+    @param [in] prefix 必须出现的行首前缀
+    @return 匹配行，缺失时抛出测试异常
+    */
+    std::string finalLine(NetTestProcess& process, const std::string& prefix);
+
     /** 等待完整日志行，同时检查本次进程身份和生存状态
     @param [in,out] process 本夹具拥有的目标进程
     @param [in] prefix 日志行前缀，必须从行首开始
     @param [in] timeoutMs 总期限，包含进程提前退出判断
+    @param [in] allowCompleted 是否接受已正常退出的有限任务留下的完整记录，常驻就绪标记要求进程仍在运行
     @return 匹配的完整行；失败抛出测试异常
     */
-    std::string waitLine(NetTestProcess& process, const std::string& prefix, uint32_t timeoutMs);
+    std::string waitLine(NetTestProcess& process, const std::string& prefix, uint32_t timeoutMs, bool allowCompleted = false);
 
     /** 从完整日志行读取一个无溢出十进制字段，不接受只匹配数字前缀
     @param [in] line 完整日志行
@@ -108,7 +129,54 @@ private:
     @param [in] port 自有服务端监听端口
     @return 借用的客户端网关进程
     */
-    NetTestProcess& client(const std::string& name, uint32_t port);
+    NetTestProcess& client(const std::string& name, uint32_t port, bool replace = false, bool normalStartup = false);
+
+    /** 读取当前完整代次并核对真实自有进程树，不能以旧日志或PID单值推断就绪
+    @param [in,out] root 创建Guard的本批命令进程，已退出时仍持有后代作业
+    @param [in] previous 有值时必须观察到不同的完整Manager身份和更大的launch
+    @return 真实本地STARTED快照，超时/错误抛出测试异常；不代表业务TLS就绪
+    */
+    NetSenderGatewayRuntime clientRuntime(NetTestProcess& root, const NetSenderGatewayRuntime* previous = nullptr);
+
+    /** 校验真实公开命令的完整绑定回执与同一监督快照
+    @param [in,out] command 已正常退出的公开Guard命令
+    @param [in] runtime 当前经真实进程树核验的快照
+    @param [in] business 显式登记的预期业务PID，必须仍在运行
+    */
+    void clientReceipt(NetTestProcess& command, const NetSenderGatewayRuntime& runtime, uint32_t business);
+
+    /** 手工常驻复用只报告当前实例，不生成命令进程的业务绑定回执
+    @param [in,out] command 已正常退出的手工Guard命令
+    @param [in] runtime 当前经真实进程树核验的快照
+    */
+    void clientManualReceipt(NetTestProcess& command, const NetSenderGatewayRuntime& runtime);
+
+    /** 手工命令首次启动、无业务覆盖及destroy后显式重启，不登记短命命令
+    @param [in] port 本测试真实回环Server端口
+    */
+    void manualClientStartup(uint32_t port);
+
+    /** 为本测试父进程生成真实业务绑定参数，不直接修改控制记录
+    @param [in] request 本次非空且唯一请求号
+    @return 带完整PID、出生身份和请求号的公开参数
+    */
+    std::vector<std::string> clientArguments(const std::string& request);
+
+    /** 请求本批客户端栈优雅销毁并核验实际整树退出
+    @param [in,out] root 创建该Guard的命令进程，所有后代均归本夹具
+    @param [in] name 唯一退出命令日志名称
+    */
+    void destroyClient(NetTestProcess& root, const std::string& name);
+
+    /** 与number同样严格地读取非零64位字段，用于出生身份、资格和代次
+    @param [in] line,key 完整回执行及带等号的字段名
+    @return 无溢出的完整值；错误抛出测试异常
+    */
+    static uint64_t number64(const std::string& line, const std::string& key);
+
+    /** 当前客户端Guard入口的八命令并发、常驻复用、覆盖、两代身份和崩溃恢复
+    */
+    void clientSingleton();
 
     /** 客户端替换及服务端替换后验证实际业务回调、新代次和完整请求回应
     */
@@ -137,13 +205,12 @@ private:
     */
     void luma(const std::string& serverExecutable, const std::string& testExecutable);
 
-    /** 等待指定作业里的候选网关恢复，核对只有一个就绪实例及一个原守护
+    /** 等待指定作业里的候选网关恢复，核对只有一个新就绪的网关实例
     @param [in] root 拥有守护及恢复后代的启动进程
-    @param [in] previous 必须已被替换的旧PID
-    @param [in] guard 必须保持不变的原守护PID
+    @param [in] previous 已确认故障的完整旧代快照
     @return 新就绪网关PID；期限内未恢复或多实例时抛出测试异常
     */
-    uint32_t recovered(NetTestProcess& root, uint32_t previous, uint32_t guard);
+    uint32_t recovered(NetTestProcess& root, const NetSenderGatewayRuntime& previous);
 
     /** 证明本次作业中的指定映像已经全部退出，包括守护启动的后代
     @param [in] root 本次启动的根进程
@@ -159,6 +226,57 @@ private:
     std::string m_output;
     // 自建直接子进程的唯一所有权
     std::vector<std::unique_ptr<NetTestProcess>> m_children;
-    // 所有已登记常驻进程的停止文件名
+    // 已登记且尚未成功发布停止请求的常驻进程名
     std::vector<std::string> m_residents;
+    // 已执行显式收尾检查；析构不再次延长失败期限
+    bool m_finishAttempted;
+    // 首次显式收尾结果，不受兜底强制清理改变
+    bool m_finishPassed;
+};
+
+// 单次多进程测试的环境借用；必须晚于本批子进程析构。
+class ProcessSuiteScope
+{
+public:
+    /** 生成作用域并发布给随后创建的子进程；无法设置时抛出测试失败
+    @param [in] output 入口已独占创建的绝对输出目录，控制文件仅写入其control子目录
+    */
+    explicit ProcessSuiteScope(const std::string& output);
+
+    /** 仅在本批全部自有进程树已确认退出后清理租约文件
+    @return POSIX租约清理成功时true；Windows不产生租约文件
+    */
+    bool cleanup();
+
+    /** 恢复进入测试前的作用域和上游端口；失败记录到标准错误
+    */
+    ~ProcessSuiteScope();
+
+private:
+    /** 更新测试作用域环境变量
+    @param [in] value 32位十六进制作用域；空字符串移除变量
+    @return 环境变量更新是否成功
+    */
+    static bool set(const std::string& value);
+
+    /** 禁止复制环境借用责任
+    @param [in] other 不可复制的作用域
+    */
+    ProcessSuiteScope(const ProcessSuiteScope& other) = delete;
+
+    /** 禁止覆盖环境借用责任
+    @param [in] other 不可赋值的作用域
+    @return 本操作已禁用
+    */
+    ProcessSuiteScope& operator=(const ProcessSuiteScope& other) = delete;
+
+private:
+    // 进入前作用域；空串表示变量未设置或为空。
+    std::string m_previous;
+    // 进入前上游端口；退出时恢复，不保留本轮动态端口。
+    std::string m_port;
+    // 进入前控制根；子进程结束后恢复。
+    std::string m_root;
+    // 本对象独占的作用域，子进程不得另行替换。
+    std::string m_token;
 };

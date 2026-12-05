@@ -2,6 +2,10 @@
 #include "NetGatewaySuiteCases.h"
 #include "NetPeer/NetHostSocketState.h"
 #include <cstring>
+#include <chrono>
+#include <algorithm>
+#include <thread>
+#include "NetGatewayTestPlatform.h"
 #include <stdexcept>
 
 /** 断言外部观察值，不使用被测队列的内部状态
@@ -19,7 +23,8 @@ static void CheckRelayBatch(bool condition, const char* message)
 NetRelayBatchTest::NetRelayBatchTest() :
 m_previous(NetHostSocketState::m_default),
 m_limit(32768),
-m_budget(UINT32_MAX)
+m_budget(UINT32_MAX),
+m_writeReturnAt(0)
 {
     m_syncConnect = true;
     NetHostFunctions host = functions();
@@ -37,6 +42,15 @@ int32_t NetRelayBatchTest::capture(void* instance, uint64_t peer, const uint8_t*
     (void)peer;
     NetRelayBatchTest& test = *static_cast<NetRelayBatchTest*>(static_cast<NetHostSocketTestDriver*>(instance));
     test.m_attempts.push_back(size);
+    if (test.m_writeReturnAt != 0)
+    {
+        const uint64_t deadline = test.m_writeReturnAt;
+        test.m_writeReturnAt = 0;
+        while (NetInterface::monotonicMilliseconds() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
     if (test.m_writeResult != 0)
     {
         return test.m_writeResult;
@@ -78,6 +92,39 @@ void NetRelayBatchTest::enqueue(NetRelayTransport& relay, uint64_t peer, uint32_
 
 void NetRelayBatchTest::run()
 {
+#if NET_GATEWAY_TEST_DESKTOP
+    for (bool rejected : {false, true})
+    {
+        NetRelayBatchTest host;
+        NetRelayTransportProbe probe;
+        NetRelayTransport& relay = probe.m_transport;
+        uint64_t peer = 0;
+        CheckRelayBatch(relay.connect("127.0.0.1", 14327, &probe, peer) == NI_OK && relay.poll(),
+            "deadline relay connect");
+        // 大记录不能合包；小记录合包拒绝后本可单包成功，两条路径均不得跨截止再次提交。
+        host.enqueue(relay, peer, 2, rejected ? 6U : 16384U, false);
+        host.m_limit = rejected ? 30U : 32768U;
+        const uint64_t deadline = NetInterface::monotonicMilliseconds() + 1000;
+        CheckRelayBatch(relay.limitOutput(peer, 0) == NI_INVALID_ARGUMENT &&
+            relay.limitOutput(peer + 1, deadline) == NI_INVALID_STATE &&
+            relay.limitOutput(peer, deadline + 1000) == NI_OK &&
+            relay.limitOutput(peer, deadline) == NI_OK &&
+            relay.limitOutput(peer, deadline + 2000) == NI_OK, "deadline configure or cannot shorten");
+        host.m_writeReturnAt = deadline;
+        relay.poll();
+        relay.poll();
+        CheckRelayBatch(host.m_attempts.size() == 1 && host.m_wire.size() == (rejected ? 0U : 16408U) &&
+            probe.m_closedCount == 1 && relay.outputState(peer) < 0, "deadline permitted second write or batch fallback");
+        if (!rejected)
+        {
+            CheckRelayBatch(std::equal(host.m_wire.begin(), host.m_wire.end(), host.m_expected.begin()),
+                "deadline altered committed prefix");
+        }
+        relay.shutdown();
+        CheckRelayBatch(probe.m_closedCount == 1, "deadline duplicate close");
+    }
+#endif
+
     for (uint32_t scenario = 0; scenario < 8; ++scenario)
     {
         NetRelayBatchTest host;

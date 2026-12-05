@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "NetInterface/NetEndpointRouter.h"
 
-// 仅供本库注释main及NetGatewayTest复用的宿主故障夹具，不参与生产路径。
+// 仅供NetGatewayTest复用的宿主故障夹具，不参与生产路径。
 class NetEndpointProbeSink : public NetEndpointServiceSink
 {
 public:
@@ -29,13 +29,13 @@ public:
     uint32_t m_sent;
     // 本用例观察到的终态记录，用于检查关闭不丢失且不重复
     uint32_t m_closed;
-    // 同步观察的固定副本；只复制前256字节，测试大包只观察原借用位置。
+    // 最近一次实际投递的目标端点编号。
     uint64_t m_endpoint;
     // 本次实际投递的帧元数据，正文由本用例对应字节存储保留
     NetInterfaceFrame m_frame;
     // 本次投递的可信根来源副本，用于核对来源隔离
     NetEndpointOrigin m_origin;
-    // 本用例拥有的消息字节副本，避免在回调外保留失效借用
+    // 同步观察的固定正文副本，最多保存256字节；大包另观察原借用位置
     uint8_t m_bytes[256];
     // 受控测试暂存的借用正文，仅在所属投递回调期间有效
     const uint8_t* m_borrowed;

@@ -1,5 +1,13 @@
-﻿#include "NetLinkTestCases.h"
+﻿#include "NetFacadeTestOwner.h"
+#include <stdexcept>
+#include "NetGatewayTestPlatform.h"
+#include "NetLinkTestCases.h"
+#if NET_GATEWAY_TEST_DESKTOP
+#include "../../NetSenderTest/NetSenderTest/NetSenderPreparedLinkCase.h"
+#endif
 #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
+#include "NetInterface/NetInterfaceMessage.h"
+#include <cstring>
 #include "NetInterfaceTestAccess.h"
 #include "NetInterfaceTlsTestCases.h"
 
@@ -40,16 +48,45 @@ void NetLinkTestCases::creditWindow()
     NetInterface::creditDestroy(nullptr);
 }
 
+/** 释放当前用例独占的静止句柄并清空输出
+@param [in,out] handle 当前句柄，允许空
+@return NI_OK
+*/
+static int32_t ReleaseLinkTest(NetInterfaceLinkHandle& handle)
+{
+    NetInterface::linkDestroy(handle);
+    handle = nullptr;
+    return NI_OK;
+}
+
 void NetLinkTestCases::portableLink()
 {
     NetInterfaceLinkOptions options = {};
     options.m_role = NI_LINK_CLIENT;
     options.m_tls = NetInterfaceTlsTestPair::options(false, "ignored.invalid");
     NetInterfaceLinkHandle link = nullptr;
+    NetFacadeTestOwner<NetInterfaceLinkHandle> owner(link, ReleaseLinkTest);
     NetInterfaceTlsTestPair::require(NetInterface::linkCreate(&options, &link) == NI_INVALID_ARGUMENT && link == nullptr,
         "v1 or missing link version accepted as v3");
     options.m_version = 3;
     options.m_tls.handshakeTimeoutMs = 100;
+    {
+        NetInterfaceLinkHandle interrupted = nullptr;
+        bool injected = false;
+        try
+        {
+            NetFacadeTestOwner<NetInterfaceLinkHandle> cleanup(interrupted, ReleaseLinkTest);
+            if (NetInterface::linkCreate(&options, &interrupted) == NI_NEED_MORE && interrupted != nullptr)
+            {
+                injected = true;
+                throw std::runtime_error("intentional handle test interruption");
+            }
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        NetInterfaceTlsTestPair::require(injected && interrupted == nullptr, "link exception cleanup");
+    }
     NetInterfaceTlsTestPair::require(NetInterface::linkCreate(&options, &link) == NI_NEED_MORE && link != nullptr,
         "create portable fixed-root link failed");
     uint32_t fields[5] = {};
@@ -66,12 +103,12 @@ void NetLinkTestCases::portableLink()
     NetInterfaceTlsTestPair::require(NetInterface::linkProgress(link, 1000, 0) == NI_NEED_MORE &&
         NetInterface::linkProgress(link, 1100, 0) == NI_TIMEOUT && NetInterface::linkStatus(link) == NI_TIMEOUT,
         "management deadline was extended or ignored");
-    NetInterface::linkDestroy(link);
+    ReleaseLinkTest(link);
     link = nullptr;
     NetInterfaceTlsTestPair::require(NetInterface::linkCreate(&options, &link) == NI_NEED_MORE &&
         NetInterface::linkProgress(link, 1000, 0) == NI_NEED_MORE && NetInterface::linkProgress(link, 999, 0) == NI_INVALID_ARGUMENT,
         "management clock regression accepted");
-    NetInterface::linkDestroy(link);
+    ReleaseLinkTest(link);
     link = nullptr;
     NetInterfaceTlsTestPair::require(NetInterface::linkCreate(&options, &link) == NI_NEED_MORE,
         "create duplicate negotiation test failed");
@@ -79,7 +116,7 @@ void NetLinkTestCases::portableLink()
     NetInterfaceTlsTestPair::require(NetInterface::linkAccept(link, hello, nullptr) == NI_OK &&
         NetInterface::linkAccept(link, hello, nullptr) == NI_PROTOCOL_ERROR &&
         NetInterface::linkFinishInput(link) == NI_PROTOCOL_ERROR, "duplicate negotiation or persistent error accepted");
-    NetInterface::linkDestroy(link);
+    ReleaseLinkTest(link);
     link = nullptr;
     NetInterfaceTlsTestPair::require(NetInterface::linkCreate(&options, &link) == NI_NEED_MORE &&
         NetInterface::linkPeekOutput(link, fields, &payload) == NI_READY && fields[0] == NI_TUNNEL_HELLO &&
@@ -87,7 +124,7 @@ void NetLinkTestCases::portableLink()
         NetInterface::linkProgress(link, 1000000, 0) == NI_NEED_MORE &&
         NetInterface::linkProgress(link, 1000100, 0) == NI_TIMEOUT,
         "initial output probe started a zero-based TLS deadline");
-    NetInterface::linkDestroy(link);
+    ReleaseLinkTest(link);
     link = nullptr;
     options.m_tls.entropy = NetInterfaceTlsTestPair::failedRandom;
     NetInterfaceTlsTestPair::require(NetInterface::linkCreate(&options, &link) < 0 && link == nullptr,
@@ -119,7 +156,11 @@ void NetLinkTestCases::negotiatedCredit()
     uint32_t window = 0;
     NetInterfaceTlsTestPair::require(NetInterfaceCredit::window(message, window) == NI_OK && window == 65536,
         "legacy peer did not retain 64 KiB default");
-    message.setKeyValue(NI_GATEWAY_WINDOW, Variant(static_cast<int32_t>(1048576)));
+    const Variant encodedWindow = NetInterfaceMessage::encodeInteger(static_cast<int32_t>(1048576));
+    const uint8_t expectedWindow[4] = {0, 0, 0x10, 0};
+    NetInterfaceTlsTestPair::require(encodedWindow.size() == sizeof(expectedWindow) &&
+        std::memcmp(encodedWindow.data(), expectedWindow, sizeof(expectedWindow)) == 0, "window little-endian byte vector");
+    message.setKeyValue(NI_GATEWAY_WINDOW, encodedWindow);
     NetInterfaceTlsTestPair::require(NetInterfaceCredit::window(message, window) == NI_OK && window == 1048576,
         "valid negotiation ignored");
     NetInterfaceCreditHandle handle = nullptr;
@@ -131,10 +172,17 @@ void NetLinkTestCases::negotiatedCredit()
     const int32_t queried = NetInterface::creditGet(handle, fields);
     NetInterface::creditDestroy(handle);
     NetInterfaceTlsTestPair::require(configured == NI_OK && queried == NI_OK && fields[0] == 1048576, "Wasm-compatible negotiation ABI");
-    message.setKeyValue(NI_GATEWAY_WINDOW, Variant(static_cast<int32_t>(1048577)));
+    message.setKeyValue(NI_GATEWAY_WINDOW, NetInterfaceMessage::encodeInteger(static_cast<int32_t>(1048577)));
     NetInterfaceTlsTestPair::require(NetInterfaceCredit::window(message, window) == NI_PROTOCOL_ERROR, "oversize peer window accepted");
     message.setKeyValue(NI_GATEWAY_WINDOW, Variant(std::string("1048576")));
     NetInterfaceTlsTestPair::require(NetInterfaceCredit::window(message, window) == NI_PROTOCOL_ERROR, "wrong window field type accepted");
+    // 独立构造旧实现大端主机的原始字节；在任意主机上都必须被拒绝为4096的小窗口。
+    const uint8_t nativeBigEndianWindow[4] = {0, 0x10, 0, 0};
+    int32_t nativeBits = 0;
+    std::memcpy(&nativeBits, nativeBigEndianWindow, sizeof(nativeBits));
+    message.setKeyValue(NI_GATEWAY_WINDOW, Variant(nativeBits));
+    NetInterfaceTlsTestPair::require(NetInterfaceCredit::window(message, window) == NI_PROTOCOL_ERROR,
+        "native big-endian regression control was accepted as the valid 1MiB window");
 }
 
 // NET_LINK_DRAIN_AUDIT_INTEGRATION
@@ -390,10 +438,13 @@ int NetLinkTestCases::inputDrainAudit(int argc, char** argv)
 }
 
 #undef LINK_CHECK
-#ifndef __EMSCRIPTEN__
+#if NET_GATEWAY_TEST_DESKTOP
 #include "NetSenderTestAccess.h"
 
 #define SENDER_LINK_CHECK(condition) do { ++checks; if (!(condition)) { std::printf("Sender link failed line=%d checks=%u\n", __LINE__, checks); return 1; } } while (0)
+#include "NetSenderServiceWhiteBoxCases.h"
+#include "../../NetSenderTest/NetSenderTest/NetSenderLinkOrderCase.h"
+#include "../../NetSenderTest/NetSenderTest/NetSenderTlsDeadlineCase.h"
 
 /** 同库白盒测试原始END回调与协议排空；真实跨进程路径另由NetGatewayTest联调验证
 @param [in] argc 参数数量
@@ -402,9 +453,25 @@ int NetLinkTestCases::inputDrainAudit(int argc, char** argv)
 */
 int NetLinkTestCases::senderDrainAudit(int argc, char** argv)
 {
+    return argc == 2 && argv ? senderDrainAudit(argv[1]) : 1;
+}
+
+int NetLinkTestCases::senderDrainAudit(const char* identityPath)
+{
     uint32_t checks = 0;
     NetInterfaceLinkTestIdentity identity;
-    SENDER_LINK_CHECK(argc == 2 && identity.load(argv[1]));
+    SENDER_LINK_CHECK(identity.loadUtf8(identityPath));
+    SENDER_LINK_CHECK(NetSenderServiceWhiteBoxCases::scopeRevocation());
+    NetSenderLinkOrderCase::run(identity, identityPath);
+    SenderPreparedLinkCase::run(identity, identityPath);
+    SENDER_LINK_CHECK(NetSenderServiceWhiteBoxCases::linkClosedBeforeReady(identity.options(false)));
+    std::puts("SENDER_LINK_BEFORE_READY notifications=1 reason=-9 occupied_delta=0 PASS");
+    SENDER_LINK_CHECK(NetSenderServiceWhiteBoxCases::managementWire(identity));
+    std::puts("SERVICE_MANAGEMENT_WIRE channel=8102030405060708 credit=4660 close_le=f7ffffff PASS");
+    SENDER_LINK_CHECK(NetSenderTlsDeadlineCase::run());
+    std::puts("SENDER_TLS_DEADLINES pong=9,10,11 idle=9,10,11 draining=1 end=1 PASS");
+    SENDER_LINK_CHECK(NetSenderAckDeadlineCase::run());
+    std::puts("SENDER_ACK_DEADLINES partial=9,10,11 complete=9,10,11 duplicate=1 drain_orders=3 PASS");
 #if defined(_WIN32) && defined(_DEBUG)
     _CrtMemState before;
     _CrtMemCheckpoint(&before);
@@ -501,7 +568,9 @@ int NetLinkTestCases::senderDrainAudit(int argc, char** argv)
 #include <chrono>
 
 #if defined(_WIN32) && defined(_DEBUG)
+// 普通堆分配的剩余成功次数，-1不注入拒绝。
 static int32_t s_linkQueueFailAfter = -1;
+// 测试窗口内观察到的普通堆分配尝试次数。
 static uint32_t s_linkQueueAllocations = 0;
 /** 测试窗口内计数或拒绝普通堆分配，不改变CRT内部记录
 @param [in] operation CRT分配动作

@@ -1,6 +1,8 @@
-﻿#include "NetIpcAdapterTest.h"
+﻿#include "NetFacadeTestOwner.h"
+#include "NetIpcAdapterTest.h"
 #include "NetSenderLocalHubTest.h"
 #include "NetInterfaceIpcTestCases.h"
+#include "NetInterfaceIpcAuditOwner.h"
 #include "NetSenderTestClient.h"
 #include "NetSenderTestAccess.h"
 #include <cstdio>
@@ -10,7 +12,7 @@
 #include "NetInterfaceTlsTestCases.h"
 #include "NetRawLocalTestCases.h"
 #include "SharedMemory/SharedMemoryAPI.h"
-#include "AtomicMath/AtomicMathAPI.h"
+#include "ProcessWork/ProcessWorkAtomic.h"
 #include "ProcessWork/ProcessWorkStorage.h"
 #include "ProcessWork/ProcessWorkSharedQueue.h"
 #include "CSystem/CSystemAPI.h"
@@ -29,6 +31,17 @@
 #include <unistd.h>
 #endif
 
+/** 在栈上接收回调销毁前停止并回收本测试的ProcessWork任务
+@param [in,out] work 借用的隔离测试实例；收尾后清空借用
+@return NI_OK
+*/
+static int32_t StopIpcAuditReceiver(ProcessWork*& work)
+{
+    work->uninitReceive();
+    work = nullptr;
+    return NI_OK;
+}
+
 /** 带统一取消/时限的独立断言
 @param [in] expected 预期条件
 @param [in] detail 失败说明
@@ -41,6 +54,186 @@ static void CheckIpc(bool expected, const char* detail)
         throw std::runtime_error(detail);
     }
 }
+
+#ifdef _WIN32
+NetInterfaceIpcAuditOwner::NetInterfaceIpcAuditOwner() : m_information(), m_job(nullptr)
+{
+}
+
+NetInterfaceIpcAuditOwner::~NetInterfaceIpcAuditOwner()
+{
+    while (!close())
+    {
+        // 外层批次监督总时限；未确定退出时保留原句柄，不再按 PID 查找。
+        Sleep(1);
+    }
+}
+
+bool NetInterfaceIpcAuditOwner::start(const wchar_t* executable, std::wstring& command, bool suspended)
+{
+    if (m_job != nullptr || m_information.hProcess != nullptr || command.empty()) { return false; }
+    m_job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (m_job == nullptr || !SetInformationJobObject(m_job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    {
+        return false;
+    }
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    if (!CreateProcessW(executable, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+        nullptr, nullptr, &startup, &m_information) || !AssignProcessToJobObject(m_job, m_information.hProcess))
+    {
+        return false;
+    }
+    return suspended || ResumeThread(m_information.hThread) != static_cast<DWORD>(-1);
+}
+
+const PROCESS_INFORMATION& NetInterfaceIpcAuditOwner::information() const
+{
+    return m_information;
+}
+
+/** 关闭本对象的一个内核句柄，失败时保留所有权供重试。
+@param [in,out] handle 为空或由调用者独占的有效句柄
+@return 句柄为空或成功关闭时为 true
+*/
+static bool CloseIpcAuditHandle(HANDLE& handle)
+{
+    if (handle != nullptr && !CloseHandle(handle)) { return false; }
+    handle = nullptr;
+    return true;
+}
+
+bool NetInterfaceIpcAuditOwner::close(DWORD (WINAPI *waitForExit)(HANDLE, DWORD))
+{
+    if (m_information.hProcess != nullptr)
+    {
+        DWORD waited = waitForExit(m_information.hProcess, 0);
+        if (waited == WAIT_TIMEOUT)
+        {
+            // 即使子进程未能绑定作业，它仍保持挂起并由本对象负责回收。
+            TerminateProcess(m_information.hProcess, 98);
+            waited = waitForExit(m_information.hProcess, 2000);
+        }
+        if (waited != WAIT_OBJECT_0) { return false; }
+    }
+    if (m_job != nullptr)
+    {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION counts = {};
+        if (!QueryInformationJobObject(m_job, JobObjectBasicAccountingInformation, &counts, sizeof(counts), nullptr))
+        {
+            return false;
+        }
+        if (counts.ActiveProcesses != 0)
+        {
+            if (!TerminateJobObject(m_job, 98)) { return false; }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            do
+            {
+                if (!QueryInformationJobObject(m_job, JobObjectBasicAccountingInformation, &counts, sizeof(counts), nullptr))
+                {
+                    return false;
+                }
+                if (counts.ActiveProcesses == 0) { break; }
+                if (std::chrono::steady_clock::now() >= deadline) { return false; }
+                Sleep(1);
+            } while (true);
+        }
+    }
+    return CloseIpcAuditHandle(m_information.hThread) && CloseIpcAuditHandle(m_information.hProcess) &&
+        CloseIpcAuditHandle(m_job);
+}
+
+/** 首次关闭注入系统等待失败，不修改调用者拥有的实际句柄。 */
+static DWORD WINAPI IpcAuditWaitFailed(HANDLE, DWORD) { return WAIT_FAILED; }
+
+/** 模拟已发出终止请求，退出通知仍未在该次等待区间送达。 */
+static DWORD WINAPI IpcAuditWaitPending(HANDLE, DWORD) { return WAIT_TIMEOUT; }
+
+/** 在独立审计进程中验证成功创建后的异常展开，观察句柄仅用于验证和负例回收
+*/
+static void IpcAuditOwnerExceptionCheck()
+{
+    wchar_t path[32768] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, path, 32768);
+    CheckIpc(length > 0 && length < 32768, "owner regression executable path");
+    // 首次CreateProcess/CRT异常可建立进程级惰性句柄；先完成并核对预热，再记录严格基线。
+    {
+        NetInterfaceIpcAuditOwner warmup;
+        std::wstring command = L"\"" + std::wstring(path) + L"\" --ipc-audit=callback";
+        CheckIpc(warmup.start(path, command, true), "owner regression warmup create");
+        CheckIpc(warmup.close(), "owner regression warmup resources");
+    }
+    try
+    {
+        CheckIpc(false, "controlled checkpoint exception warmup");
+    }
+    catch (const std::runtime_error&)
+    {
+        // 只预热异常机制；下一条真实checkpoint仍会报告取消或超时。
+    }
+    DWORD before = 0;
+    CheckIpc(GetProcessHandleCount(GetCurrentProcess(), &before) != FALSE, "owner regression handle baseline");
+    {
+        NetInterfaceIpcAuditOwner owner;
+        std::wstring command = L"\"" + std::wstring(path) + L"\" --ipc-audit=callback";
+        CheckIpc(owner.start(path, command, true), "start owned process for cleanup retry");
+        const HANDLE original = owner.information().hProcess;
+        CheckIpc(!owner.close(IpcAuditWaitFailed) && owner.information().hProcess == original,
+            "failed wait dropped process ownership");
+        CheckIpc(!owner.close(IpcAuditWaitPending) && owner.information().hProcess == original,
+            "pending termination dropped process ownership");
+        CheckIpc(owner.close() && !owner.information().hProcess && owner.close(), "retry failed to reap owned process");
+    }
+    std::unique_ptr<void, decltype(&CloseHandle)> observation(nullptr, CloseHandle);
+    bool created = false;
+    bool threw = false;
+    DWORD createError = 0;
+    DWORD duplicateError = 0;
+    try
+    {
+        NetInterfaceIpcAuditOwner owner;
+        std::wstring command = L"\"" + std::wstring(path) + L"\" --ipc-audit=callback";
+        // 真实子进程保持挂起，异常必须由与正常审计相同的拥有者收敛。
+        created = owner.start(path, command, true);
+        createError = created ? 0 : GetLastError();
+        CheckIpc(created, "owner regression create suspended child");
+        HANDLE duplicate = nullptr;
+        const BOOL duplicated = DuplicateHandle(GetCurrentProcess(), owner.information().hProcess,
+            GetCurrentProcess(), &duplicate, SYNCHRONIZE | PROCESS_TERMINATE, FALSE, 0);
+        duplicateError = duplicated ? 0 : GetLastError();
+        observation.reset(duplicate);
+        CheckIpc(duplicated != FALSE, "owner regression observation handle");
+        CheckIpc(false, "controlled post-create checkpoint failure");
+    }
+    catch (const std::runtime_error&)
+    {
+        threw = true;
+    }
+    const bool exited = observation && WaitForSingleObject(observation.get(), 0) == WAIT_OBJECT_0;
+    // 保留旧实现的负例可安全失败，不能让回归本身遗留挂起进程。
+    if (observation && !exited)
+    {
+        TerminateProcess(observation.get(), 98);
+        WaitForSingleObject(observation.get(), 2000);
+    }
+    observation.reset();
+    DWORD after = 0;
+    const bool counted = GetProcessHandleCount(GetCurrentProcess(), &after) != FALSE;
+    if (!created || !threw || !exited || !counted || after != before)
+    {
+        std::fprintf(stderr, "IPC_AUDIT_OWNER_FAILED created=%u threw=%u exited=%u counted=%u handles=%lu/%lu create_error=%lu duplicate_error=%lu\n",
+            created ? 1U : 0U, threw ? 1U : 0U, exited ? 1U : 0U, counted ? 1U : 0U,
+            before, after, createError, duplicateError);
+    }
+    CheckIpc(created && threw && exited && counted && after == before,
+        "post-create exception left a process, thread, job or observation handle");
+    std::puts("IPC_AUDIT_OWNER_EXCEPTION process_exited=1 handles_restored=1 PASS");
+}
+#endif
 
 void NetInterfaceIpcTestCases::localPackets()
 {
@@ -240,16 +433,20 @@ void NetInterfaceIpcTestCases::appleResources()
     CheckIpc(bad.isFailed(), "mapping escaped scope");
     SharedMemory anonymous("", 4096, false);
     CheckIpc(!anonymous.isFailed() && anonymous.writeWithoutLock(), "anonymous mapping");
-    int32_t value = 3;
-    int64_t wide = INT64_C(0x100000001);
-    CheckIpc(AtomicMath::selfAddOne(&value) == 4 && AtomicMath::selfSubOne(&value) == 3 &&
-        AtomicMath::selfAdd(&value, 7) == 10 && AtomicMath::selfSub(&value, 2) == 8 &&
-        !AtomicMath::compareAndSwap(&value, 7, 20) && AtomicMath::compareAndSwap(&value, 8, 20), "Apple int32 atomics");
-    CheckIpc(AtomicMath::selfAddOne(&wide) == INT64_C(0x100000002) &&
-        AtomicMath::selfSubOne(&wide) == INT64_C(0x100000001) &&
-        AtomicMath::selfAdd(&wide, INT64_C(9)) == INT64_C(0x10000000A) &&
-        AtomicMath::selfSub(&wide, INT64_C(2)) == INT64_C(0x100000008) &&
-        AtomicMath::compareAndSwap(&wide, INT64_C(0x100000008), INT64_C(0x200000000)), "Apple int64 atomics");
+    std::atomic<int32_t> value(3);
+    std::atomic<int64_t> wide(INT64_C(0x100000001));
+    CheckIpc(value.fetch_add(1) == 3 && value.fetch_sub(1) == 4 &&
+        value.fetch_add(7) == 3 && value.fetch_sub(2) == 10 && value.load() == 8, "Apple int32 atomics");
+    int32_t expected = 7;
+    CheckIpc(!value.compare_exchange_strong(expected, 20) && expected == 8 &&
+        value.compare_exchange_strong(expected, 20) && value.load() == 20, "Apple int32 compare exchange");
+    CheckIpc(wide.fetch_add(1) == INT64_C(0x100000001) &&
+        wide.fetch_sub(1) == INT64_C(0x100000002) &&
+        wide.fetch_add(9) == INT64_C(0x100000001) &&
+        wide.fetch_sub(2) == INT64_C(0x10000000A), "Apple int64 atomics");
+    int64_t expectedWide = INT64_C(0x100000008);
+    CheckIpc(wide.compare_exchange_strong(expectedWide, INT64_C(0x200000000)) &&
+        wide.load() == INT64_C(0x200000000), "Apple int64 compare exchange");
 }
 
 #endif
@@ -259,6 +456,8 @@ int NetInterfaceIpcTestCases::childMain(int32_t parentPid)
 {
     NetInterfaceIpcReceiver receiver(parentPid);
     ProcessWork& work = ProcessWork::instance();
+    ProcessWork* receiving = &work;
+    NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
     work.addProcessReceiveCallback(&receiver);
     if (!work.initReceive(131072 + 12, 4))
     {
@@ -284,66 +483,47 @@ void NetInterfaceIpcTestCases::childTransfer()
     std::wostringstream arguments;
     arguments << L'"' << path << L"\" --ipc-child=" << pid;
     std::wstring command = arguments.str();
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION child = {};
     netTestCheckpoint();
-    if (!CreateProcessW(path, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &startup, &child))
+    NetInterfaceIpcAuditOwner owner;
+    CheckIpc(owner.start(path, command), "start owned IPC child");
+    const PROCESS_INFORMATION& child = owner.information();
+    while (!ready.processWait(10))
     {
-        throw std::runtime_error("start owned IPC child");
+        CheckIpc(WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT, "IPC child exited during startup");
     }
-    CloseHandle(child.hThread);
-    try
+    NetSenderIpcChannel sender;
+    CheckIpc(sender.open(static_cast<int32_t>(child.dwProcessId), pid, 131072) == NET_SENDER_IPC_ACCEPTED,
+        "open real child ProcessWork");
+    for (int32_t index = 0; index < 40; ++index)
     {
-        while (!ready.processWait(10))
+        std::vector<uint8_t> payload(IpcPayloadSize(index));
+        for (size_t offset = 0; offset < payload.size(); ++offset)
         {
-            CheckIpc(WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT, "IPC child exited during startup");
+            payload[offset] = static_cast<uint8_t>(index + offset * 13);
         }
-        NetSenderIpcChannel sender;
-        CheckIpc(sender.open(static_cast<int32_t>(child.dwProcessId), pid, 131072) == NET_SENDER_IPC_ACCEPTED,
-            "open real child ProcessWork");
-        for (int32_t index = 0; index < 40; ++index)
-        {
-            std::vector<uint8_t> payload(IpcPayloadSize(index));
-            for (size_t offset = 0; offset < payload.size(); ++offset)
-            {
-                payload[offset] = static_cast<uint8_t>(index + offset * 13);
-            }
-            int32_t result;
-            do
-            {
-                netTestCheckpoint();
-                result = sender.trySend(payload.empty() ? nullptr : &payload[0],
-                    static_cast<uint32_t>(payload.size()), 42);
-                if (NetSenderIpcChannel::retryable(result))
-                {
-                    Sleep(1);
-                }
-            }
-            while (NetSenderIpcChannel::retryable(result));
-            CheckIpc(result == NET_SENDER_IPC_ACCEPTED, "real child send failed");
-        }
-        while (WaitForSingleObject(child.hProcess, 10) == WAIT_TIMEOUT)
+        int32_t result;
+        do
         {
             netTestCheckpoint();
-            // 接收者收到40包后可以先撤销共享入口再退出；不把正常收尾当作通知失败。
-            sender.flushNotifications();
+            result = sender.trySend(payload.empty() ? nullptr : &payload[0],
+                static_cast<uint32_t>(payload.size()), 42);
+            if (NetSenderIpcChannel::retryable(result))
+            {
+                Sleep(1);
+            }
         }
-        DWORD exitCode = 0;
-        CheckIpc(GetExitCodeProcess(child.hProcess, &exitCode) && exitCode == 0, "real ProcessWork child rejected transfer");
+        while (NetSenderIpcChannel::retryable(result));
+        CheckIpc(result == NET_SENDER_IPC_ACCEPTED, "real child send failed");
     }
-    catch (...)
+    while (WaitForSingleObject(child.hProcess, 10) == WAIT_TIMEOUT)
     {
-        // 只终止本用例创建的子进程；绝不按名字查找/结束外部程序。
-        TerminateProcess(child.hProcess, 12);
-        WaitForSingleObject(child.hProcess, 2000);
-        CloseHandle(child.hProcess);
-        throw;
+        netTestCheckpoint();
+        // 接收者收到40包后可以先撤销共享入口再退出；不把正常收尾当作通知失败。
+        sender.flushNotifications();
     }
-    CloseHandle(child.hProcess);
+    DWORD exitCode = 0;
+    CheckIpc(GetExitCodeProcess(child.hProcess, &exitCode) && exitCode == 0, "real ProcessWork child rejected transfer");
+    CheckIpc(owner.close(), "reap real ProcessWork child");
 }
 
 #endif
@@ -375,25 +555,22 @@ void NetInterfaceIpcTestCases::runAuditChild(const std::wstring& mode)
     const DWORD size = GetModuleFileNameW(nullptr, path, 32768);
     CheckIpc(size > 0 && size < 32768, "audit executable path");
     std::wstring command = L"\"" + std::wstring(path) + L"\" --ipc-audit=" + mode;
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION child = {};
-    CheckIpc(CreateProcessW(path, &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &startup, &child) != FALSE, "start owned IPC audit child");
-    CloseHandle(child.hThread);
-    const DWORD waited = WaitForSingleObject(child.hProcess, mode == L"read" ? 10000 : 5000);
-    DWORD code = 0;
-    const bool exited = waited == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &code) != FALSE;
-    if (!exited)
+    netTestCheckpoint();
+    NetInterfaceIpcAuditOwner owner;
+    CheckIpc(owner.start(path, command), "start owned IPC audit child");
+    const PROCESS_INFORMATION& child = owner.information();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(mode == L"read" ? 10000 : 5000);
+    DWORD waited = WAIT_TIMEOUT;
+    while ((waited = WaitForSingleObject(child.hProcess, 10)) == WAIT_TIMEOUT && std::chrono::steady_clock::now() < deadline)
     {
-        TerminateProcess(child.hProcess, 98);
-        WaitForSingleObject(child.hProcess, 2000);
+        netTestCheckpoint();
     }
-    CloseHandle(child.hProcess);
+    DWORD code = 0;
+    const bool exited = waited == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &code) != FALSE &&
+        std::chrono::steady_clock::now() < deadline;
+    const bool cleaned = owner.close();
     std::printf("IPC_AUDIT mode=%ls exited=%u code=%u\n", mode.c_str(), exited ? 1 : 0, static_cast<uint32_t>(code));
-    CheckIpc(exited && code == 0, "owned ProcessWork audit child failed or timed out");
+    CheckIpc(exited && code == 0 && cleaned, "owned ProcessWork audit child failed or timed out");
 #else
     char directory[] = "/tmp/NetGatewayTest-ipc-XXXXXX";
     CheckIpc(mkdtemp(directory) != nullptr, "create private IPC test directory");
@@ -409,14 +586,18 @@ void NetInterfaceIpcTestCases::runAuditChild(const std::wstring& mode)
         std::string output;
         if (child.output(output)) { std::fputs(output.c_str(), stderr); }
     }
-    std::remove(log.c_str());
-    rmdir(directory);
-    CheckIpc(passed, "owned POSIX IPC audit child failed or timed out");
+    const bool logRemoved = std::remove(log.c_str()) == 0 || errno == ENOENT;
+    const bool directoryRemoved = rmdir(directory) == 0;
+    CheckIpc(passed && logRemoved && directoryRemoved, "owned POSIX IPC audit child or cleanup failed");
 #endif
 }
 
 void NetInterfaceIpcTestCases::callbackIsolation()
 {
+    runAuditChild(L"receive-unwind");
+#ifdef _WIN32
+    runAuditChild(L"owner-unwind");
+#endif
     runAuditChild(L"callback");
 }
 
@@ -468,8 +649,47 @@ void NetInterfaceIpcTestCases::managedReceiverRollback()
 
 int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
 {
+    if (mode == "receive-unwind")
+    {
+        ProcessWork& work = ProcessWork::instance();
+        const int32_t before = CTaskThreadManager::instance().count();
+        for (uint32_t stage = 0; stage < 2; ++stage)
+        {
+            NetInterfaceIpcAuditReceiver receiver(false);
+            ProcessWork* receiving = &work;
+            bool injected = false;
+            try
+            {
+                NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
+                work.addProcessReceiveCallback(&receiver);
+                CheckIpc(work.initReceive(64, 4), "unwind receiver initialized");
+                if (stage != 0)
+                {
+                    CheckIpc(work.post(CSystem::currentProcessPid(), "TEST", 4, static_cast<MessageType>(42)),
+                        "unwind receiver accepted real work");
+                }
+                injected = true;
+                throw std::runtime_error("intentional IPC receiver interruption");
+            }
+            catch (const std::runtime_error&)
+            {
+            }
+            CheckIpc(injected && receiving == nullptr && work.receiveBufferCount() == 0 &&
+                CTaskThreadManager::instance().count() == before && !receiver.m_bad.load(),
+                "unwind receiver callbacks and tasks reclaimed before stack destruction");
+        }
+        std::puts("IPC_RECEIVE_UNWIND_PASS stages=2");
+        return 0;
+    }
+
 #ifdef _WIN32
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (mode == "exited-writer") { return 17; }
+    if (mode == "owner-unwind")
+    {
+        IpcAuditOwnerExceptionCheck();
+        return 0;
+    }
 #endif
     const int32_t pid = static_cast<int32_t>(CSystem::currentProcessPid());
 #ifdef _WIN32
@@ -477,6 +697,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
     {
         ProcessWork& work = ProcessWork::instance();
         NetInterfaceIpcAuditReceiver receiver(false);
+        ProcessWork* receiving = &work;
+        NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
         work.initPostThread();
         work.addProcessReceiveCallback(&receiver);
         const int32_t threads = CTaskThreadManager::instance().count();
@@ -485,7 +707,7 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         SharedMemory directoryMemory("P3D" + std::to_string(pid), sizeof(ProcessWorkSharedDirectory), true);
         ProcessWorkSharedDirectory* directory = static_cast<ProcessWorkSharedDirectory*>(directoryMemory.writeWithoutLock());
         CheckIpc(directory != nullptr, "managed rollback owns discovery reference");
-        const uint32_t next = static_cast<uint32_t>(AtomicMath::selfAdd(&directory->m_nextSession, static_cast<int64_t>(0)) + 1);
+        const uint32_t next = static_cast<uint32_t>(ProcessWorkAtomic::load(&directory->m_nextSession) + 1);
         const std::string name = ProcessWorkChannel::objectName('R', pid, identity, next);
         HANDLE incompatible = CreateEventA(nullptr, TRUE, FALSE, name.c_str());
         CheckIpc(incompatible != nullptr, "managed rollback controlled notification collision");
@@ -506,7 +728,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
                 {
                     CSystem::sleepPrecise(1);
                 }
-                valid = receiver.m_count.load() == 2 && !receiver.m_bad.load() && valid;
+                valid = receiver.m_count.load() == 2 && !receiver.m_bad.load() &&
+                    std::chrono::steady_clock::now() < deadline && valid;
             }
             sender.releaseGateway();
         }
@@ -568,6 +791,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
     {
         ProcessWork& work = ProcessWork::instance();
         NetInterfaceIpcAuditReceiver receiver(false);
+        ProcessWork* receiving = &work;
+        NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
         work.addProcessReceiveCallback(&receiver);
         CheckIpc(work.initReceive(256, 4), "foreign receiver initialized");
         const int32_t threads = CTaskThreadManager::instance().count();
@@ -598,7 +823,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
                 CSystem::sleepPrecise(1);
             }
         }
-        valid = sent == PROCESS_WORK_SENT && receiver.m_count.load() == 1 && !receiver.m_bad.load() && valid;
+        valid = sent == PROCESS_WORK_SENT && receiver.m_count.load() == 1 && !receiver.m_bad.load() &&
+            std::chrono::steady_clock::now() < deadline && valid;
         work.uninitReceive();
         if (external == NI_OK)
         {
@@ -667,8 +893,12 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
                 const int32_t expected = sizes[index] == 0 ? NI_INVALID_STATE :
                     (sizes[index] < 16452 ? NI_BUFFER_TOO_SMALL : NI_OK);
                 valid = secure.listen(NetInterfaceTlsTestPair::options(true, "localhost"), &secureListener) == expected && valid;
-                valid = raw.listenRaw(NetInterfaceTlsTestPair::strongRandom, nullptr, &rawListener) == expected && valid;
+                if (expected == NI_OK)
+                {
+                    valid = raw.listenRaw(NetInterfaceTlsTestPair::strongRandom, nullptr, &rawListener) == NI_INVALID_STATE && valid;
+                }
                 secure.shutdown();
+                valid = raw.listenRaw(NetInterfaceTlsTestPair::strongRandom, nullptr, &rawListener) == expected && valid;
                 raw.shutdown();
             }
             work.uninitReceive();
@@ -679,29 +909,25 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
 #ifdef _WIN32
     if (mode == "read" || mode == "read-crash")
     {
-        PROCESS_INFORMATION child = {};
+        // 保留已退出子进程的原始句柄，检查创建标识仍可查的回收分支。
+        NetInterfaceIpcAuditOwner owner;
+        const PROCESS_INFORMATION& child = owner.information();
         uint64_t childIdentity = 0;
         if (mode == "read-crash")
         {
-            wchar_t command[] = L"cmd.exe /d /c exit 17";
-            STARTUPINFOW startup = {};
-            startup.cb = sizeof(startup);
-            if (!CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                nullptr, nullptr, &startup, &child)) { return 32; }
-            CloseHandle(child.hThread);
-            const DWORD waited = WaitForSingleObject(child.hProcess, 2000);
+            wchar_t executable[32768] = {};
+            const DWORD length = GetModuleFileNameW(nullptr, executable, 32768);
+            if (length == 0 || length >= 32768) { return 32; }
+            std::wstring command = L"\"" + std::wstring(executable) + L"\" --ipc-audit=exited-writer";
+            if (!owner.start(executable, command)) { return 32; }
             FILETIME created = {}, exited = {}, kernel = {}, user = {};
-            if (waited != WAIT_OBJECT_0 || !GetProcessTimes(child.hProcess, &created, &exited, &kernel, &user))
+            if (WaitForSingleObject(child.hProcess, 2000) != WAIT_OBJECT_0 ||
+                !GetProcessTimes(child.hProcess, &created, &exited, &kernel, &user))
             {
-                if (waited != WAIT_OBJECT_0) { TerminateProcess(child.hProcess, 98); WaitForSingleObject(child.hProcess, 2000); }
-                CloseHandle(child.hProcess);
                 return 33;
             }
             childIdentity = (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
         }
-        // 保留退出进程句柄，验证“创建标识仍可查但已经退出”的回收分支。
-        auto closeChild = [](void* handle) { if (handle != nullptr) { CloseHandle(handle); } };
-        std::unique_ptr<void, decltype(closeChild)> ownedChild(child.hProcess, closeChild);
         const int32_t phases = mode == "read" ? 1 : 4;
         for (int32_t phase = 0; phase < phases; ++phase)
         {
@@ -728,7 +954,7 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
                 if (sender.open(pid, pid, 52) != NET_SENDER_IPC_ACCEPTED) { return 35; }
                 receiver.pump(packets, delivered, full);
                 const int64_t token = control->m_peers[0].m_token;
-                if (token <= 0 || !AtomicMath::compareAndSwap(&first->m_owner, static_cast<int64_t>(0), token))
+                if (token <= 0 || !ProcessWorkAtomic::replace(&first->m_owner, static_cast<int64_t>(0), token))
                 {
                     return 35;
                 }
@@ -744,7 +970,7 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
                 {
                     return 36;
                 }
-                AtomicMath::compareAndSwap(&first->m_owner, token, static_cast<int64_t>(0));
+                ProcessWorkAtomic::replace(&first->m_owner, token, static_cast<int64_t>(0));
                 const int32_t expected[] = { 17, 19 };
                 for (int32_t i = 0; i < 2; ++i)
                 {
@@ -801,7 +1027,7 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
                     CSystem::sleepPrecise(1);
                 }
                 while (NetSenderSubmission::now() < reclaimDeadline);
-                if (copied != (phase >= 2 ? 1 : 0) || first->m_owner != 0 ||
+                if (NetSenderSubmission::now() >= reclaimDeadline || copied != (phase >= 2 ? 1 : 0) || first->m_owner != 0 ||
                     (phase == 3 && second->m_owner != 8)) { return 36; }
                 if (phase >= 2)
                 {
@@ -834,6 +1060,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         work.post(pid, "TEST", INT32_MAX, type);
         work.post(name, "TEST", INT32_MAX, type);
         NetInterfaceIpcAuditReceiver receiver(false);
+        ProcessWork* receiving = &work;
+        NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
         work.addProcessReceiveCallback(&receiver);
         if (!work.initReceive(64, 4)) { work.uninitReceive(); return 37; }
         work.initPostThread();
@@ -857,7 +1085,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         {
             CSystem::sleepPrecise(1);
         }
-        const bool passed = receiver.m_count.load() == 2 && !receiver.m_bad.load();
+        const bool passed = receiver.m_count.load() == 2 && !receiver.m_bad.load() &&
+            std::chrono::steady_clock::now() < deadline;
         work.uninitReceive();
         return passed ? 0 : 38;
     }
@@ -868,6 +1097,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         const std::string receiverName = TestIpcName("NetGatewayTest_notification_", pid);
         CheckIpc(work.setReceiveName(receiverName), "isolated notification receive name");
         NetInterfaceIpcAuditReceiver receiver(false);
+        ProcessWork* receiving = &work;
+        NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
         work.initPostThread();
         work.addProcessReceiveCallback(&receiver);
         uint64_t identity = 0;
@@ -878,7 +1109,7 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         SharedMemory directoryMemory("P3D" + std::to_string(pid), sizeof(ProcessWorkSharedDirectory), true);
         ProcessWorkSharedDirectory* directory = static_cast<ProcessWorkSharedDirectory*>(directoryMemory.writeWithoutLock());
         if (directory == nullptr) { work.uninitReceive(); return 28; }
-        const uint32_t next = static_cast<uint32_t>(AtomicMath::selfAdd(&directory->m_nextSession, static_cast<int64_t>(0)) + 1);
+        const uint32_t next = static_cast<uint32_t>(ProcessWorkAtomic::load(&directory->m_nextSession) + 1);
         const std::string name = ProcessWorkChannel::objectName('R', pid, identity, next);
         HANDLE incompatible = CreateEventA(nullptr, TRUE, FALSE, name.c_str());
         if (incompatible == nullptr)
@@ -906,7 +1137,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         {
             CSystem::sleepPrecise(1);
         }
-        const bool passed = receiver.m_count.load() == 2 && !receiver.m_bad.load();
+        const bool passed = receiver.m_count.load() == 2 && !receiver.m_bad.load() &&
+            std::chrono::steady_clock::now() < deadline;
         work.uninitReceive();
         return passed ? 0 : 31;
     }
@@ -918,6 +1150,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
     ProcessWork& work = ProcessWork::instance();
     NetInterfaceIpcAuditReceiver throwing(true);
     NetInterfaceIpcAuditReceiver good(false);
+    ProcessWork* receiving = &work;
+    NetFacadeTestOwner<ProcessWork*> receiveOwner(receiving, StopIpcAuditReceiver);
     if (mode == "callback")
     {
         work.addProcessReceiveCallback(&throwing);
@@ -950,7 +1184,7 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
             result = sender.trySend(reinterpret_cast<const uint8_t*>("TEST"), 4, 42);
             if (NetSenderIpcChannel::retryable(result)) { CSystem::sleepPrecise(1); }
         }
-        passed = result == NET_SENDER_IPC_ACCEPTED;
+        passed = result == NET_SENDER_IPC_ACCEPTED && std::chrono::steady_clock::now() < sendDeadline;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (passed && good.m_count.load() < 2 && std::chrono::steady_clock::now() < deadline)
@@ -959,7 +1193,8 @@ int NetInterfaceIpcTestCases::auditChild(const std::string& mode)
         CSystem::sleepPrecise(1);
     }
     passed = passed && good.m_count.load() == 2 && !good.m_bad.load() &&
-        (mode != "callback" || (throwing.m_count.load() == 2 && !throwing.m_bad.load()));
+        (mode != "callback" || (throwing.m_count.load() == 2 && !throwing.m_bad.load())) &&
+        std::chrono::steady_clock::now() < deadline;
     sender.close();
     work.uninitReceive();
     return passed ? 0 : 27;
@@ -981,707 +1216,7 @@ void NetInterfaceIpcTestCases::queueLifecycle()
     CheckIpc(queue.pop(&value) && value == 11 && queue.empty(), "queue failed to recover after init");
 }
 
-// PROCESS_WORK_WAKE_UNIT_TEST_BEGIN
-//#include "ProcessReceiveCallback.h"
-//#include "Semaphore/SemaphoreAPI.h"
-//#include <atomic>
-//#include "CopyTask.h"
-//#include "ReceiveTask.h"
-//#include "SendTask.h"
-//#include "SendNameTask.h"
-//#include <cstdio>
-//#include <cstring>
-//
-///** 对四类真实任务预置无数据通知，再校验合法数据确实经过同一任务
-//@param [in] argc 参数个数
-//@param [in] argv 模式：copy/receive/send/name
-//@return 0通过，非零失败；旧实现必须在空通知处出现访问冲突
-//*/
-//int main(int argc, char** argv)
-//{
-//    /** 仅测试main使用的接收探针，不保存回调借用内存
-//    */
-//    class ProcessWorkWakeProbe : public ProcessReceiveCallback
-//    {
-//    public:
-//        /** 初始化接收计数和校验结果
-//        */
-//        ProcessWorkWakeProbe() :
-//        m_count(0),
-//        m_failed(false)
-//        {
-//
-//        }
-//
-//        /** 校验有效载荷及type0消息仍到达
-//        @param [in] sendPid 正发送方
-//        @param [in] buffer 借入正文
-//        @param [in] length 正文长度
-//        @param [in] type 原始类型
-//        */
-//        void receive(int32_t sendPid, const char* buffer, int32_t length, MessageType type)
-//        {
-//            if (sendPid <= 0 || (type != INIT && type != MESSAGE) || length != 4 ||
-//                buffer == nullptr || std::memcmp(buffer, "ABCD", 4) != 0)
-//            {
-//                m_failed.store(true);
-//            }
-//            ++m_count;
-//            m_received.signal();
-//        }
-//
-//        // 已收到的合法或非法消息数
-//        std::atomic<uint32_t> m_count;
-//        // 是否观察到不符合预期的消息
-//        std::atomic<bool> m_failed;
-//        // 每次实际回调均通知等待方
-//        Semaphore m_received;
-//    };
-//    /** 构造真实队列封包，长度和类型独立，内存交给消费任务
-//    @param [in] first 发送方或目标PID
-//    @param [in] type 原始消息类型
-//    @return 拥有的16字节封包
-//    */
-//    const auto WakePacket = [](int32_t first, MessageType type) -> char*
-//    {
-//        char* packet = new char[16];
-//        const int32_t fields[3] = { first, static_cast<int32_t>(type), 4 };
-//        std::memcpy(packet, fields, 12);
-//        std::memcpy(packet + 12, "ABCD", 4);
-//        return packet;
-//    };
-//
-//    if (argc != 2) { return 2; }
-//    const std::string mode(argv[1]);
-//    Semaphore notification;
-//    Semaphore delivered;
-//    LockFreeQueue<int32_t> assigned;
-//    LockFreeQueue<char*> incoming;
-//    LockFreeQueue<char*> outgoing;
-//    ProcessWorkWakeProbe probe;
-//    std::vector<ProcessReceiveCallback*> callbacks(1, &probe);
-//    std::atomic<bool> draining(false);
-//    std::shared_ptr<CTask> task;
-//    std::map<int32_t, std::shared_ptr<SharedMemory>> memories;
-//    SharedMemory area("PW-Wake-Area-" + std::to_string(CSystem::currentProcessPid()), 36, false);
-//    if (area.isFailed()) { return 3; }
-//    int32_t* slots = static_cast<int32_t*>(area.writeWithoutLock());
-//    if (slots == nullptr) { return 3; }
-//    slots[0] = 4;
-//    for (int32_t id = 1; id <= 4; ++id)
-//    {
-//        slots[id * 2 - 1] = id;
-//        slots[id * 2] = 123;
-//        memories[id].reset(new SharedMemory("PW-Wake-Block-" + std::to_string(CSystem::currentProcessPid()) +
-//            "-" + std::to_string(id), id == 4 ? 8 : 64, false));
-//        if (memories[id]->isFailed()) { return 3; }
-//        char* memory = static_cast<char*>(memories[id]->writeWithoutLock());
-//        if (memory == nullptr) { return 3; }
-//        if (id != 4)
-//        {
-//            std::unique_ptr<char[]> packet(WakePacket(static_cast<int32_t>(CSystem::currentProcessPid()), MESSAGE));
-//            std::memcpy(memory, packet.get(), 16);
-//            const int32_t size = id == 2 ? -1 : id == 3 ? 1024 : 4;
-//            std::memcpy(memory + 8, &size, 4);
-//        }
-//    }
-//    if (mode == "copy")
-//    {
-//        std::shared_ptr<CopyTask> copy(new CopyTask);
-//        copy->setParam(&area, &memories, &assigned, &notification, &incoming, &delivered);
-//        task = copy;
-//    }
-//    else if (mode == "receive")
-//    {
-//        std::shared_ptr<ReceiveTask> receive(new ReceiveTask);
-//        receive->setParam(&callbacks, &incoming, &notification);
-//        task = receive;
-//    }
-//    else if (mode == "send" || mode == "name")
-//    {
-//        ProcessWork::instance().addProcessReceiveCallback(&probe);
-//        if (!ProcessWork::instance().initReceive(64, 4))
-//{
-//    return 4;
-//}
 
-//        if (mode == "send")
-//        {
-//            std::shared_ptr<SendTask> send(new SendTask);
-//            send->setParam(&draining, &outgoing, &notification);
-//            task = send;
-//        }
-//        else
-//        {
-//            std::shared_ptr<SendNameTask> send(new SendNameTask);
-//            send->setParam(&draining, &outgoing, &notification);
-//            task = send;
-//        }
-//    }
-//    else { return 2; }
-//    // 模拟上一轮StopTask残留的计数，队列明确为空。
-//    for (uint32_t index = 0; index < 8; ++index) { notification.signal(); }
-//    const uint32_t worker = CTaskThreadManager::instance().init();
-//    if (worker == 0) { return 4; }
-//    CTaskThreadManager::instance().getThreadInterface(worker)->PostTask(task);
-//    CSystem::Sleep(50);
-//    bool passed = true;
-//    if (mode == "copy")
-//    {
-//        const int32_t values[] = { 0, 999, 2, 3, 4, 1 };
-//        for (int32_t value : values) { assigned.push(value); notification.signal(); }
-//        passed = delivered.wait(2000);
-//        char* packet = nullptr;
-//        passed = incoming.pop(&packet) && packet != nullptr && passed;
-//        if (packet != nullptr)
-//        {
-//            int32_t size = 0;
-//            std::memcpy(&size, packet + 8, 4);
-//            passed = passed && size == 4 && std::memcmp(packet + 12, "ABCD", 4) == 0;
-//            delete[] packet;
-//        }
-//        passed = passed && !delivered.wait(30) && incoming.empty();
-//        passed = passed && slots[4] == 0 && slots[6] == 0 && slots[8] == 0;
-//    }
-//    else
-//    {
-//        LockFreeQueue<char*>* queue = mode == "receive" ? &incoming : &outgoing;
-//        queue->push(nullptr);
-//        notification.signal();
-//        for (uint32_t index = 0; index < 2; ++index)
-//        {
-//            const MessageType type = index == 0 ? INIT : MESSAGE;
-//            char* packet = nullptr;
-//            if (mode == "name")
-//            {
-//                const std::string name = CSystem::GetCurrentExeName();
-//                packet = new char[name.size() + 13];
-//                std::memcpy(packet, name.c_str(), name.size() + 1);
-//                const int32_t fields[2] = { static_cast<int32_t>(type), 4 };
-//                std::memcpy(packet + name.size() + 1, fields, 8);
-//                std::memcpy(packet + name.size() + 9, "ABCD", 4);
-//            }
-//            else { packet = WakePacket(static_cast<int32_t>(CSystem::currentProcessPid()), type); }
-//            queue->push(packet);
-//            notification.signal();
-//        }
-//        passed = probe.m_received.wait(2000) && probe.m_received.wait(2000);
-//    }
-//    task->stopTask();
-//    CTaskThreadManager::instance().uninit(worker);
-//    task.reset();
-//    if (mode == "send" || mode == "name") { ProcessWork::instance().uninitReceive(); }
-//    passed = passed && !probe.m_failed.load() && (mode == "copy" || probe.m_count.load() == 2);
-//    std::printf("PROCESS_WORK_WAKE mode=%s %s\n", mode.c_str(), passed ? "PASS" : "FAIL");
-//    return passed ? 0 : 5;
-//}
-// PROCESS_WORK_WAKE_UNIT_TEST_END
-
-// PROCESS_WORK_RELIABILITY_UNIT_TEST_BEGIN
-//#define PROCESS_WORK_RELIABILITY_UNIT_TEST
-//#include "NetInterfaceIpcTestCases.h"
-//#include "SendTask.h"
-//#include "SendNameTask.h"
-//#include "CopyTask.h"
-//#include "CSystem/CSystemAPI.h"
-//#include "SharedMemory/SharedMemoryAPI.h"
-//#include "AtomicMath/AtomicMathAPI.h"
-#include "ProcessWork/ProcessWorkStorage.h"
-#include "ProcessWork/ProcessWorkSharedQueue.h"
-//#include <Windows.h>
-//#include <new>
-//#include <cstdlib>
-//#include <cstdio>
-//#include <cstring>
-//#include <memory>
-//#include <vector>
-//
-//static volatile LONG s_faultThread = 0;
-//static volatile LONG s_faultKind = 0;
-//static volatile LONG s_faultEnabled = 0;
-//static volatile LONG s_faultCount = 0;
-//static volatile LONG s_initFailure = 0;
-//static volatile LONG s_threadAllocations = 0;
-//static DWORD s_mainThread = 0;
-//__declspec(thread) static bool s_arrayAllocation = false;
-//static volatile LONG s_trackMappings = 0;
-//static volatile LONG s_mappingCount = 0;
-//static volatile LONG s_holdFirstMapping = 0;
-//static void* s_views[128] = {};
-//
-//void* operator new(size_t size)
-//{
-//    const LONG kind = InterlockedCompareExchange(&s_faultKind, 0, 0);
-//    if (s_faultEnabled && static_cast<LONG>(GetCurrentThreadId()) == s_faultThread &&
-//        (kind == 1 || (kind == 2 && s_arrayAllocation) || (kind == 3 && !s_arrayAllocation)))
-//    {
-//        if (InterlockedIncrement(&s_faultCount) == 1)
-//        {
-//            const char text[] = "FAULT_OBSERVED\n";
-//            DWORD written = 0;
-//            WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, sizeof(text) - 1, &written, nullptr);
-//        }
-//        throw std::bad_alloc(); // Isolated, deliberate allocator fault injection.
-//    }
-//    if (s_initFailure && GetCurrentThreadId() == s_mainThread && size == sizeof(CTaskThread) &&
-//        InterlockedIncrement(&s_threadAllocations) == 2)
-//    {
-//        InterlockedExchange(&s_initFailure, 0);
-//        throw std::bad_alloc();
-//    }
-//    void* memory = std::malloc(size == 0 ? 1 : size);
-//    if (memory == nullptr)
-//    {
-//        throw std::bad_alloc();
-//    }
-//    return memory;
-//}
-//
-//void operator delete(void* memory) throw()
-//{
-//    std::free(memory);
-//}
-//
-//void* operator new[](size_t size)
-//{
-//    const bool previous = s_arrayAllocation;
-//    s_arrayAllocation = true;
-//    try
-//    {
-//        void* memory = ::operator new(size);
-//        s_arrayAllocation = previous;
-//        return memory;
-//    }
-//    catch (...)
-//    {
-//        s_arrayAllocation = previous;
-//        throw;
-//    }
-//}
-//
-//void operator delete[](void* memory) throw()
-//{
-//    ::operator delete(memory);
-//}
-//
-//void* operator new[](size_t size, const std::nothrow_t&) throw()
-//{
-//    try
-//    {
-//        return ::operator new[](size);
-//    }
-//    catch (...)
-//    {
-//        return nullptr;
-//    }
-//}
-//
-//void operator delete[](void* memory, const std::nothrow_t&) throw()
-//{
-//    ::operator delete[](memory);
-//}
-//
-//LPVOID ReliabilityMapViewOfFile(HANDLE mapping, DWORD access, DWORD high, DWORD low, SIZE_T bytes)
-//{
-//    LPVOID view = ::MapViewOfFile(mapping, access, high, low, bytes);
-//    if (s_trackMappings)
-//    {
-//        const LONG index = InterlockedIncrement(&s_mappingCount) - 1;
-//        if (index < 128)
-//        {
-//            s_views[index] = view;
-//        }
-//        if (index == 0)
-//        {
-//            while (InterlockedCompareExchange(&s_holdFirstMapping, 0, 0))
-//            {
-//                Sleep(0);
-//            }
-//        }
-//    }
-//    return view;
-//}
-//
-//ReliabilityReceiver::ReliabilityReceiver() :
-//m_count(0),
-//m_failed(false),
-//m_seen(0),
-//m_checkOrder(true)
-//{
-//    std::memset(m_next, 0, sizeof(m_next));
-//}
-//
-//void ReliabilityReceiver::receive(int32_t, const char* buffer, int32_t length, MessageType type)
-//{
-//    int32_t value = -1;
-//    bool valid = buffer != nullptr && length == 4 && type == MessageType::MESSAGE;
-//    if (valid)
-//    {
-//        std::memcpy(&value, buffer, 4);
-//        valid = value >= 0 && value < 8;
-//    }
-//    if (valid)
-//    {
-//        const uint32_t bit = 1U << value;
-//        valid = (m_seen.fetch_or(bit) & bit) == 0;
-//        if (m_checkOrder)
-//        {
-//            valid = valid && value % 2 == m_next[value / 2]++;
-//        }
-//    }
-//    if (!valid)
-//    {
-//        m_failed.store(true);
-//    }
-//    m_count.fetch_add(1);
-//}
-//
-//ReliabilityArmedTask::ReliabilityArmedTask(const std::shared_ptr<CTask>& inner, int32_t kind) :
-//m_inner(inner),
-//m_kind(kind)
-//{
-//}
-//
-//void ReliabilityArmedTask::doTask()
-//{
-//    InterlockedExchange(&s_faultThread, static_cast<LONG>(GetCurrentThreadId()));
-//    InterlockedExchange(&s_faultKind, m_kind);
-//    InterlockedExchange(&s_faultEnabled, 1);
-//    m_inner->doTask();
-//    InterlockedExchange(&s_faultEnabled, 0);
-//}
-//
-//void ReliabilityArmedTask::stopTask()
-//{
-//    m_inner->stopTask();
-//}
-//
-//bool ReliabilityCacheSender::mappingsReady()
-//{
-//    for (auto it = m_sendProcessAssignMap.begin(); it != m_sendProcessAssignMap.end(); ++it)
-//    {
-//        if (it->second->memory() == nullptr) { return false; }
-//    }
-//    for (auto it = m_sendProcessReadMap.begin(); it != m_sendProcessReadMap.end(); ++it)
-//    {
-//        if (it->second->memory() == nullptr) { return false; }
-//    }
-//    for (auto it = m_sendMemoryMap.begin(); it != m_sendMemoryMap.end(); ++it)
-//    {
-//        if (it->second->memory() == nullptr) { return false; }
-//    }
-//    return !m_sendProcessAssignMap.empty() && !m_sendProcessReadMap.empty() && !m_sendMemoryMap.empty();
-//}
-//
-//ReliabilityCacheTask::ReliabilityCacheTask(ReliabilityCacheSender* sender, int32_t pid, int32_t producer) :
-//m_sender(sender),
-//m_pid(pid),
-//m_producer(producer)
-//{
-//}
-//
-//void ReliabilityCacheTask::doTask()
-//{
-//    for (int32_t sequence = 0; sequence < 2; ++sequence)
-//    {
-//        const int32_t value = m_producer * 2 + sequence;
-//        m_sender->send(m_pid, reinterpret_cast<const char*>(&value), 4);
-//    }
-//}
-//
-///** Wait for an atomic count with a finite diagnostic deadline.
-// */
-//static bool WaitCount(const std::atomic<int32_t>& count, int32_t expected, DWORD milliseconds = 1500)
-//{
-//    const DWORD start = GetTickCount();
-//    while (count.load() < expected && GetTickCount() - start < milliseconds)
-//    {
-//        CSystem::sleepPrecise(1);
-//    }
-//    return count.load() == expected;
-//}
-//
-///** Observe a real allocation failure without releasing the test's fault.
-// */
-//static bool WaitFault()
-//{
-//    const DWORD start = GetTickCount();
-//    while (!InterlockedCompareExchange(&s_faultCount, 0, 0) && GetTickCount() - start < 1000)
-//    {
-//        CSystem::sleepPrecise(1);
-//    }
-//    return s_faultCount != 0;
-//}
-//
-///** Execute the real sender task against a live receiver, then recover or explicitly stop.
-// */
-//static bool CheckSender(bool byName, bool stop)
-//{
-//    ReliabilityReceiver receiver;
-//    ProcessWork& work = ProcessWork::instance();
-//    work.addProcessReceiveCallback(&receiver);
-//    if (!work.initReceive(128, 4)) { return false; }
-//    LockFreeQueue<char*> queue;
-//    Semaphore available;
-//    std::atomic<bool> waitEnd(true);
-//    const std::string name = CSystem::GetCurrentExeName();
-//    for (int32_t value = 0; value < 2; ++value)
-//    {
-//        const size_t prefix = byName ? name.size() + 1 : 4;
-//        char* bytes = new char[prefix + 8 + 4];
-//        if (byName) { std::memcpy(bytes, name.c_str(), prefix); }
-//        else { const int32_t pid = GetCurrentProcessId(); std::memcpy(bytes, &pid, 4); }
-//        const int32_t header[] = { static_cast<int32_t>(MessageType::MESSAGE), 4 };
-//        std::memcpy(bytes + prefix, header, 8);
-//        std::memcpy(bytes + prefix + 8, &value, 4);
-//        queue.push(bytes);
-//        available.signal();
-//    }
-//    available.signal();
-//    std::shared_ptr<CTask> actual;
-//    if (byName)
-//    {
-//        std::shared_ptr<SendNameTask> task(new SendNameTask());
-//        task->setParam(&waitEnd, &queue, &available);
-//        actual = task;
-//    }
-//    else
-//    {
-//        std::shared_ptr<SendTask> task(new SendTask());
-//        task->setParam(&waitEnd, &queue, &available);
-//        actual = task;
-//    }
-//    std::shared_ptr<ReliabilityArmedTask> armed(new ReliabilityArmedTask(actual, 1));
-//    const uint32_t thread = CTaskThreadManager::instance().init();
-//    CTaskThreadManager::instance().getThreadInterface(thread)->PostTask(armed);
-//    bool passed = WaitFault();
-//    CSystem::sleepPrecise(20);
-//    passed = passed && receiver.m_count.load() == 0 && queue.size() == 1;
-//    if (stop)
-//    {
-//        const DWORD start = GetTickCount();
-//        CTaskThreadManager::instance().uninit(thread);
-//        passed = passed && GetTickCount() - start < 500 && receiver.m_count.load() == 0;
-//        InterlockedExchange(&s_faultEnabled, 0);
-//    }
-//    else
-//    {
-//        InterlockedExchange(&s_faultEnabled, 0);
-//        passed = WaitCount(receiver.m_count, 2) && passed;
-//        CTaskThreadManager::instance().waitForEnd(thread);
-//        passed = passed && !receiver.m_failed && receiver.m_seen.load() == 3 && queue.empty();
-//    }
-//    char* remaining = nullptr;
-//    while (queue.pop(&remaining)) { delete[] remaining; }
-//    work.uninitReceive();
-//    return passed;
-//}
-//
-///** Keep both legitimate shared blocks owned until copying and queue publication succeed.
-// */
-//static bool CheckCopy(int32_t kind, bool stop)
-//{
-//    const int32_t pid = GetCurrentProcessId();
-//    const std::string name = "ReliabilityCopy_" + std::to_string(pid);
-//    SharedMemory assignment(name + "_assign", 20, false);
-//    int32_t* words = static_cast<int32_t*>(assignment.writeWithoutLock());
-//    if (words == nullptr) { return false; }
-//    const int32_t initial[] = { 2, 1, pid, 2, pid };
-//    std::memcpy(words, initial, sizeof(initial));
-//    std::map<int32_t, std::shared_ptr<SharedMemory>> memories;
-//    LockFreeQueue<int32_t> assigned;
-//    LockFreeQueue<char*> copied;
-//    Semaphore available, delivered;
-//    for (int32_t index = 1; index <= 2; ++index)
-//    {
-//        std::shared_ptr<SharedMemory> memory(new SharedMemory(name + "_" + std::to_string(index), 64, false));
-//        int32_t* frame = static_cast<int32_t*>(memory->writeWithoutLock());
-//        if (frame == nullptr) { return false; }
-//        const int32_t value[] = { pid, static_cast<int32_t>(MessageType::MESSAGE), 4, index - 1 };
-//        std::memcpy(frame, value, sizeof(value));
-//        memories[index] = memory;
-//        assigned.push(index);
-//        available.signal();
-//    }
-//    std::shared_ptr<CopyTask> actual(new CopyTask());
-//    actual->setParam(&assignment, &memories, &assigned, &available, &copied, &delivered);
-//    std::shared_ptr<ReliabilityArmedTask> armed(new ReliabilityArmedTask(actual, kind));
-//    const uint32_t thread = CTaskThreadManager::instance().init();
-//    CTaskThreadManager::instance().getThreadInterface(thread)->PostTask(armed);
-//    bool passed = WaitFault();
-//    CSystem::sleepPrecise(20);
-//    passed = passed && words[2] == pid && words[4] == pid && copied.empty() && !delivered.wait(0);
-//    if (!stop)
-//    {
-//        InterlockedExchange(&s_faultEnabled, 0);
-//        for (int32_t value = 0; value < 2; ++value)
-//        {
-//            char* bytes = nullptr;
-//            bool received = delivered.wait(1000) && copied.pop(&bytes) && bytes != nullptr;
-//            std::unique_ptr<char[]> owned(bytes);
-//            const int32_t expected[] = { pid, static_cast<int32_t>(MessageType::MESSAGE), 4, value };
-//            passed = received && passed;
-//            if (received) { passed = passed && std::memcmp(bytes, expected, sizeof(expected)) == 0; }
-//        }
-//        passed = passed && words[2] == 0 && words[4] == 0 && !delivered.wait(20) && copied.empty();
-//    }
-//    const DWORD start = GetTickCount();
-//    CTaskThreadManager::instance().uninit(thread);
-//    InterlockedExchange(&s_faultEnabled, 0);
-//    passed = passed && GetTickCount() - start < 500;
-//    char* remaining = nullptr;
-//    while (copied.pop(&remaining)) { delete[] remaining; }
-//    return passed;
-//}
-//
-///** Fail creation of the second post thread, preserving prequeued work for a full retry.
-// */
-//static bool CheckInitialization()
-//{
-//    ReliabilityReceiver receiver;
-//    receiver.m_checkOrder = false;
-//    ProcessWork& work = ProcessWork::instance();
-//    work.addProcessReceiveCallback(&receiver);
-//    if (!work.initReceive(128, 4)) { return false; }
-//    const int32_t baseline = CTaskThreadManager::instance().count();
-//    const int32_t first = 0, second = 1;
-//    work.post(static_cast<int32_t>(GetCurrentProcessId()), reinterpret_cast<const char*>(&first), 4);
-//    work.post(CSystem::GetCurrentExeName(), reinterpret_cast<const char*>(&second), 4);
-//    InterlockedExchange(&s_initFailure, 1);
-//    try { work.initPostThread(); }
-//    catch (const std::bad_alloc&) { }
-//    InterlockedExchange(&s_initFailure, 0);
-//    const int32_t failed = CTaskThreadManager::instance().count();
-//    const bool preserved = failed == baseline && receiver.m_count.load() == 0;
-//    work.initPostThread();
-//    const int32_t retried = CTaskThreadManager::instance().count();
-//    bool passed = preserved && retried == baseline + 2;
-//    passed = WaitCount(receiver.m_count, 2) && passed;
-//    passed = passed && !receiver.m_failed && receiver.m_seen.load() == 3;
-//    work.uninitReceive();
-//    std::printf("INIT baseline=%d failed=%d retried=%d\n", baseline, failed, retried);
-//    return passed && CTaskThreadManager::instance().count() == 0;
-//}
-//
-///** Force late callers to arrive while the first real cold mapping has not returned.
-// */
-//static bool CheckCache()
-//{
-//    ReliabilityReceiver receiver;
-//    ProcessWork& work = ProcessWork::instance();
-//    work.addProcessReceiveCallback(&receiver);
-//    if (!work.initReceive(128, 4)) { return false; }
-//    ReliabilityCacheSender sender;
-//    std::vector<uint32_t> threads;
-//    InterlockedExchange(&s_holdFirstMapping, 1);
-//    InterlockedExchange(&s_trackMappings, 1);
-//    for (int32_t index = 0; index < 4; ++index)
-//    {
-//        std::shared_ptr<ReliabilityCacheTask> task(new ReliabilityCacheTask(&sender, GetCurrentProcessId(), index));
-//        const uint32_t thread = CTaskThreadManager::instance().init();
-//        threads.push_back(thread);
-//        CTaskThreadManager::instance().getThreadInterface(thread)->PostTask(task);
-//        if (index == 0)
-//        {
-//            const DWORD start = GetTickCount();
-//            while (!s_mappingCount && GetTickCount() - start < 1000) { CSystem::sleepPrecise(1); }
-//        }
-//    }
-//    // The new cache holds its original write lock until mapping completes; old readers can map concurrently.
-//    CSystem::sleepPrecise(50);
-//    InterlockedExchange(&s_holdFirstMapping, 0);
-//    for (size_t index = 0; index < threads.size(); ++index)
-//    {
-//        CTaskThreadManager::instance().waitForEnd(threads[index]);
-//    }
-//    InterlockedExchange(&s_trackMappings, 0);
-//    bool passed = WaitCount(receiver.m_count, 8) && !receiver.m_failed && receiver.m_seen.load() == 255 && sender.mappingsReady();
-//    sender.clear();
-//    int32_t leaked = 0;
-//    for (LONG index = 0; index < s_mappingCount && index < 128; ++index)
-//    {
-//        MEMORY_BASIC_INFORMATION info = {};
-//        if (s_views[index] && VirtualQuery(s_views[index], &info, sizeof(info)) == sizeof(info) &&
-//            info.State == MEM_COMMIT && info.Type == MEM_MAPPED && info.AllocationBase == s_views[index])
-//        {
-//            ++leaked;
-//            UnmapViewOfFile(s_views[index]); // Only this test's recorded leftover view.
-//        }
-//    }
-//    work.uninitReceive();
-//    std::printf("CACHE views=%ld leaked=%d received=%d\n", s_mappingCount, leaked, receiver.m_count.load());
-//    return passed && leaked == 0;
-//}
-//
-//void ReliabilityLiveReceiver::armCopyFailure(int32_t kind)
-//{
-//    std::shared_ptr<CopyTask> task(new CopyTask());
-//    task->setParam(m_areaAssign, &m_memoryMap, &m_assignQueue, &m_assignSemaphore, &m_receiveQueue, &m_receiveSemaphore);
-//    std::shared_ptr<ReliabilityArmedTask> armed(new ReliabilityArmedTask(task, kind));
-//    CTaskThreadManager::instance().getThreadInterface(m_copyThreadId)->PostTask(armed, 2);
-//}
-//
-//bool ReliabilityLiveReceiver::sharedBlocksHeld()
-//{
-//    int32_t* words = static_cast<int32_t*>(m_areaAssign->memory());
-//    return words && AtomicMath::selfAdd(words + 2, 0) != 0 && AtomicMath::selfAdd(words + 4, 0) != 0;
-//}
-//
-///** Public send must commit both frames before the receiver's allocation fault is released.
-// */
-//static bool CheckLiveReceive(int32_t kind)
-//{
-//    ReliabilityReceiver callback;
-//    ReliabilityLiveReceiver receiver;
-//    receiver.addProcessReceiveCallback(&callback);
-//    if (!receiver.initReceive(128, 2)) { return false; }
-//    receiver.armCopyFailure(kind);
-//    const DWORD start = GetTickCount();
-//    while (!s_faultThread && GetTickCount() - start < 1000) { CSystem::sleepPrecise(1); }
-//    ProcessWork& sender = ProcessWork::instance();
-//    for (int32_t value = 0; value < 2; ++value)
-//    {
-//        sender.send(static_cast<int32_t>(GetCurrentProcessId()), reinterpret_cast<const char*>(&value), 4);
-//    }
-//    bool passed = WaitFault();
-//    CSystem::sleepPrecise(20);
-//    const bool held = callback.m_count.load() == 0 && receiver.sharedBlocksHeld();
-//    InterlockedExchange(&s_faultEnabled, 0);
-//    passed = WaitCount(callback.m_count, 2) && held && passed;
-//    CSystem::sleepPrecise(20);
-//    passed = passed && callback.m_count.load() == 2 && !callback.m_failed && callback.m_seen.load() == 3;
-//    receiver.uninitReceive();
-//    sender.clear();
-//    std::printf("LIVE_RECEIVE committed=2 held=%d received=%d\n", held, callback.m_count.load());
-//    return passed;
-//}
-//
-//int main(int argc, char** argv)
-//{
-//    s_mainThread = GetCurrentThreadId();
-//    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-//    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-//    if (argc != 2) { return 2; }
-//    const std::string mode(argv[1]);
-//    bool passed = false;
-//    if (mode == "sender-pid" || mode == "sender-name" || mode == "sender-pid-stop" || mode == "sender-name-stop")
-//    {
-//        passed = CheckSender(mode.find("name") != std::string::npos, mode.find("stop") != std::string::npos);
-//    }
-//    else if (mode == "copy-alloc" || mode == "copy-queue" || mode == "copy-alloc-stop" || mode == "copy-queue-stop")
-//    {
-//        passed = CheckCopy(mode.find("queue") != std::string::npos ? 3 : 2, mode.find("stop") != std::string::npos);
-//    }
-//    else if (mode == "receive-live-alloc" || mode == "receive-live-queue")
-//    {
-//        passed = CheckLiveReceive(mode == "receive-live-alloc" ? 2 : 3);
-//    }
-//    else if (mode == "init") { passed = CheckInitialization(); }
-//    else if (mode == "cache") { passed = CheckCache(); }
-//    std::printf("%s %s\n", passed ? "PASS" : "FAIL", mode.c_str());
-//    return passed ? 0 : 1;
-//}
-// PROCESS_WORK_RELIABILITY_UNIT_TEST_END
 
 void NetInterfaceIpcTestCases::inboxIsolation()
 {

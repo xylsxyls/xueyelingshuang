@@ -1,4 +1,5 @@
 ﻿#include "NetSubmissionTestCases.h"
+#include "NetSubmissionWorkTest.h"
 #include "NetGatewayTest.h"
 #include "NetInterfaceTestAccess.h"
 #include <cstring>
@@ -7,14 +8,14 @@
 #include <thread>
 #include <vector>
 
-#include <chrono>
+#include "PlatformTest/PlatformTestAPI.h"
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
 #endif
 
-/** 运行从正式库迁出的完整提交边界及吞吐用例
-@param [in] benchmark true运行原吞吐分支，false运行完整断言
-@return 0通过，非0为原始检查失败
+/** 运行提交边界与完整消息吞吐用例
+@param [in] benchmark true运行预热校准与九轮采样，false运行功能检查
+@return 0通过，非0或异常表示检查失败
 */
 static int NetSubmissionRun(bool benchmark)
 {
@@ -33,58 +34,60 @@ static int NetSubmissionRun(bool benchmark)
         frame.m_requestId = 1;
         frame.m_payload = bytes;
         frame.m_payloadSize = sizeof(bytes);
-        NetSenderSubmissionCommand command = {}, metadata = {};
-        const uint32_t rounds = 20000;
-        uint64_t received = 0;
-        const auto started = std::chrono::steady_clock::now();
-        for (uint32_t round = 0; round < rounds; ++round)
-        {
-            uint64_t ids[8] = {};
-            for (uint32_t index = 0; index < 8; ++index)
+        // 一轮对应八个完整请求和八条DATA；正文校验成本包含在结果中。
+        // 复用同一实例预热并校准批量，报告九轮原值和分位数。
+        // rounds 为实际批次数；每批提交并消费八组请求与数据，返回核对后的完成数，次序、正文或回收不符即抛失败。
+        LibraryBenchmark::run("submission validated request+DATA", [&](uint32_t rounds) -> uint64_t {
+            netTestCheckpoint();
+            NetSenderSubmissionCommand command = {}, metadata = {};
+            uint64_t received = 0;
+            for (uint32_t round = 0; round < rounds; ++round)
             {
-                if (queue.begin(101, 77, 5000, ids[index]) != NI_OK ||
-                    queue.send(ids[index], bytes, sizeof(bytes)) != NI_OK || queue.data(frame) != NI_OK)
+                uint64_t ids[8] = {};
+                for (uint32_t index = 0; index < 8; ++index)
                 {
-                    return 2;
+                    if (queue.begin(101, 77, 5000, ids[index]) != NI_OK ||
+                        queue.send(ids[index], bytes, sizeof(bytes)) != NI_OK || queue.data(frame) != NI_OK)
+                    {
+                        throw std::runtime_error("submission benchmark validation 2");
+                    }
+                }
+                if (queue.beginPoll() != NI_OK)
+                {
+                    throw std::runtime_error("submission benchmark validation 3");
+                }
+                for (uint32_t index = 0; index < 8; ++index)
+                {
+                    if (queue.next(command) != NI_READY || command.m_kind != NET_SUBMIT_BEGIN || command.m_id != ids[index])
+                    {
+                        throw std::runtime_error("submission benchmark validation 4");
+                    }
+                    queue.finish(NI_OK);
+                    if (queue.next(command) != NI_READY || command.m_kind != NET_SUBMIT_SEND || command.m_id != ids[index] ||
+                        command.m_size != sizeof(bytes) || std::memcmp(command.m_bytes, bytes, sizeof(bytes)) != 0)
+                    {
+                        throw std::runtime_error("submission benchmark validation 5");
+                    }
+                    queue.finish(NI_OK);
+                    if (!queue.complete(1, ids[index], metadata) || queue.next(command) != NI_READY || command.m_kind != NET_SUBMIT_DATA ||
+                        command.m_frame.m_payloadSize != sizeof(bytes) || std::memcmp(command.m_frame.m_payload, bytes, sizeof(bytes)) != 0)
+                    {
+                        throw std::runtime_error("submission benchmark validation 6");
+                    }
+                    queue.finish(NI_OK);
+                    received += 2;
+                }
+                if (!queue.idle() || queue.queuedBytes() != 0)
+                {
+                    throw std::runtime_error("submission benchmark validation 7");
                 }
             }
-            if (queue.beginPoll() != NI_OK)
+            if (received != static_cast<uint64_t>(rounds) * 16)
             {
-                return 3;
+                throw std::runtime_error("submission benchmark completion count");
             }
-            for (uint32_t index = 0; index < 8; ++index)
-            {
-                if (queue.next(command) != NI_READY || command.m_kind != NET_SUBMIT_BEGIN || command.m_id != ids[index])
-                {
-                    return 4;
-                }
-                queue.finish(NI_OK);
-                if (queue.next(command) != NI_READY || command.m_kind != NET_SUBMIT_SEND || command.m_id != ids[index] ||
-                    command.m_size != sizeof(bytes) || std::memcmp(command.m_bytes, bytes, sizeof(bytes)) != 0)
-                {
-                    return 5;
-                }
-                queue.finish(NI_OK);
-                if (!queue.complete(1, ids[index], metadata) || queue.next(command) != NI_READY || command.m_kind != NET_SUBMIT_DATA ||
-                    command.m_frame.m_payloadSize != sizeof(bytes) || std::memcmp(command.m_frame.m_payload, bytes, sizeof(bytes)) != 0)
-                {
-                    return 6;
-                }
-                queue.finish(NI_OK);
-                received += 2;
-            }
-            if (!queue.idle() || queue.queuedBytes() != 0)
-            {
-                return 7;
-            }
-        }
-        const int64_t elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
-        if (received != static_cast<uint64_t>(rounds) * 16)
-        {
-            return 8;
-        }
-        std::printf("SUBMISSION_BENCHMARK messages=%llu microseconds=%lld PASS\n",
-            static_cast<unsigned long long>(received), static_cast<long long>(elapsed));
+            return received;
+        }, 16);
         return 0;
     }
     uint32_t checks = 0;
@@ -215,6 +218,65 @@ static int NetSubmissionRun(bool benchmark)
     SUBMIT_CHECK(receipts.next(command) == NI_READY && command.m_kind == NET_SUBMIT_CLOSE && command.m_status == NI_PROTOCOL_ERROR);
     receipts.finish(NI_OK);
     SUBMIT_CHECK(receipts.next(command) == NI_NEED_MORE);
+
+    // 两个独立小回执池：成功回执在关闭后保留，尚未交付回执按关闭原因结算。
+    // 这里驱动的是提交模块本身的正式状态协议，不代替门面的真实 TLS 用例。
+    NetSenderSubmission smallReceipts[2];
+    uint64_t smallTickets[2][2] = {};
+    for (uint32_t instance = 0; instance < 2; ++instance)
+    {
+        NetSenderSubmissionPools smallPools;
+        smallPools.m_receipts.initialCapacity = instance + 1;
+        smallPools.m_receipts.maximumCapacity = instance + 1;
+        SUBMIT_CHECK(smallReceipts[instance].configurePools(smallPools) == NI_OK);
+    }
+    NetSenderSubmissionPools failedPools;
+    failedPools.m_receipts.initialCapacity = 3;
+    failedPools.m_receipts.maximumCapacity = 1;
+    SUBMIT_CHECK(smallReceipts[0].configurePools(failedPools) == NI_INVALID_ARGUMENT);
+    for (uint32_t instance = 0; instance < 2; ++instance)
+    {
+        SUBMIT_CHECK(smallReceipts[instance].start(1, 101) == NI_OK &&
+            smallReceipts[instance].ready(1, 8, 4096) == NI_OK);
+        for (uint32_t index = 0; index <= instance; ++index)
+        {
+            SUBMIT_CHECK(smallReceipts[instance].dataSynchronous(frame, smallTickets[instance][index]) == NI_OK);
+            SUBMIT_CHECK(smallReceipts[instance].beginPoll() == NI_OK &&
+                smallReceipts[instance].next(command) == NI_READY && command.m_kind == NET_SUBMIT_DATA);
+            smallReceipts[instance].finish(NI_OK);
+            // 第一实例保留一个未读成功，第二实例第一张成功、第二张尚未交付。
+            smallReceipts[instance].advanceSynchronous(index == 0 ? NI_OK : NI_READY);
+        }
+        ticket = 99;
+        SUBMIT_CHECK(smallReceipts[instance].dataSynchronous(frame, ticket) == NI_LIMIT_EXCEEDED && ticket == 0);
+    }
+    smallReceipts[0].close(NI_CANCELLED);
+    smallReceipts[0].advanceSynchronous(NI_OK);
+    smallReceipts[0].disconnected(1);
+    SUBMIT_CHECK(!smallReceipts[0].idle() && smallReceipts[0].synchronousResult(smallTickets[0][0], false) == NI_OK);
+    // 关闭第一实例既不取消第二实例的待交付票据，也不释放它的两个物理槽。
+    SUBMIT_CHECK(smallReceipts[1].synchronousResult(smallTickets[1][0], false) == NI_OK &&
+        smallReceipts[1].synchronousResult(smallTickets[1][1], false) == NI_READY);
+    smallReceipts[1].close(NI_CANCELLED);
+    smallReceipts[1].advanceSynchronous(NI_OK);
+    smallReceipts[1].disconnected(1);
+    SUBMIT_CHECK(!smallReceipts[1].idle() &&
+        smallReceipts[1].synchronousResult(smallTickets[1][1], false) == NI_CANCELLED);
+    SUBMIT_CHECK(smallReceipts[1].synchronousResult(smallTickets[1][1], true) == NI_CANCELLED &&
+        smallReceipts[1].synchronousResult(smallTickets[1][1], true) == NI_NOT_FOUND && !smallReceipts[1].idle());
+    for (uint32_t instance = 0; instance < 2; ++instance)
+    {
+        SUBMIT_CHECK(smallReceipts[instance].synchronousResult(smallTickets[instance][0], true) == NI_OK &&
+            smallReceipts[instance].synchronousResult(smallTickets[instance][0], true) == NI_NOT_FOUND);
+        SUBMIT_CHECK(smallReceipts[instance].beginPoll() == NI_OK);
+        if (smallReceipts[instance].next(command) == NI_READY)
+        {
+            SUBMIT_CHECK(command.m_kind == NET_SUBMIT_CLOSE);
+            smallReceipts[instance].finish(NI_OK);
+        }
+        SUBMIT_CHECK(smallReceipts[instance].next(command) == NI_NEED_MORE &&
+            smallReceipts[instance].idle() && smallReceipts[instance].queuedBytes() == 0);
+    }
 
     NetSenderSubmission cancellation;
     SUBMIT_CHECK(cancellation.start(1, 101) == NI_OK && cancellation.ready(1, 128, 4096) == NI_OK);
@@ -374,10 +436,12 @@ void NetSubmissionTestCases::benchmark()
 
 void NetSubmissionTestCases::orderedBatch()
 {
+    NetSubmissionWorkTest::run();
     /** 比较接纳表的实际输出与独立命令序列
     @param [in] value 必须成立的预期
     @param [in] message 失败诊断
     */
+    // value 为独立预期，message 为借用说明；无返回值，失败抛出 runtime_error。
     const auto Check = [](bool value, const char* message)
     {
         if (!value)
@@ -465,6 +529,7 @@ void NetSubmissionTestCases::orderedBatch()
     Check(queue.beginPoll() == NI_OK && queue.next(command, true) == NI_READY, "close-prefix import");
     queue.finish(NI_OK);
     // 无参线程任务仅发布关闭意图；owner继续检查已排队前缀，join后可观察该意图。
+    // 无参数、无返回值；从旁支线程以 NI_CANCELLED 关闭当前队列。
     std::thread closer([&queue]() { queue.close(NI_CANCELLED); });
     closer.join();
     Check(queue.next(command, true) == NI_READY && command.m_kind == NET_SUBMIT_CLOSE &&

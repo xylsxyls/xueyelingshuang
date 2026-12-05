@@ -2,6 +2,7 @@
 #include "NetPeer/NetSenderAPI.h"
 #include "NetSenderFacadeNetPeerCTest.h"
 #include "NetGatewaySuiteCases.h"
+#include "NetFacadeTestOwner.h"
 #include <cstdio>
 #include <stdexcept>
 
@@ -68,6 +69,28 @@ static void SenderUnitClosed(void* context, uint64_t generation, int32_t reason,
     ++static_cast<uint32_t*>(context)[3];
 }
 
+/** 销毁本用例未连接的客户端，成功后清空唯一拥有变量；不执行checkpoint
+@param [in,out] client 本提供方静止客户端
+@return 原始销毁结果
+*/
+static int32_t FacadeDestroyClient(NetSenderClientHandle& client)
+{
+    const int32_t result = netSenderClientDestroy(client);
+    if (result == NI_OK) { client = nullptr; }
+    return result;
+}
+
+/** 释放未绑定异步I/O的协议文件流并清空拥有变量
+@param [in,out] flow 当前测试文件流
+@return NI_OK，销毁入口无返回值
+*/
+static int32_t FacadeDestroyFlow(NetInterfaceFileFlowHandle& flow)
+{
+    netPeerFileFlowDestroy(flow);
+    flow = nullptr;
+    return NI_OK;
+}
+
 void NetSenderFacadeNetPeerCTest::peerC()
 {
     uint32_t checks = 0;
@@ -85,6 +108,7 @@ void NetSenderFacadeNetPeerCTest::peerC()
     callbacks.frame = SenderUnitFrame;
     callbacks.closed = SenderUnitClosed;
     NetSenderClientHandle invalid = nullptr;
+    NetFacadeTestOwner<NetSenderClientHandle> invalidOwner(invalid, FacadeDestroyClient);
     SENDER_CHECK(netSenderClientCreate(nullptr, &invalid) == NI_INVALID_ARGUMENT && invalid == nullptr);
     SENDER_CHECK(netSenderClientCreate(&callbacks, nullptr) == NI_INVALID_ARGUMENT);
     callbacks.version = 0;
@@ -99,6 +123,8 @@ void NetSenderFacadeNetPeerCTest::peerC()
     {
         NetSenderClientHandle first = nullptr;
         NetSenderClientHandle second = nullptr;
+        NetFacadeTestOwner<NetSenderClientHandle> firstOwner(first, FacadeDestroyClient);
+        NetFacadeTestOwner<NetSenderClientHandle> secondOwner(second, FacadeDestroyClient);
         SENDER_CHECK(netSenderClientCreate(&callbacks, &first) == NI_OK && first != nullptr);
         SENDER_CHECK(netSenderClientCreate(&callbacks, &second) == NI_OK && second != first);
         int32_t value = 1;
@@ -126,11 +152,30 @@ void NetSenderFacadeNetPeerCTest::peerC()
         SENDER_CHECK(netSenderClientPostData(first, nullptr) == NI_INVALID_ARGUMENT);
         SENDER_CHECK(netSenderClientSendData(first, nullptr) == NI_INVALID_ARGUMENT);
         SENDER_CHECK(netSenderClientPoll(first) == NI_OK);
-        SENDER_CHECK(netSenderClientDestroy(first) == NI_OK);
+        SENDER_CHECK(FacadeDestroyClient(first) == NI_OK);
         SENDER_CHECK(netSenderClientState(second, &generation, &value) == NI_OK && generation == 0 && value == 0);
-        SENDER_CHECK(netSenderClientDestroy(second) == NI_OK);
+        SENDER_CHECK(FacadeDestroyClient(second) == NI_OK);
     }
     SENDER_CHECK(events[0] == 0 && events[1] == 0 && events[2] == 0 && events[3] == 0);
+    // 在真实创建/准备之后展开与取消、期限异常相同的栈，必须恢复拥有变量。
+    for (uint32_t phase = 0; phase < 2; ++phase)
+    {
+        NetSenderClientHandle unwound = nullptr;
+        try
+        {
+            NetFacadeTestOwner<NetSenderClientHandle> owner(unwound, FacadeDestroyClient);
+            SENDER_CHECK(netSenderClientCreate(&callbacks, &unwound) == NI_OK && unwound != nullptr);
+            if (phase != 0) { SENDER_CHECK(netSenderClientConfigureGateways(unwound, "127.0.0.1:1", nullptr) == NI_OK); }
+            throw 37;
+        }
+        catch (int marker)
+        {
+            if (marker != 37) { throw; }
+        }
+        const bool released = unwound == nullptr;
+        if (unwound != nullptr) { FacadeDestroyClient(unwound); }
+        SENDER_CHECK(released);
+    }
     // 从正式上层入口验证文件流创建、快照和取消，不借助私有布局或C++反调C包装。
     NetInterfaceFileInfo info = {};
     info.direction = 1;
@@ -143,7 +188,23 @@ void NetSenderFacadeNetPeerCTest::peerC()
     info.transfer[0] = 1;
     info.token[0] = 2;
     info.hash[0] = 3;
+    // 文件流也在下一次可抛检查前接管，异常测试失败时仍尝试回收供负例使用。
+    NetInterfaceFileFlowHandle unwoundFlow = nullptr;
+    try
+    {
+        NetFacadeTestOwner<NetInterfaceFileFlowHandle> owner(unwoundFlow, FacadeDestroyFlow);
+        SENDER_CHECK(netPeerFileFlowCreate(&info, 101, 1, 10, 0, 1000, &unwoundFlow) == NI_OK && unwoundFlow != nullptr);
+        throw 37;
+    }
+    catch (int marker)
+    {
+        if (marker != 37) { throw; }
+    }
+    const bool flowReleased = unwoundFlow == nullptr;
+    if (unwoundFlow != nullptr) { FacadeDestroyFlow(unwoundFlow); }
+    SENDER_CHECK(flowReleased);
     NetInterfaceFileFlowHandle flow = nullptr;
+    NetFacadeTestOwner<NetInterfaceFileFlowHandle> flowOwner(flow, FacadeDestroyFlow);
     SENDER_CHECK(netPeerFileFlowCreate(nullptr, 101, 1, 10, 0, 1000, &flow) == NI_INVALID_ARGUMENT && flow == nullptr);
     SENDER_CHECK(netPeerFileFlowCreate(&info, 101, 1, 10, 0, 1000, &flow) == NI_OK && flow != nullptr);
     uint8_t wire[NET_INTERFACE_FILE_INFO_SIZE] = {};
@@ -154,7 +215,7 @@ void NetSenderFacadeNetPeerCTest::peerC()
     SENDER_CHECK(decoded.stream == 9 && decoded.total == 1 && decoded.transfer[0] == 1 && decoded.token[0] == 2);
     SENDER_CHECK(netPeerFileFlowCancel(flow, NI_CANCELLED) == NI_OK);
     SENDER_CHECK(netPeerFileFlowSnapshot(flow, &decoded, &result) == NI_OK && result == NI_CANCELLED);
-    netPeerFileFlowDestroy(flow);
+    FacadeDestroyFlow(flow);
     netPeerFileFlowDestroy(nullptr);
     #undef SENDER_CHECK
 }

@@ -20,6 +20,8 @@ m_mode(0),
 m_attempts(0),
 m_records(0),
 m_controls(0),
+m_ready(0),
+m_closedPeer(0),
 m_closed(0),
 m_reason(0),
 m_valid(true)
@@ -31,6 +33,7 @@ m_valid(true)
 #ifndef __EMSCRIPTEN__
 void NetSenderLinkAuditListener::onLinkReady(uint64_t peer, const NetInterfaceLinkPeer& identity)
 {
+    ++m_ready;
     m_valid = m_valid && peer == 1 && identity.m_role == NI_LINK_NODE;
 }
 #endif
@@ -70,6 +73,7 @@ bool NetSenderLinkAuditListener::onLinkRecord(uint64_t peer, const NetInterfaceT
 void NetSenderLinkAuditListener::onLinkClosed(uint64_t peer, int32_t reason)
 {
     ++m_closed;
+    m_closedPeer = peer;
     m_reason = reason;
     m_valid = m_valid && m_state->m_peers.find(peer) == m_state->m_peers.end();
 }
@@ -173,7 +177,8 @@ int NetSenderGrantAudit::run(int32_t pid, NetInterfaceLinkServiceProof proof)
         std::string expected;
         valid = valid && probe.m_ready && probe.m_valid && !probe.m_closed &&
             link.serviceGrant(probe.m_peer, expected) == NI_READY && expected.size() > 128 &&
-            NetInterfaceCertificate::verifyPair(expected, key, name, CSystem::secureRandomBytesCallback, nullptr) == NI_OK;
+            NetInterfaceCertificate::verifyPair(expected, key, name, CSystem::secureRandomBytesCallback, nullptr) == NI_OK &&
+            std::chrono::steady_clock::now() < deadline;
         for (int position = 0; valid && position < 8; ++position)
         {
             std::string output;

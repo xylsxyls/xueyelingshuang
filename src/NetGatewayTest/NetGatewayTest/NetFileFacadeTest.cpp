@@ -43,11 +43,15 @@ int NetFileFacadeTest::check()
     FILE_CHECK(io.submit(request) == NI_INVALID_ARGUMENT && first->m_submitted == 0);
     std::vector<uint8_t> bytes(65536, 0x41);
     request.bytes = bytes.data();
+    FILE_CHECK(io.submit(request) == NI_INVALID_ARGUMENT && first->m_submitted == 0);
+    FILE_CHECK(io.nextRequestId(request.id) == NI_OK && request.id == 2);
     request.size = 65537;
     FILE_CHECK(io.submit(request) == NI_INVALID_ARGUMENT && first->m_submitted == 0);
     request.size = 65536;
+    FILE_CHECK(io.submit(request) == NI_INVALID_ARGUMENT && first->m_submitted == 0);
+    FILE_CHECK(io.nextRequestId(request.id) == NI_OK && request.id == 3);
     FILE_CHECK(io.submit(request) == NI_OK && first->m_submitted == 1);
-    FILE_CHECK(io.cancel(id) == NI_NOT_FOUND && io.consume(id) == NI_INVALID_STATE);
+    FILE_CHECK(io.cancel(request.id) == NI_NOT_FOUND && io.consume(request.id) == NI_INVALID_STATE);
     NetFileIoResult result = {};
     FILE_CHECK(io.peek(result) == NI_NEED_MORE && result.id == 0 && result.bytes == nullptr);
     first->m_throw = true;
@@ -76,7 +80,7 @@ int NetFileFacadeTest::check()
     FILE_CHECK(NetFileIoTestBackend::m_destroyed == 3);
     FILE_CHECK(io.nextRequestId(id) == NI_INVALID_STATE && id == 0);
 
-    for (uint32_t mode = 3; mode <= 20; ++mode)
+    for (uint32_t mode = 3; mode <= 21; ++mode)
     {
         NetFileIo test;
         NetFileIoTestBackend::m_owner = &test;
@@ -116,6 +120,7 @@ int NetFileFacadeTest::check()
         else if (mode == 8 || mode == 9)
         {
             FILE_CHECK(test.submit(request) == (mode == 8 ? NI_NO_MEMORY : NI_INVALID_STATE));
+            FILE_CHECK(test.submit(request) == NI_INVALID_ARGUMENT && backend->m_submitted == 1);
         }
         else if (mode == 10)
         {
@@ -156,6 +161,11 @@ int NetFileFacadeTest::check()
             FILE_CHECK(NetFileIoTestBackend::m_destroyed == destroyed && test.status() == NI_INVALID_STATE);
             FILE_CHECK(test.submit(request) == NI_INVALID_STATE);
         }
+        else if (mode == 21)
+        {
+            FILE_CHECK(test.submit(request) == NI_OK && backend->m_submitted == 1);
+            FILE_CHECK(test.nextRequestId(id) == NI_OK && id == 8);
+        }
         NetFileIoTestBackend::m_mode = 0;
         backend->m_done = true;
         test.uninit();
@@ -178,7 +188,18 @@ int NetFileFacadeTest::check()
         FILE_CHECK(test.submit(request) == NI_OK);
         path[4096] = 'b';
         path[4097] = 0;
-        FILE_CHECK(test.submit(request) == NI_INVALID_ARGUMENT);
+        request.id = UINT64_MAX - 2;
+        FILE_CHECK(test.submit(request) == NI_INVALID_ARGUMENT && backend->m_submitted == 1);
+        request.path = nullptr;
+        FILE_CHECK(test.submit(request) == NI_INVALID_ARGUMENT && backend->m_submitted == 1);
+        uint64_t penultimate = 0, last = 0, exhausted = 9;
+        FILE_CHECK(test.nextRequestId(penultimate) == NI_OK && penultimate == UINT64_MAX - 1);
+        FILE_CHECK(test.nextRequestId(last) == NI_OK && last == UINT64_MAX);
+        FILE_CHECK(test.nextRequestId(exhausted) == NI_LIMIT_EXCEEDED && exhausted == 0);
+        request.id = penultimate;
+        FILE_CHECK(test.submit(request) == NI_OK);
+        request.id = last;
+        FILE_CHECK(test.submit(request) == NI_OK && test.submit(request) == NI_INVALID_ARGUMENT);
         test.stop();
         FILE_CHECK(test.cancel(7) == NI_NOT_FOUND && test.consume(7) == NI_INVALID_STATE);
         NetFileIoResult result = {};

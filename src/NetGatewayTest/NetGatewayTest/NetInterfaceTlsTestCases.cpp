@@ -1,4 +1,6 @@
-﻿#include "NetInterfaceTlsTestCases.h"
+﻿#include "NetGatewayDeadlineTest.h"
+#include "NetInterfaceTlsTestCases.h"
+#include "NetFacadeTestOwner.h"
 #include "NetGatewaySuiteCases.h"
 #include "NetTestTlsCertificates.h"
 #include <algorithm>
@@ -180,16 +182,73 @@ void NetInterfaceTlsTestCases::handshakeAndClose()
         NET_INTERFACE_TLS_STATE && accepted == 0, "write allowed after local close");
 }
 
+/** 保持证书拒绝的精确终态，并验证独立新实例可完成真实TLS往返
+@param [in,out] rejected 已因hostname或CA验证失败的真实TLS对，须保持到新实例完成
+*/
+static void CertificateRejectionRecovery(NetInterfaceTlsTestPair& rejected)
+{
+    // 二进制请求与应答包含零和高位字节，不以文本终止符计算长度。
+    const uint8_t request[] = {0x00, 0x01, 0x80, 0xff, 0x31, 0x00, 0x7f};
+    const uint8_t response[] = {0xff, 0x00, 0x42, 0x81, 0x02, 0x00};
+    // 错误实例不得交付任何明文，随后也不得被新实例的成功握手复活。
+    uint8_t output[64] = {};
+    uint32_t received = sizeof(output);
+    for (uint32_t step = 0; step < 3; ++step)
+    {
+        netTestCheckpoint();
+        received = sizeof(output);
+        NetInterfaceTlsTestPair::require(rejected.m_client->progress(2000 + step) == NET_INTERFACE_TLS_PROTOCOL &&
+            rejected.m_client->read(output, sizeof(output), received) == NET_INTERFACE_TLS_PROTOCOL && received == 0 &&
+            rejected.m_client->status() == NET_INTERFACE_TLS_PROTOCOL && rejected.m_client->detail() != 0,
+            "certificate rejection lost exact protocol terminal or exposed plaintext");
+    }
+    // 错误对象仍然存活，以独立上下文证明恢复不依赖清理全局TLS状态。
+    NetInterfaceTlsTestPair recovered("localhost");
+    NetInterfaceTlsTestPair::require(recovered.handshake(32768), "new TLS instance failed after certificate rejection");
+    uint32_t accepted = 0;
+    NetInterfaceTlsTestPair::require(recovered.m_client->write(request, sizeof(request), accepted) == NET_INTERFACE_TLS_OK &&
+        accepted == sizeof(request) && recovered.m_client->progress(2000) >= 0 &&
+        NetInterfaceTlsTestPair::transfer(*recovered.m_client, *recovered.m_server, 32768) != 0,
+        "recovered TLS client did not submit real ciphertext");
+    received = 0;
+    NetInterfaceTlsTestPair::require(recovered.m_server->read(output, sizeof(output), received) == NET_INTERFACE_TLS_OK &&
+        received == sizeof(request) && std::memcmp(output, request, sizeof(request)) == 0,
+        "recovered TLS request binary payload changed");
+    accepted = 0;
+    NetInterfaceTlsTestPair::require(recovered.m_server->write(response, sizeof(response), accepted) == NET_INTERFACE_TLS_OK &&
+        accepted == sizeof(response) && recovered.m_server->progress(2001) >= 0 &&
+        NetInterfaceTlsTestPair::transfer(*recovered.m_server, *recovered.m_client, 32768) != 0,
+        "recovered TLS server did not submit real ciphertext");
+    received = 0;
+    NetInterfaceTlsTestPair::require(recovered.m_client->read(output, sizeof(output), received) == NET_INTERFACE_TLS_OK &&
+        received == sizeof(response) && std::memcmp(output, response, sizeof(response)) == 0,
+        "recovered TLS response binary payload changed");
+    received = sizeof(output);
+    NetInterfaceTlsTestPair::require(rejected.m_client->progress(3000) == NET_INTERFACE_TLS_PROTOCOL &&
+        rejected.m_client->read(output, sizeof(output), received) == NET_INTERFACE_TLS_PROTOCOL && received == 0 &&
+        rejected.m_client->status() == NET_INTERFACE_TLS_PROTOCOL,
+        "successful independent TLS instance revived rejected identity");
+    NetInterfaceTlsTestPair::require(recovered.m_client->close() == NET_INTERFACE_TLS_OK &&
+        NetInterfaceTlsTestPair::transfer(*recovered.m_client, *recovered.m_server, 32768) != 0,
+        "recovered TLS authenticated close was not sent");
+    recovered.m_server->finishInput();
+    received = sizeof(output);
+    NetInterfaceTlsTestPair::require(recovered.m_server->read(output, sizeof(output), received) == NET_INTERFACE_TLS_CLOSED &&
+        received == 0, "recovered TLS did not finish with authenticated close");
+}
+
 void NetInterfaceTlsTestCases::certificateRejection()
 {
     NetInterfaceTlsTestPair hostname("unrelated.invalid");
     NetInterfaceTlsTestPair::require(!hostname.handshake(32768) &&
         hostname.m_client->status() == NET_INTERFACE_TLS_PROTOCOL &&
         hostname.m_client->detail() != 0, "wrong hostname accepted");
+    CertificateRejectionRecovery(hostname);
     NetInterfaceTlsTestPair authority("localhost", true);
     NetInterfaceTlsTestPair::require(!authority.handshake(32768) &&
         authority.m_client->status() == NET_INTERFACE_TLS_PROTOCOL,
         "untrusted certificate accepted");
+    CertificateRejectionRecovery(authority);
 }
 
 void NetInterfaceTlsTestCases::tamperRejection()
@@ -282,6 +341,9 @@ void NetInterfaceTlsTestCases::cApiAndEntropy()
 {
     NetInterfaceTlsOptions options = NetInterfaceTlsTestPair::options(false, "localhost");
     NetInterfaceTlsHandle handle = nullptr;
+    // value借用当前唯一句柄；正常及异常退出均同步销毁并清空，返回NI_OK。
+    NetFacadeTestOwner<NetInterfaceTlsHandle> owner(handle, [](NetInterfaceTlsHandle& value) -> int32_t {
+        NetInterface::tlsDestroy(value); value = nullptr; return NI_OK; });
     int32_t detail = 123;
     NetInterfaceTlsTestPair::require(NetInterface::tlsCreate(&options, &handle, &detail) ==
         NET_INTERFACE_TLS_HANDSHAKE && handle != nullptr && detail == 0, "TLS C create failed");
@@ -356,16 +418,17 @@ void NetInterfaceTlsTestCases::boundedTransfer()
 
 void NetInterfaceTlsTestCases::entropyExceptionBoundary()
 {
-    const uint8_t authority[] = {1};
+    const uint8_t* authority = reinterpret_cast<const uint8_t*>(mbedtls_test_ca_crt_rsa_sha256_pem);
     NetInterfaceTlsOptions options = {};
     options.authority = authority;
-    options.authoritySize = sizeof(authority);
+    options.authoritySize = static_cast<uint32_t>(mbedtls_test_ca_crt_rsa_sha256_pem_len);
     options.hostname = "example.test";
     options.handshakeTimeoutMs = 1000;
     // 回调先写部分随机数再失败，验证任何失败路径都不会继续使用这些字节。
-    // context借用uint32_t模式：0返回失败，1抛异常；output为size字节可写内存。
+    // context借用两个uint32_t：[0]为模式（0返回失败、1抛异常），[1]为调用次数；output为size字节可写内存。
     options.entropy = [](void* context, uint8_t* output, uint32_t size) -> int32_t
     {
+        ++static_cast<uint32_t*>(context)[1];
         std::memset(output, 0xa7, size / 2);
         if (*static_cast<uint32_t*>(context) != 0)
         {
@@ -375,20 +438,23 @@ void NetInterfaceTlsTestCases::entropyExceptionBoundary()
     };
     for (uint32_t mode = 0; mode < 2; ++mode)
     {
-        options.entropyContext = &mode;
+        uint32_t entropyState[2] = {mode, 0};
+        options.entropyContext = entropyState;
         for (uint32_t repeat = 0; repeat < 64; ++repeat)
         {
+            entropyState[1] = 0;
             uint8_t bytes[48];
             std::memset(bytes, 0xc3, sizeof(bytes));
-            NetInterfaceTlsTestPair::require(NetInterface::entropyBytes(options.entropy, &mode, bytes, sizeof(bytes)) == NI_INVALID_STATE,
+            NetInterfaceTlsTestPair::require(NetInterface::entropyBytes(options.entropy, entropyState, bytes, sizeof(bytes)) == NI_INVALID_STATE && entropyState[1] != 0,
                 "entropy callback failure did not fail closed");
             for (size_t index = 0; index < sizeof(bytes); ++index)
             {
                 NetInterfaceTlsTestPair::require(bytes[index] == 0, "failed entropy retained partial output");
             }
+            entropyState[1] = 0;
             NetInterfaceTls tls(options);
             const int32_t failed = tls.status();
-            NetInterfaceTlsTestPair::require(failed == NET_INTERFACE_TLS_PROTOCOL && tls.detail() != 0,
+            NetInterfaceTlsTestPair::require(failed == NET_INTERFACE_TLS_PROTOCOL && tls.detail() != 0 && entropyState[1] != 0,
                 "TLS constructor leaked entropy exception or lost failure");
             uint32_t consumed = 77;
             NetInterfaceTlsTestPair::require(tls.feed(bytes, sizeof(bytes), consumed) == failed && consumed == 0,
@@ -405,16 +471,19 @@ void NetInterfaceTlsTestCases::entropyExceptionBoundary()
             uint32_t size = 77;
             NetInterfaceTlsTestPair::require(tls.peekOutput(output, size) == failed && output == nullptr && size == 0,
                 "failed initialization generated output");
+            entropyState[1] = 0;
             NetInterfaceTlsHandle handle = reinterpret_cast<NetInterfaceTlsHandle>(1);
             int32_t detail = 77;
-            NetInterfaceTlsTestPair::require(NetInterface::tlsCreate(&options, &handle, &detail) == failed && handle == nullptr && detail != 0,
+            NetInterfaceTlsTestPair::require(NetInterface::tlsCreate(&options, &handle, &detail) == failed && handle == nullptr && detail != 0 && entropyState[1] != 0,
                 "TLS C factory leaked exception or partial handle");
+            entropyState[1] = 0;
             NetInterfaceConnection connection(options);
-            NetInterfaceTlsTestPair::require(connection.status() == failed && connection.detail() != 0,
+            NetInterfaceTlsTestPair::require(connection.status() == failed && connection.detail() != 0 && entropyState[1] != 0,
                 "connection constructor lost entropy failure");
+            entropyState[1] = 0;
             NetInterfaceConnectionHandle connectionHandle = reinterpret_cast<NetInterfaceConnectionHandle>(1);
             detail = 77;
-            NetInterfaceTlsTestPair::require(NetInterface::connectionCreate(&options, &connectionHandle, &detail) == failed && connectionHandle == nullptr && detail != 0,
+            NetInterfaceTlsTestPair::require(NetInterface::connectionCreate(&options, &connectionHandle, &detail) == failed && connectionHandle == nullptr && detail != 0 && entropyState[1] != 0,
                 "connection C factory lost entropy failure");
         }
     }
@@ -577,4 +646,9 @@ void NetInterfaceTlsTestCases::appendRecords()
         received == 6 && std::memcmp(output.data(), body, 6) == 0, "close lost pending plaintext");
     Check(pair.m_client->append(body, 6, accepted) == NET_INTERFACE_TLS_STATE && accepted == 0,
         "append succeeded after close");
+}
+
+NetInterfaceTlsOptions netGatewayDeadlineTlsOptions(bool server, const char* hostname)
+{
+    return NetInterfaceTlsTestPair::options(server, hostname);
 }

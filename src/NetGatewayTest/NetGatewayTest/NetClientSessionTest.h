@@ -232,19 +232,19 @@ public:
     */
     NetClientSessionTestListener();
 
-    /** 本组负向连接不应就绪
+    /** 记录就绪事件次数，各用例分别核对正向或负向预期
     @param [in] generation 未使用
     @param [in] maxRequests 未使用
     @param [in] maxChunk 未使用
     */
     virtual void onSessionReady(uint64_t generation, uint32_t maxRequests, uint32_t maxChunk);
 
-    /** 未接纳业务不应出现结果
+    /** 记录结果顺序和状态，并按用例执行抛异常或嵌套取消
     @param [in] generation 未使用
-    @param [in] requestId 未使用
+    @param [in] requestId 实际结果请求号，保存到顺序记录
     @param [in] product 未使用
     @param [in] type 未使用
-    @param [in] status 未使用
+    @param [in] status 实际RPC终态，保存到状态记录
     @param [in] bytes 未使用
     @param [in] size 未使用
     */
@@ -278,7 +278,7 @@ public:
     std::vector<uint64_t> m_generations;
     // 与代次对应的NI原因
     std::vector<int32_t> m_reasons;
-    // 禁止发生的其他事件
+    // 就绪、结果及流帧的总事件数，各用例按独立预期核对
     uint32_t m_other;
     // 嵌套取消用例借用的已连接会话，其他用例为空
     NetClientSession* m_nestedSession;
@@ -369,7 +369,7 @@ public:
     void queueFrame(const NetInterfaceFrame& frame);
 
 public:
-    // 请求/取消/数据/配置/查询/关闭/推进/零peer/连接异常/拒绝/背压注入位
+    // 请求/取消/数据/配置/查询/关闭/推进/零peer/普通连接异常/拒绝/背压/内存分配异常注入位
     uint32_t m_fault;
     // send调用总数，包含真实应用握手帧
     uint32_t m_sendCount;

@@ -48,6 +48,10 @@ async function main() {
     assert.ok(Number.isInteger(count) && count >= 8 && count <= 10000000);
     assert.ok(Number.isInteger(largeCount) && largeCount >= 8 && largeCount <= 100000);
     assert.ok(Number.isInteger(repeats) && repeats >= 1 && repeats <= 9);
+    const combinations = producers.reduce((total, threads) =>
+        total + sessionsList.filter(sessions => sessions <= threads).length, 0);
+    assert.ok(combinations > 0, 'No executable producer/session combination');
+    const expectedRounds = combinations * sizes.length * methods.length * repeats;
     const output = path.resolve(options['--output']);
     assert.ok(!fs.existsSync(output), 'Use a fresh isolated output');
     fs.mkdirSync(output, { recursive: true });
@@ -100,8 +104,12 @@ async function main() {
                             delete process.env.NET_GATEWAY_PERF_PRODUCER_CPU;
                             delete process.env.NET_GATEWAY_PERF_OWNER_CPU;
                         }
-                        client = start(options['--client'], [ready[1], String(size), String(measuredCount), String(threads),
-                            'data-' + method, path.join(directory, 'client.stop')], 'client', directory, /ONEWAY_SUBMITTED /);
+                        const parameters = [ready[1], String(size), String(measuredCount), String(threads),
+                            'data-' + method, path.join(directory, 'client.stop')];
+                        if (/^NetGatewayTest(?:[0-9]+(?:[.][0-9]+)*)?(?:[.]exe)?$/i.test(path.basename(options['--client']))) {
+                            parameters.unshift('--gateway-performance');
+                        }
+                        client = start(options['--client'], parameters, 'client', directory, /ONEWAY_SUBMITTED /);
                     } finally {
                         if (previousSessions === undefined) delete process.env.NET_GATEWAY_PERF_SESSIONS;
                         else process.env.NET_GATEWAY_PERF_SESSIONS = previousSessions;
@@ -121,6 +129,14 @@ async function main() {
                     fs.writeFileSync(path.join(directory, 'client.stop'), 'stop');
                     const stoppedClient = await round.wait(client.completed);
                     assert.equal(stoppedClient.code, 0, stoppedClient.stderr);
+                    const configurations = [...stoppedClient.stdout.matchAll(/^PERFORMANCE_CONFIGURATION (.+)\r?$/gm)];
+                    assert.equal(configurations.length, 1, 'Exactly one verified worker configuration');
+                    const configuration = JSON.parse(configurations[0][1]);
+                    assert.equal(configuration.workers, workers);
+                    assert.equal(configuration.sessions, sessions);
+                    assert.equal(configuration.parallel, method === 'send' ? 1 : 0);
+                    assert.equal(configuration.activeWorkers, method === 'send' ? Math.min(workers, sessions) : 1);
+                    assert.equal(configuration.verified, 1);
                     if (pinned) {
                         assert.ok(stoppedClient.stdout.includes(`ONEWAY_CPU NET_GATEWAY_PERF_PRODUCER_CPU=${producerCpu} `));
                         assert.ok(stoppedClient.stdout.includes(`ONEWAY_CPU NET_GATEWAY_PERF_OWNER_CPU=${ownerCpu} `));
@@ -140,25 +156,28 @@ async function main() {
                     fs.writeFileSync(path.join(directory, 'server.stop'), 'stop');
                     assert.equal((await round.wait(server.completed)).code, 0);
                     results.push({ repeat, bodyBytes: size, count: measuredCount, producers: threads, sessions, workers, queueInitial, producerCpu, ownerCpu, method, elapsedUs,
-                        messagesPerSecond: measuredCount * 1000000 / elapsedUs, sender: tx, receiver: rx,
+                        messagesPerSecond: measuredCount * 1000000 / elapsedUs, activeWorkers: configuration.activeWorkers, sender: tx, receiver: rx,
                         ...wire, clientSentBodyBytes: measuredCount * size, serverReceivedBodyBytes: measuredCount * size,
                         serverSentBodyBytes: 0, businessResponses: 0, rpcWindow: null, compression: false, warmupRequests: (size >= 65536 ? 8 : 64) * sessions,
                         timing: 'client-before-first-encryption to service-after-last-decryption-and-validation (same-host QPC)' });
                     console.log(`${repeat} body=${size} producers=${threads} sessions=${sessions} ${method}: ${results[results.length - 1].messagesPerSecond.toFixed(3)} validated one-way/s`);
                 })();
             } catch (error) {
-                failures.push({ repeat, bodyBytes: size, producers: threads, method, error: String(error.stack || error) });
+                failures.push({ repeat, bodyBytes: size, count: measuredCount, producers: threads, sessions, workers, queueInitial, producerCpu, ownerCpu, method, error: String(error.stack || error) });
                 console.error(`FAILED body=${size} producers=${threads} sessions=${sessions} ${method}: ${error.message || error}`);
             } finally {
                 round.close();
-                for (const item of children) if (item.child.exitCode === null && item.child.signalCode === null) item.child.kill();
+                for (const item of children) item.cancel();
                 await Promise.all(children.map(item => item.completed.catch(() => {})));
                 fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify({ complete: false, results, failures }, null, 2));
             }
         }
     }
-    fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify({ complete: true, passed: failures.length === 0, results, failures }, null, 2));
+    assert.equal(results.length + failures.length, expectedRounds, 'Every planned round must have a terminal result');
+    const summaries = validate.summarize(results, ['bodyBytes', 'producers', 'method', 'count', 'sessions', 'workers', 'queueInitial', 'producerCpu', 'ownerCpu'], 'messagesPerSecond');
+    fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify({ complete: true, passed: failures.length === 0 && results.length === expectedRounds, expectedRounds,
+        measurementScope: "Validated end-to-end work including scheduling; no stability claim", summaries, results, failures }, null, 2));
     if (failures.length) process.exitCode = 1;
 }
 
-if (require.main === module) main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+if (require.main === module) { process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || error); process.exitCode = 1; }); }

@@ -1,4 +1,5 @@
 'use strict';
+const { performance } = require('node:perf_hooks');
 const { createMysqlTestConfig } = require('./account_service_process_test');
 
 // Real independent services, optional actual Qt title/dialog automation, and shared production Wasm.
@@ -6,8 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert').strict;
 const crypto = require('crypto');
-const { performance } = require('perf_hooks');
 const { start } = require('./local_link_gateway_process_test');
+const { start: observe } = require('./NetTestProcessHost');
 const { TcpSocketHost } = require('./service_gateway_process_test');
 const { NetInterfaceRuntime } = require('./NetInterfaceRuntime');
 const { NetInterfaceMessage } = require('./NetInterfaceMessage');
@@ -32,6 +33,8 @@ async function main() {
     const output = path.resolve(options['--output']);
     assert.ok(!fs.existsSync(output));
     fs.mkdirSync(output, { recursive: true });
+    let report;
+    let failure;
     const children = [];
     const deadline = new Deadline(75000, 'Luma account');
     const run = (binary, args, name, pattern) => {
@@ -78,10 +81,10 @@ async function main() {
         };
         assert.equal(read(account.copyState()).user, '');
         assert.equal(read(account.copyState()).level, 0);
-        const learnedBy = Date.now() + 10000;
+        const learnedBy = performance.now() + 10000;
         for (;;) {
-            try { await deadline.wait(account.request(client, A.ACCOUNT_QUERY_CHANNELS)); break; }
-            catch (error) { if (error.status !== 1 || Date.now() >= learnedBy) throw error; await deadline.wait(delay(100)); }
+            try { assert.ok(performance.now() < learnedBy, 'Account discovery deadline'); await deadline.wait(account.request(client, A.ACCOUNT_QUERY_CHANNELS)); assert.ok(performance.now() < learnedBy, 'Account discovery completed late'); break; }
+            catch (error) { if (error.status !== 1 || performance.now() >= learnedBy) throw error; await deadline.wait(delay(100)); }
         }
         const login = 'native_' + crypto.randomBytes(8).toString('hex');
         const parameters = new NetInterfaceMessage(runtime);
@@ -111,11 +114,18 @@ async function main() {
             process.env.QT_PLUGIN_PATH = path.join(qt, 'plugins');
             const manager = run(path.join(bin, 'NetClientManager1.1.exe'), ['--protocol=3', '--address=127.0.0.1', '--port=' + ready[1],
                 '--cache-file=' + path.join(output, 'client.cache'), '--stop-file=' + path.join(output, 'client.stop'),
-                '--run-for-ms=80000'], 'client', /CLIENT_GATEWAY_READY pid=/);
+                '--run-for-ms=80000'], 'client', /CLIENT_STACK_STARTED pid=/);
             await deadline.wait(manager.ready);
             const guiRoot = path.join(output, 'gui');
             fs.mkdirSync(guiRoot);
-            const gui = run(path.resolve(options['--gui-test']), ['--mode', 'account', '--output', guiRoot], 'gui', /LUMA_ACCOUNT_GUI_PASS/);
+            const state = await deadline.wait(manager.record('CLIENT_STACK_STATE'));
+            assert.ok(state.owned === true && Number.isSafeInteger(state.pid) && state.pid > 0);
+            const guiPath = path.resolve(options['--gui-test']);
+            assert.match(path.basename(guiPath), /^LumaPlayerTest(?:d|[0-9]+(?:\.[0-9]+)*)?(?:\.exe)?$/i);
+            assert.ok(fs.statSync(guiPath).isFile());
+            const gui = observe(guiPath, ['--mode', 'account', '--output', guiRoot,
+                '--account-gateway-pid', String(state.pid)], 'gui', output, /LUMA_ACCOUNT_GUI_PASS/);
+            children.push(gui);
             const finished = await deadline.wait(gui.completed);
             assert.equal(finished.code, 0, 'Qt account test failed; inspect gui/account-gui.json and process logs');
             assert.equal(JSON.parse(fs.readFileSync(path.join(guiRoot, 'account-gui.json'), 'utf8')).pass, true);
@@ -129,18 +139,19 @@ async function main() {
             const stopped = await deadline.wait(process.completed);
             assert.ok(stopped.code === 0 && !stopped.signal);
         }
-        fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ pass: true, product: 101, ordinaryVipLevel: 0,
-            realServices: true, passwordOperationsRejectForgery: true, registration: true, logoutAndLogin: true, gui: !!options['--gui-test'] }, null, 2));
-        console.log('Luma product -> internal AccountServer -> authoritative VIP0: PASS');
+        report = JSON.stringify({ pass: true, product: 101, ordinaryVipLevel: 0,
+            realServices: true, passwordOperationsRejectForgery: true, registration: true, logoutAndLogin: true, gui: !!options['--gui-test'] }, null, 2);
+
+    } catch (error) {
+        failure = error;
+    }
+    try {
+        await Deadline.finish(deadline, [client, account], children, failure);
     } catch (error) {
         fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({ error: String(error.stack || error) }, null, 2));
         throw error;
-    } finally {
-        deadline.close();
-        if (client) client.dispose();
-        if (account) account.dispose();
-        for (const child of children) if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill();
-        await Promise.all(children.map(child => child.completed.catch(() => {})));
     }
+    fs.writeFileSync(path.join(output, 'result.json'), report);
+    console.log('Luma product -> internal AccountServer -> authoritative VIP0: PASS');
 }
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

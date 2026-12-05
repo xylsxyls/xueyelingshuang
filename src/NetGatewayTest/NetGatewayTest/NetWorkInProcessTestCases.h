@@ -48,13 +48,14 @@ public:
     */
     virtual void onSessionClosed(uint64_t generation, int32_t reason, int32_t detail);
 
+public:
     // 借用到拥有方析构结束
     NetSenderTestClient<NetWork, NetWorkSenderState>* m_sender;
     // 最近就绪代次
     std::atomic<uint64_t> m_generation;
     // 本次预留请求
     uint64_t m_request;
-    // 结果次数
+    // 完成所有正文校验后发布的结果次数
     std::atomic<uint32_t> m_results;
     // 关闭次数
     std::atomic<uint32_t> m_closed;
@@ -87,6 +88,7 @@ private:
     */
     NetWorkInProcessSenderOwner& operator=(const NetWorkInProcessSenderOwner& other);
 
+private:
     // 借用至析构
     NetSenderTestClient<NetWork, NetWorkSenderState>* m_sender;
 };
@@ -95,7 +97,8 @@ private:
 class NetWorkInProcessTestCases
 {
 public:
-    /** 实际TCP/TLS下验证进程内C++门面支持平台1/2/3，无桌面发送库或Manager参与
+    /** 实际TCP/TLS下验证平台1/2/3门面，每个平台包含成功正文及真实错尾字节的拒绝判定
+    不使用桌面发送库或Manager；结果/关闭均完整发布后再次核对正文判定
     */
     static void clientPlatforms();
 

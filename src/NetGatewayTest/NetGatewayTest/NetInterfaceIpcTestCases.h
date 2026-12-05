@@ -11,7 +11,7 @@ public:
     */
     static void inboxIsolation();
 
-    /** 未获租约不登记回调；外部/内部所有权、64租约及延后释放分别收敛
+    /** 未获租约不登记回调；外部/内部所有权、1025个并存租约及延后释放分别收敛
     */
     static void hubLifecycle();
 
@@ -53,7 +53,7 @@ public:
     static int childMain(int32_t parentPid);
 #endif
 
-    /** 独占子进程验证回调异常不影响另一回调和后续消息
+    /** 独占子进程验证回调异常不影响另一回调和后续消息；Windows另验证创建后异常完整回收
     */
     static void callbackIsolation();
 
@@ -94,13 +94,13 @@ public:
     static void notificationCreationFailure();
 
     /** 只运行本用例拥有的故障场景
-    @param [in] mode callback/read/init/semaphore
+    @param [in] mode callback/read/init/semaphore等场景，Windows另接受owner-unwind
     @return 0通过，否则失败
     */
     static int auditChild(const std::string& mode);
 private:
     /** 启动隐藏且有总期限的当前EXE子进程，核对真实退出码
-    @param [in] mode callback/read/init/semaphore
+    @param [in] mode callback/read/init/semaphore等场景，Windows另接受owner-unwind
     */
     static void runAuditChild(const std::wstring& mode);
 public:
@@ -157,111 +157,3 @@ public:
     // 输入、顺序、线程或回调次数不符合用例独立预期时置位
     std::atomic<bool> m_bad;
 };
-
-#if defined(_WIN32) && defined(PROCESS_WORK_RELIABILITY_UNIT_TEST)
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
-/** Independent two-message-per-producer callback checker.
-*/
-class ReliabilityReceiver : public ProcessReceiveCallback
-{
-public:
-    /** Initialize independent receipt counters.
-    */
-    ReliabilityReceiver();
-
-    /** Validate borrowed data and per-producer order
-    @param [in] pid Sending process
-    @param [in] buffer Borrowed four-byte body
-    @param [in] length Actual body length
-    @param [in] type Expected MESSAGE
-    */
-    void receive(int32_t pid, const char* buffer, int32_t length, MessageType type);
-public:
-    // 实际ProcessWork回调次数，跨线程通过原子量观察
-    std::atomic<int32_t> m_count;
-    // 本用例首次失败后保留的错误标志，后续成功不能清除
-    std::atomic<bool> m_failed;
-    // 实际收到的进程消息数量，用于对照成功提交总数
-    std::atomic<uint32_t> m_seen;
-    // 启用每生产者先发先到校验，跨生产者不要求全局先后
-    bool m_checkOrder;
-    // 四个生产者各自下一条预期序号
-    int32_t m_next[4];
-};
-
-/** Arms allocation failure only on the execution thread of a real product task.
-*/
-class ReliabilityArmedTask : public CTask
-{
-public:
-    /** Select the real task and isolated allocation fault
-    @param [in] inner Task retained until worker completion
-    @param [in] kind 1 sender, 2 copy allocation, 3 queue allocation
-    */
-    ReliabilityArmedTask(const std::shared_ptr<CTask>& inner, int32_t kind);
-
-    /** Execute finite test work or the retained real task.
-    */
-    void doTask();
-
-    /** Forward cooperative stop to the real task.
-    */
-    void stopTask();
-public:
-    // 本包装任务拥有的实际CTask，执行与停止委托给它
-    std::shared_ptr<CTask> m_inner;
-    // 本轮固定发送方式选择，区分受测ProcessWork入口
-    int32_t m_kind;
-};
-
-/** Exposes only quiescent cache state for leak verification.
-*/
-class ReliabilityCacheSender : public ProcessWork
-{
-public:
-    /** Inspect caches after all sender tasks have stopped
-    @return Every cached mapping is prepared
-    */
-    bool mappingsReady();
-};
-
-/** Two sequential direct sends through one shared sender instance.
-*/
-class ReliabilityCacheTask : public CTask
-{
-public:
-    /** Configure one producer
-    @param [in] sender Borrowed sender retained until completion
-    @param [in] pid Destination process
-    @param [in] producer Independent sequence index
-    */
-    ReliabilityCacheTask(ReliabilityCacheSender* sender, int32_t pid, int32_t producer);
-
-    /** Execute finite test work or the retained real task.
-    */
-    void doTask();
-public:
-    // 借用本用例可靠缓存发送器，任务回收前保持有效
-    ReliabilityCacheSender* m_sender;
-    // 本用例接收进程PID，不查找或修改其他进程
-    int32_t m_pid;
-    // 当前生产任务编号，用于独立FIFO校验
-    int32_t m_producer;
-};
-
-/** Replaces only this receiver's owned copy task with an armed real copy task.
-*/
-class ReliabilityLiveReceiver : public ProcessWork
-{
-public:
-    /** Arm a failure before the real copy task begins receiving
-    @param [in] kind 2 body allocation, 3 queue allocation
-    */
-    void armCopyFailure(int32_t kind);
-
-    /** Inspect live shared blocks while allocation failure remains enabled
-    @return Both published messages still own their blocks
-    */
-    bool sharedBlocksHeld();
-};
-#endif

@@ -1,4 +1,5 @@
 ﻿#include "ProtoMessageManager/ProtoMessageManagerAPI.h"
+#include "CSystem/CSystemAPI.h"
 #include <cstdio>
 #include <memory>
 #include <fstream>
@@ -68,7 +69,11 @@ static bool SameSamples(const std::vector<char>& actual, const std::vector<char>
         uint32_t length = 0;
         if (actual.size() - pos < sizeof(length) ||
             std::memcmp(actual.data() + pos, expected.data() + pos, sizeof(length)) != 0) { return false; }
-        std::memcpy(&length, actual.data() + pos, sizeof(length));
+        // 样本文件长度固定小端，比较端不依赖本机整数字节序。
+        for (unsigned byte = 0; byte < 4; ++byte)
+        {
+            length |= static_cast<uint32_t>(static_cast<unsigned char>(actual[pos + byte])) << (byte * 8);
+        }
         pos += sizeof(length);
         if (length > actual.size() - pos) { return false; }
         if (length && std::memcmp(actual.data() + pos, expected.data() + pos, length) != 0)
@@ -84,8 +89,8 @@ static bool SameSamples(const std::vector<char>& actual, const std::vector<char>
 }
 
 /** 生成四种消息的固定样本，与独立基准核对格式、字段字节及有序容器的顺序
-@param [in] argc 参数个数，要求输出文件名，可另传只读基准文件
-@param [in] argv 测试输出路径和可选基准路径，不使用正式业务文件
+@param [in] argc 参数个数，接受新输出文件名及可选基准，或 --verify 和基准文件
+@param [in] argv --verify 仅在内存核对；显式输出路径必须尚不存在
 @return 0表示生成或比较成功，非0表示构造、编码、文件或比较失败；只生成不证明兼容
 */
 int main(int argc, char** argv)
@@ -96,6 +101,11 @@ int main(int argc, char** argv)
     }
     try
     {
+        const bool verifyOnly = std::strcmp(argv[1], "--verify") == 0;
+        if (verifyOnly && argc != 3)
+        {
+            return 1;
+        }
         std::vector<char> expected;
         if (argc == 3)
         {
@@ -110,11 +120,7 @@ int main(int argc, char** argv)
                 return 12;
             }
         }
-        std::ofstream output(argv[1], std::ios::binary | std::ios::trunc);
-        if (!output)
-        {
-            return 2;
-        }
+        std::vector<char> actual;
         typedef std::unique_ptr<ProtoMessageDocument, void (*)(ProtoMessageDocument*)> MessageOwner;
         for (int32_t kind = 0; kind < 4; ++kind)
         {
@@ -182,27 +188,35 @@ int main(int argc, char** argv)
                 }
                 const uint32_t length = static_cast<uint32_t>(bytes.size());
                 // 长度仅是测试样本文件的分隔，不属于消息协议
-                output.write(reinterpret_cast<const char*>(&length), sizeof(length));
-                output.write(bytes.data(), bytes.size());
-                if (!output)
-                {
-                    return 9;
-                }
+                const unsigned char header[4] = { static_cast<unsigned char>(length),
+                    static_cast<unsigned char>(length >> 8), static_cast<unsigned char>(length >> 16),
+                    static_cast<unsigned char>(length >> 24) };
+                actual.insert(actual.end(), header, header + sizeof(header));
+                actual.insert(actual.end(), bytes.begin(), bytes.end());
             }
         }
-        output.close();
-        if (!output)
+        if (argc == 3 && !SameSamples(actual, expected))
         {
-            return 10;
+            return 13;
+        }
+        if (!verifyOnly)
+        {
+            // 独占新建保护已存在的文件，包括指向基准的硬链接和符号链接。
+            intptr_t output = CSystem::createObservedOutputFile(argv[1]);
+            if (output == -1)
+            {
+                return 2;
+            }
+            const bool written = actual.size() <= UINT32_MAX && CSystem::writeFileHandle(output, 0,
+                reinterpret_cast<const uint8_t*>(actual.data()), static_cast<uint32_t>(actual.size()));
+            const bool closed = CSystem::closeFileHandle(&output);
+            if (!written || !closed)
+            {
+                return 10;
+            }
         }
         if (argc == 3)
         {
-            std::ifstream input(argv[1], std::ios::binary);
-            const std::vector<char> actual((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-            if (!input || input.bad() || !SameSamples(actual, expected))
-            {
-                return 13;
-            }
             std::printf("WIRE_COMPATIBILITY_PASS 1024 samples, %llu bytes\n", static_cast<unsigned long long>(actual.size()));
         }
         else

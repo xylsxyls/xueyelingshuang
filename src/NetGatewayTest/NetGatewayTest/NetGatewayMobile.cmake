@@ -1,0 +1,63 @@
+# Protocol-only executable: the managers and desktop IPC are exercised on desktop hosts.
+include("${CMAKE_CURRENT_LIST_DIR}/../../PlatformTest/PlatformTest/src/PlatformTest.cmake")
+add_executable(NetGatewayPortableTest ${gateway_portable_sources})
+target_compile_definitions(NetGatewayPortableTest PRIVATE NET_GATEWAY_PORTABLE_ONLY
+    MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+set(DLLLIB "lib" CACHE STRING "Prepared SDK linkage (lib or dll)")
+if(NOT DLLLIB MATCHES "^(lib|dll)$")
+    message(FATAL_ERROR "DLLLIB must be lib or dll")
+endif()
+if(DLLLIB STREQUAL "lib")
+    target_compile_definitions(NetGatewayPortableTest PRIVATE STATIC_LIB)
+endif()
+target_include_directories(NetGatewayPortableTest PRIVATE
+    "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+# SDK contains a Semaphore module which must not shadow the standard <semaphore.h>.
+target_compile_options(NetGatewayPortableTest PRIVATE
+    "-iquote${SDK_ROOT}/include" "-iquote${CMAKE_CURRENT_SOURCE_DIR}"
+    -ffunction-sections -fdata-sections "$<$<CONFIG:Release>:-O2>")
+# Case implementation files also contain desktop-only entries absent from this registry.
+# Eliminate only unreferenced sections; every registered case must still resolve its dependencies.
+if(APPLE)
+    target_link_options(NetGatewayPortableTest PRIVATE "-Wl,-dead_strip")
+else()
+    target_link_options(NetGatewayPortableTest PRIVATE "-Wl,--gc-sections")
+endif()
+set(portable_saved_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+if(DLLLIB STREQUAL "lib")
+    set(CMAKE_FIND_LIBRARY_SUFFIXES "${CMAKE_STATIC_LIBRARY_SUFFIX}")
+else()
+    set(CMAKE_FIND_LIBRARY_SUFFIXES "${CMAKE_SHARED_LIBRARY_SUFFIX}")
+endif()
+set(portable_libraries)
+foreach(module NetPeer NetInterface CEncodeDecode ProtoMessageManager Variant Compress NetChannel
+        CStringManager CSystem LockFreeHashMap LockFreeQueue)
+    platform_test_sdk_library(library ${module})
+    list(APPEND portable_libraries "${library}")
+endforeach()
+set(CMAKE_FIND_LIBRARY_SUFFIXES "${portable_saved_suffixes}")
+foreach(vendor mbedtls protobuf-lite zstd)
+    set(library "${SDK_ROOT}/lib/lib${vendor}.a")
+    if(NOT EXISTS "${library}")
+        message(FATAL_ERROR "Missing prepared vendor archive: ${library}")
+    endif()
+    list(APPEND portable_libraries "${library}")
+endforeach()
+find_package(Threads REQUIRED)
+if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
+    target_link_libraries(NetGatewayPortableTest PRIVATE
+        "-Wl,--start-group" ${portable_libraries} "-Wl,--end-group"
+        Threads::Threads ${CMAKE_DL_LIBS} atomic)
+else()
+    target_link_libraries(NetGatewayPortableTest PRIVATE ${portable_libraries} Threads::Threads)
+endif()
+if(APPLE)
+    find_library(portable_security Security)
+    if(NOT portable_security)
+        message(FATAL_ERROR "The target Security framework is required")
+    endif()
+    target_link_libraries(NetGatewayPortableTest PRIVATE "${portable_security}")
+endif()
+enable_testing()
+configure_platform_test(NetGatewayPortableTest NetGatewayTest.cpp TAKES_ARGS)
+add_platform_test(NetGatewayPortable NetGatewayPortableTest --all)

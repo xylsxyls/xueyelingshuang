@@ -1,4 +1,5 @@
 ﻿#include "NetWorkHostBridgeTest.h"
+#include "NetIsolatedTest.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <stdexcept>
@@ -12,10 +13,14 @@
 #include <psapi.h>
 #endif
 
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_WORK_HOST_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
+// 仅故障注入线程访问的剩余普通分配预算，负数表示不拒绝
 static int32_t s_bridgeRejectAfter = -1;
+// 仅故障注入线程累积的实际普通分配次数
 static uint32_t s_bridgeAllocations = 0;
+// 安装钩子前发布的所有者线程，其他线程不参与故障注入
+static std::atomic<uint32_t> s_bridgeAllocationOwner(0);
 
 /** 隔离main中拒绝指定普通堆分配，统计无分配控制路径
 @param [in] operation CRT分配操作，其他参数沿用CRT回调原型
@@ -34,7 +39,8 @@ static int __cdecl BridgeMemoryHook(int operation, void* pointer, size_t size, i
     (void)request;
     (void)filename;
     (void)line;
-    if (block == _NORMAL_BLOCK && (operation == _HOOK_ALLOC || operation == _HOOK_REALLOC))
+    if (CSystem::SystemThreadId() == s_bridgeAllocationOwner.load(std::memory_order_acquire) &&
+        block == _NORMAL_BLOCK && (operation == _HOOK_ALLOC || operation == _HOOK_REALLOC))
     {
         ++s_bridgeAllocations;
         if (s_bridgeRejectAfter == 0) { return 0; }
@@ -244,7 +250,7 @@ int32_t NetWorkHostBridgeTest::audit()
     HOST_CHECK(worker && worker->postTask(std::shared_ptr<CTask>(new NetWorkHostBridgeTestTask(&test))));
     const uint64_t deadline = NetSenderSubmission::now() + 5000;
     while (!test.m_done.load() && NetSenderSubmission::now() < deadline) { CSystem::sleepPrecise(1); }
-    HOST_CHECK(test.m_done.load());
+    HOST_CHECK(test.m_done.load() && NetSenderSubmission::now() < deadline);
     HOST_CHECK(CTaskThreadManager::instance().uninit(thread).m_status == CTaskThreadOk);
     test.m_threads[0] = 0;
     worker.reset();
@@ -407,19 +413,22 @@ int32_t NetWorkHostBridgeTest::audit()
     }
     const uint64_t orderedDeadline = NetSenderSubmission::now() + 5000;
     while (ordered.m_producersDone.load() != 4 && NetSenderSubmission::now() < orderedDeadline) { CSystem::sleepPrecise(1); }
+    const bool completed = ordered.m_producersDone.load() == 4 && NetSenderSubmission::now() < orderedDeadline;
     for (uint32_t i = 0; i < 4; ++i)
     {
         HOST_CHECK(CTaskThreadManager::instance().uninit(producers[i]).m_status == CTaskThreadOk);
         producers[i] = 0;
     }
-    HOST_CHECK(ordered.m_producersDone.load() == 4 && ordered.m_inputs == 0);
+    HOST_CHECK(completed && ordered.m_producersDone.load() == 4 && ordered.m_inputs == 0 &&
+        NetSenderSubmission::now() < orderedDeadline);
     ordered.m_closed(ordered.m_target, 1, NI_OK);
     for (uint32_t i = 0; i < 8; ++i) { NetWorkHostBridge::poll(ordered.m_bridge); }
     HOST_CHECK(ordered.m_inputs == 1600 && ordered.m_closes == 1 && ordered.m_stops == 0 && !ordered.m_bad);
     for (uint32_t i = 0; i < 4; ++i) { HOST_CHECK(ordered.m_expected[i] == 400); }
     NetWorkHostBridge::shutdown(ordered.m_bridge);
     HOST_CHECK(ordered.destroy() == 0);
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_WORK_HOST_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
+    s_bridgeAllocationOwner.store(CSystem::SystemThreadId(), std::memory_order_release);
     _CrtMemState before, after;
     _CrtMemCheckpoint(&before);
     uint32_t createAllocations = 0;
@@ -502,7 +511,7 @@ int32_t NetWorkHostBridgeTest::audit()
 
 void NetWorkHostBridgeTest::run()
 {
-    if (audit() != 0)
+    if (NetIsolatedTest::run("--isolated-host-bridge", 25000) != 0)
     {
         throw std::runtime_error("host bridge regression failure");
     }

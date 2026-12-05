@@ -49,6 +49,7 @@ function rpc(record, expected) {
     integer(record.p50Us, 'p50Us');
     integer(record.p95Us, 'p95Us', record.p50Us);
     integer(record.p99Us, 'p99Us', record.p95Us);
+    assert.ok(record.p99Us <= record.elapsedUs, 'RPC latency exceeds total measurement time');
     const rate = expected.count * 1000000 / record.elapsedUs;
     assert.ok(Number.isFinite(record.requestsPerSecond) && record.requestsPerSecond > 0 &&
         Math.abs(record.requestsPerSecond - rate) <= 0.001, 'reported rate differs from count/time');
@@ -66,4 +67,27 @@ function rpcService(stdout, count, bodyBytes) {
     assert.equal(record.bodyBytes, count * bodyBytes, 'Service response bytes including warm-up');
 }
 
-module.exports = { oneWay, rpc, rpcService, wire };
+// 同一参数组保留全部样本，提供可比较的中位数和离散程度；不丢弃慢样本。
+// 这是测量描述，不将采样次数足够或功能通过解释为性能稳定。
+function summarize(results, fields, metric) {
+    const groups = new Map();
+    for (const result of results) {
+        const configuration = Object.fromEntries(fields.map(field => [field, result[field]]));
+        const key = JSON.stringify(configuration);
+        const value = result[metric];
+        assert.ok(Number.isFinite(value) && value > 0, 'invalid measurement: ' + metric);
+        if (!groups.has(key)) groups.set(key, { configuration, values: [] });
+        groups.get(key).values.push(value);
+    }
+    return [...groups.values()].map(group => {
+        const values = group.values.slice().sort((left, right) => left - right);
+        const middle = Math.floor(values.length / 2);
+        const median = values.length % 2 ? values[middle] : values[middle - 1] / 2 + values[middle] / 2;
+        return { configuration: group.configuration, metric, samples: group.values,
+            sampleCount: values.length, sufficientSamples: values.length >= 3,
+            median, minimum: values[0], maximum: values[values.length - 1],
+            relativeRange: (values[values.length - 1] - values[0]) / median };
+    });
+}
+
+module.exports = { oneWay, rpc, rpcService, wire, summarize };

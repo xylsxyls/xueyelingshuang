@@ -1,6 +1,7 @@
 ﻿#include "NetWork/NetSenderAPI.h"
 #include "NetSenderFacadeNetWorkCppTest.h"
 #include "NetGatewaySuiteCases.h"
+#include "NetFacadeTestOwner.h"
 #include <cstdio>
 #include <stdexcept>
 #include <type_traits>
@@ -45,6 +46,26 @@ static_assert(std::is_same<decltype(&NetSender::pointerBytes), uint32_t (*)()>::
 static_assert(std::is_same<decltype(&NetSender::randomBytes), int32_t (*)(uint8_t*, uint32_t)>::value, "NetSender randomBytes contract");
 static_assert(std::is_same<decltype(&NetSender::backend), NetSenderBackend& (*)()>::value, "NetSender backend contract");
 
+/** 销毁本用例未连接的客户端，成功后清空唯一拥有变量；不执行checkpoint
+@param [in,out] client 本提供方静止客户端
+@return 原始销毁结果
+*/
+static int32_t FacadeDestroyClient(NetSenderClient*& client)
+{
+    return NetSender::instance().destroyClient(client);
+}
+
+/** 释放未绑定异步I/O的协议文件流并清空拥有变量
+@param [in,out] flow 当前测试文件流
+@return NI_OK，销毁入口无返回值
+*/
+static int32_t FacadeDestroyFlow(NetInterfaceFileFlowHandle& flow)
+{
+    NetSender::instance().fileProtocol().fileFlowDestroy(flow);
+    flow = nullptr;
+    return NI_OK;
+}
+
 void NetSenderFacadeNetWorkCppTest::workCpp()
 {
     uint32_t checks = 0;
@@ -67,6 +88,8 @@ void NetSenderFacadeNetWorkCppTest::workCpp()
     {
         NetSenderClient* first = nullptr;
         NetSenderClient* second = nullptr;
+        NetFacadeTestOwner<NetSenderClient*> firstOwner(first, FacadeDestroyClient);
+        NetFacadeTestOwner<NetSenderClient*> secondOwner(second, FacadeDestroyClient);
         SENDER_CHECK(sender.createClient(first) == NI_OK && first != nullptr);
         SENDER_CHECK(sender.gatewayState(first, generation, ready) == NI_OK && generation == 0 && !ready);
         SENDER_CHECK(sender.pollGateway(first) == NI_OK);
@@ -114,6 +137,25 @@ void NetSenderFacadeNetWorkCppTest::workCpp()
         SENDER_CHECK(sender.destroyClient(second) == NI_OK && second == nullptr);
         SENDER_CHECK(sender.destroyClient(first) == NI_OK && sender.destroyClient(second) == NI_OK);
     }
+    // 在真实创建/准备之后展开与取消、期限异常相同的栈，必须恢复拥有变量。
+    for (uint32_t phase = 0; phase < 2; ++phase)
+    {
+        NetSenderClient* unwound = nullptr;
+        try
+        {
+            NetFacadeTestOwner<NetSenderClient*> owner(unwound, FacadeDestroyClient);
+            SENDER_CHECK(sender.createClient(unwound) == NI_OK && unwound != nullptr);
+            if (phase != 0) { SENDER_CHECK(sender.prepareGateway(unwound) == NI_OK); }
+            throw 37;
+        }
+        catch (int marker)
+        {
+            if (marker != 37) { throw; }
+        }
+        const bool released = unwound == nullptr;
+        if (unwound != nullptr) { FacadeDestroyClient(unwound); }
+        SENDER_CHECK(released);
+    }
     // 从正式上层入口验证文件流创建、快照和取消，不借助私有布局或C++反调C包装。
     NetInterfaceFileInfo info = {};
     info.direction = 1;
@@ -126,7 +168,23 @@ void NetSenderFacadeNetWorkCppTest::workCpp()
     info.transfer[0] = 1;
     info.token[0] = 2;
     info.hash[0] = 3;
+    // 文件流也在下一次可抛检查前接管，异常测试失败时仍尝试回收供负例使用。
+    NetInterfaceFileFlowHandle unwoundFlow = nullptr;
+    try
+    {
+        NetFacadeTestOwner<NetInterfaceFileFlowHandle> owner(unwoundFlow, FacadeDestroyFlow);
+        SENDER_CHECK(sender.fileProtocol().fileFlowCreate(&info, 101, 1, 10, 0, 1000, &unwoundFlow) == NI_OK && unwoundFlow != nullptr);
+        throw 37;
+    }
+    catch (int marker)
+    {
+        if (marker != 37) { throw; }
+    }
+    const bool flowReleased = unwoundFlow == nullptr;
+    if (unwoundFlow != nullptr) { FacadeDestroyFlow(unwoundFlow); }
+    SENDER_CHECK(flowReleased);
     NetInterfaceFileFlowHandle flow = nullptr;
+    NetFacadeTestOwner<NetInterfaceFileFlowHandle> flowOwner(flow, FacadeDestroyFlow);
     SENDER_CHECK(sender.fileProtocol().fileFlowCreate(nullptr, 101, 1, 10, 0, 1000, &flow) == NI_INVALID_ARGUMENT && flow == nullptr);
     SENDER_CHECK(sender.fileProtocol().fileFlowCreate(&info, 101, 1, 10, 0, 1000, &flow) == NI_OK && flow != nullptr);
     uint8_t wire[NET_INTERFACE_FILE_INFO_SIZE] = {};
@@ -137,7 +195,7 @@ void NetSenderFacadeNetWorkCppTest::workCpp()
     SENDER_CHECK(decoded.stream == 9 && decoded.total == 1 && decoded.transfer[0] == 1 && decoded.token[0] == 2);
     SENDER_CHECK(sender.fileProtocol().fileFlowCancel(flow, NI_CANCELLED) == NI_OK);
     SENDER_CHECK(sender.fileProtocol().fileFlowSnapshot(flow, &decoded, &result) == NI_OK && result == NI_CANCELLED);
-    sender.fileProtocol().fileFlowDestroy(flow);
+    FacadeDestroyFlow(flow);
     sender.fileProtocol().fileFlowDestroy(nullptr);
     SENDER_CHECK(&NetSender::backend() == &NetSender::backend());
     SENDER_CHECK(NetSender::pointerBytes() == sizeof(void*));

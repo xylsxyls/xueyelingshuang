@@ -1,7 +1,16 @@
 ﻿#include "NetWorkHostBridgeTest.h"
+#include "NetFacadeTestOwner.h"
 #include "NetInterfaceTcpProbe.h"
 #include "NetWorkConcurrencyTestCases.h"
+#include "NetHostExecutionTest.h"
+#include "NetInterfaceNativeTestCases.h"
+#include "NetGatewayCrtHookScope.h"
+#include "NetSenderServiceQueueTest.h"
 #include "NetIsolatedTest.h"
+#include <google/protobuf/stubs/common.h>
+#include "NetNativeFileTestCases.h"
+#include "NetInterface/NetSessionState.h"
+#include "NetInterface/NetEndpointRouterState.h"
 #ifdef __linux__
 #include <cerrno>
 #include <dirent.h>
@@ -20,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <chrono>
+#include <thread>
 #include <algorithm>
 #include <cstdlib>
 #ifdef _WIN32
@@ -27,7 +37,8 @@
 #include <psapi.h>
 #endif
 
-NetWorkConcurrencySink::NetWorkConcurrencySink() : m_verifyOrder(false)
+NetWorkConcurrencySink::NetWorkConcurrencySink() : m_verifyOrder(false),
+m_responseFault(0), m_faultInjected(false)
 {
     std::memset(m_next, 0, sizeof(m_next));
 }
@@ -64,8 +75,24 @@ bool NetWorkConcurrencySink::respond(NetPeerEndpointRouter& router)
             const uint32_t producer = rpc.m_data[1];
             if (producer >= 4 || rpc.m_data[2] != m_next[producer]++) { return false; }
         }
-        std::vector<uint8_t> payload(rpc.m_size + 16); uint32_t required = 0;
-        if (NetInterfaceRpc::encode(NI_RESPONSE, NI_RPC_SUCCESS, 0, rpc.m_data, rpc.m_size, payload.data(), static_cast<uint32_t>(payload.size()), required) != NI_OK)
+        uint32_t status = NI_RPC_SUCCESS;
+        std::vector<uint8_t> body(rpc.m_data, rpc.m_data + rpc.m_size);
+        if (m_responseFault != 0 && !m_faultInjected)
+        {
+            m_faultInjected = true;
+            if (m_responseFault == 1)
+            {
+                status = NI_RPC_CANCELLED;
+                body.clear();
+            }
+            else
+            {
+                body.back() ^= 1;
+            }
+        }
+        std::vector<uint8_t> payload(body.size() + 16); uint32_t required = 0;
+        if (NetInterfaceRpc::encode(NI_RESPONSE, status, 0, body.empty() ? nullptr : body.data(),
+            static_cast<uint32_t>(body.size()), payload.data(), static_cast<uint32_t>(payload.size()), required) != NI_OK)
         {
             return false;
         }
@@ -78,7 +105,7 @@ bool NetWorkConcurrencySink::respond(NetPeerEndpointRouter& router)
 }
 
 NetWorkConcurrencyContext::NetWorkConcurrencyContext() :
-m_client(nullptr), m_mainThread(CSystem::SystemThreadId()), m_callbackThread(0), m_generation(0), m_ready(0), m_closed(0), m_done(0), m_results(0), m_bad(false), m_throwReady(false), m_verifyOrder(false)
+m_client(nullptr), m_mainThread(CSystem::SystemThreadId()), m_callbackThread(0), m_generation(0), m_ready(0), m_closed(0), m_done(0), m_results(0), m_bad(false), m_throwReady(false), m_verifyOrder(false), m_responseMismatch(false)
 {
 
 }
@@ -86,9 +113,9 @@ m_client(nullptr), m_mainThread(CSystem::SystemThreadId()), m_callbackThread(0),
 void NetWorkConcurrencyContext::ready(void* context, uint64_t generation, uint32_t requests, uint32_t chunk)
 {
     NetWorkConcurrencyContext* test = static_cast<NetWorkConcurrencyContext*>(context);
-    test->m_bad = test->m_bad.load() || generation == 0 || requests != 32 || chunk != 4096 || CSystem::SystemThreadId() == test->m_mainThread ||
+    if (generation == 0 || requests != 32 || chunk != 4096 || CSystem::SystemThreadId() == test->m_mainThread ||
         NetWork::instance().clientDestroy(test->m_client) != NI_INVALID_STATE || NetWork::instance().clientPoll(test->m_client) != NI_INVALID_STATE ||
-        NetWork::instance().clientSend(test->m_client, 0, nullptr, 0) != NI_INVALID_STATE;
+        NetWork::instance().clientSend(test->m_client, 0, nullptr, 0) != NI_INVALID_STATE) { test->m_bad = true; }
     test->m_callbackThread = CSystem::SystemThreadId();
     test->m_generation = generation;
     ++test->m_ready;
@@ -110,13 +137,17 @@ void NetWorkConcurrencyContext::result(void* context, uint64_t generation, uint6
             static_cast<unsigned long long>(test->m_generation.load()), status, size,
             bytes == nullptr || size == 0 ? 0U : bytes[0], product, type);
     }
+    if (CSystem::SystemThreadId() != test->m_callbackThread.load())
     {
-        std::lock_guard<std::mutex> lock(test->m_mutex);
-        if (!test->m_terminal.insert(std::make_pair(id, status)).second)
-        {
-            test->m_bad = true;
-        }
+        test->m_bad = true;
+        return;
     }
+    if (test->m_verifyOrder && !test->m_log.matches(generation, id, status, bytes, size))
+    {
+        test->m_responseMismatch = true;
+        test->m_bad = true;
+    }
+    if (!test->m_terminal.insert(std::make_pair(id, status)).second) { test->m_bad = true; }
     ++test->m_results;
 }
 
@@ -137,7 +168,7 @@ void NetWorkConcurrencyContext::closed(void* context, uint64_t generation, int32
     ++test->m_closed;
 }
 
-NetWorkConcurrencyProducer::NetWorkConcurrencyProducer(NetWorkConcurrencyContext* context, uint32_t producer) : m_context(context), m_producer(producer)
+NetWorkConcurrencyProducer::NetWorkConcurrencyProducer(NetWorkConcurrencyContext* context, uint32_t producer, uint32_t round) : m_context(context), m_producer(producer), m_round(round)
 {
 
 }
@@ -149,6 +180,8 @@ void NetWorkConcurrencyProducer::doTask()
         uint64_t id = 0; uint8_t bytes[3] = {7, static_cast<uint8_t>(m_producer), static_cast<uint8_t>(i)};
         const uint32_t size = m_context->m_verifyOrder ? 3 : 1;
         if (NetWork::instance().clientBegin(m_context->m_client, 101, 700, 5000, &id) != NI_OK || id == 0) { m_context->m_bad = true; break; }
+        const uint32_t slot = m_producer * NetTestSubmissionLog::PerProducer + i;
+        m_context->m_log.m_ids[m_round][slot].store(id, std::memory_order_release);
         int32_t submitted = NI_LIMIT_EXCEEDED;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (submitted == NI_LIMIT_EXCEEDED && std::chrono::steady_clock::now() < deadline)
@@ -160,8 +193,7 @@ void NetWorkConcurrencyProducer::doTask()
             if (submitted == NI_OK && i % 2 == 0)
             {
                 const uint32_t micros = static_cast<uint32_t>(NetWorkConcurrencyTestCases::microseconds() - sendStarted);
-                std::lock_guard<std::mutex> lock(m_context->m_mutex);
-                m_context->m_sendMicros.push_back(micros);
+                m_context->m_log.m_micros[m_round][slot] = micros;
             }
             if (submitted == NI_LIMIT_EXCEEDED) { CSystem::sleepPrecise(1); }
         }
@@ -176,8 +208,6 @@ void NetWorkConcurrencyProducer::doTask()
             const int32_t cancelled = NetWork::instance().clientCancel(m_context->m_client, id);
             if (cancelled != NI_OK && cancelled != NI_NOT_FOUND) { m_context->m_bad = true; }
         }
-        std::lock_guard<std::mutex> lock(m_context->m_mutex);
-        m_context->m_accepted.push_back(id);
     }
     ++m_context->m_done;
 }
@@ -212,9 +242,11 @@ void NetWorkConcurrencyTestCases::threadedClients()
 void NetWorkConcurrencyTestCases::threadedOrder()
 {
     runThreadedClients(true);
+    runThreadedClients(true, 1);
+    runThreadedClients(true, 2);
 }
 
-void NetWorkConcurrencyTestCases::runThreadedClients(bool verifyOrder)
+void NetWorkConcurrencyTestCases::runThreadedClients(bool verifyOrder, uint32_t responseFault)
 {
     uint32_t checks = 0;
 #define THREAD_CHECK(condition) { netTestCheckpoint(); ++checks; if (!(condition)) { throw std::runtime_error("NetWork concurrent check: " #condition); } }
@@ -226,6 +258,7 @@ void NetWorkConcurrencyTestCases::runThreadedClients(bool verifyOrder)
     callbacks.ready = test.ready; callbacks.result = test.result; callbacks.frame = test.frame; callbacks.closed = test.closed;
     NetWorkConcurrencySink sink;
     sink.m_verifyOrder = verifyOrder;
+    sink.m_responseFault = responseFault;
     NetPeerEndpointRouter gateway(&sink);
     NetWorkConcurrencyOwner owner(test);
     THREAD_CHECK(NetWork::instance().clientCreate(&callbacks, &test.m_client) == NI_OK);
@@ -253,7 +286,7 @@ void NetWorkConcurrencyTestCases::runThreadedClients(bool verifyOrder)
         {
             gateway.poll(); CSystem::sleepPrecise(1);
         }
-        THREAD_CHECK(test.m_ready.load() == round + 1 && !test.m_bad.load());
+        THREAD_CHECK(test.m_ready.load() == round + 1 && !test.m_bad.load() && NetSenderSubmission::now() < deadline);
         const uint64_t generation = test.m_generation.load();
         THREAD_CHECK(generation == round + 1);
         for (uint32_t i = 0; i < 4; ++i)
@@ -261,7 +294,7 @@ void NetWorkConcurrencyTestCases::runThreadedClients(bool verifyOrder)
             owner.m_producers[i] = CTaskThreadManager::instance().init();
             std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(owner.m_producers[i]);
             THREAD_CHECK(thread != nullptr);
-            if (!thread->tryPostTaskResult(std::shared_ptr<CTask>(new NetWorkConcurrencyProducer(&test, i)), 1, true, false).m_committed)
+            if (!thread->tryPostTaskResult(std::shared_ptr<CTask>(new NetWorkConcurrencyProducer(&test, i, round)), 1, true, false).m_committed)
             {
                 throw std::runtime_error("test producer task not accepted");
             }
@@ -272,37 +305,56 @@ void NetWorkConcurrencyTestCases::runThreadedClients(bool verifyOrder)
             gateway.poll(); THREAD_CHECK(sink.respond(gateway)); CSystem::sleepPrecise(1);
         }
         for (uint32_t i = 0; i < 4; ++i) { CTaskThreadManager::instance().uninit(owner.m_producers[i]); owner.m_producers[i] = 0; }
+        if (responseFault != 0)
+        {
+            THREAD_CHECK(sink.m_faultInjected && test.m_responseMismatch.load() && test.m_bad.load() &&
+                NetSenderSubmission::now() < deadline);
+            std::printf("CONCURRENT_RESPONSE_ORACLE fault=%u rejected=1\n", responseFault);
+            return;
+        }
         if (test.m_bad.load() || test.m_results.load() != (round + 1) * 38 - 6)
         {
-            std::lock_guard<std::mutex> lock(test.m_mutex);
-            std::printf("CONCURRENT_STATE round=%u done=%u results=%u accepted=%u terminals=%u bad=%u\n", round,
-                test.m_done.load(), test.m_results.load(), static_cast<uint32_t>(test.m_accepted.size()),
-                static_cast<uint32_t>(test.m_terminal.size()), test.m_bad.load() ? 1U : 0U);
+            std::printf("CONCURRENT_STATE round=%u done=%u results=%u bad=%u\n", round,
+                test.m_done.load(), test.m_results.load(), test.m_bad.load() ? 1U : 0U);
         }
-        THREAD_CHECK(!test.m_bad.load() && test.m_results.load() == (round + 1) * 38 - 6);
+        THREAD_CHECK(!test.m_bad.load() && test.m_results.load() == (round + 1) * 38 - 6 && NetSenderSubmission::now() < deadline);
         if (verifyOrder) { for (uint32_t i = 0; i < 4; ++i) { THREAD_CHECK(sink.m_next[i] == 8); } }
         for (uint32_t i = 0; i < 6; ++i)
         {
             uint64_t id = 0;
             THREAD_CHECK(NetWork::instance().clientBegin(test.m_client, 101, 700, 5000, &id) == NI_OK);
-            std::lock_guard<std::mutex> lock(test.m_mutex); test.m_accepted.push_back(id);
+            test.m_log.m_ids[round][NetTestSubmissionLog::Sent + i].store(id, std::memory_order_release);
         }
         THREAD_CHECK(NetWork::instance().clientClose(test.m_client, 0) == NI_OK);
         while (NetWork::instance().clientPoll(test.m_client) != NI_OK && NetSenderSubmission::now() < deadline)
         {
             gateway.poll(); CSystem::sleepPrecise(1);
         }
-        THREAD_CHECK(test.m_closed.load() == round + 1 && test.m_results.load() == (round + 1) * 38 && !test.m_bad.load());
+        THREAD_CHECK(test.m_closed.load() == round + 1 && test.m_results.load() == (round + 1) * 38 && !test.m_bad.load() && NetSenderSubmission::now() < deadline);
     }
     THREAD_CHECK(NetWork::instance().clientDestroy(test.m_client) == NI_OK); test.m_client = nullptr;
     THREAD_CHECK(CTaskThreadManager::instance().count() == baseline);
-    THREAD_CHECK(test.m_accepted.size() == 76 && test.m_terminal.size() == 76);
-    for (size_t i = 0; i < test.m_accepted.size(); ++i) { THREAD_CHECK(test.m_terminal.count(test.m_accepted[i]) == 1); }
+    THREAD_CHECK(test.m_terminal.size() == NetTestSubmissionLog::Rounds * NetTestSubmissionLog::PerRound);
+    for (unsigned round = 0; round < NetTestSubmissionLog::Rounds; ++round)
+    {
+        for (unsigned slot = 0; slot < NetTestSubmissionLog::PerRound; ++slot)
+        {
+            const uint64_t id = test.m_log.m_ids[round][slot].load(std::memory_order_acquire);
+            const auto found = test.m_terminal.find(id);
+            THREAD_CHECK(id != 0 && found != test.m_terminal.end());
+            if (verifyOrder || slot >= NetTestSubmissionLog::Sent)
+            {
+                THREAD_CHECK(found->second == (slot < NetTestSubmissionLog::Sent ? NI_RPC_SUCCESS : NI_RPC_CANCELLED));
+            }
+            test.m_terminal.erase(found);
+        }
+    }
+    THREAD_CHECK(test.m_terminal.empty());
     gateway.shutdown();
-    std::sort(test.m_sendMicros.begin(), test.m_sendMicros.end());
-    THREAD_CHECK(test.m_sendMicros.size() == 32);
+    const std::vector<uint32_t> sendMicros = test.m_log.sortedMicros();
+    THREAD_CHECK(sendMicros.size() == 32);
     std::printf("SYNC_SEND_TIMING samples=%u median_us=%u p95_us=%u max_us=%u\n",
-        static_cast<uint32_t>(test.m_sendMicros.size()), test.m_sendMicros[16], test.m_sendMicros[30], test.m_sendMicros.back());
+        static_cast<uint32_t>(sendMicros.size()), sendMicros[16], sendMicros[30], sendMicros.back());
     if (verifyOrder) { std::printf("PER_PRODUCER_ORDER producers=4 rounds=2 messages=64 actual_arrival=PASS\n"); }
     std::printf("PASS NetWork CTask/TCP/TLS rounds=2 producers=8 unique=76 checks=%u\n", checks);
     #undef THREAD_CHECK
@@ -681,7 +733,7 @@ void NetWorkConcurrencyTestCases::lifecycleCycles()
                 CSystem::sleepPrecise(1);
                 netTestCheckpoint();
             }
-            if (test.m_ready.load() != 1 || test.m_bad.load())
+            if (test.m_ready.load() != 1 || test.m_bad.load() || NetSenderSubmission::now() >= deadline)
             {
                 throw std::runtime_error("resource cycle ready");
             }
@@ -695,7 +747,7 @@ void NetWorkConcurrencyTestCases::lifecycleCycles()
                 CSystem::sleepPrecise(1);
                 netTestCheckpoint();
             }
-            if (test.m_closed.load() != 1 || test.m_bad.load() || NetWork::instance().clientDestroy(test.m_client) != NI_OK)
+            if (test.m_closed.load() != 1 || test.m_bad.load() || NetSenderSubmission::now() >= deadline || NetWork::instance().clientDestroy(test.m_client) != NI_OK)
             {
                 throw std::runtime_error("resource cycle close/destroy");
             }
@@ -1101,7 +1153,7 @@ void NetWorkConcurrencyTestCases::ownerWakeup()
         {
             CSystem::sleepPrecise(1);
         }
-        if (!producer->m_started.load()) { throw std::runtime_error("wake producer did not start"); }
+        if (!producer->m_started.load() || NetSenderSubmission::now() >= deadline) { throw std::runtime_error("wake producer did not start before deadline"); }
         // 通知方不得等待owner进入等待函数；持久谓词覆盖提前完成的提示。
         const uint64_t overlap = NetSenderSubmission::now() + 20;
         while (!producer->m_done.load() && NetSenderSubmission::now() < overlap)
@@ -1113,7 +1165,7 @@ void NetWorkConcurrencyTestCases::ownerWakeup()
         {
             CSystem::sleepPrecise(2);
         }
-        delivered = client.m_notified.load();
+        delivered = client.m_notified.load() && NetSenderSubmission::now() < wakeDeadline;
         CTaskThreadManager::instance().uninit(threadId);
         completed = producer->m_done.load();
     }
@@ -1126,6 +1178,7 @@ void NetWorkConcurrencyTestCases::ownerWakeup()
     {
         throw std::runtime_error("NetWork owner lost notification between predicate and wait");
     }
+    NetHostExecutionTest::workerWakes();
     std::printf("OWNER_WAKEUP notification_delivered=1 producer_reaped=1 PASS\n");
 }
 
@@ -1141,6 +1194,76 @@ void NetFileStopProducer::doTask()
     m_started = true;
     task.stopTask();
     m_done = true;
+}
+
+/** 在真实计数等待申请记录时固定暂停，验证停止通知穿过检查到等待的间隙
+@param [in] notify true调用真实stopTask，false只置停止谓词作为反例
+@return 门控确实命中且实际许可消费与预期一致时true
+*/
+static bool FileStopWaitBoundary(bool notify)
+{
+    Semaphore release;
+    std::atomic<bool> entered(false), gateFailed(false);
+    NetWorkFilePools pools;
+    SemaphoreWaitPolicy policy;
+    policy.m_promotionMilliseconds = 0;
+    if (pools.m_wake.setWaitPolicy(policy).status != SEMAPHORE_OK)
+    {
+        return false;
+    }
+    SemaphorePoolConfig& count = pools.m_wake.configureCountPool();
+    count.initialCapacity = 0;
+    count.maxCapacity = 1;
+    /** 仅测试等待记录增长时设闸；配置构造不会分配初始记录
+    @param [in] context 增长上下文，本门控固定申请一条记录，不读取其余字段
+    @return 放行后增长一条，门控失败拒绝增长
+    */
+    count.grow = [&](const SemaphoreGrowContext& context) -> size_t
+    {
+        (void)context;
+        entered = true;
+        if (!release.waitResult(2000).committed)
+        {
+            gateFailed = true;
+            return 0;
+        }
+        return 1;
+    };
+    std::shared_ptr<NetFileIoState> state(new NetFileIoState(pools));
+    if (state->m_poolStatus != NI_OK)
+    {
+        return false;
+    }
+    SemaphoreResult waited = {};
+    // 无参数，无返回值；持有state至join，用真实等待结果作为判据，不轮询停止位。
+    std::thread waiter([&]()
+    {
+        waited = state->m_wake.waitResult(1000);
+    });
+    const uint64_t until = NetSenderSubmission::now() + 2000;
+    while (!entered.load() && NetSenderSubmission::now() < until)
+    {
+        CSystem::Sleep(1);
+    }
+    const bool gated = entered.load();
+    if (notify)
+    {
+        NetFileIoTask(state).stopTask();
+    }
+    else
+    {
+        state->m_stop = true;
+        state->m_admission = 2;
+        state->m_notified = true;
+    }
+    const bool released = release.trySignal(true, false).committed;
+    waiter.join();
+    const bool passed = gated && released && !gateFailed.load() && state->m_stop.load() &&
+        state->m_admission.load() == 2 && waited.committed == notify &&
+        waited.status == (notify ? SEMAPHORE_OK : SEMAPHORE_TIMEOUT);
+    std::printf("FILE_STOP_WAIT_GATE notify=%u committed=%u %s\n", notify ? 1U : 0U,
+        waited.committed ? 1U : 0U, passed ? "PASS" : "FAIL");
+    return passed;
 }
 
 void NetWorkConcurrencyTestCases::fileStopWakeup()
@@ -1165,23 +1288,16 @@ void NetWorkConcurrencyTestCases::fileStopWakeup()
         {
             CSystem::sleepPrecise(1);
         }
-        if (!producer->m_started.load()) { throw std::runtime_error("file stop producer did not start"); }
+        if (!producer->m_started.load() || NetSenderSubmission::now() >= deadline) { throw std::runtime_error("file stop producer did not start before deadline"); }
         const uint64_t overlap = NetSenderSubmission::now() + 20;
         while (!producer->m_done.load() && NetSenderSubmission::now() < overlap)
         {
             CSystem::sleepPrecise(1);
         }
-        // 关闭谓词不依赖等待者已登记；提前发布的计数通知仍可消费。
-        const uint64_t stopDeadline = NetSenderSubmission::now() + 1000;
-        while (!state->m_stop.load() && NetSenderSubmission::now() < stopDeadline)
-        {
-            const SemaphoreResult waited = state->m_wake.waitResult(100);
-            if (waited.status != SEMAPHORE_OK && waited.status != SEMAPHORE_TIMEOUT)
-            {
-                break;
-            }
-        }
-        delivered = state->m_stop.load() && state->m_admission.load() == 2;
+        // 不以m_stop短路等待：必须实际消费stopTask提前发布的许可。
+        const SemaphoreResult waited = state->m_wake.waitResult(1000);
+        delivered = waited.status == SEMAPHORE_OK && waited.committed &&
+            state->m_stop.load() && state->m_admission.load() == 2;
         CTaskThreadManager::instance().uninit(id);
         completed = producer->m_done.load();
     }
@@ -1193,6 +1309,18 @@ void NetWorkConcurrencyTestCases::fileStopWakeup()
     if (!delivered || !completed || !state->m_stop.load() || CTaskThreadManager::instance().count() != before)
     {
         throw std::runtime_error("file Task stop notification was lost before wait");
+    }
+    std::shared_ptr<NetFileIoState> negative(new NetFileIoState());
+    negative->m_stop = true;
+    negative->m_admission = 2;
+    const SemaphoreResult missing = negative->m_wake.waitResult(20);
+    if (missing.status != SEMAPHORE_TIMEOUT || missing.committed)
+    {
+        throw std::runtime_error("file stop flag-only counterexample accepted as notification");
+    }
+    if (!FileStopWaitBoundary(true) || !FileStopWaitBoundary(false))
+    {
+        throw std::runtime_error("file stop actual wait entry notification contract");
     }
     std::printf("FILE_STOP_WAKEUP notification_delivered=1 producer_reaped=1 PASS\n");
 }
@@ -1212,7 +1340,7 @@ void NetWorkConcurrencyTestCases::fileStopCycles()
         {
             netTestCheckpoint(); CSystem::sleepPrecise(1);
         }
-        const bool done = io.done();
+        const bool done = io.done() && NetSenderSubmission::now() < deadline;
         uint64_t requestId = 7;
         NetFileIoRequest request = {};
         request.id = 1; request.operation = NET_FILE_IO_CLOSE;
@@ -1330,9 +1458,11 @@ void NetWorkConcurrencyTestCases::submissionOrder()
 
 void NetWorkConcurrencyTestCases::fileCancelledRelease()
 {
+    // 目录先构造，确保异常退出时文件状态和任务先收敛，再清理固定素材。
+    NetNativeFileTestDirectory fixture("cancel-close-owned.tmp", "cancel-publish-owned.tmp", "cancel-publish-final.bin");
     std::shared_ptr<NetFileIoState> state(new NetFileIoState());
     const int32_t before = CTaskThreadManager::instance().count();
-    const std::string root = CStringManager::AnsiToUtf8(CSystem::GetCurrentExePath());
+    const std::string& root = fixture.m_directory;
     const std::string closePath = CSystem::joinPath(root, "cancel-close-owned.tmp");
     const std::string publishPath = CSystem::joinPath(root, "cancel-publish-owned.tmp");
     const std::string finalPath = CSystem::joinPath(root, "cancel-publish-final.bin");
@@ -1394,6 +1524,7 @@ void NetWorkConcurrencyTestCases::fileCancelledRelease()
             }
             if (!completed) { netTestCheckpoint(); CSystem::sleepPrecise(1); }
         }
+        completed = completed && NetSenderSubmission::now() < deadline;
         released = released && !CSystem::fileExists(CStringManager::Utf8ToUnicode(closePath)) &&
             !CSystem::fileExists(CStringManager::Utf8ToUnicode(publishPath)) &&
             !CSystem::fileExists(CStringManager::Utf8ToUnicode(finalPath));
@@ -1407,9 +1538,11 @@ void NetWorkConcurrencyTestCases::fileCancelledRelease()
         if (threadId != 0) { CTaskThreadManager::instance().uninit(threadId); }
         throw;
     }
-    if (!completed || !released || CTaskThreadManager::instance().count() != before)
+    state.reset();
+    const bool cleaned = fixture.finish();
+    if (!completed || !released || CTaskThreadManager::instance().count() != before || !cleaned)
     {
-        throw std::runtime_error("cancelled CLOSE/PUBLISH retained native handle before backend shutdown");
+        throw std::runtime_error("cancelled CLOSE/PUBLISH retained native handle or fixture directory");
     }
     std::printf("FILE_CANCELLED_RELEASE close=NOT_FOUND publish=NOT_FOUND temporary_removed=1 final_absent=1 PASS\n");
 }
@@ -1474,7 +1607,7 @@ void NetWorkConcurrencyTestCases::submissionLifetime()
 #undef LIFETIME_CHECK
 }
 
-// NET_HOST_REDESIGN_TESTS
+// 字节宿主的边界、输入所有权与关闭回收。
 
 #include "NetPeerTestAccess.h"
 
@@ -1671,11 +1804,39 @@ void NetWorkConcurrencyTestCases::hostLifecycle()
 #undef SOCKET_CHECK
 }
 
-// NET_PEER_FACADE_REDESIGN_TESTS
+// Peer 门面的代次、回调重入与关闭回收。
 
 uint32_t NetPeerTest::m_created = 0;
 
 #include "NetInterfaceTestAccess.h"
+
+/** 回收本用例唯一持有的Peer句柄，在观察者与借用通道析构前收敛回调
+@param [in,out] handle 创建成功的句柄，销毁成功时清空
+@return NI_OK已销毁，否则保留句柄并报告错误
+*/
+static int32_t ReleasePeerAuditClient(NetPeerClientHandle& handle)
+{
+    if (handle == nullptr) { return NI_OK; }
+    NetPeer::instance().clientClose(handle, NI_CANCELLED);
+    NetPeer::instance().clientPoll(handle);
+    handle->m_dispatch.shutdown();
+    const int32_t result = NetPeer::instance().clientDestroy(handle);
+    if (result == NI_OK) { handle = nullptr; }
+    return result;
+}
+
+/** 在监听者仍存活时同步关闭本用例的调度器和会话
+@param [in,out] dispatch 借用的调度器指针，成功后清空
+@return NI_OK已静止，否则NI_INVALID_STATE
+*/
+static int32_t StopDispatchAudit(NetSenderDispatch*& dispatch)
+{
+    if (dispatch == nullptr) { return NI_OK; }
+    dispatch->shutdown();
+    if (!dispatch->quiescent()) { return NI_INVALID_STATE; }
+    dispatch = nullptr;
+    return NI_OK;
+}
 
 void NetWorkConcurrencyTestCases::peerFacadeLifecycle()
 {
@@ -1685,6 +1846,7 @@ void NetWorkConcurrencyTestCases::peerFacadeLifecycle()
         NetPeerTest test;
         NetPeerClientCallbacks callbacks = test.callbacks();
         NetPeerClientHandle handle = nullptr;
+        NetFacadeTestOwner<NetPeerClientHandle> owner(handle, ReleasePeerAuditClient);
         PEER_CHECK(NetPeer::instance().clientCreate(&callbacks, &handle) == NI_OK);
         test.m_client = handle;
         test.m_reenter = NetPeerTest::inspectC;
@@ -1720,7 +1882,7 @@ void NetWorkConcurrencyTestCases::peerFacadeLifecycle()
             PEER_CHECK(NetPeer::instance().clientConnectService(handle, 101, &options) == NI_INVALID_ARGUMENT);
         }
         PEER_CHECK(NetPeer::instance().clientConfigureCompression(handle, nullptr, 0) == NI_OK);
-        PEER_CHECK(NetPeer::instance().clientDestroy(handle) == NI_OK);
+        PEER_CHECK(ReleasePeerAuditClient(handle) == NI_OK);
         PEER_CHECK(NetPeer::instance().clientDestroy(nullptr) == NI_OK);
     }
 
@@ -1735,6 +1897,7 @@ void NetWorkConcurrencyTestCases::peerFacadeLifecycle()
         NetSenderDispatchTestChannel channel(server);
         NetPeerTest observer;
         NetPeerClientHandle handle = nullptr;
+        NetFacadeTestOwner<NetPeerClientHandle> owner(handle, ReleasePeerAuditClient);
         const NetPeerClientCallbacks callbacks = observer.callbacks();
         PEER_CHECK(NetPeer::instance().clientCreate(&callbacks, &handle) == NI_OK);
         observer.m_client = handle;
@@ -1795,19 +1958,61 @@ void NetWorkConcurrencyTestCases::peerFacadeLifecycle()
         PEER_CHECK(observer.m_resultIds.size() == 513 && observer.m_resultIds.back() == cancelled && channel.m_requests.size() == 512);
         PEER_CHECK(NetPeer::instance().clientClose(handle, NI_CANCELLED) == NI_OK);
         PEER_CHECK(NetPeer::instance().clientPoll(handle) == NI_OK && observer.m_closed == 1 && !observer.m_bad);
-        PEER_CHECK(NetPeer::instance().clientDestroy(handle) == NI_OK);
+        PEER_CHECK(ReleasePeerAuditClient(handle) == NI_OK);
+    }
+    for (uint32_t stage = 0; stage < 3; ++stage)
+    {
+        NetInterfaceHandshakeOptions server = {};
+        server.m_server = 1; server.m_capabilities = 7; server.m_maxRequests = 4;
+        server.m_maxChunk = 4096; server.m_timeoutMs = 5000;
+        std::memset(server.m_nonce, 0x43, sizeof(server.m_nonce));
+        NetSenderDispatchTestChannel channel(server);
+        NetPeerTest observer;
+        NetPeerClientHandle handle = nullptr;
+        bool injected = false;
+        bool caught = false;
+        uint64_t pending = 0;
+        try
+        {
+            NetFacadeTestOwner<NetPeerClientHandle> owner(handle, ReleasePeerAuditClient);
+            const NetPeerClientCallbacks callbacks = observer.callbacks();
+            PEER_CHECK(NetPeer::instance().clientCreate(&callbacks, &handle) == NI_OK);
+            observer.m_client = handle;
+            observer.m_reenter = NetPeerTest::inspectC;
+            PEER_CHECK(handle->m_session.bindChannel(&channel) == NI_OK);
+            const NetPeerClientOptions options = NetPeerTest::options();
+            PEER_CHECK(NetPeer::instance().clientConnect(handle, &options) == NI_OK);
+            if (stage != 0)
+            {
+                for (uint32_t step = 0; step < 16 && observer.m_other == 0; ++step)
+                {
+                    NetPeer::instance().clientPoll(handle);
+                }
+                PEER_CHECK(observer.m_other == 1 && !observer.m_bad);
+            }
+            if (stage == 2)
+            {
+                PEER_CHECK(NetPeer::instance().clientBegin(handle, 101, 700, 1000, &pending) == NI_OK);
+            }
+            injected = true;
+            throw std::runtime_error("controlled active Peer fixture unwind");
+        }
+        catch (const std::runtime_error&) { if (!injected) { throw; } caught = true; }
+        PEER_CHECK(caught && handle == nullptr && observer.m_closed == 1 && !observer.m_bad);
+        PEER_CHECK(observer.m_resultIds.size() == (stage == 2 ? 1U : 0U));
+        if (stage == 2) { PEER_CHECK(observer.m_resultIds[0] == pending); }
     }
     netTestCheckpoint();
 #undef PEER_CHECK
 }
 
-// NET_DISPATCH_REDESIGN_TESTS
+// 调度器请求映射、背压和生命周期。
 
 void NetWorkConcurrencyTestCases::dispatchMappingLifecycle()
 {
 #define DISPATCH_CHECK(condition) if (!(condition)) { throw std::runtime_error(#condition); }
 
-    for (uint32_t mode = 0; mode < 3; ++mode)
+    for (uint32_t mode = 0; mode < 5; ++mode)
     {
         NetInterfaceHandshakeOptions options = {};
         options.m_platform = 1;
@@ -1827,6 +2032,12 @@ void NetWorkConcurrencyTestCases::dispatchMappingLifecycle()
         NetSenderDispatch dispatch(&session);
         NetSenderDispatchAuditListener listener;
         listener.m_dispatch = &dispatch;
+        NetSenderDispatch* borrowed = &dispatch;
+        bool injected = false;
+        bool caught = false;
+        try
+        {
+        NetFacadeTestOwner<NetSenderDispatch*> owner(borrowed, StopDispatchAudit);
         DISPATCH_CHECK(session.bindChannel(&channel) == NI_OK && dispatch.prepare(&listener) == NI_OK);
         NetInterfaceTlsOptions tls = {};
         tls.handshakeTimeoutMs = 5000;
@@ -1835,6 +2046,11 @@ void NetWorkConcurrencyTestCases::dispatchMappingLifecycle()
         DISPATCH_CHECK(dispatch.started(session.generation(), 0) == NI_OK);
         for (uint32_t step = 0; step < 16 && listener.m_ready == 0; ++step) { dispatch.poll(); }
         DISPATCH_CHECK(listener.m_ready == 1 && !listener.m_bad);
+        if (mode == 3)
+        {
+            injected = true;
+            throw std::runtime_error("controlled dispatch handshake unwind");
+        }
         channel.m_autoReply = false;
         const uint32_t count = mode == 0 ? 128 : 2;
         uint64_t ids[128] = {};
@@ -1856,6 +2072,11 @@ void NetWorkConcurrencyTestCases::dispatchMappingLifecycle()
         }
         for (uint32_t step = 0; step < 16 && channel.m_requests.size() != count; ++step) { dispatch.poll(); }
         DISPATCH_CHECK(channel.m_requests.size() == count && listener.m_ids.empty());
+        if (mode == 4)
+        {
+            injected = true;
+            throw std::runtime_error("controlled dispatch pending request unwind");
+        }
         const uint64_t generation = session.generation();
         // 注入不属于当前代的内部回调，不能摘除当前请求或把错误代次报告给业务。
         dispatch.listener()->onSessionResult(generation + 1, channel.m_requests[0], 101, 700, NI_RPC_SUCCESS, &byte, 1);
@@ -1897,12 +2118,24 @@ void NetWorkConcurrencyTestCases::dispatchMappingLifecycle()
         }
         dispatch.shutdown();
         DISPATCH_CHECK(dispatch.quiescent() && listener.m_closed == 1 && !listener.m_bad);
+        }
+        catch (const std::runtime_error&) { if (!injected) { throw; } caught = true; }
+        DISPATCH_CHECK(borrowed == nullptr && dispatch.quiescent() && session.quiescent());
+        DISPATCH_CHECK(listener.m_closed == 1 && !listener.m_bad);
+        if (mode >= 3)
+        {
+            DISPATCH_CHECK(caught && listener.m_ids.size() == (mode == 4 ? 2U : 0U));
+            for (size_t index = 0; index < listener.m_status.size(); ++index)
+            {
+                DISPATCH_CHECK(listener.m_status[index] == NI_RPC_CANCELLED);
+            }
+        }
     }
     netTestCheckpoint();
 #undef DISPATCH_CHECK
 }
 
-// NET_FILE_FACADE_REDESIGN_TESTS
+// 文件门面的失败与关闭边界。
 void NetWorkConcurrencyTestCases::fileFacadeLifecycle()
 {
     // NetGatewayTest保持进程唯一的真实原生后端；故障后端由库的独立注释main隔离验证。
@@ -1926,7 +2159,8 @@ void NetWorkConcurrencyTestCases::fileFacadeLifecycle()
             status = io.peek(result);
             if (status == NI_NEED_MORE) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
         }
-        valid = valid && status == NI_READY && result.id == id && result.file == 999 && result.operation == NET_FILE_IO_CLOSE &&
+        valid = valid && status == NI_READY && std::chrono::steady_clock::now() < until &&
+            result.id == id && result.file == 999 && result.operation == NET_FILE_IO_CLOSE &&
             result.result < 0 && result.size == 0 && result.bytes == nullptr;
         if (status == NI_READY) { valid = valid && io.consume(id) == NI_OK; }
         io.stop();
@@ -1937,27 +2171,23 @@ void NetWorkConcurrencyTestCases::fileFacadeLifecycle()
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        valid = valid && io.done();
+        valid = valid && io.done() && std::chrono::steady_clock::now() < stopped;
         io.uninit();
         if (!valid) { throw std::runtime_error("file facade task output, stop or cleanup contract"); }
         netTestCheckpoint();
     }
 }
 
-// NET_FILE_PROTOCOL_REDESIGN_TESTS
-#define NET_FILE_AUDIT_NO_HEAP 1
 #include <vector>
 #if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 #include <malloc.h>
 #endif
 
-#undef NET_FILE_AUDIT_NO_HEAP
-#undef FILE_VERIFY
 
 void NetWorkConcurrencyTestCases::fileProtocolLifecycle()
 {
-    if (!NetInterfaceFileAuditTest::run())
+    if (NetIsolatedTest::run("--isolated-allocation=file-protocol", 25000) != 0)
     {
         throw std::runtime_error("file codec, persistent prefix, final commit or duplicate boundary");
     }
@@ -1996,8 +2226,7 @@ static bool ServiceQueueBoundaries()
     frame.m_messageType = 700;
     frame.m_payload = bytes;
     frame.m_payloadSize = sizeof(bytes);
-    SERVICE_QUEUE_CHECK(queue.size() == 0 && queue.bytes() == 0 && queue.room(8, 8 * 1048576) == NI_OK && queue.room(256, 0) == NI_OK);
-    SERVICE_QUEUE_CHECK(queue.room(257, 0) == NI_LIMIT_EXCEEDED && queue.room(1, UINT64_MAX) == NI_INVALID_ARGUMENT);
+    SERVICE_QUEUE_CHECK(queue.status() == NI_OK && queue.size() == 0 && queue.bytes() == 0);
     SERVICE_QUEUE_CHECK(queue.first(3) == UINT32_MAX && queue.last(3) == UINT32_MAX && queue.size(3) == 0);
     SERVICE_QUEUE_CHECK(queue.get(UINT32_MAX) == nullptr && queue.borrow(UINT32_MAX) == nullptr && !queue.restore(UINT32_MAX));
     SERVICE_QUEUE_CHECK(queue.push(3, 1, frame, origin, 1000) == NI_INVALID_ARGUMENT);
@@ -2013,7 +2242,8 @@ static bool ServiceQueueBoundaries()
         SERVICE_QUEUE_CHECK(queue.push(index % 3, index + 1, frame, origin, 1000) == NI_OK);
     }
     SERVICE_QUEUE_CHECK(queue.size() == 256 && queue.bytes() == 256 * sizeof(bytes));
-    SERVICE_QUEUE_CHECK(queue.push(1, 1, frame, origin, 1000) == NI_LIMIT_EXCEEDED);
+    SERVICE_QUEUE_CHECK(queue.push(1, 1, frame, origin, 1000) == NI_LIMIT_EXCEEDED &&
+        queue.size() == 256 && queue.bytes() == 256 * sizeof(bytes));
     std::memset(bytes, 0xa9, sizeof(bytes));
     for (uint32_t lane = 0; lane < 3; ++lane)
     {
@@ -2090,7 +2320,8 @@ static bool ServiceQueueBoundaries()
     const uint32_t borrowedIndex = queue.first(0);
     SERVICE_QUEUE_CHECK(queue.borrow(borrowedIndex) != nullptr);
     SERVICE_QUEUE_CHECK(queue.size() == 8 && queue.bytes() == 8 * 1048576);
-    SERVICE_QUEUE_CHECK(queue.push(0, 9, frame, origin, 1000) == NI_LIMIT_EXCEEDED);
+    SERVICE_QUEUE_CHECK(queue.push(0, 9, frame, origin, 1000) == NI_LIMIT_EXCEEDED &&
+        queue.size() == 8 && queue.bytes() == 8 * 1048576);
     queue.clear();
     SERVICE_QUEUE_CHECK(queue.size() == 1 && queue.bytes() == 1048576);
     queue.release(borrowedIndex);
@@ -2171,7 +2402,9 @@ static bool ServiceQueueBoundaries()
 #if defined(_WIN32) && defined(_DEBUG)
 // 隔离main的CRT观察器，不在有其他业务线程的NetGatewayTest中启用。
 static int32_t s_serviceQueueRejectAfter = -1;
+// 当前隔离线程实际普通堆分配次数，用于验证清理零分配。
 static uint32_t s_serviceQueueAllocations = 0;
+// 释放前仍含测试正文且未被擦除的堆块次数。
 static uint32_t s_serviceQueueExposed = 0;
 
 /** 只拦截普通堆块，核对失败回滚、零分配清理和释放前正文擦除
@@ -2375,182 +2608,32 @@ void NetWorkConcurrencyTestCases::serviceQueueOwnership()
     netTestCheckpoint();
 }
 
-#define NET_SERVICE_GATEWAY_NO_HEAP
-#include <google/protobuf/stubs/common.h>
-
-#ifndef NET_SERVICE_GATEWAY_NO_HEAP
-/** 库内服务生命周期测试，正式构建保持注释
-@return 0通过，其他为失败
-*/
-int main()
-{
-    try
-    {
-        std::printf("Service gateway lifecycle starting\n");
-#if defined(_WIN32) && defined(_DEBUG)
-        _CrtMemState before;
-        _CrtMemState after;
-        _CrtMemState difference;
-        _CrtMemCheckpoint(&before);
-#endif
-        if (!NetSenderServiceGatewayTest::run())
-        {
-            return 1;
-        }
-#if defined(_WIN32) && defined(_DEBUG)
-        // 独立main在全部对象销毁后回收protobuf全局资源，不能提前预热隐藏冷启动失败。
-        google::protobuf::ShutdownProtobufLibrary();
-        _CrtMemCheckpoint(&after);
-        _CrtMemDifference(&difference, &before, &after);
-        if (difference.lCounts[_NORMAL_BLOCK] != 0 || difference.lSizes[_NORMAL_BLOCK] != 0)
-        {
-            std::printf("Service gateway heap blocks=%ld bytes=%ld FAIL\n", difference.lCounts[_NORMAL_BLOCK], difference.lSizes[_NORMAL_BLOCK]);
-            return 2;
-        }
-#endif
-        std::printf("Service gateway lifecycle PASS\n");
-        return 0;
-    }
-    catch (...)
-    {
-        return 3;
-    }
-}
-
-#endif
-
-#undef NET_SERVICE_GATEWAY_NO_HEAP
-
 void NetWorkConcurrencyTestCases::serviceGatewayLifecycle()
 {
-    if (!NetSenderServiceGatewayTest::run())
+    if (NetIsolatedTest::run("--isolated-allocation=service-gateway", 25000) != 0)
     {
         throw std::runtime_error("service gateway lifecycle or callback convergence failed");
     }
     netTestCheckpoint();
 }
 
-#define NET_SERVICE_OUTGOING_NO_HEAP
-#include "ProtoMessageManager/ProtoMessageManagerAPI.h"
-
-#ifndef NET_SERVICE_OUTGOING_NO_HEAP
-/** 库内独立测试main，正式构建保持逐行注释
-@return 0通过，其他为失败
-*/
-int main()
-{
-    try
-    {
-#if defined(_WIN32) && defined(_DEBUG)
-        _CrtMemState before, after;
-        _CrtMemCheckpoint(&before);
-#endif
-        if (!NetSenderServiceOutgoingTest::run()) return 1;
-#if defined(_WIN32) && defined(_DEBUG)
-        google::protobuf::ShutdownProtobufLibrary();
-        _CrtMemCheckpoint(&after);
-        const long long blocks = static_cast<long long>(after.lCounts[_NORMAL_BLOCK]) - before.lCounts[_NORMAL_BLOCK];
-        const long long bytes = static_cast<long long>(after.lSizes[_NORMAL_BLOCK]) - before.lSizes[_NORMAL_BLOCK];
-        if (blocks != 0 || bytes != 0)
-        {
-            std::printf("Outgoing heap blocks=%lld bytes=%lld FAIL\n", blocks, bytes);
-            return 2;
-        }
-#endif
-        std::printf("Service outgoing boundary and lifecycle PASS\n");
-        return 0;
-    }
-    catch (...)
-    {
-        return 3;
-    }
-}
-
-#endif
-#undef NET_SERVICE_OUTGOING_NO_HEAP
-
 void NetWorkConcurrencyTestCases::serviceOutgoingLifecycle()
 {
-    if (!NetSenderServiceOutgoingTest::run())
+    if (NetIsolatedTest::run("--isolated-allocation=service-outgoing", 25000) != 0)
     {
         throw std::runtime_error("service outgoing boundary or lifecycle failed");
     }
     netTestCheckpoint();
 }
 
-#define NET_SERVICE_PROXY_NO_MAIN
-#define NET_SERVICE_PROXY_NO_HEAP
-
-#ifndef NET_SERVICE_PROXY_NO_MAIN
-int main()
-{
-    try
-    {
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_SERVICE_PROXY_NO_HEAP)
-        _CrtMemState before = {}, after = {};
-        _CrtMemCheckpoint(&before);
-#endif
-        if (!NetSenderServiceProxyTest::run())
-        {
-            return 1;
-        }
-
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NET_SERVICE_PROXY_NO_HEAP)
-        _CrtMemCheckpoint(&after);
-        const long long blocks = static_cast<long long>(after.lCounts[_NORMAL_BLOCK]) - before.lCounts[_NORMAL_BLOCK];
-        const long long bytes = static_cast<long long>(after.lSizes[_NORMAL_BLOCK]) - before.lSizes[_NORMAL_BLOCK];
-        if (blocks != 0 || bytes != 0)
-        {
-            std::printf("Service proxy heap blocks=%lld bytes=%lld FAIL\n", blocks, bytes);
-            return 2;
-        }
-#endif
-        std::puts("Service proxy fixed FIFO, budget and exception recovery PASS");
-        return 0;
-    }
-    catch (...)
-    {
-        return 3;
-    }
-}
-
-#endif
-
-#undef NET_SERVICE_PROXY_NO_MAIN
-#undef NET_SERVICE_PROXY_NO_HEAP
-
 void NetWorkConcurrencyTestCases::serviceProxyLifecycle()
 {
-    if (!NetSenderServiceProxyTest::run())
+    if (NetIsolatedTest::run("--isolated-allocation=service-proxy", 25000) != 0)
     {
         throw std::runtime_error("service proxy bounded FIFO or lifecycle failed");
     }
     netTestCheckpoint();
 }
-
-#define NET_SERVICE_CLOCK_NO_MAIN
-
-#ifndef NET_SERVICE_CLOCK_NO_MAIN
-int main()
-{
-    try
-    {
-        if (!NetSenderServiceGatewayTest::clockBoundary())
-        {
-            return 1;
-        }
-        std::puts("Service callback clock future/equal/timeout boundaries PASS");
-        return 0;
-    }
-    catch (...)
-    {
-        return 2;
-    }
-}
-
-#endif
-
-#undef NET_SERVICE_CLOCK_NO_MAIN
 
 void NetWorkConcurrencyTestCases::serviceCallbackClock()
 {
@@ -2561,349 +2644,33 @@ void NetWorkConcurrencyTestCases::serviceCallbackClock()
     netTestCheckpoint();
 }
 
-// 与NetWorkHostBridge.cpp注释main同源，进程内回归不替换全局堆钩子。
-#define NET_WORK_HOST_NO_MAIN
-#define NET_WORK_HOST_NO_HEAP
-#include <CSystem/CSystemAPI.h>
-
-#ifndef NET_WORK_HOST_NO_MAIN
-int main()
-{
-    const int32_t result = NetWorkHostBridgeTest::audit();
-    if (result == 0) { std::printf("PASS\n"); }
-    return result;
-}
-
-#endif
-#undef NET_WORK_HOST_NO_MAIN
-#undef NET_WORK_HOST_NO_HEAP
-#undef HOST_CHECK
-
 void NetWorkConcurrencyTestCases::hostBridgeLifecycle()
 {
-    if (NetWorkHostBridgeTest::audit() != 0)
-    {
-        throw std::runtime_error("native host bridge lifetime or isolation audit failed");
-    }
+    NetWorkHostBridgeTest::run();
     netTestCheckpoint();
 }
-
-#define NATIVE_CLEANUP_NO_MAIN
-#define NATIVE_CLEANUP_NO_HEAP
-#include <CStringManager/CStringManagerAPI.h>
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-#include <crtdbg.h>
-// 测试专用分配预算：-1不限，0开始拒绝普通堆分配
-static std::atomic<int32_t> s_cleanupRejectAfter(-1);
-// 当前注入窗口观察到的普通堆分配次数
-static std::atomic<uint32_t> s_cleanupAllocations(0);
-/** 隔离main统计或拒绝普通堆分配
-@param [in] operation CRT操作
-@param [in] pointer CRT传入的堆块，只在钩子返回前借用；本用例未使用时忽略
-@param [in] size CRT请求的字节数，是否参与注入判定由本用例决定
-@param [in] block CRT堆块类别，只对普通业务堆块注入
-@param [in] request CRT分配序号，本用例不使用
-@param [in] filename CRT传入的来源文件名，本用例不读取
-@param [in] line 来源代码行号，本用例不使用
-@return 非零允许分配，0拒绝
-*/
-static int __cdecl CleanupMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
-{
-    (void)pointer;
-    (void)size;
-    (void)request;
-    (void)filename;
-    (void)line;
-    if ((operation == _HOOK_ALLOC || operation == _HOOK_REALLOC) && block == _NORMAL_BLOCK)
-    {
-        ++s_cleanupAllocations;
-        if (s_cleanupRejectAfter == 0)
-        {
-            return 0;
-        }
-        if (s_cleanupRejectAfter > 0)
-        {
-            --s_cleanupRejectAfter;
-        }
-    }
-    return 1;
-}
-
-#endif
-
-/** 在独占测试目录检查Unicode临时文件的低内存关闭和工作线程回收
-@return 是否全部通过
-*/
-static bool NativeCleanupAudit()
-{
-    uint32_t checks = 0;
-#define CLEANUP_CHECK(value) do { ++checks; if (!(value)) { std::printf("Native cleanup line=%d FAIL\n", __LINE__); return false; } } while (0)
-    NetWorkFilePools invalidPools;
-    invalidPools.m_entries.initialCapacity = 2;
-    invalidPools.m_entries.maximumCapacity = 1;
-    CLEANUP_CHECK(NetNativeFileIo::configurePools(invalidPools) == NI_INVALID_ARGUMENT);
-    invalidPools = NetWorkFilePools();
-    invalidPools.m_queue.maximumCapacity = 0;
-    CLEANUP_CHECK(NetNativeFileIo::configurePools(invalidPools) == NI_INVALID_ARGUMENT);
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-    for (int32_t allocation = 0; allocation < 12; ++allocation)
-    {
-        NetWorkFilePools pools;
-        s_cleanupRejectAfter = allocation;
-        const _CRT_ALLOC_HOOK oldHook = _CrtSetAllocHook(CleanupMemoryHook);
-        const int32_t result = NetNativeFileIo::configurePools(pools);
-        _CrtSetAllocHook(oldHook);
-        s_cleanupRejectAfter = -1;
-        CLEANUP_CHECK(result == NI_NO_MEMORY || result == NI_OK);
-    }
-#endif
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-    {
-        NetFileIoState cold;
-        CLEANUP_CHECK(cold.m_admission.load() == 0);
-        bool escaped = false;
-        s_cleanupRejectAfter = 0;
-        s_cleanupAllocations = 0;
-        const _CRT_ALLOC_HOOK oldHook = _CrtSetAllocHook(CleanupMemoryHook);
-        try
-        {
-            cold.stop();
-            cold.stop();
-        }
-        catch (...)
-        {
-            escaped = true;
-        }
-        _CrtSetAllocHook(oldHook);
-        s_cleanupRejectAfter = -1;
-        CLEANUP_CHECK(!escaped && cold.m_stop.load() && s_cleanupAllocations == 0);
-    }
-#endif
-    const std::string path = CSystem::canonicalPathUtf8(CStringManager::UnicodeToUtf8(L"native-cleanup-\u6e05\u7406.tmp"), false);
-    const std::wstring wide = CStringManager::Utf8ToUnicode(path);
-    CLEANUP_CHECK(!path.empty() && !CSystem::fileExists(wide));
-    for (uint32_t mode = 0; mode < 3; ++mode)
-    {
-        std::unique_ptr<NetFileIoHandle> file(new NetFileIoHandle());
-        CLEANUP_CHECK(file->openTemporary(path.c_str()) && CSystem::fileExists(wide));
-        bool escaped = false;
-        bool cleaned = false;
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-        s_cleanupRejectAfter = 0;
-        s_cleanupAllocations = 0;
-        const _CRT_ALLOC_HOOK oldHook = _CrtSetAllocHook(CleanupMemoryHook);
-#endif
-        try
-        {
-            if (mode == 0)
-            {
-                cleaned = file->close() && file->close();
-            }
-            else
-            {
-                file.reset();
-                cleaned = true;
-            }
-        }
-        catch (...)
-        {
-            escaped = true;
-        }
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-        _CrtSetAllocHook(oldHook);
-        s_cleanupRejectAfter = -1;
-        CLEANUP_CHECK(s_cleanupAllocations == 0);
-#endif
-        CLEANUP_CHECK(!escaped && cleaned && !CSystem::fileExists(wide));
-    }
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-    _CrtMemState before, after;
-    _CrtMemCheckpoint(&before);
-    uint32_t rejected = 0;
-    uint32_t accepted = 0;
-    for (int32_t position = 0; position < 80; ++position)
-    {
-        NetFileIoHandle file;
-        bool opened = false;
-        s_cleanupRejectAfter = position;
-        const _CRT_ALLOC_HOOK oldHook = _CrtSetAllocHook(CleanupMemoryHook);
-        try
-        {
-            opened = file.openTemporary(path.c_str());
-        }
-        catch (...)
-        {
-            // 创建路径的分配允许失败，但尚未取得临时文件删除责任。
-        }
-        _CrtSetAllocHook(oldHook);
-        s_cleanupRejectAfter = -1;
-        if (opened)
-        {
-            ++accepted;
-            CLEANUP_CHECK(CSystem::fileExists(wide));
-        }
-        else
-        {
-            ++rejected;
-            CLEANUP_CHECK(!CSystem::fileExists(wide));
-        }
-        CLEANUP_CHECK(file.close() && !CSystem::fileExists(wide));
-    }
-    _CrtMemCheckpoint(&after);
-    CLEANUP_CHECK(rejected != 0 && accepted != 0);
-    CLEANUP_CHECK(before.lCounts[_NORMAL_BLOCK] == after.lCounts[_NORMAL_BLOCK] && before.lSizes[_NORMAL_BLOCK] == after.lSizes[_NORMAL_BLOCK]);
-    std::printf("NATIVE_CLEANUP allocation_positions=80 rejected=%u accepted=%u cleanup_allocations=0 heap_delta=0\n", rejected, accepted);
-#endif
-    // 实际异步文件执行者持有临时句柄；在持续分配失败期间停止并释放。
-    NetNativeFileIo io;
-    CLEANUP_CHECK(io.init() == NI_OK);
-    NetFileIoRequest request = {};
-    request.operation = NET_FILE_IO_OPEN_TEMPORARY;
-    request.path = path.c_str();
-    CLEANUP_CHECK(io.nextRequestId(request.id) == NI_OK && io.submit(request) == NI_OK);
-    NetFileIoResult result = {};
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (io.peek(result) != NI_READY && std::chrono::steady_clock::now() < deadline)
-    {
-        CSystem::sleepPrecise(1);
-    }
-    CLEANUP_CHECK(result.id == request.id && result.result == NI_OK && result.file != 0);
-    CLEANUP_CHECK(io.consume(result.id) == NI_OK && CSystem::fileExists(wide));
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-    s_cleanupRejectAfter = 0;
-    const _CRT_ALLOC_HOOK oldHook = _CrtSetAllocHook(CleanupMemoryHook);
-#endif
-    const auto stopDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    io.stop();
-    while (!io.done() && std::chrono::steady_clock::now() < stopDeadline)
-    {
-        CSystem::sleepPrecise(1);
-    }
-    const bool done = io.done();
-#if defined(_WIN32) && defined(_DEBUG) && !defined(NATIVE_CLEANUP_NO_HEAP)
-    _CrtSetAllocHook(oldHook);
-    s_cleanupRejectAfter = -1;
-#endif
-    io.uninit();
-    CLEANUP_CHECK(done && !CSystem::fileExists(wide));
-    // 覆盖通知先到/执行者先等待两种时序；每次生命周期独立，不保留后台线程。
-    for (uint32_t round = 0; round < 16; ++round)
-    {
-        NetNativeFileIo idle;
-        CLEANUP_CHECK(idle.init() == NI_OK);
-        if ((round & 1U) != 0)
-        {
-            CSystem::sleepPrecise(1);
-        }
-        idle.stop();
-        idle.stop();
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!idle.done() && std::chrono::steady_clock::now() < until)
-        {
-            CSystem::sleepPrecise(1);
-        }
-        CLEANUP_CHECK(idle.done());
-        idle.uninit();
-    }
-    // 结果未consume前仍计入容量；执行者再快也不能使未消费结果无限增长。
-    for (uint32_t mode = 0; mode < 2; ++mode)
-    {
-        NetWorkFilePools pools;
-        const uint32_t capacity = mode == 0 ? 2048U : 128U;
-        if (mode == 0)
-        {
-            pools.m_entries.initialCapacity = 2;
-            pools.m_entries.maximumCapacity = capacity;
-        }
-        else
-        {
-            pools.m_bodies.m_classes[3].initialCapacity = 1;
-            pools.m_bodies.m_classes[3].maximumCapacity = capacity;
-        }
-        CLEANUP_CHECK(NetNativeFileIo::configurePools(pools) == NI_OK);
-        NetNativeFileIo bounded;
-        CLEANUP_CHECK(bounded.init() == NI_OK);
-        CLEANUP_CHECK(NetNativeFileIo::configurePools(pools) == NI_INVALID_STATE);
-        std::vector<uint8_t> input(mode == 0 ? 0 : 65536, 0x53);
-        for (uint32_t item = 0; item < capacity; ++item)
-        {
-            NetFileIoRequest queued = {};
-            queued.operation = mode == 0 ? NET_FILE_IO_SIZE : NET_FILE_IO_WRITE;
-            queued.file = UINT64_MAX;
-            queued.size = static_cast<uint32_t>(input.size());
-            queued.bytes = input.empty() ? nullptr : input.data();
-            CLEANUP_CHECK(bounded.nextRequestId(queued.id) == NI_OK && queued.id == item + 1);
-            CLEANUP_CHECK(bounded.submit(queued) == NI_OK);
-        }
-        NetFileIoRequest overflow = {};
-        overflow.operation = mode == 0 ? NET_FILE_IO_SIZE : NET_FILE_IO_WRITE;
-        overflow.size = static_cast<uint32_t>(input.size());
-        overflow.bytes = input.empty() ? nullptr : input.data();
-        CLEANUP_CHECK(bounded.nextRequestId(overflow.id) == NI_OK);
-        CLEANUP_CHECK(bounded.submit(overflow) == NI_LIMIT_EXCEEDED);
-        bounded.stop();
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!bounded.done() && std::chrono::steady_clock::now() < until)
-        {
-            CSystem::sleepPrecise(1);
-        }
-        CLEANUP_CHECK(bounded.done());
-        for (uint32_t item = 0; item < capacity; ++item)
-        {
-            NetFileIoResult completed = {};
-            CLEANUP_CHECK(bounded.peek(completed) == NI_READY && completed.id == item + 1);
-            CLEANUP_CHECK(completed.result == NI_NOT_FOUND || completed.result == NI_CANCELLED);
-            CLEANUP_CHECK(bounded.consume(completed.id) == NI_OK);
-        }
-        NetFileIoResult empty = {};
-        CLEANUP_CHECK(bounded.peek(empty) == NI_NEED_MORE);
-        CLEANUP_CHECK(bounded.submit(overflow) == NI_INVALID_STATE);
-        bounded.uninit();
-        CLEANUP_CHECK(NetNativeFileIo::configurePools(NetWorkFilePools()) == NI_OK);
-    }
-    std::printf("Native file cleanup checks=%u PASS\n", checks);
-    return true;
-#undef CLEANUP_CHECK
-}
-
-#ifndef NATIVE_CLEANUP_NO_MAIN
-int main()
-{
-    try
-    {
-        return NativeCleanupAudit() ? 0 : 1;
-    }
-    catch (...)
-    {
-        std::puts("Native file cleanup unexpected exception FAIL");
-        return 2;
-    }
-}
-
-#endif
-#undef NATIVE_CLEANUP_NO_MAIN
-#undef NATIVE_CLEANUP_NO_HEAP
 
 void NetWorkConcurrencyTestCases::nativeFileCleanup()
 {
-    if (!NativeCleanupAudit())
-    {
-        throw std::runtime_error("native temporary file cleanup audit failed");
-    }
+    NetNativeFileTestCases::cleanup();
     netTestCheckpoint();
 }
 
-#define CSTRING_CONVERSION_NO_MAIN
-#define CSTRING_CONVERSION_NO_HEAP
 #include <new>
+#if defined(_WIN32) && defined(_DEBUG)
+// 隔离审计子进程的调用线程；其他线程不读写下列串行故障预算。
+static std::atomic<uint32_t> s_allocationAuditOwner(0);
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #endif
-#if defined(_WIN32) && defined(_DEBUG) && !defined(CSTRING_CONVERSION_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 // 独立main串行调用编码接口，计数器不供其他线程访问。
 static int32_t s_conversionRejectAfter = -1;
+// 当前编码操作实际尝试的普通堆分配次数。
 static uint32_t s_conversionAllocations = 0;
+// 当前编码操作中达到正文规模的分配次数。
 static uint32_t s_conversionPayloadAllocations = 0;
 /** 对编码分配逐点持续拒绝，验证异常收敛和结果缓冲的唯一所有权
 @param [in] operation CRT操作
@@ -2917,6 +2684,11 @@ static uint32_t s_conversionPayloadAllocations = 0;
 */
 static int __cdecl ConversionMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
 {
+    if (s_allocationAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     (void)pointer;
     (void)request;
     (void)filename;
@@ -2945,7 +2717,7 @@ static int __cdecl ConversionMemoryHook(int operation, void* pointer, size_t siz
 /** 检查六种编码的内容、内嵌零、系统替代规则和低内存收敛
 @return 全部通过返回true
 */
-static bool CStringConversionAudit()
+bool NetWorkConcurrencyTestCases::stringConversionAudit()
 {
     uint32_t checks = 0;
 #define CONVERSION_CHECK(value) do { ++checks; if (!(value)) { std::printf("CString conversion line=%d FAIL\n", __LINE__); return false; } } while (0)
@@ -3000,7 +2772,7 @@ static bool CStringConversionAudit()
     CONVERSION_CHECK(invalidCount > 0);
     CONVERSION_CHECK(CStringManager::Utf8ToUnicode(invalid) == std::wstring(expectedInvalid, static_cast<size_t>(invalidCount)));
 #endif
-#if defined(_WIN32) && defined(_DEBUG) && !defined(CSTRING_CONVERSION_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
     uint32_t rejected = 0;
     uint32_t accepted = 0;
     uint32_t allocatorExceptions = 0;
@@ -3101,43 +2873,22 @@ static bool CStringConversionAudit()
 #undef CONVERSION_CHECK
 }
 
-#ifndef CSTRING_CONVERSION_NO_MAIN
-/** 独立回归入口；启用前解除整段注释，测试后恢复
-@return 零表示通过
-*/
-int main()
-{
-    try
-    {
-        return CStringConversionAudit() ? 0 : 1;
-    }
-    catch (...)
-    {
-        std::puts("CString conversion unexpected exception FAIL");
-        return 2;
-    }
-}
-
-#endif
-#undef CSTRING_CONVERSION_NO_MAIN
-#undef CSTRING_CONVERSION_NO_HEAP
-
 void NetWorkConcurrencyTestCases::stringConversion()
 {
-    if (!CStringConversionAudit())
+    if (NetIsolatedTest::run("--isolated-allocation=conversion", 25000) != 0)
     {
         throw std::runtime_error("string conversion audit failed");
     }
     netTestCheckpoint();
 }
 
-#define LIBUV_ACCEPT_NO_MAIN
-#define LIBUV_ACCEPT_NO_HEAP
-#if defined(_WIN32) && defined(_DEBUG) && !defined(LIBUV_ACCEPT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 // 仅独立main在唯一poll线程安装，业务回调不分配测试观测节点。
 static uint32_t s_acceptFaultMode = 0;
+// 当前接纳轮次实际拒绝分配的次数，不能以配置故障模式代替命中。
 static uint32_t s_acceptRejected = 0;
+// 已观察到连接对象分配，下一次map登记分配可被模式2拒绝。
 static bool s_acceptPeerAllocated = false;
 /** 只拒绝封装层连接对象或其紧随的map登记，第三方网络事件仍正常推进
 @param [in] operation CRT操作，其余参数沿用CRT原型
@@ -3151,6 +2902,11 @@ static bool s_acceptPeerAllocated = false;
 */
 static int __cdecl AcceptMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
 {
+    if (s_allocationAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     (void)pointer;
     (void)request;
     (void)filename;
@@ -3186,6 +2942,9 @@ static int __cdecl AcceptMemoryHook(int operation, void* pointer, size_t size, i
 static void AcceptConnected(void* context, uint64_t peer)
 {
     LibuvAcceptTestState* state = static_cast<LibuvAcceptTestState*>(context);
+    if (peer == 0 || state->m_connected >= 2 ||
+        (state->m_connected != 0 && peer <= state->m_peer)) { state->m_valid = false; }
+    else { state->m_peers[state->m_connected] = peer; }
     state->m_peer = peer;
     ++state->m_connected;
 }
@@ -3199,7 +2958,10 @@ static void AcceptConnected(void* context, uint64_t peer)
 static void AcceptData(void* context, uint64_t peer, const uint8_t* bytes, uint32_t size)
 {
     LibuvAcceptTestState* state = static_cast<LibuvAcceptTestState*>(context);
-    state->m_valid = state->m_valid && peer == state->m_peer && size != 0 && bytes != nullptr;
+    state->m_valid = state->m_valid && peer == state->m_peer && size != 0 && bytes != nullptr &&
+        state->m_connected != 0 && state->m_connected <= 2 &&
+        state->m_peerCloses[state->m_connected - 1] == 0;
+    if (!state->m_valid) { return; }
     for (uint32_t index = 0; index < size; ++index)
     {
         state->m_valid = state->m_valid && bytes[index] == static_cast<uint8_t>((state->m_received + index) % 251);
@@ -3224,9 +2986,18 @@ static void AcceptWritable(void* context, uint64_t peer)
 */
 static void AcceptClosed(void* context, uint64_t peer, int32_t reason)
 {
-    (void)peer;
     (void)reason;
-    ++static_cast<LibuvAcceptTestState*>(context)->m_closed;
+    LibuvAcceptTestState* state = static_cast<LibuvAcceptTestState*>(context);
+    ++state->m_closed;
+    for (uint32_t index = 0; index < (std::min)(state->m_connected, uint32_t(2)); ++index)
+    {
+        if (peer != 0 && state->m_peers[index] == peer)
+        {
+            if (++state->m_peerCloses[index] != 1) { state->m_valid = false; }
+            return;
+        }
+    }
+    state->m_valid = false;
 }
 
 /** 推进本用例的四个独占实例，不改变调用线程
@@ -3273,7 +3044,7 @@ static bool LibuvAcceptRound(uint32_t mode)
         const uint32_t port = LibuvTcp::hostLocalPort(hosts[0]);
         uint64_t peer = 0;
         ACCEPT_CHECK(LibuvTcp::hostConnect(hosts[1], "127.0.0.1", port, &peer) == 0);
-#if defined(_WIN32) && defined(_DEBUG) && !defined(LIBUV_ACCEPT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
         if (mode != 0)
         {
             s_acceptFaultMode = mode;
@@ -3289,15 +3060,27 @@ static bool LibuvAcceptRound(uint32_t mode)
             }
             s_acceptFaultMode = 0;
             ACCEPT_CHECK(s_acceptRejected != 0 && states[0].m_connected == 0 && states[1].m_connected == 1);
+            const auto rejectedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (states[1].m_closed == 0 && std::chrono::steady_clock::now() < rejectedDeadline)
+            {
+                AcceptTick(hosts);
+            }
+            ACCEPT_CHECK(states[1].closedOnce() && states[0].m_connected == 0 && states[0].m_closed == 0 && std::chrono::steady_clock::now() < rejectedDeadline);
+            ACCEPT_CHECK(LibuvTcp::hostDestroy(hosts[1]) == 0);
+            hosts[1] = nullptr;
+            states[1] = LibuvAcceptTestState();
+            ACCEPT_CHECK(LibuvTcp::hostCreate(nullptr, &states[1], AcceptConnected, AcceptData,
+                AcceptWritable, AcceptClosed, &hosts[1]) == 0);
+            ACCEPT_CHECK(LibuvTcp::hostConnect(hosts[1], "127.0.0.1", port, &peer) == 0);
         }
 #endif
-        // 不创建第二个连接刺激事件；只在资源恢复后poll，第一条连接必须能自行接纳。
+        // 资源不足时拒绝该连接；恢复后新连接须能接纳，后续满员拒绝不得破坏已有连接。
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while ((states[0].m_connected != 1 || states[1].m_connected != 1) && std::chrono::steady_clock::now() < deadline)
         {
             AcceptTick(hosts);
         }
-        ACCEPT_CHECK(states[0].m_connected == 1 && states[1].m_connected == 1);
+        ACCEPT_CHECK(states[0].m_connected == 1 && states[1].m_connected == 1 && std::chrono::steady_clock::now() < deadline);
         uint8_t bytes[16384];
         for (uint32_t index = 0; index < sizeof(bytes); ++index)
         {
@@ -3309,7 +3092,7 @@ static bool LibuvAcceptRound(uint32_t mode)
         {
             AcceptTick(hosts);
         }
-        ACCEPT_CHECK(states[0].m_valid && states[0].m_received == sizeof(bytes));
+        ACCEPT_CHECK(states[0].m_valid && states[0].m_received == sizeof(bytes) && std::chrono::steady_clock::now() < deadline);
         const uint64_t firstPeer = states[0].m_peer;
         ACCEPT_CHECK(LibuvTcp::hostConnect(hosts[2], "127.0.0.1", port, &peer) == 0);
         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -3317,21 +3100,21 @@ static bool LibuvAcceptRound(uint32_t mode)
         {
             AcceptTick(hosts);
         }
-        ACCEPT_CHECK(states[2].m_closed == 1 && states[0].m_closed == 0 && LibuvTcp::hostPeerCount(hosts[0]) == 1);
+        ACCEPT_CHECK(states[2].m_closed == 1 && states[0].m_closed == 0 && LibuvTcp::hostPeerCount(hosts[0]) == 1 && std::chrono::steady_clock::now() < deadline);
         ACCEPT_CHECK(LibuvTcp::hostClose(hosts[0], firstPeer, 0) == 0);
         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while ((states[0].m_closed != 1 || states[1].m_closed != 1) && std::chrono::steady_clock::now() < deadline)
         {
             AcceptTick(hosts);
         }
-        ACCEPT_CHECK(states[0].m_closed == 1 && states[1].m_closed == 1 && LibuvTcp::hostPeerCount(hosts[0]) == 0);
+        ACCEPT_CHECK(states[0].m_closed == 1 && states[1].m_closed == 1 && LibuvTcp::hostPeerCount(hosts[0]) == 0 && std::chrono::steady_clock::now() < deadline);
         ACCEPT_CHECK(LibuvTcp::hostConnect(hosts[3], "127.0.0.1", port, &peer) == 0);
         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (states[0].m_connected != 2 && std::chrono::steady_clock::now() < deadline)
         {
             AcceptTick(hosts);
         }
-        ACCEPT_CHECK(states[0].m_connected == 2 && states[0].m_peer > firstPeer);
+        ACCEPT_CHECK(states[0].m_connected == 2 && states[0].m_peer > firstPeer && std::chrono::steady_clock::now() < deadline);
     } while (false);
     for (uint32_t index = 4; index != 0; --index)
     {
@@ -3340,7 +3123,11 @@ static bool LibuvAcceptRound(uint32_t mode)
             valid = false;
         }
     }
-    valid = valid && states[0].m_closed == states[0].m_connected && states[0].m_valid;
+    for (uint32_t index = 0; index < 4; ++index)
+    {
+        valid = valid && states[index].m_valid && states[index].m_closed == states[index].m_connected &&
+            (states[index].m_connected == 0 || states[index].closedOnce());
+    }
     std::printf("Libuv accept mode=%u checks=%u received=%llu %s\n", mode, checks,
         static_cast<unsigned long long>(states[0].m_received), valid ? "PASS" : "FAIL");
     return valid;
@@ -3350,13 +3137,32 @@ static bool LibuvAcceptRound(uint32_t mode)
 /** 执行真实TCP恢复及Debug逐层分配拒绝
 @return 是否全部通过
 */
-static bool LibuvAcceptAudit()
+bool NetWorkConcurrencyTestCases::libuvAcceptRecoveryAudit()
 {
+    // 八种错误均不能冒充逐连接终态完整；回调观察不分配，也不能在无效输入上解引用空正文。
+    for (uint32_t fault = 0; fault < 9; ++fault)
+    {
+        LibuvAcceptTestState observed;
+        AcceptConnected(&observed, 7);
+        AcceptClosed(&observed, 7, 0);
+        AcceptConnected(&observed, fault == 4 ? 7 : (fault == 5 ? 0 : 8));
+        if (fault != 2) { AcceptClosed(&observed, fault == 1 ? 7 : (fault == 3 ? 9 : 8), 0); }
+        if (fault == 6) { AcceptClosed(&observed, 8, 0); }
+        const uint8_t byte = 0;
+        if (fault == 7) { AcceptData(&observed, 8, &byte, 1); }
+        if (fault == 8) { AcceptData(&observed, 8, nullptr, 1); }
+        if (observed.closedOnce() != (fault == 0))
+        {
+            std::printf("Libuv accept observer fault=%u FAIL\n", fault);
+            return false;
+        }
+    }
+
     if (!LibuvAcceptRound(0))
     {
         return false;
     }
-#if defined(_WIN32) && defined(_DEBUG) && !defined(LIBUV_ACCEPT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
     for (uint32_t mode = 1; mode <= 2; ++mode)
     {
         _CrtMemState before, after;
@@ -3377,34 +3183,17 @@ static bool LibuvAcceptAudit()
     return true;
 }
 
-#ifndef LIBUV_ACCEPT_NO_MAIN
-/** 独立测试入口，正式库中整段保持注释
-@return 零表示通过
-*/
-int main()
-{
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    return LibuvAcceptAudit() ? 0 : 1;
-}
-
-#endif
-
-#undef LIBUV_ACCEPT_NO_MAIN
-#undef LIBUV_ACCEPT_NO_HEAP
-
 void NetWorkConcurrencyTestCases::libuvAcceptRecovery()
 {
-    if (!LibuvAcceptAudit())
+    if (NetIsolatedTest::run("--isolated-allocation=accept", 25000) != 0)
     {
         throw std::runtime_error("libuv accept recovery or capacity audit failed");
     }
     netTestCheckpoint();
 }
 
-#define LIBUV_LIFECYCLE_NO_MAIN
-#define LIBUV_LIFECYCLE_NO_HEAP
 #include <memory>
-#if defined(_WIN32) && defined(_DEBUG) && !defined(LIBUV_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 // 独立main唯一调用线程使用，不与其他CRT故障注入并行。
 static uint32_t s_lifecycleAllocations = 0;
@@ -3420,6 +3209,11 @@ static uint32_t s_lifecycleAllocations = 0;
 */
 static int __cdecl LifecycleMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
 {
+    if (s_allocationAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     (void)pointer;
     (void)size;
     (void)request;
@@ -3438,7 +3232,7 @@ static int __cdecl LifecycleMemoryHook(int operation, void* pointer, size_t size
 /** 验证未启动和已监听实例在内存耗尽时仍能停止、收敛和析构
 @return 全部通过为true
 */
-static bool LibuvLifecycleAudit()
+bool NetWorkConcurrencyTestCases::libuvLifecycleAudit()
 {
     uint32_t checks = 0;
 #define LIFECYCLE_CHECK(value) { ++checks; if (!(value)) { std::printf("Libuv lifecycle line=%d FAIL\n", __LINE__); return false; } }
@@ -3451,7 +3245,7 @@ static bool LibuvLifecycleAudit()
         }
         bool escaped = false;
         bool released = false;
-#if defined(_WIN32) && defined(_DEBUG) && !defined(LIBUV_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
         s_lifecycleAllocations = 0;
         const _CRT_ALLOC_HOOK old = _CrtSetAllocHook(LifecycleMemoryHook);
 #endif
@@ -3477,7 +3271,7 @@ static bool LibuvLifecycleAudit()
         {
             escaped = true;
         }
-#if defined(_WIN32) && defined(_DEBUG) && !defined(LIBUV_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
         _CrtSetAllocHook(old);
         LIFECYCLE_CHECK(s_lifecycleAllocations == 0);
 #endif
@@ -3488,33 +3282,16 @@ static bool LibuvLifecycleAudit()
 #undef LIFECYCLE_CHECK
 }
 
-#ifndef LIBUV_LIFECYCLE_NO_MAIN
-/** 独立测试入口；正式库保留整段注释
-@return 零表示成功
-*/
-int main()
-{
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    return LibuvLifecycleAudit() ? 0 : 1;
-}
-
-#endif
-
-#undef LIBUV_LIFECYCLE_NO_MAIN
-#undef LIBUV_LIFECYCLE_NO_HEAP
-
 void NetWorkConcurrencyTestCases::libuvLifecycle()
 {
-    if (!LibuvLifecycleAudit())
+    if (NetIsolatedTest::run("--isolated-allocation=libuv-lifecycle", 25000) != 0)
     {
         throw std::runtime_error("libuv lifecycle audit failed");
     }
     netTestCheckpoint();
 }
 
-#define WORK_LIFECYCLE_NO_MAIN
-#define WORK_LIFECYCLE_NO_HEAP
-#if defined(_WIN32) && defined(_DEBUG) && !defined(WORK_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 // 独立main只在本调用线程故障注入，不与后台任务或其他注入并行。
 static uint32_t s_workAllocations = 0;
@@ -3530,6 +3307,11 @@ static uint32_t s_workAllocations = 0;
 */
 static int __cdecl WorkLifecycleMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
 {
+    if (s_allocationAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     (void)pointer;
     (void)size;
     (void)request;
@@ -3618,17 +3400,19 @@ static void WorkLifecycleClosed(void* context, uint64_t generation, int32_t reas
 /** 验证第一次使用同步门时即使内存不足，也可关闭、观察和销毁未连接客户端
 @return 全部独立预期成立为true
 */
-static bool NetWorkLifecycleAudit()
+bool NetWorkConcurrencyTestCases::workLifecycleAudit()
 {
+
     uint32_t checks = 0;
     s_workUnexpectedCallbacks = 0;
 #define WORK_LIFECYCLE_CHECK(value) { ++checks; if (!(value)) { std::printf("Work lifecycle line=%d FAIL\n", __LINE__); return false; } }
     for (uint32_t round = 0; round < 16; ++round)
     {
-#if defined(_WIN32) && defined(_DEBUG) && !defined(WORK_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
         _CrtMemState before = {};
         _CrtMemCheckpoint(&before);
 #endif
+
         NetWorkClientCallbacks callbacks = {};
         callbacks.structSize = sizeof(callbacks);
         callbacks.version = 1;
@@ -3637,64 +3421,74 @@ static bool NetWorkLifecycleAudit()
         callbacks.frame = WorkLifecycleFrame;
         callbacks.closed = WorkLifecycleClosed;
         NetWorkClientHandle client = nullptr;
+
         WORK_LIFECYCLE_CHECK(NetWork::instance().clientCreate(&callbacks, &client) == NI_OK && client != nullptr);
         uint64_t generation = 99;
         int32_t ready = 99;
-#if defined(_WIN32) && defined(_DEBUG) && !defined(WORK_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
         s_workAllocations = 0;
         const _CRT_ALLOC_HOOK old = _CrtSetAllocHook(WorkLifecycleMemoryHook);
 #endif
+
         const int32_t closed = NetWork::instance().clientClose(client, NI_CANCELLED);
+
         const int32_t repeated = NetWork::instance().clientClose(client, NI_INVALID_STATE);
+
         const int32_t state = NetWork::instance().clientState(client, &generation, &ready);
+
         const int32_t polled = NetWork::instance().clientPoll(client);
+
         const int32_t destroyed = NetWork::instance().clientDestroy(client);
-#if defined(_WIN32) && defined(_DEBUG) && !defined(WORK_LIFECYCLE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
         _CrtSetAllocHook(old);
         _CrtMemState after = {};
         _CrtMemCheckpoint(&after);
+
         WORK_LIFECYCLE_CHECK(s_workAllocations == 0);
         WORK_LIFECYCLE_CHECK(before.lCounts[_NORMAL_BLOCK] == after.lCounts[_NORMAL_BLOCK] && before.lSizes[_NORMAL_BLOCK] == after.lSizes[_NORMAL_BLOCK]);
 #endif
         WORK_LIFECYCLE_CHECK(closed == NI_OK && repeated == NI_OK && state == NI_OK && polled == NI_OK && destroyed == NI_OK);
         WORK_LIFECYCLE_CHECK(generation == 0 && ready == 0 && s_workUnexpectedCallbacks == 0);
     }
+    // 覆盖RPC会话和路由两处大正文缓存；清理必须在零分配预算下擦除并回收。
+    NetSessionState session;
+    NetEndpointRouterState router(nullptr, nullptr, NetEndpointPools());
+    session.m_payloadRetentionBytes = 0;
+    router.m_payloadRetentionBytes = 0;
+    session.m_payload.assign(8192, 0x53);
+    router.m_payload.assign(8192, 0x53);
+#if defined(_WIN32) && defined(_DEBUG)
+    s_workAllocations = 0;
+    const _CRT_ALLOC_HOOK previous = _CrtSetAllocHook(WorkLifecycleMemoryHook);
+#endif
+    session.clearPayload();
+    router.clearPayload();
+#if defined(_WIN32) && defined(_DEBUG)
+    _CrtSetAllocHook(previous);
+    WORK_LIFECYCLE_CHECK(s_workAllocations == 0);
+#endif
+    WORK_LIFECYCLE_CHECK(session.m_payload.empty() && session.m_payload.capacity() == 0);
+    WORK_LIFECYCLE_CHECK(router.m_payload.empty() && router.m_payload.capacity() == 0);
     std::printf("Work lifecycle cold close/state/destroy checks=%u PASS\n", checks);
     return true;
 #undef WORK_LIFECYCLE_CHECK
 }
 
-#ifndef WORK_LIFECYCLE_NO_MAIN
-/** 独立测试入口；正式库保留整段注释
-@return 零表示成功
-*/
-int main()
-{
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    return NetWorkLifecycleAudit() ? 0 : 1;
-}
-
-#endif
-
-#undef WORK_LIFECYCLE_NO_MAIN
-#undef WORK_LIFECYCLE_NO_HEAP
-
 void NetWorkConcurrencyTestCases::workLifecycle()
 {
-    if (!NetWorkLifecycleAudit())
+    if (NetIsolatedTest::run("--isolated-allocation=work-lifecycle", 25000) != 0)
     {
         throw std::runtime_error("NetWork lifecycle audit failed");
     }
     netTestCheckpoint();
 }
 
-#define CSTRING_FORMAT_NO_MAIN
-#define CSTRING_FORMAT_NO_HEAP
 #include <clocale>
-#if defined(_WIN32) && defined(_DEBUG) && !defined(CSTRING_FORMAT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 // 单线程main的持续故障位置，不与后台任务或其他CRT注入并行。
 static uint32_t s_formatRemaining = 0;
+// 当前格式化场景实际拒绝的普通堆分配次数。
 static uint32_t s_formatRejected = 0;
 /** 从指定普通堆分配开始持续拒绝
 @param [in] operation 本次操作
@@ -3708,6 +3502,11 @@ static uint32_t s_formatRejected = 0;
 */
 static int __cdecl FormatMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
 {
+    if (s_allocationAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     (void)pointer;
     (void)size;
     (void)request;
@@ -3730,8 +3529,15 @@ static int __cdecl FormatMemoryHook(int operation, void* pointer, size_t size, i
 /** 验证四个Format重载的独立预期、输入别名、宽文本和分配失败
 @return 全部检查通过为true
 */
-static bool CStringFormatAudit()
+bool NetWorkConcurrencyTestCases::stringFormatAudit()
 {
+#ifndef _WIN32
+    // 独立子进程采用系统UTF-8 locale，不改变外层用例的全局locale。
+    if (std::setlocale(LC_CTYPE, "") == nullptr)
+    {
+        return false;
+    }
+#endif
     uint32_t checks = 0;
 #define FORMAT_CHECK(value) { ++checks; if (!(value)) { std::printf("CString format line=%d FAIL\n", __LINE__); return false; } }
     FORMAT_CHECK(CStringManager::Format("%s:%04d:%.2f", "value", 7, 1.25) == "value:0007:1.25");
@@ -3766,7 +3572,7 @@ static bool CStringFormatAudit()
     CStringManager::Format(format, static_cast<const char*>(nullptr));
     CStringManager::Format(wideFormat, static_cast<const wchar_t*>(nullptr));
     FORMAT_CHECK(format.empty() && wideFormat.empty());
-#if defined(_WIN32) && defined(_DEBUG) && !defined(CSTRING_FORMAT_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
     uint32_t rejected = 0;
     uint32_t accepted = 0;
     const std::string expected = std::string(4095, '0') + "7";
@@ -3815,44 +3621,20 @@ static bool CStringFormatAudit()
 #undef FORMAT_CHECK
 }
 
-#ifndef CSTRING_FORMAT_NO_MAIN
-/** 独立测试入口，正式库保留整段注释
-@return 零表示成功
-*/
-int main()
-{
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-#ifndef _WIN32
-    // ?CRT????????????locale????main????UTF-8 locale?
-    if (std::setlocale(LC_CTYPE, "C.UTF-8") == nullptr)
-    {
-        std::puts("UTF-8 test locale unavailable");
-        return 1;
-    }
-#endif
-    return CStringFormatAudit() ? 0 : 1;
-}
-
-#endif
-
-#undef CSTRING_FORMAT_NO_MAIN
-#undef CSTRING_FORMAT_NO_HEAP
-
 void NetWorkConcurrencyTestCases::stringFormat()
 {
-    if (!CStringFormatAudit())
+    if (NetIsolatedTest::run("--isolated-allocation=format", 25000) != 0)
     {
         throw std::runtime_error("CString format audit failed");
     }
     netTestCheckpoint();
 }
 
-#define SYSTEM_LEASE_NO_MAIN
-#define SYSTEM_LEASE_NO_HEAP
-#if defined(_WIN32) && defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
 // 独立main的CRT故障注入，不与其他业务线程同时运行。
 static uint32_t s_leaseRemaining = 0;
+// 当前租约场景实际拒绝的普通堆分配次数。
 static uint32_t s_leaseRejected = 0;
 /** 从指定普通堆分配位置开始持续拒绝
 @param [in] operation 分配操作
@@ -3866,6 +3648,11 @@ static uint32_t s_leaseRejected = 0;
 */
 static int __cdecl LeaseMemoryHook(int operation, void* pointer, size_t size, int block, long request, const unsigned char* filename, int line)
 {
+    if (s_allocationAuditOwner.load(std::memory_order_relaxed) != CSystem::SystemThreadId())
+    {
+        return 1;
+    }
+
     (void)pointer;
     (void)size;
     (void)request;
@@ -3888,14 +3675,14 @@ static int __cdecl LeaseMemoryHook(int operation, void* pointer, size_t size, in
 /** 使用测试专属名称验证租约取得失败回滚、就绪及释放，不操作正式网关租约
 @return 所有检查通过为true；非Windows平台本main暂不作为运行验证
 */
-static bool SystemLeaseAudit()
+bool NetWorkConcurrencyTestCases::processLeaseResourcesAudit()
 {
 #ifdef _WIN32
     uint32_t checks = 0;
     uint32_t failures = 0;
     uint32_t successes = 0;
 #define LEASE_CHECK(value) { ++checks; if (!(value)) { std::printf("System lease line=%d FAIL\n", __LINE__); return false; } }
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
     // CRT首次处理分配异常会建立自身常驻资源；先单独触发，不把它计为租约泄漏。
     std::string warm;
     const _CRT_ALLOC_HOOK previous = _CrtSetAllocHook(LeaseMemoryHook);
@@ -3906,7 +3693,7 @@ static bool SystemLeaseAudit()
     for (uint32_t position = 0; position < 32; ++position)
     {
         const std::string isolated = std::to_string(CSystem::currentProcessPid()) + "." + std::to_string(position);
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
         _CrtMemState before = {};
         _CrtMemCheckpoint(&before);
         DWORD handlesBefore = 0;
@@ -3917,7 +3704,7 @@ static bool SystemLeaseAudit()
         {
             std::vector<uint64_t> state;
             int32_t acquired = -99;
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
             s_leaseRemaining = position;
             s_leaseRejected = 0;
             const _CRT_ALLOC_HOOK old = _CrtSetAllocHook(LeaseMemoryHook);
@@ -3930,7 +3717,7 @@ static bool SystemLeaseAudit()
             {
                 escaped = true;
             }
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
             _CrtSetAllocHook(old);
 #endif
             if (acquired == 1)
@@ -3947,20 +3734,20 @@ static bool SystemLeaseAudit()
                 ++failures;
                 valid = acquired == -1 && state.empty() && !CSystem::isProcessLeaseReady(name, CSystem::currentProcessPid());
             }
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
             s_leaseRemaining = 0;
             s_leaseRejected = 0;
             const _CRT_ALLOC_HOOK cleanupHook = _CrtSetAllocHook(LeaseMemoryHook);
 #endif
             CSystem::releaseProcessLease(state);
             CSystem::releaseProcessLease(state);
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
             _CrtSetAllocHook(cleanupHook);
             valid = valid && s_leaseRejected == 0;
 #endif
             valid = valid && state.empty() && !CSystem::isProcessLeaseReady(name, CSystem::currentProcessPid());
         }
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
         DWORD handlesAfter = 0;
         LEASE_CHECK(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter) != FALSE && handlesBefore == handlesAfter);
         _CrtMemState after = {};
@@ -3969,7 +3756,7 @@ static bool SystemLeaseAudit()
 #endif
         LEASE_CHECK(!escaped && valid);
     }
-#if defined(_DEBUG) && !defined(SYSTEM_LEASE_NO_HEAP)
+#if defined(_DEBUG)
     LEASE_CHECK(failures != 0 && successes != 0);
 #else
     LEASE_CHECK(failures == 0 && successes == 32);
@@ -3983,28 +3770,83 @@ static bool SystemLeaseAudit()
 #endif
 }
 
-#ifndef SYSTEM_LEASE_NO_MAIN
-/** 独立测试入口；正式库保留整段注释
-@return 零表示成功
-*/
-int main()
-{
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    return SystemLeaseAudit() ? 0 : 1;
-}
-
-#endif
-
-#undef SYSTEM_LEASE_NO_MAIN
-#undef SYSTEM_LEASE_NO_HEAP
-
 void NetWorkConcurrencyTestCases::processLeaseResources()
 {
-    if (!SystemLeaseAudit())
+    if (NetIsolatedTest::run("--isolated-allocation=lease", 25000) != 0)
     {
         throw std::runtime_error("process lease resource audit failed");
     }
     netTestCheckpoint();
+}
+
+int32_t NetWorkConcurrencyTestCases::allocationAudit(const char* name)
+{
+#if defined(_WIN32) && defined(_DEBUG)
+    NetGatewayCrtHookScope hooks;
+    s_allocationAuditOwner.store(CSystem::SystemThreadId(), std::memory_order_relaxed);
+#endif
+    if (std::strcmp(name, "service-registration") == 0)
+    {
+        return NetSenderServiceQueueTest::registrationAudit();
+    }
+    if (std::strcmp(name, "file-protocol") == 0)
+    {
+        return NetInterfaceFileAuditTest::run() ? 0 : 1;
+    }
+    if (std::strcmp(name, "service-proxy") == 0)
+    {
+        return NetSenderServiceProxyTest::audit();
+    }
+    if (std::strcmp(name, "service-gateway") == 0 || std::strcmp(name, "service-outgoing") == 0)
+    {
+#if defined(_WIN32) && defined(_DEBUG)
+        _CrtMemState before = {}, after = {};
+        _CrtMemCheckpoint(&before);
+#endif
+        const bool valid = std::strcmp(name, "service-gateway") == 0 ?
+            NetSenderServiceGatewayTest::run() : NetSenderServiceOutgoingTest::run();
+        if (!valid)
+        {
+            return 1;
+        }
+#if defined(_WIN32) && defined(_DEBUG)
+        google::protobuf::ShutdownProtobufLibrary();
+        _CrtMemCheckpoint(&after);
+        const long long blocks = static_cast<long long>(after.lCounts[_NORMAL_BLOCK]) - before.lCounts[_NORMAL_BLOCK];
+        const long long bytes = static_cast<long long>(after.lSizes[_NORMAL_BLOCK]) - before.lSizes[_NORMAL_BLOCK];
+        if (blocks != 0 || bytes != 0)
+        {
+            std::printf("Service audit %s heap blocks=%lld bytes=%lld FAIL\n", name, blocks, bytes);
+            return 1;
+        }
+#endif
+        return 0;
+    }
+    if (std::strcmp(name, "conversion") == 0)
+    {
+        return stringConversionAudit() ? 0 : 1;
+    }
+    if (std::strcmp(name, "accept") == 0)
+    {
+        return libuvAcceptRecoveryAudit() ? 0 : 1;
+    }
+    if (std::strcmp(name, "libuv-lifecycle") == 0)
+    {
+        return libuvLifecycleAudit() ? 0 : 1;
+    }
+    if (std::strcmp(name, "work-lifecycle") == 0)
+    {
+        return workLifecycleAudit() ? 0 : 1;
+    }
+    if (std::strcmp(name, "format") == 0)
+    {
+        return stringFormatAudit() ? 0 : 1;
+    }
+    if (std::strcmp(name, "lease") == 0)
+    {
+        return processLeaseResourcesAudit() ? 0 : 1;
+    }
+    return 2;
 }
 
 void NetWorkConcurrencyTestCases::sharedWorkers()
@@ -4065,8 +3907,8 @@ void NetWorkConcurrencyTestCases::sharedWorkers()
                 WORKER_CHECK(!clients[index].m_bad.load());
                 ready += clients[index].m_ready.load();
             }
-            if (ready == 8) { break; }
             WORKER_CHECK(NetSenderSubmission::now() < deadline);
+            if (ready == 8) { break; }
             gateway.poll(); CSystem::Sleep(0);
         }
         std::set<uint32_t> workers;
@@ -4103,8 +3945,8 @@ void NetWorkConcurrencyTestCases::sharedWorkers()
                 WORKER_CHECK(!clients[index].m_bad.load());
                 results += clients[index].m_results.load();
             }
-            if (results == expectedTotal) { break; }
             WORKER_CHECK(NetSenderSubmission::now() < deadline);
+            if (results == expectedTotal) { break; }
             gateway.poll(); WORKER_CHECK(sink.respond(gateway)); CSystem::Sleep(0);
         }
         for (uint32_t index = 0; index < 8; ++index)

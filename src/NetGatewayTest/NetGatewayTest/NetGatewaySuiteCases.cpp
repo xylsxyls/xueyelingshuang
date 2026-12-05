@@ -1,4 +1,5 @@
-﻿#include "NetGatewaySuiteCases.h"
+﻿#include "NetInterface/NetInterfaceFileFlow.h"
+#include "NetGatewaySuiteCases.h"
 #include "NetInterfaceTestAccess.h"
 #include <algorithm>
 #include <cstring>
@@ -66,6 +67,20 @@ void NetGatewaySuiteCases::wireVector()
     NET_CHECK(decoder.feed(g_wire, sizeof(g_wire), used) == NI_READY);
     NET_CHECK(used == sizeof(g_wire));
     checkWireFrame(decoder);
+    for (uint32_t offset = 0; offset != 8; ++offset)
+    {
+        uint8_t storage[sizeof(g_wire) + 16];
+        std::memset(storage, 0xa5, sizeof(storage));
+        NET_CHECK(NetInterface::encode(source, storage + offset + 1, sizeof(g_wire), required) == NI_OK &&
+            required == sizeof(g_wire) && std::memcmp(storage + offset + 1, g_wire, sizeof(g_wire)) == 0);
+        for (size_t index = 0; index < sizeof(storage); ++index)
+        {
+            NET_CHECK((index >= offset + 1 && index < offset + 1 + sizeof(g_wire)) || storage[index] == 0xa5);
+        }
+        NetInterface unaligned;
+        NET_CHECK(unaligned.feed(storage + offset + 1, sizeof(g_wire), used) == NI_READY && used == sizeof(g_wire));
+        checkWireFrame(unaligned);
+    }
 }
 
 void NetGatewaySuiteCases::fragmentation()
@@ -307,9 +322,9 @@ void NetGatewaySuiteCases::streamingHash()
         0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
         0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
     NetInterfaceHashHandle hash = nullptr;
-    NET_CHECK(NetInterface::hashCreate(&hash) == NI_OK && hash != nullptr);
     try
     {
+        NET_CHECK(NetInterface::hashCreate(&hash) == NI_OK && hash != nullptr);
         uint8_t output[32];
         std::memset(output, 0x5a, sizeof(output));
         NET_CHECK(NetInterface::hashUpdate(hash, reinterpret_cast<const uint8_t*>("a"), 1) == NI_OK);
@@ -360,6 +375,140 @@ static NetInterfaceFrame FileFieldsFrame(const uint32_t fields[6], const uint8_t
     return frame;
 }
 
+/** 用独立流身份构造文件协议测试输入，不编码或复制正文
+@param [in] info 当前或故意陈旧的流身份
+@param [in] kind DATA/ACK/通知种类
+@param [in] bytes 借用至调用返回的正文
+@param [in] size 正文字节数
+@return 固定产品7的帧
+*/
+static NetInterfaceFrame FileReauthorizedFrame(const NetInterfaceFileInfo& info, uint16_t kind, const uint8_t* bytes, uint32_t size)
+{
+    NetInterfaceFrame value = {};
+    value.m_kind = kind; value.m_productId = 7; value.m_requestId = info.stream;
+    value.m_messageType = NI_FILE_DATA_TYPE; value.m_payload = bytes; value.m_payloadSize = size;
+    return value;
+}
+
+void NetGatewaySuiteCases::fileReauthorized()
+{
+    const uint32_t total = 3072, prefix = 1024;
+    std::vector<uint8_t> source(total), disk(total, 0x7f);
+    for (uint32_t index = 0; index < total; ++index) { source[index] = static_cast<uint8_t>(index * 13 + index / 17); }
+    NetInterfaceFileInfo old = {};
+    old.direction = 1; old.state = NI_FILE_TRANSFERRING; old.chunk = prefix; old.window = 2;
+    old.total = total; old.stream = UINT64_C(0xfedcba9876543210); old.expiresUtc = UINT64_C(4000000000);
+    old.transfer[0] = 0x17; old.scope[15] = 0x5b;
+    for (uint32_t index = 0; index < 32; ++index) { old.token[index] = static_cast<uint8_t>(index + 0x31); }
+    NET_CHECK(NetInterface::sha256(source.data(), total, old.hash, 32) == NI_OK);
+    {
+        NetInterfaceFileFlow sender(old, 7, true, 1000), receiver(old, 7, false, 1000);
+        NET_CHECK(sender.produced(0, source.data(), prefix) == NI_OK);
+        NetInterfaceFrame output = {};
+        NET_CHECK(sender.peekOutput(output) == NI_READY && receiver.accept(output) == NI_OK && sender.consumeOutput() == NI_OK);
+        uint64_t offset = 0;
+        uint32_t size = 0;
+        const uint8_t* bytes = nullptr;
+        NET_CHECK(receiver.writeRequest(offset, bytes, size) == NI_READY && offset == 0 && size == prefix);
+        std::memcpy(disk.data(), bytes, size);
+        NET_CHECK(receiver.written(offset, size, NI_OK) == NI_OK);
+        NET_CHECK(receiver.peekOutput(output) == NI_READY && sender.accept(output) == NI_OK && receiver.consumeOutput() == NI_OK);
+        NetInterfaceFileInfo acknowledged = {};
+        int32_t result = 0;
+        sender.snapshot(acknowledged, result);
+        NET_CHECK(result == NI_OK && acknowledged.offset == prefix);
+        // 第二块已收到但尚未持久化；恢复偏移只能仍为第一块末尾。
+        NET_CHECK(sender.produced(prefix, source.data() + prefix, prefix) == NI_OK);
+        NET_CHECK(sender.peekOutput(output) == NI_READY && receiver.accept(output) == NI_OK && sender.consumeOutput() == NI_OK);
+        receiver.snapshot(acknowledged, result);
+        NET_CHECK(result == NI_OK && acknowledged.offset == prefix);
+        sender.cancel(); receiver.cancel();
+    }
+    NetInterfaceFileInfo fresh = old;
+    fresh.offset = prefix;
+    ++fresh.stream;
+    fresh.token[0] ^= 0x5a;
+    // 业务层重新授权的输出作为输入边界；不伪造此处已经运行授权服务。
+    for (uint32_t scenario = 0; scenario < 3; ++scenario)
+    {
+        NetInterfaceFileFlow sender(fresh, 7, true, 2000), receiver(fresh, 7, false, 2000);
+        NET_CHECK(sender.prime(0, disk.data(), prefix) == NI_OK && receiver.prime(0, disk.data(), prefix) == NI_OK);
+        NetInterfaceFileAck ack = {};
+        ack.offset = prefix;
+        std::memcpy(ack.token, scenario == 0 ? fresh.token : old.token, 32);
+        uint8_t wire[88] = {};
+        NET_CHECK(NetInterfaceFile::encodeAck(ack, wire, sizeof(wire)) == NI_OK);
+        const NetInterfaceFrame stale = FileReauthorizedFrame(scenario == 0 ? old : fresh, NI_DATA_ACK, wire, sizeof(wire));
+        if (scenario < 2)
+        {
+            NET_CHECK(sender.accept(stale) == NI_PROTOCOL_ERROR);
+            NetInterfaceFileInfo snapshot = {};
+            int32_t result = 0;
+            sender.snapshot(snapshot, result);
+            NET_CHECK(result == NI_PROTOCOL_ERROR && snapshot.offset == prefix && snapshot.state != NI_FILE_COMPLETED);
+        }
+        else
+        {
+            NetInterfaceFileNotice notice = {};
+            notice.result = NI_CANCELLED;
+            std::memcpy(notice.token, old.token, 32);
+            std::memcpy(notice.transfer, old.transfer, 16);
+            uint8_t message[56] = {};
+            NET_CHECK(NetInterfaceFile::encodeNotice(notice, message, sizeof(message)) == NI_OK);
+            NetInterfaceFrame event = FileReauthorizedFrame(fresh, NI_EVENT, message, sizeof(message));
+            event.m_messageType = NI_FILE_CANCEL;
+            NET_CHECK(receiver.accept(event) == NI_PROTOCOL_ERROR);
+            uint64_t offset = 9;
+            uint32_t size = 9;
+            const uint8_t* bytes = nullptr;
+            NET_CHECK(receiver.writeRequest(offset, bytes, size) == NI_PROTOCOL_ERROR && bytes == nullptr);
+        }
+    }
+    // 干净新授权仍可完成，首个新写入必须从持久化前缀开始，最后才确认整文件。
+    NetInterfaceFileFlow sender(fresh, 7, true, 3000), receiver(fresh, 7, false, 3000);
+    NET_CHECK(sender.prime(0, disk.data(), prefix) == NI_OK && receiver.prime(0, disk.data(), prefix) == NI_OK);
+    uint64_t durable = prefix;
+    bool committed = false, finished = false;
+    for (uint32_t step = 0; step < 100; ++step)
+    {
+        uint64_t offset = 0;
+        uint32_t size = 0;
+        if (sender.readRequest(offset, size) == NI_READY)
+        {
+            NET_CHECK(offset >= prefix && offset + size <= total);
+            NET_CHECK(sender.produced(offset, source.data() + static_cast<size_t>(offset), size) == NI_OK);
+        }
+        NetInterfaceFrame output = {};
+        if (sender.peekOutput(output) == NI_READY)
+        {
+            NET_CHECK(receiver.accept(output) == NI_OK && sender.consumeOutput() == NI_OK);
+        }
+        const uint8_t* bytes = nullptr;
+        if (receiver.writeRequest(offset, bytes, size) == NI_READY)
+        {
+            NET_CHECK(offset == durable && offset + size <= total);
+            std::memcpy(disk.data() + static_cast<size_t>(offset), bytes, size);
+            durable += size;
+            NET_CHECK(receiver.written(offset, size, NI_OK) == NI_OK);
+        }
+        if (receiver.takeCommit() == NI_READY)
+        {
+            NET_CHECK(!committed && durable == total && disk == source);
+            committed = true;
+            NET_CHECK(receiver.committed(NI_OK) == NI_READY);
+        }
+        if (receiver.peekOutput(output) == NI_READY)
+        {
+            NetInterfaceFileAck ack = {};
+            NET_CHECK(NetInterfaceFile::parseAck(output, ack) == NI_OK && ack.offset <= durable);
+            NET_CHECK(ack.flags != 1 || committed);
+            NET_CHECK(sender.accept(output) == NI_OK && receiver.consumeOutput() == NI_OK);
+        }
+        if (sender.progress(3000 + step) == NI_READY) { finished = true; break; }
+    }
+    NET_CHECK(finished && committed && disk == source);
+}
+
 void NetGatewaySuiteCases::fileFlowBasic()
 {
     const uint8_t expected[] = {
@@ -401,9 +550,9 @@ void NetGatewaySuiteCases::fileFlowBasic()
         metadata[8] == 0x44332211 && metadata[9] == 0x88776655 && std::memcmp(hash, expected, sizeof(hash)) == 0);
     NetInterfaceFileFlow sender(info, 9, true, 1000);
     NetInterfaceFileFlowHandle receiver = nullptr;
-    NET_CHECK(NetInterface::fileFlowCreateWire(wire, sizeof(wire), 9, 0, 1000, 0, 15000, &receiver) == NI_OK);
     try
     {
+        NET_CHECK(NetInterface::fileFlowCreateWire(wire, sizeof(wire), 9, 0, 1000, 0, 15000, &receiver) == NI_OK);
         uint64_t offset = 99;
         uint32_t size = 99;
         NET_CHECK(sender.readRequest(offset, size) == NI_READY && offset == 0 && size == 3);

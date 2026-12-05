@@ -26,7 +26,7 @@ void NetRequestPoolTest::run()
         RequestPoolCheck(state.reserve(index, 101, 21, 5000 - index, id) == NI_OK && id == index,
             "Protocol request pool retained handshake/count window");
     }
-    RequestPoolCheck(state.m_pending.size() == 2048 && state.m_expiryCount == 2048 &&
+    RequestPoolCheck(state.m_pending.size() == 2048 && state.m_expiry.size() == 2048 &&
         state.expired(2951) == 0 && state.expired(2952) == 2048, "Growing deadline heap ordering");
     NetSessionPending removed = {};
     for (uint64_t index = 1; index <= 2048; index += 2)
@@ -50,7 +50,7 @@ void NetRequestPoolTest::run()
     uint64_t first = 0, second = 0, third = 1;
     RequestPoolCheck(state.reserve(0, 101, 21, 5000, first) == NI_OK && state.reserve(0, 101, 21, 5000, second) == NI_OK &&
         state.reserve(0, 101, 21, 5000, third) == NI_LIMIT_EXCEEDED && third == 0 &&
-        state.m_expiryCount == 2 && state.m_pending.size() == 2, "Protocol physical pool exhaustion rollback");
+        state.m_expiry.size() == 2 && state.m_pending.size() == 2, "Protocol physical pool exhaustion rollback");
     RequestPoolCheck(state.take(first, removed) && state.reserve(0, 101, 21, 5000, third) == NI_OK && third > second,
         "Protocol pool reuse or identity reuse");
     state.resetRequests(1);

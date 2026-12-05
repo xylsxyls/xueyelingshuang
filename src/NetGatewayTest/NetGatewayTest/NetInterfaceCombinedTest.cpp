@@ -1,13 +1,26 @@
-﻿#include "NetInterfaceCombinedTest.h"
+﻿#include "NetFacadeTestOwner.h"
+#include "NetInterfaceCombinedTest.h"
+#include "NetGatewayTest.h"
 #include <stdexcept>
 #include <algorithm>
 #include "NetInterface/NetInterfaceAPI.h"
 #include "NetInterface/NetInterfaceCompression.h"
 #include <vector>
 #include <cstdio>
-#include <chrono>
+#include "PlatformTest/PlatformTestAPI.h"
 
-/** 测试时放开本段逐行注释，测试后注释回去；普通库不包含main
+/** 释放当前用例独占的静止句柄并清空输出
+@param [in,out] handle 当前句柄，允许空
+@return NI_OK
+*/
+static int32_t ReleaseDirectoryTest(NetInterfaceDirectoryHandle& handle)
+{
+    NetInterface::directoryDestroy(handle);
+    handle = nullptr;
+    return NI_OK;
+}
+
+/** 运行当前协议、目录、压缩和持久文件组合测试
 @param [in] argc 参数个数
 @param [in] argv 可选--benchmark只运行完整正文校验的有界性能批次
 @return 0通过，失败输出源码行号并返回1
@@ -33,20 +46,27 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
         uint32_t required = 0;
         NET_INTERFACE_CHECK(NetInterface::encode(source, wire, sizeof(wire), required) == NI_OK && required == sizeof(wire));
         NetInterface decoder;
-        const auto begin = std::chrono::steady_clock::now();
-        for (uint32_t index = 0; index < 500000; ++index)
-        {
-            uint32_t used = 0;
-            NET_INTERFACE_CHECK(decoder.feed(wire, sizeof(wire), used) == NI_READY && used == sizeof(wire));
-            NetInterfaceFrame frame = {};
-            NET_INTERFACE_CHECK(decoder.peek(frame) == NI_READY && frame.m_payloadSize == sizeof(payload) &&
-                frame.m_requestId == source.m_requestId && std::memcmp(frame.m_payload, payload, sizeof(payload)) == 0);
-            NET_INTERFACE_CHECK(decoder.consume() == NI_OK);
-        }
-        const uint64_t microseconds = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - begin).count());
+        // 每次操作覆盖真实解码、取帧、完整正文核对和消费，预热不进入九轮样本。
+        // count 为本批实际解码次数；返回已核对的有效正文字节总数，任一帧不符时抛出失败。
+        LibraryBenchmark::run("NIF2 validated feed+peek+consume 1024 bytes", [&](uint32_t count) -> uint64_t {
+            netTestCheckpoint();
+            uint64_t received = 0;
+            for (uint32_t index = 0; index < count; ++index)
+            {
+                uint32_t used = 0;
+                NetInterfaceFrame frame = {};
+                if (decoder.feed(wire, sizeof(wire), used) != NI_READY || used != sizeof(wire) ||
+                    decoder.peek(frame) != NI_READY || frame.m_payloadSize != sizeof(payload) ||
+                    frame.m_requestId != source.m_requestId || std::memcmp(frame.m_payload, payload, sizeof(payload)) != 0 ||
+                    decoder.consume() != NI_OK)
+                {
+                    throw std::runtime_error("NIF2 benchmark frame validation");
+                }
+                received += sizeof(payload);
+            }
+            return received;
+        });
         decoder.reset();
-        std::printf("NIF2_BENCH frames=500000 body_bytes=512000000 microseconds=%llu PASS\n", static_cast<unsigned long long>(microseconds));
         return 0;
     }
 
@@ -99,8 +119,12 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
         static_cast<uint32_t>(alias.size() * sizeof(NetInterfaceFrame)), wanted) == NI_OK);
     NET_INTERFACE_CHECK(std::memcmp(alias.data(), golden, sizeof(golden)) == 0);
     uint32_t usedAddress = 99;
-    NET_INTERFACE_CHECK(reused.feed(reinterpret_cast<const uint8_t*>(UINTPTR_MAX - 1), 4, usedAddress) == NI_INVALID_ARGUMENT && usedAddress == 0);
+    NET_INTERFACE_CHECK(reused.feed(reinterpret_cast<const uint8_t*>(UINTPTR_MAX - 1), 4, usedAddress) == NI_INVALID_ARGUMENT && usedAddress == 99);
     NET_INTERFACE_CHECK(reused.finish() == NI_OK);
+    NET_INTERFACE_CHECK(reused.feed(golden, sizeof(golden), usedAddress) == NI_READY && usedAddress == sizeof(golden));
+    NetInterfaceFrame afterRejectedRange = {};
+    NET_INTERFACE_CHECK(reused.peek(afterRejectedRange) == NI_READY && afterRejectedRange.m_payloadSize == 3 &&
+        std::memcmp(afterRejectedRange.m_payload, golden + 32, 3) == 0 && reused.consume() == NI_OK);
 
     NetInterfaceDirectoryPoint point;
     point.m_name = "node.0123456789abcdef0123456789abcdef";
@@ -112,7 +136,25 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     std::vector<NetInterfaceDirectoryPoint> points(1, point);
     std::string wire;
     NET_INTERFACE_CHECK(NetInterfaceDirectory::encode(points, wire) == NI_OK);
+    {
+        NetInterfaceDirectoryHandle interrupted = nullptr;
+        bool injected = false;
+        try
+        {
+            NetFacadeTestOwner<NetInterfaceDirectoryHandle> cleanup(interrupted, ReleaseDirectoryTest);
+            if (NetInterface::directoryCreate(reinterpret_cast<const uint8_t*>(wire.data()), static_cast<uint32_t>(wire.size()), &interrupted) == NI_OK && interrupted != nullptr)
+            {
+                injected = true;
+                throw std::runtime_error("intentional handle test interruption");
+            }
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        NET_INTERFACE_CHECK(injected && interrupted == nullptr);
+    }
     NetInterfaceDirectoryHandle handle = nullptr;
+    NetFacadeTestOwner<NetInterfaceDirectoryHandle> owner(handle, ReleaseDirectoryTest);
     NET_INTERFACE_CHECK(NetInterface::directoryCreate(reinterpret_cast<const uint8_t*>(wire.data()), static_cast<uint32_t>(wire.size()), &handle) == NI_OK);
     uint32_t count = 0;
     NET_INTERFACE_CHECK(NetInterface::directoryCount(handle, &count) == NI_OK && count == 1);
@@ -130,11 +172,11 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
         required == wire.size() + 48);
     std::vector<uint8_t> cache(required);
     NET_INTERFACE_CHECK(NetInterface::directoryCache(handle, static_cast<uint32_t>(now), static_cast<uint32_t>(now >> 32), cache.data(), required, &required) == NI_OK);
-    NetInterface::directoryDestroy(handle);
+    ReleaseDirectoryTest(handle);
     handle = nullptr;
     NET_INTERFACE_CHECK(NetInterface::directoryCreateCache(cache.data(), required, static_cast<uint32_t>(now + 1000),
         static_cast<uint32_t>((now + 1000) >> 32), &handle) == NI_OK);
-    NetInterface::directoryDestroy(handle);
+    ReleaseDirectoryTest(handle);
     handle = nullptr;
     std::vector<NetInterfaceDirectoryPoint> decoded;
     NET_INTERFACE_CHECK(NetInterfaceDirectory::parseCache(cache.data(), required, now + UINT64_C(2592000001), decoded) == NI_TIMEOUT && decoded.empty());
@@ -154,7 +196,7 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     outgoing.m_payload = plain.data(); outgoing.m_payloadSize = static_cast<uint32_t>(plain.size());
     std::vector<uint8_t> packed(NET_INTERFACE_HEADER_SIZE + plain.size());
     uint32_t packedSize = 0;
-    NET_INTERFACE_CHECK(NetInterfaceCompression::encode(outgoing, packed.data(), static_cast<uint32_t>(packed.size()), packedSize) == NI_OK);
+    NET_INTERFACE_CHECK(NetInterfaceCompression::encode(outgoing, packed.data(), static_cast<uint32_t>(packed.size()), packedSize, 1024, 1) == NI_OK);
     NET_INTERFACE_CHECK(packedSize < 2048 && packed[31] == 1);
     NetInterface denied;
     uint32_t used = 0;
@@ -187,7 +229,7 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
         noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
         plain[index] = static_cast<uint8_t>(noise);
     }
-    NET_INTERFACE_CHECK(NetInterfaceCompression::encode(outgoing, packed.data(), static_cast<uint32_t>(packed.size()), packedSize) == NI_OK &&
+    NET_INTERFACE_CHECK(NetInterfaceCompression::encode(outgoing, packed.data(), static_cast<uint32_t>(packed.size()), packedSize, 1024, 1) == NI_OK &&
         packedSize == packed.size() && packed[31] == 0);
     NetInterfaceFileInfo info = {};
     info.direction = 2; info.state = NI_FILE_TRANSFERRING; info.chunk = 1024; info.window = 4;

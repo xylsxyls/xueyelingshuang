@@ -1,4 +1,5 @@
-﻿#include "NetLegacyBoundaryTest.h"
+﻿#include "NetFacadeTestOwner.h"
+#include "NetLegacyBoundaryTest.h"
 #include "NetSenderTestAccess.h"
 #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
 #include "NetSenderLegacyTest.h"
@@ -8,6 +9,20 @@
 #include <cstring>
 #ifdef _WIN32
 #include <windows.h>
+
+/** 释放本用例独占的整块虚拟内存
+@param [in,out] memory 当前分配首地址，释放成功后清空
+@return 0成功，非0为系统释放失败
+*/
+static int32_t ReleaseLegacyPages(uint8_t*& memory)
+{
+    if (memory != nullptr && VirtualFree(memory, 0, MEM_RELEASE) == 0)
+    {
+        return 1;
+    }
+    memory = nullptr;
+    return 0;
+}
 #endif
 /** 旧接入只验证内存/类型边界，不将旧明文协议认作安全接入。
 @return 0通过，1失败
@@ -74,7 +89,30 @@ int NetLegacyBoundaryTest::check()
 #ifdef _WIN32
     SYSTEM_INFO information = {};
     GetSystemInfo(&information);
-    uint8_t* guarded = static_cast<uint8_t*>(VirtualAlloc(nullptr, information.dwPageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    uint8_t* interrupted = nullptr;
+    const void* allocation = nullptr;
+    bool injected = false;
+    try
+    {
+        NetFacadeTestOwner<uint8_t*> cleanup(interrupted, ReleaseLegacyPages);
+        interrupted = static_cast<uint8_t*>(VirtualAlloc(nullptr, information.dwPageSize * 2,
+            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (interrupted != nullptr)
+        {
+            allocation = interrupted;
+            injected = true;
+            throw std::runtime_error("intentional virtual-memory test interruption");
+        }
+    }
+    catch (const std::runtime_error&)
+    {
+    }
+    MEMORY_BASIC_INFORMATION released = {};
+    LEGACY_CHECK(injected && interrupted == nullptr && VirtualQuery(allocation, &released, sizeof(released)) != 0 &&
+        released.State == MEM_FREE);
+    uint8_t* guarded = nullptr;
+    NetFacadeTestOwner<uint8_t*> pages(guarded, ReleaseLegacyPages);
+    guarded = static_cast<uint8_t*>(VirtualAlloc(nullptr, information.dwPageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     LEGACY_CHECK(guarded != nullptr);
     DWORD old = 0;
     LEGACY_CHECK(VirtualProtect(guarded + information.dwPageSize, information.dwPageSize, PAGE_NOACCESS, &old) != 0);
@@ -84,7 +122,7 @@ int NetLegacyBoundaryTest::check()
     client.ClientReceiveCallback::NetServerMessage(body, 4);
     server.ServerReceiveCallback::NetClientMessage(1, body, 4);
     server.ServerReceiveCallback::NetServerMessage(body, 4);
-    LEGACY_CHECK(VirtualFree(guarded, 0, MEM_RELEASE) != 0);
+    LEGACY_CHECK(ReleaseLegacyPages(guarded) == 0);
 #endif
     std::printf("NetSender legacy boundary assertions=%u PASS\n", assertions);
     return 0;

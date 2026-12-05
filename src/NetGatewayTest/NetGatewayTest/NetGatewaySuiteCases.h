@@ -52,6 +52,10 @@ public:
     */
     static void fileFlowBasic();
 
+    /** 模拟重新授权的新流，核对仅续传持久化前缀、拒绝旧流号/令牌/通知及新流最终提交；不宣称运行真实授权服务
+    */
+    static void fileReauthorized();
+
     /** 新传输及恢复前缀完成后，快照保持TRANSFERRING和原stream；不得因进度增长退回PREPARING。
     */
     static void fileFlowSnapshot();

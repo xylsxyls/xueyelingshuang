@@ -53,7 +53,9 @@ int NetTransportContractTest::check()
     TRANSPORT_CHECK(session.connect("unused", 1, tls, hello, &listener) == NI_INVALID_STATE);
     mode = 0;
     TRANSPORT_CHECK(session.connect("unused", 1, tls, hello, &listener) == NI_NOT_SUPPORTED);
-    TRANSPORT_CHECK(session.generation() == 1 && !session.ready() && listener.m_events == 0);
+    TRANSPORT_CHECK(session.generation() == 0 && !session.ready() && listener.m_events == 0);
+    TRANSPORT_CHECK(session.connect("unused", 1, tls, hello, &listener) == NI_NOT_SUPPORTED &&
+        session.generation() == 0 && listener.m_events == 0);
     uint64_t request = 9;
     TRANSPORT_CHECK(session.beginRequest(101, 1, 1000, request) == NI_INVALID_STATE && request == 0);
     session.close();

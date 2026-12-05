@@ -31,6 +31,11 @@ public:
     */
     virtual void onLocalClosed(uint64_t peer, int32_t reason);
 
+    /** 错误根必须产生一次TLS协议验证失败，不能以超时或IPC故障代替认证拒绝
+    @return 无ready、无业务且恰好一次TLS_PROTOCOL终态、观察数据有效时true
+    */
+    bool rejectedCertificate() const;
+
 public:
     // 本用例的本机运输，停止后才能销毁其监听者和收件箱
     NetSenderLocal* m_local;

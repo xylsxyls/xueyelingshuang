@@ -2,7 +2,6 @@
 #include "NetGatewaySuiteCases.h"
 #include "NetInterfaceTlsTestCases.h"
 #include "CSystem/CSystemAPI.h"
-#include <chrono>
 #include <cstring>
 #include <functional>
 #include <stdexcept>
@@ -37,8 +36,14 @@ int32_t NetGatewayPostTestHost::post(void* instance, uint64_t peer, const uint8_
     return result;
 }
 
+NetGatewaySessionResult::NetGatewaySessionResult() :
+m_generation(0), m_id(0), m_product(0), m_type(0), m_status(0)
+{
+
+}
+
 NetGatewaySessionProbe::NetGatewaySessionProbe() : m_client(nullptr), m_generation(0), m_closes(0),
-    m_completions(0), m_lastId(0), m_status(0), m_bad(false), m_reissueOnTimeout(false), m_reissuedId(0), m_reissueResult(NI_INVALID_STATE)
+    m_completions(0), m_lastId(0), m_status(0), m_bad(false), m_allowFileOpen(false), m_reissueOnTimeout(false), m_reissuedId(0), m_reissueResult(NI_INVALID_STATE)
 {
 
 }
@@ -82,13 +87,27 @@ void NetGatewaySessionProbe::Result(void* context, uint64_t generation, uint64_t
     uint32_t type, uint32_t status, const uint8_t* bytes, uint32_t size)
 {
     NetGatewaySessionProbe* self = static_cast<NetGatewaySessionProbe*>(context);
-    self->m_bad = self->m_bad || generation != self->m_generation || id == 0 || product == 0 || type != 700 ||
-        (status != NI_RPC_SUCCESS && size != 0);
+    self->m_bad = self->m_bad || generation == 0 || generation != self->m_generation ||
+        self->m_closedGenerations.count(generation) != 0 || id == 0 || product == 0 ||
+        (type != 700 && (!self->m_allowFileOpen || type != NI_FILE_OPEN_UPLOAD)) ||
+        (status != NI_RPC_SUCCESS && size != 0) || (size != 0 && bytes == nullptr);
+    for (const NetGatewaySessionResult& previous : self->m_results)
+    {
+        if (previous.m_generation == generation && previous.m_id == id) { self->m_bad = true; }
+    }
     ++self->m_completions;
     self->m_lastId = id;
     self->m_status = status;
     self->m_body.clear();
-    if (size != 0) self->m_body.assign(bytes, bytes + size);
+    if (size != 0 && bytes != nullptr) { self->m_body.assign(bytes, bytes + size); }
+    NetGatewaySessionResult observed;
+    observed.m_generation = generation;
+    observed.m_id = id;
+    observed.m_product = product;
+    observed.m_type = type;
+    observed.m_status = status;
+    observed.m_body = self->m_body;
+    self->m_results.push_back(observed);
     if (self->m_reissueOnTimeout && status == NI_RPC_TIMEOUT)
     {
         self->m_reissueOnTimeout = false;
@@ -111,7 +130,8 @@ void NetGatewaySessionProbe::Closed(void* context, uint64_t generation, int32_t 
     (void)reason;
     (void)detail;
     NetGatewaySessionProbe* self = static_cast<NetGatewaySessionProbe*>(context);
-    self->m_bad = self->m_bad || generation != self->m_generation;
+    self->m_bad = self->m_bad || generation == 0 || generation != self->m_generation ||
+        !self->m_closedGenerations.insert(generation).second;
     ++self->m_closes;
 }
 
@@ -133,8 +153,7 @@ static void CheckGateway(bool expected, const char* reason)
 */
 static uint64_t GatewayTestNow()
 {
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return NetInterface::monotonicMilliseconds();
 }
 
 NetGatewayTestSink::NetGatewayTestSink() : m_busy(false)
@@ -306,12 +325,12 @@ static uint32_t GatewayResponseStatus(const NetInterfaceTransportMessage& messag
 void NetGatewayTestCases::nestedRoute()
 {
     // 在填充过的分配区构造真实生产端点，复现旧编译器值初始化差异。
-    void* storage = ::operator new(sizeof(NetGatewayEndpoint));
-    std::memset(storage, 0xa5, sizeof(NetGatewayEndpoint));
-    NetGatewayEndpoint* initial = new (storage) NetGatewayEndpoint();
+    void* storage = ::operator new(sizeof(NetEndpointPeer));
+    std::memset(storage, 0xa5, sizeof(NetEndpointPeer));
+    NetEndpointPeer* initial = new (storage) NetEndpointPeer();
     uint8_t closing = 0;
     std::memcpy(&closing, &initial->m_closing, 1);
-    initial->~NetGatewayEndpoint();
+    initial->~NetEndpointPeer();
     ::operator delete(storage);
     CheckGateway(closing == 0, "endpoint closing flag not initialized in reused allocation");
     NetGatewayTestSink sink;
@@ -322,11 +341,13 @@ void NetGatewayTestCases::nestedRoute()
     CheckGateway(gateway.addService(4, false, 32, cook) == NI_OK &&
         gateway.addService(0, true, 32, account) == NI_OK, "gateway trusted service slots");
     ConnectGateway(gateway, client);
+    // 无参数的等待谓词；返回是否应用握手完成，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return client.m_applicationReady; });
     const uint64_t original = UINT64_C(0xfedcba9876543210);
     std::vector<uint8_t> bytes;
     NetInterfaceFrame request = GatewayRpc(NI_REQUEST, original, 4, 700, 0, bytes);
     CheckGateway(client.m_network.send(client.m_peer, request) == NI_OK, "gateway root request");
+    // 无参数等待谓词，借用当前夹具；仅在 sink.m_deliveries.size() == 1 成立时返回true。
     WaitGateway(gateway, client, [&]() { return sink.m_deliveries.size() == 1; });
     const NetGatewayTestDelivery outer = sink.m_deliveries[0];
     CheckGateway(outer.m_endpoint == cook && outer.m_origin.m_endpoint != 0 &&
@@ -349,6 +370,7 @@ void NetGatewayTestCases::nestedRoute()
         "gateway response B went to wrong original request");
     response = GatewayRpc(NI_RESPONSE, outer.m_message.m_frame.m_requestId, 4, 700, 0, bytes);
     CheckGateway(gateway.receiveService(cook, response) == NI_OK, "gateway Cook final response");
+    // 无参数的等待谓词；返回是否客户端已收到最终响应，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return !client.m_received.empty(); });
     CheckGateway(client.m_received[0].m_frame.m_requestId == original &&
         GatewayResponseStatus(client.m_received[0]) == NI_RPC_SUCCESS && gateway.pendingCount() == 0,
@@ -368,16 +390,20 @@ void NetGatewayTestCases::budgetsAndHandshakeOrder()
     CheckGateway(gateway.addService(4, false, 32, cook) == NI_OK, "gateway product register");
     first.m_holdHello = true;
     ConnectGateway(gateway, first);
+    // 无参数的等待谓词；返回是否首个客户端已收到真实TLS就绪，只观察实际记录。
     WaitGateway(gateway, first, [&]() { return !first.m_ready.empty(); }, "first TLS");
     ConnectGateway(gateway, second, false);
+    // 无参数等待谓词，借用当前夹具；仅在 second.m_applicationReady 成立时返回true。
     WaitGateway(gateway, second, [&]() { return second.m_applicationReady; }, "second application handshake");
     first.m_holdHello = false;
+    // 无参数等待谓词，借用当前夹具；仅在 first.m_applicationReady 成立时返回true。
     WaitGateway(gateway, first, [&]() { return first.m_applicationReady; }, "delayed first application handshake");
     std::vector<uint8_t> bytes;
     NetInterfaceFrame frame = GatewayRpc(NI_REQUEST, 1, 4, 700, 0, bytes);
     CheckGateway(first.m_network.send(first.m_peer, frame) == NI_OK, "one allowed request");
     frame.m_requestId = 2;
     CheckGateway(first.m_network.send(first.m_peer, frame) == NI_OK, "independent second request");
+    // 无参数的等待谓词；返回是否两个独立请求均已投递，只观察实际记录。
     WaitGateway(gateway, first, [&]() { return sink.m_deliveries.size() == 2; }, "independent requests without replies");
     CheckGateway(gateway.pendingCount() == 2 && first.m_received.empty(),
         "handshake hint incorrectly throttled independently admitted requests");
@@ -388,12 +414,14 @@ void NetGatewayTestCases::budgetsAndHandshakeOrder()
     cancel.m_productId = 4;
     cancel.m_messageType = 700;
     CheckGateway(first.m_network.send(first.m_peer, cancel) == NI_OK, "cancel root request");
+    // 无参数的等待谓词；返回是否第一条取消已投递，只观察实际记录。
     WaitGateway(gateway, first, [&]() { return sink.m_deliveries.size() == 3; }, "cancel delivery");
     CheckGateway(sink.m_deliveries[2].m_message.m_frame.m_kind == NI_CANCEL &&
         sink.m_deliveries[2].m_message.m_frame.m_requestId == route && gateway.pendingCount() == 1,
         "cancel did not translate original to routed ID");
     cancel.m_requestId = 2;
     CheckGateway(first.m_network.send(first.m_peer, cancel) == NI_OK, "cancel second independent request");
+    // 无参数的等待谓词；返回是否第二条取消已投递，只观察实际记录。
     WaitGateway(gateway, first, [&]() { return sink.m_deliveries.size() == 4; }, "second cancel delivery");
     CheckGateway(gateway.pendingCount() == 0 && sink.m_deliveries[3].m_message.m_frame.m_kind == NI_CANCEL &&
         sink.m_deliveries[3].m_message.m_frame.m_requestId == sink.m_deliveries[1].m_message.m_frame.m_requestId,
@@ -401,6 +429,7 @@ void NetGatewayTestCases::budgetsAndHandshakeOrder()
     sink.m_busy = true;
     frame.m_requestId = 3;
     CheckGateway(first.m_network.send(first.m_peer, frame) == NI_OK, "request against stalled local sink");
+    // 无参数的等待谓词；返回是否客户端已收到背压响应，只观察实际记录。
     WaitGateway(gateway, first, [&]() { return first.m_received.size() == 1; }, "local sink backpressure response");
     CheckGateway(GatewayResponseStatus(first.m_received[0]) == NI_RPC_BUSY && gateway.pendingCount() == 0 &&
         sink.m_closed.empty(), "local backpressure blocked gateway or closed usable service");
@@ -419,21 +448,25 @@ void NetGatewayTestCases::serviceGeneration()
     CheckGateway(gateway.addService(4, false, 32, cook) == NI_OK &&
         gateway.addService(5, false, 32, wrong) == NI_OK, "register independent services");
     ConnectGateway(gateway, client);
+    // 无参数的等待谓词；返回是否新代次应用握手完成，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return client.m_applicationReady; }, "generation handshake");
     std::vector<uint8_t> bytes;
     NetInterfaceFrame frame = GatewayRpc(NI_REQUEST, 1, 99, 700, 0, bytes);
     CheckGateway(client.m_network.send(client.m_peer, frame) == NI_OK, "unavailable product request");
+    // 无参数等待谓词，借用当前夹具；仅在 client.m_received.size() == 1 成立时返回true。
     WaitGateway(gateway, client, [&]() { return client.m_received.size() == 1; }, "unknown product response");
     CheckGateway(GatewayResponseStatus(client.m_received[0]) == NI_RPC_UNAVAILABLE &&
         gateway.pendingCount() == 0, "unknown product was not rejected");
     frame = GatewayRpc(NI_REQUEST, 2, 4, 700, 0, bytes);
     CheckGateway(client.m_network.send(client.m_peer, frame) == NI_OK, "root before service loss");
+    // 无参数等待谓词，借用当前夹具；仅在 sink.m_deliveries.size() == 1 成立时返回true。
     WaitGateway(gateway, client, [&]() { return sink.m_deliveries.size() == 1; }, "request before service loss");
     const uint64_t route = sink.m_deliveries[0].m_message.m_frame.m_requestId;
     frame = GatewayRpc(NI_RESPONSE, route, 4, 700, 0, bytes);
     CheckGateway(gateway.receiveService(wrong, frame) == NI_PROTOCOL_ERROR && sink.m_closed.count(wrong) &&
         gateway.pendingCount() == 1, "wrong service completed another target response");
     gateway.closeEndpoint(cook, NI_NOT_FOUND);
+    // 无参数的等待谓词；返回是否客户端已收到服务丢失响应，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return client.m_received.size() == 2; }, "service loss response");
     CheckGateway(GatewayResponseStatus(client.m_received[1]) == NI_RPC_UNAVAILABLE &&
         gateway.pendingCount() == 0, "service loss left root pending");
@@ -636,10 +669,12 @@ void NetGatewayTestCases::fileRouting()
     CheckGateway(gateway.addService(4, false, 32, service) == NI_OK &&
         gateway.addService(0, true, 32, common) == NI_OK, "file route service registration");
     ConnectGateway(gateway, client);
+    // 无参数的等待谓词；返回是否文件场景应用握手完成，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return client.m_applicationReady; });
     std::vector<uint8_t> bytes;
     NetInterfaceFrame request = GatewayRpc(NI_REQUEST, 1, 4, NI_FILE_OPEN_UPLOAD, 0, bytes);
     CheckGateway(client.m_network.send(client.m_peer, request) == NI_OK, "file open request");
+    // 无参数等待谓词，借用当前夹具；仅在 sink.m_deliveries.size() == 1 成立时返回true。
     WaitGateway(gateway, client, [&]() { return sink.m_deliveries.size() == 1; });
     const uint64_t route = sink.m_deliveries[0].m_message.m_frame.m_requestId;
     NetInterfaceFileInfo info = {};
@@ -668,6 +703,7 @@ void NetGatewayTestCases::fileRouting()
     frame.m_payload = bytes.data();
     frame.m_payloadSize = required;
     CheckGateway(gateway.receiveService(service, frame) == NI_OK, "file service reply");
+    // 无参数的等待谓词；返回是否客户端已收到文件打开响应，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return client.m_received.size() == 1; });
     auto received = client.m_received[0].m_frame;
     received.m_payload = client.m_received[0].m_payload.data();
@@ -690,6 +726,7 @@ void NetGatewayTestCases::fileRouting()
     frame.m_payload = bytes.data();
     frame.m_payloadSize = required;
     CheckGateway(client.m_network.send(client.m_peer, frame) == NI_OK, "file source send");
+    // 无参数的等待谓词；返回是否文件数据已转发到服务，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return sink.m_deliveries.size() == 2; });
     const auto& forwarded = sink.m_deliveries[1];
     CheckGateway(forwarded.m_endpoint == service && forwarded.m_message.m_frame.m_requestId == info.stream &&
@@ -704,6 +741,7 @@ void NetGatewayTestCases::fileRouting()
     frame.m_payload = bytes.data();
     frame.m_payloadSize = static_cast<uint32_t>(bytes.size());
     CheckGateway(gateway.receiveService(service, frame) == NI_OK, "file ack return");
+    // 无参数等待谓词，借用当前夹具；仅在 client.m_received.size() == 2 成立时返回true。
     WaitGateway(gateway, client, [&]() { return client.m_received.size() == 2; });
     CheckGateway(client.m_received[1].m_frame.m_kind == NI_DATA_ACK &&
         client.m_received[1].m_frame.m_requestId == publicInfo.stream, "file ack did not restore public stream");
@@ -717,6 +755,7 @@ void NetGatewayTestCases::fileRouting()
     frame.m_payload = bytes.data();
     frame.m_payloadSize = required;
     CheckGateway(gateway.receiveService(common, frame) == NI_OK, "file scope revoke");
+    // 无参数的等待谓词；返回是否客户端已收到撤销范围通知，只观察实际记录。
     WaitGateway(gateway, client, [&]() { return client.m_received.size() == 3; });
     const auto& stopped = client.m_received[2];
     auto noticeFrame = stopped.m_frame;
@@ -731,6 +770,21 @@ void NetGatewayTestCases::fileRouting()
 
 void NetGatewayTestCases::senderDelivery()
 {
+    const auto write = NetHostSocketState::m_default.write;
+    bool unwound = false;
+    try
+    {
+        runSenderDelivery(false, true);
+    }
+    catch (int32_t reason)
+    {
+        if (reason != 90)
+        {
+            throw;
+        }
+        unwound = true;
+    }
+    CheckGateway(unwound && NetHostSocketState::m_default.write == write, "sender fixture failure restores post observer");
     runSenderDelivery(false);
 }
 
@@ -739,10 +793,9 @@ void NetGatewayTestCases::senderMixedOrder()
     runSenderDelivery(true);
 }
 
-void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
+void NetGatewayTestCases::runSenderDelivery(bool orderedMix, bool failAfterReady)
 {
     NetGatewayTestSink sink;
-    NetGatewaySessionProbe events;
     NetGatewayServer gateway(&sink);
     NetInterfaceTlsOptions tls = NetInterfaceTlsTestPair::options(true, "localhost");
     tls.entropy = nullptr;
@@ -750,15 +803,11 @@ void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
     CheckGateway(gateway.listen("127.0.0.1", 0, tls) == NI_OK, "sender delivery listen");
     uint64_t service = 0;
     CheckGateway(gateway.addService(4, false, 4, service) == NI_OK, "sender delivery service");
-    NetWorkClientCallbacks callbacks = events.callbacks();
-    // 本测试仅接纳普通回显与文件OPEN；其余字段仍由共同观察者逐项校验。
-    callbacks.result = [](void* context, uint64_t generation, uint64_t id, uint32_t product, uint32_t type,
-        uint32_t status, const uint8_t* bytes, uint32_t size) {
-        NetGatewaySessionProbe* value = static_cast<NetGatewaySessionProbe*>(context);
-        value->m_bad = value->m_bad || (type != 700 && type != NI_FILE_OPEN_UPLOAD);
-        NetGatewaySessionProbe::Result(context, generation, id, product, 700, status, bytes, size);
-    };
+    // 接收会话先析构，保存其写回调的观察者随后析构，服务端最后收尾
     NetGatewayPostTestHost postHost;
+    NetGatewaySessionProbe events;
+    NetWorkClientCallbacks callbacks = events.callbacks();
+    events.m_allowFileOpen = true;
     CheckGateway(NetPeer::instance().clientCreate(&callbacks, &events.m_client) == NI_OK, "sender delivery create");
     NetPeerClientOptions options = {};
     options.structSize = sizeof(options); options.version = 1;
@@ -772,6 +821,10 @@ void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
     while (events.m_generation == 0)
     {
         netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client);
+    }
+    if (failAfterReady)
+    {
+        throw static_cast<int32_t>(90);
     }
     for (uint32_t mode = 0; mode < 2; ++mode)
     {
@@ -806,7 +859,7 @@ void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
                 netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client);
             }
         }
-        CheckGateway(sink.m_deliveries.size() == before + 1, "send returned before raw network handoff");
+        CheckGateway((mode == 0 || GatewayTestNow() < until) && sink.m_deliveries.size() == before + 1, "send returned before raw network handoff");
         const NetGatewayTestDelivery delivered = sink.m_deliveries.back();
         NetInterfaceFrame frame = delivered.m_message.m_frame;
         frame.m_payload = delivered.m_message.m_payload.data();
@@ -895,7 +948,7 @@ void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
             CheckGateway(sink.m_deliveries.size() == before, "postData transmitted without Peer progress");
             while (sink.m_deliveries.size() < before + (orderedMix ? 3 : 1)) { netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client); }
         }
-        CheckGateway(sink.m_deliveries.size() == before + (orderedMix ? 3 : 1), "data/mixed submissions not delivered");
+        CheckGateway((posted || GatewayTestNow() < until) && sink.m_deliveries.size() == before + (orderedMix ? 3 : 1), "data/mixed submissions not delivered");
         if (orderedMix)
         {
             CheckGateway(sink.m_deliveries[before].m_message.m_frame.m_kind == NI_REQUEST &&
@@ -925,6 +978,15 @@ void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
             }
             while (events.m_completions < completions + 2) { netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client); }
             CheckGateway(!events.m_bad && events.m_lastId == mixedIds[1] && events.m_body.size() == 1 && events.m_body[0] == markers[1], "mixed original callback ID");
+            CheckGateway(events.m_completions == completions + 2 && events.m_results.size() == completions + 2,
+                "mixed callback count");
+            for (uint32_t index = 0; index < 2; ++index)
+            {
+                const NetGatewaySessionResult& observed = events.m_results[completions + index];
+                CheckGateway(observed.m_generation == events.m_generation && observed.m_id == mixedIds[index] &&
+                    observed.m_product == 4 && observed.m_type == 700 && observed.m_status == NI_RPC_SUCCESS &&
+                    observed.m_body.size() == 1 && observed.m_body[0] == markers[index], "each mixed callback identity and body");
+            }
         }
     }
     NetPeer::instance().clientClose(events.m_client, 0);
@@ -935,6 +997,15 @@ void NetGatewayTestCases::runSenderDelivery(bool orderedMix)
 
 void NetGatewayTestCases::senderRequestOrder()
 {
+    // 先检查观察器自身：把高号结果错写成低号，再正常返回低号，不能仅凭最后一条结果通过。
+    {
+        NetGatewaySessionProbe invalid;
+        invalid.m_generation = 7;
+        const uint8_t highBody = 9, lowBody = 7;
+        NetGatewaySessionProbe::Result(&invalid, 7, 1, 4, 700, NI_RPC_SUCCESS, &highBody, 1);
+        NetGatewaySessionProbe::Result(&invalid, 7, 1, 4, 700, NI_RPC_SUCCESS, &lowBody, 1);
+        CheckGateway(invalid.m_bad, "result observer accepted a missing high ID and duplicate low ID");
+    }
     NetGatewayTestSink sink;
     NetGatewaySessionProbe events;
     NetGatewayServer gateway(&sink);
@@ -966,7 +1037,7 @@ void NetGatewayTestCases::senderRequestOrder()
         NetPeer::instance().clientPoll(events.m_client);
         CSystem::sleepPrecise(1);
     }
-    CheckGateway(sink.m_deliveries.size() == 1 && !events.m_bad && events.m_closes == 0,
+    CheckGateway(GatewayTestNow() < until && sink.m_deliveries.size() == 1 && !events.m_bad && events.m_closes == 0,
         "a mere lower reservation must not block an earlier actual submission");
     CheckGateway(NetPeer::instance().clientSend(events.m_client, low, &first, 1) == NI_OK, "late lower body sync handoff");
     while (sink.m_deliveries.size() < 2) { netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client); }
@@ -985,11 +1056,32 @@ void NetGatewayTestCases::senderRequestOrder()
     while (events.m_completions < 2) { netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client); }
     CheckGateway(!events.m_bad && events.m_closes == 0 && events.m_lastId == low && events.m_body.size() == 1 &&
         events.m_body[0] == first, "ordered public request association");
+    CheckGateway(events.m_completions == 2 && events.m_results.size() == 2, "ordered callback count");
+    for (uint32_t index = 0; index < 2; ++index)
+    {
+        const NetGatewaySessionResult& observed = events.m_results[index];
+        CheckGateway(observed.m_generation == events.m_generation && observed.m_id == (index == 0 ? high : low) &&
+            observed.m_product == 4 && observed.m_type == 700 && observed.m_status == NI_RPC_SUCCESS &&
+            observed.m_body.size() == 1 && observed.m_body[0] == (index == 0 ? second : first),
+            "each ordered response identity status and body");
+    }
     uint64_t waiting = 0, expired = 0;
     CheckGateway(NetPeer::instance().clientBegin(events.m_client, 4, 700, 5000, &waiting) == NI_OK &&
         NetPeer::instance().clientBegin(events.m_client, 4, 700, 25, &expired) == NI_OK, "ordered timeout reserve");
-    CSystem::sleepPrecise(30);
-    CheckGateway(NetPeer::instance().clientSend(events.m_client, expired, &second, 1) == NI_TIMEOUT, "unsent request retains its original reservation deadline");
+    // 平台计时器的唤醒和协议毫秒时钟的刻度不同，依据预留后的协议时刻判断已到期。
+    const uint64_t afterReservation = GatewayTestNow();
+    while (GatewayTestNow() - afterReservation < 25)
+    {
+        netTestCheckpoint();
+        CSystem::sleepPrecise(1);
+    }
+    const int32_t expiredResult = NetPeer::instance().clientSend(events.m_client, expired, &second, 1);
+    if (expiredResult != NI_TIMEOUT)
+    {
+        std::fprintf(stderr, "Unsent request result=%d elapsed=%llu\n", expiredResult,
+            static_cast<unsigned long long>(GatewayTestNow() - afterReservation));
+    }
+    CheckGateway(expiredResult == NI_TIMEOUT, "unsent request retains its original reservation deadline");
     while (events.m_completions < 3) { netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client); }
     uint64_t generation = 0; int32_t ready = 0;
     CheckGateway(NetPeer::instance().clientState(events.m_client, &generation, &ready) == NI_OK && ready == 1 && events.m_closes == 0 &&
@@ -999,6 +1091,11 @@ void NetGatewayTestCases::senderRequestOrder()
     while (sink.m_deliveries.size() < 3) { netTestCheckpoint(); gateway.poll(); NetPeer::instance().clientPoll(events.m_client); }
     NetPeer::instance().clientClose(events.m_client, 0);
     while (NetPeer::instance().clientPoll(events.m_client) != NI_OK) { netTestCheckpoint(); gateway.poll(); }
+    CheckGateway(!events.m_bad && events.m_closes == 1 && events.m_completions == 4 && events.m_results.size() == 4 &&
+        events.m_results[2].m_id == expired && events.m_results[2].m_status == NI_RPC_TIMEOUT &&
+        events.m_results[2].m_body.empty() && events.m_results[3].m_id == waiting &&
+        events.m_results[3].m_status == NI_RPC_CANCELLED && events.m_results[3].m_body.empty(),
+        "ordered timeout and close each deliver one original terminal");
     CheckGateway(NetPeer::instance().clientDestroy(events.m_client) == NI_OK, "ordered sender shutdown");
     events.m_client = nullptr;
 }
@@ -1029,7 +1126,10 @@ void NetGatewaySessionFaultProbe::onSessionResult(uint64_t generation, uint64_t 
     {
         m_bad = true;
     }
-    if (m_mode >= 6 && status != (m_mode == 7 ? NI_RPC_UNAVAILABLE : NI_RPC_CANCELLED)) { m_bad = true; }
+    // 每个触发路径必须产生自己的终态，清理失败不能冒充响应或超时。
+    const uint32_t expectedStatus = m_mode == 1 ? NI_RPC_SUCCESS : m_mode == 4 ? NI_RPC_TIMEOUT :
+        (m_mode == 2 || m_mode == 7) ? NI_RPC_UNAVAILABLE : NI_RPC_CANCELLED;
+    if (status != expectedStatus) { m_bad = true; }
     if (m_results == 1 && (m_mode == 1 || (m_mode >= 3 && m_mode <= 5)))
     {
         throw std::runtime_error("controlled low session result");
@@ -1058,6 +1158,23 @@ void NetGatewaySessionFaultProbe::onSessionClosed(uint64_t generation, int32_t r
 
 void NetGatewayTestCases::lowSessionCallbackFailures()
 {
+    // 无网络驱动真实观察器：清理UNAVAILABLE必须留下粘性失败，不能冒充响应或超时。
+    for (uint32_t mode = 1; mode <= 4; mode += 3)
+    {
+        for (uint32_t valid = 0; valid < 2; ++valid)
+        {
+            NetGatewaySessionFaultProbe events(mode);
+            NetSession session;
+            events.m_session = &session;
+            const uint8_t body = 7;
+            const uint32_t status = valid == 0 ? NI_RPC_UNAVAILABLE : mode == 1 ? NI_RPC_SUCCESS : NI_RPC_TIMEOUT;
+            bool threw = false;
+            try { events.onSessionResult(1, 1, 4, 700, status, &body, 1); }
+            catch (const std::runtime_error&) { threw = true; }
+            CheckGateway(threw && events.m_results == 1 && events.m_bad == (valid == 0),
+                "low callback observer must distinguish business terminals from cleanup");
+        }
+    }
     for (uint32_t mode = 0; mode < 6; ++mode)
     {
         NetGatewayTestSink sink;
@@ -1067,6 +1184,8 @@ void NetGatewayTestCases::lowSessionCallbackFailures()
         NetSession session;
         events.m_session = &session;
         bool escaped = false;
+        bool completedBeforeCleanup = false;
+        const uint32_t expected = mode == 0 ? 0 : mode == 5 ? 3 : 1;
         try
         {
             NetInterfaceTlsOptions tls = NetInterfaceTlsTestPair::options(true, "localhost");
@@ -1166,6 +1285,8 @@ void NetGatewayTestCases::lowSessionCallbackFailures()
                 }
                 CSystem::sleepPrecise(1);
             }
+            completedBeforeCleanup = NetSenderSubmission::now() < deadline && !escaped && !events.m_bad &&
+                events.m_closed == 1 && events.m_results == expected && events.m_frames == (mode == 2 ? 1U : 0U);
         }
         catch (...)
         {
@@ -1176,10 +1297,9 @@ void NetGatewayTestCases::lowSessionCallbackFailures()
         // 先收敛实际运输，即使改前会话的callback标志已坏，也不留下借用回调目标。
         channel.shutdown();
         session.shutdown();
-        const uint32_t expected = mode == 0 ? 0 : mode == 5 ? 3 : 1;
         std::printf("LOW_SESSION_CALLBACK mode=%u ready=%u results=%u frames=%u closed=%u escaped=%u bad=%u\n", mode,
             events.m_ready, events.m_results, events.m_frames, events.m_closed, escaped ? 1U : 0U, events.m_bad ? 1U : 0U);
-        CheckGateway(!escaped && !events.m_bad && events.m_closed == 1 && events.m_results == expected &&
+        CheckGateway(completedBeforeCleanup && !escaped && !events.m_bad && events.m_closed == 1 && events.m_results == expected &&
             events.m_frames == (mode == 2 ? 1U : 0U), "low session callback fault lost a terminal or escaped its boundary");
         CheckGateway(session.bindChannel(nullptr) == NI_OK, "low session callback/poll flags were not restored");
     }
@@ -1213,7 +1333,7 @@ void NetGatewayTestCases::lowSessionCloseStatus()
         {
             netTestCheckpoint(); gateway.poll(); session.poll(); CSystem::sleepPrecise(1);
         }
-        CheckGateway(events.m_ready == 1, "close status real ready");
+        CheckGateway(events.m_ready == 1 && NetSenderSubmission::now() < deadline, "close status real ready");
         uint64_t first = 0, pending = 0;
         CheckGateway(session.beginRequest(4, 700, 5000, first) == NI_OK, "close status first reserve");
         for (uint32_t index = 0; index < 2; ++index)
@@ -1226,7 +1346,7 @@ void NetGatewayTestCases::lowSessionCloseStatus()
         {
             netTestCheckpoint(); gateway.poll(); session.poll(); CSystem::sleepPrecise(1);
         }
-        CheckGateway(sink.m_deliveries.size() == 1, "close status actual remote admission");
+        CheckGateway(sink.m_deliveries.size() == 1 && NetSenderSubmission::now() < deadline, "close status actual remote admission");
         if (mode == 7) { gateway.shutdown(); }
         else if (mode == 8) { session.shutdown(); }
         else { session.close(mode == 9 ? NI_CANCELLED : NI_OK); }
@@ -1234,9 +1354,12 @@ void NetGatewayTestCases::lowSessionCloseStatus()
         {
             netTestCheckpoint(); gateway.poll(); session.poll(); CSystem::sleepPrecise(1);
         }
+        // 先固定清理前的完整结果；shutdown补发的终态不能掩盖业务阶段没有按期完成。
+        const bool completedBeforeCleanup = events.m_results == 3 && events.m_ids.size() == 3 &&
+            events.m_closed == 1 && !events.m_bad && NetSenderSubmission::now() < deadline;
         channel.shutdown(); session.shutdown();
         std::printf("LOCAL_CLOSE_STATUS mode=%u results=%u closed=%u bad=%u\n", mode, events.m_results, events.m_closed, events.m_bad ? 1U : 0U);
-        CheckGateway(events.m_results == 3 && events.m_ids.size() == 3 && events.m_closed == 1 && !events.m_bad,
+        CheckGateway(completedBeforeCleanup && events.m_results == 3 && events.m_ids.size() == 3 && events.m_closed == 1 && !events.m_bad,
             "normal local stop must cancel every request; remote loss must remain unavailable");
     }
 }

@@ -9,6 +9,125 @@ const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { setModuleBits } = require('./WasmMemory');
 
+// Exercise the generated JS facade and actual C++ state machine with a paused
+// monotonic clock. Long idle timers deliberately cannot enforce these boundaries.
+async function fileDeadlineScenario(module, directory, phase, elapsed) {
+    let now = 1000, release, enter, closes = 0, commits = 0, writes = 0, flushes = 0;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const gate = () => new Promise(resolve => { release = resolve; enter(); });
+    const pendingWrite = phase === 'write-start' || phase === 'cancel-write-start';
+    const oneByte = phase === 'read' || phase === 'data' || pendingWrite;
+    const content = phase === 'write' ? Buffer.from([0x46, 0x47]) : oneByte ? Buffer.from([0x46]) : Buffer.alloc(0);
+    const metadata = Buffer.alloc(160);
+    metadata.write('NFI2');
+    for (const [offset, value] of [[4, 2], [8, 2], [12, 2], [16, 1024], [20, 2]]) metadata.writeUInt32BE(value, offset);
+    metadata.writeBigUInt64BE(BigInt(content.length), 24);
+    metadata.writeBigUInt64BE(77n, 40);
+    metadata.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000) + 60), 48);
+    crypto.randomBytes(16).copy(metadata, 56);
+    crypto.randomBytes(32).copy(metadata, 72);
+    crypto.createHash('sha256').update(content).digest().copy(metadata, 104);
+    const part = path.join(directory, 'deadline-' + phase + '-' + elapsed + '.part');
+    const final = part + '.complete';
+    await fsp.writeFile(part, content, { flag: 'wx' });
+    const sent = [], returned = [];
+    const client = (output, controlled) => ({
+        runtime: { module }, ready: true, disposed: false,
+        options: { clock: () => controlled ? now : 1000 }, schedulePump() {},
+        sendFrame(fields, payload) { output.push({ kind: fields[0], product: fields[1],
+            requestLow: fields[2], requestHigh: fields[3], type: fields[4], payload: payload.slice() }); },
+        fail(error) { throw error; }
+    });
+    const options = { pollIntervalMs: 2000, progressTimeoutMs: 1000 };
+    let sender, receiver;
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    try {
+        sender = new module.NetFileTransfer(client(sent, phase === 'read' || phase === 'ack'), metadata, 4, true, {
+            ...options, async read() { if (phase === 'read') await gate(); return new Uint8Array(content); },
+            async close() { if (phase === 'read') ++closes; }
+        });
+        if (phase !== 'read') receiver = new module.NetFileTransfer(client(returned, phase !== 'ack'), metadata, 4, false, {
+            ...options, maxWriteBytes: 1, async read() { throw new Error('No prefix expected'); },
+            async write() { ++writes; if (phase === 'write' && writes === 1) await gate(); },
+            async flush() { ++flushes; if (phase === 'flush') await gate(); },
+            async close() { ++closes; if (phase === 'close') await gate(); },
+            async commit() { ++commits; if (phase === 'commit') await gate(); await fsp.rename(part, final); }
+        });
+        sender.poll();
+        const timely = elapsed < 1000;
+        if (phase === 'read') {
+            await entered;
+            now += elapsed; release();
+            await settle();
+            assert.equal(sent.filter(frame => frame.kind === 9).length, timely ? 1 : 0, 'late read must not emit DATA');
+            assert.equal(sender.closed, !timely);
+            if (!timely) assert.equal(await sender.wait(), -9);
+        } else {
+            await settle();
+            const data = sent.find(frame => frame.kind === 9);
+            assert.ok(data, 'real C++ flow emits DATA/END');
+            if (phase === 'data') now += elapsed;
+            const retained = [];
+            const heap = module.HEAPU8;
+            const ownSlice = Object.getOwnPropertyDescriptor(heap, 'slice');
+            const originalSlice = heap.slice;
+            if (pendingWrite) heap.slice = function(begin, end) {
+                const copy = originalSlice.call(this, begin, end);
+                if (copy.length === 1 && copy[0] === 0x46) retained.push(copy);
+                return copy;
+            };
+            try { assert.equal(receiver.accept(data), true); }
+            finally {
+                if (pendingWrite) {
+                    if (ownSlice) Object.defineProperty(heap, 'slice', ownSlice);
+                    else delete heap.slice;
+                }
+            }
+            if (pendingWrite) {
+                assert.equal(retained.length, 1, 'observe the actual prepared write copy');
+                if (phase === 'cancel-write-start') receiver.cancel(-10);
+                else now += elapsed;
+                await settle();
+                const rejected = phase === 'cancel-write-start' || !timely;
+                assert.equal(writes, rejected ? 0 : 1, 'cancelled or expired queued write must not start I/O');
+                assert.ok(retained[0].every(byte => byte === 0), 'prepared copy must be wiped even if work never started');
+                if (rejected) assert.equal(await receiver.wait(), phase === 'cancel-write-start' ? -10 : -9);
+            } else if (phase === 'data') {
+                await settle();
+                assert.equal(writes, timely ? 1 : 0, 'late DATA must not start durable writes');
+                assert.equal(receiver.closed, !timely);
+                if (!timely) assert.equal(await receiver.wait(), -9);
+            } else if (phase === 'write') {
+                await entered;
+                now += elapsed; release();
+                await settle();
+                assert.equal(writes, timely ? 2 : 1, 'expired write completion must not start another chunk');
+                assert.equal(flushes, timely ? 1 : 0, 'expired write completion must not start flush');
+                assert.equal(receiver.closed, !timely);
+                if (!timely) assert.equal(await receiver.wait(), -9);
+            } else if (phase === 'ack') {
+                assert.equal(await receiver.wait(), 0);
+                const ack = returned.find(frame => frame.kind === 10 && Buffer.from(frame.payload).readUInt32BE(4) === 1);
+                assert.ok(ack, 'real receiver produces committed ACK');
+                now += elapsed;
+                assert.equal(sender.accept(ack), true);
+                assert.equal(await sender.wait(), timely ? 0 : -9, 'late final ACK must not report success');
+            } else {
+                await entered;
+                now += elapsed; release();
+                assert.equal(await receiver.wait(), timely ? 0 : -9, 'late host completion must not report success');
+                assert.equal(closes, 1, 'file close occurs exactly once');
+                assert.equal(commits, phase === 'commit' || timely ? 1 : 0, 'no new publication after expiry');
+                assert.equal(fs.existsSync(final), phase === 'commit' || timely, 'retain already published file on late commit completion');
+            }
+        }
+    } finally {
+        if (release) release();
+        for (const flow of [sender, receiver]) if (flow) flow.cancel();
+        await Promise.all([sender, receiver].filter(Boolean).map(flow => flow.wait()));
+    }
+}
+
 async function main() {
     const args = Object.fromEntries(process.argv.slice(2).map(value => {
         const split = value.indexOf('=');
@@ -31,8 +150,8 @@ async function main() {
         const start = performance.now();
         const part = path.join(directory, 'direction-' + direction + '-' + batch + '.part');
         const final = path.join(directory, 'direction-' + direction + '-' + batch + '.bin');
-        const reading = await fsp.open(source, 'r');
-        const writing = await fsp.open(part, 'wx+');
+        let reading;
+        let writing;
         let readClosed = false;
         let writeClosed = false;
         const metadata = Buffer.alloc(160);
@@ -57,6 +176,10 @@ async function main() {
                 queue.push({ target, frame: { kind: fields[0], product: fields[1],
                 requestLow: fields[2], requestHigh: fields[3], type: fields[4], payload: bytes.slice() } }); },
             fail(error) { throw error; } });
+        let transferError;
+        try {
+            reading = await fsp.open(source, 'r');
+            writing = await fsp.open(part, 'wx+');
         sender = new NetWxFileFlow(makeClient('receiver'), new Uint8Array(metadata), 4, true, {
             async read(offset, size) {
                 const bytes = Buffer.alloc(size);
@@ -88,10 +211,9 @@ async function main() {
             async close() { if (!writeClosed) { await writing.close(); writeClosed = true; } },
             async commit() { await fsp.rename(part, final); }
         });
-        try {
             sender.poll(); receiver.poll();
             while (!sender.done() || !receiver.done()) {
-                if (performance.now() - start > 5000) throw new Error('Basic file host test deadline');
+                if (performance.now() - start >= 5000) throw new Error('Basic file host test deadline');
                 for (let count = 0; queue.length && count < 16; ++count) {
                     const item = queue[0];
                     // Deliver a complete negotiated window in one socket turn,
@@ -104,6 +226,7 @@ async function main() {
                 if (!batch) receiver.poll();
                 await new Promise(resolve => setTimeout(resolve, 1));
             }
+            assert.ok(performance.now() - start < 5000, 'Basic file host completed after deadline');
             assert.equal(sender.terminal, 0);
             assert.equal(receiver.terminal, 0);
             assert.deepEqual(await Promise.all([sender.wait(), receiver.wait()]), [0, 0]);
@@ -112,10 +235,20 @@ async function main() {
             assert.ok(writes.every(size => size <= (batch ? 2048 : 1024)));
             if (batch) assert.ok(writes.some(size => size > 1024), 'The shared core combines multiple DATA frames');
             reports.push({ direction, batch, writes, state: 'PASS', elapsed_ms: Math.round(performance.now() - start) });
+        } catch (error) {
+            transferError = error;
         } finally {
-            sender.cancel(); receiver.cancel();
-            while (!sender.done() || !receiver.done()) await new Promise(resolve => setTimeout(resolve, 5));
+            // Wait for any real host IO before closing its file handle, even after partial construction.
+            for (const flow of [sender, receiver]) if (flow) {
+                try { flow.cancel(); } catch (error) { transferError = transferError || error; }
+            }
+            const settled = await Promise.allSettled([sender, receiver].filter(Boolean).map(flow => flow.wait()));
+            for (const result of settled) if (result.status === 'rejected') transferError = transferError || result.reason;
+            for (const [handle, closed] of [[reading, readClosed], [writing, writeClosed]]) if (handle && !closed) {
+                try { await handle.close(); } catch (error) { transferError = transferError || error; }
+            }
         }
+        if (transferError) throw transferError;
         let releaseRead;
         let closed = 0;
         const cancelled = new NetWxFileFlow(makeClient('receiver'), new Uint8Array(metadata), 4, true, {
@@ -132,7 +265,7 @@ async function main() {
         assert.equal(await cancelled.wait(), -10);
         assert.equal(closed, 1);
         assert.equal(cancelled.done(), true);
-        reports.push({ direction, name: 'cancel during host read settles directly after close', state: 'PASS' });
+        reports.push({ direction, batch, name: 'cancel during host read settles directly after close', state: 'PASS' });
         let failedClosed = 0;
         const hostError = new Error('ENOSPC: host filesystem quota exceeded');
         const failed = new NetWxFileFlow(makeClient('unused'), new Uint8Array(metadata), 4, true, {
@@ -140,11 +273,11 @@ async function main() {
             async close() { ++failedClosed; }
         });
         failed.poll();
-        assert.equal(await failed.wait(), -4);
+        assert.equal(await failed.wait(), -7);
         assert.equal(failed.error, hostError, 'Preserve the actual host cause for bounded quota recovery');
         assert.equal(failedClosed, 1);
         assert.equal(failed.done(), true);
-        reports.push({ direction, name: 'host filesystem failure retains cause after close', state: 'PASS' });
+        reports.push({ direction, batch, name: 'host filesystem failure retains cause after close', state: 'PASS' });
         if (direction === 2) {
             // Empty immutable file reaches the real C++ END/commit handshake
             // without unrelated data writes. Hold either flush or close, cancel,
@@ -158,16 +291,18 @@ async function main() {
             let release, enter, commits = 0, closes = 0;
             const entered = new Promise(resolve => { enter = resolve; });
             const gate = () => new Promise(resolve => { release = resolve; enter(); });
-            const emptySender = new NetWxFileFlow(makeClient('receiver'), new Uint8Array(emptyInfo), 4, true, {
+            let emptySender;
+            let emptyReceiver;
+            try {
+            emptySender = new NetWxFileFlow(makeClient('receiver'), new Uint8Array(emptyInfo), 4, true, {
                 async read() { throw new Error('Empty file must not read data'); }, async close() {}
             });
-            const emptyReceiver = new NetWxFileFlow(makeClient('sender'), new Uint8Array(emptyInfo), 4, false, {
+            emptyReceiver = new NetWxFileFlow(makeClient('sender'), new Uint8Array(emptyInfo), 4, false, {
                 async read() { throw new Error('Empty file must not read data'); }, async write() {},
                 async flush() { if (!batch) await gate(); },
                 async close() { ++closes; if (batch) await gate(); },
                 async commit() { ++commits; await fsp.rename(cancelPart, cancelFinal); }
             });
-            try {
                 queue.length = 0;
                 emptySender.poll();
                 assert.equal(queue.length, 1);
@@ -179,18 +314,32 @@ async function main() {
                 assert.equal(commits, 0, 'Cancellation before publication must not call commit');
                 assert.equal(fs.existsSync(cancelFinal), false);
                 assert.equal(closes, 1, 'Cancellation closes the host exactly once');
-                reports.push({ name: 'cancel during final ' + (batch ? 'close' : 'flush') + ' prevents publication', state: 'PASS' });
+                reports.push({ direction, batch, name: 'cancel during final ' + (batch ? 'close' : 'flush') + ' prevents publication', state: 'PASS' });
             } finally {
                 if (release) release();
-                emptySender.cancel(); emptyReceiver.cancel();
-                await Promise.all([emptySender.wait(), emptyReceiver.wait()]);
+                for (const flow of [emptySender, emptyReceiver]) if (flow) flow.cancel();
+                await Promise.all([emptySender, emptyReceiver].filter(Boolean).map(flow => flow.wait()));
                 queue.length = 0;
+            }
+        }
+    }
+    const deadlineFailures = [];
+    for (const phase of ['read', 'data', 'ack', 'flush', 'close', 'commit', 'write', 'write-start', 'cancel-write-start']) {
+        for (const elapsed of phase === 'cancel-write-start' ? [0] : [999, 1000, 1001]) {
+            try {
+                await fileDeadlineScenario(module, directory, phase, elapsed);
+                reports.push({ name: 'file deadline ' + phase, elapsed, state: 'PASS' });
+            } catch (error) {
+                deadlineFailures.push(error);
+                reports.push({ name: 'file deadline ' + phase, elapsed, state: 'FAIL', error: error.message });
+                console.error('FILE_DEADLINE_FAIL', phase, elapsed, error.message);
             }
         }
     }
     await fsp.writeFile(args['--report'], JSON.stringify({ engine: 'Node WebAssembly + shared C++ file flow + async native test filesystem',
         artifacts: directory, cases: reports }, null, 2));
+    if (deadlineFailures.length) throw new Error('File deadline failures: ' + deadlineFailures.length);
     console.log('Wasm file host bridge: ' + reports.length + '/' + reports.length + ' PASS');
 }
 
-main().catch(error => { console.error(error.stack); process.exitCode = 1; });
+process.exitCode = 125; main().then(() => { if (process.exitCode === 125) process.exitCode = 0; }).catch(error => { console.error(error.stack); process.exitCode = 1; });

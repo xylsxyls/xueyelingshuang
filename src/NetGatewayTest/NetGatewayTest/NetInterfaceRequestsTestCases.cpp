@@ -20,7 +20,7 @@ static void CheckRequest(bool expected, const char* reason)
 
 /** 登记两个外部端点、Cook以及只允许内部调用的Account
 @param [in,out] requests 新等待表
-@param [in] limit 每端点限制
+@param [in] limit 端点握手声明的并发提示，不限制独立接纳请求；等待表上限另行配置
 */
 static void RegisterRequestPeers(NetInterfaceRequests& requests, uint32_t limit = 32)
 {
@@ -165,6 +165,27 @@ void NetInterfaceRequestsTestCases::endpointGeneration()
         requests.cancel(5, 1, result) == NI_READY &&
         requests.takeChild(outer.m_route, result) == NI_READY && result.m_route == inner.m_route &&
         requests.takeChild(outer.m_route, result) == NI_NOT_FOUND, "parent cancel child cleanup");
+    // 新同号请求与另一来源均未完成时，旧代取消和旧路由响应不得命中新工作。
+    NetInterfaceRequests collision;
+    RegisterRequestPeers(collision);
+    NetInterfaceRequest oldRequest = {}, survivor = {}, replacement = {};
+    CheckRequest(collision.begin(1, 1, 2, 4, 700, 0, 1000, 100, oldRequest) == NI_OK &&
+        collision.begin(4, 1, 2, 4, 700, 0, 1000, 100, survivor) == NI_OK, "collision old and surviving roots");
+    CheckRequest(collision.takeEndpoint(1, result) == NI_READY && result.m_route == oldRequest.m_route &&
+        collision.removeEndpoint(1) == NI_OK && collision.addEndpoint(5, false, 0, 32) == NI_OK &&
+        collision.begin(5, 1, 2, 4, 700, 0, 1000, 100, replacement) == NI_OK, "replacement active with reused original id");
+    CheckRequest(collision.cancel(1, 1, result) == NI_INVALID_ARGUMENT &&
+        collision.complete(2, oldRequest.m_route, 4, 700, 1000, result) == NI_NOT_FOUND &&
+        collision.count() == 2, "late generation events cannot consume either pending root");
+    CheckRequest(collision.complete(2, replacement.m_route, 4, 700, 1000, result) == NI_READY &&
+        result.m_source == 5 && result.m_original == 1 && collision.count() == 1 &&
+        collision.complete(2, survivor.m_route, 4, 700, 1000, result) == NI_READY &&
+        result.m_source == 4 && result.m_original == 1 && collision.count() == 0,
+        "replacement and surviving root each finish once");
+    CheckRequest(collision.complete(2, replacement.m_route, 4, 700, 1000, result) == NI_NOT_FOUND &&
+        collision.complete(2, survivor.m_route, 4, 700, 1000, result) == NI_NOT_FOUND,
+        "late duplicate completion cannot repeat either response");
+
 }
 
 void NetInterfaceRequestsTestCases::argumentBounds()
@@ -200,10 +221,10 @@ void NetInterfaceRequestsTestCases::argumentBounds()
 void NetInterfaceRequestsTestCases::cBoundary()
 {
     NetInterfaceRequestsHandle handle = nullptr;
-    CheckRequest(NetInterface::requestsCreate(0, &handle) == NI_INVALID_ARGUMENT && handle == nullptr &&
-        NetInterface::requestsCreate(1, &handle) == NI_OK && handle != nullptr, "C request allocation");
     try
     {
+        CheckRequest(NetInterface::requestsCreate(0, &handle) == NI_INVALID_ARGUMENT && handle == nullptr &&
+            NetInterface::requestsCreate(1, &handle) == NI_OK && handle != nullptr, "C request allocation");
         CheckRequest(NetInterface::requestsAddEndpoint(handle, 1, 0, 0, 0, 2, 0) == NI_OK &&
             NetInterface::requestsAddEndpoint(handle, 2, 0, 1, 0, 2, 0) == NI_OK, "C request endpoint registration");
         uint32_t input[13] = { 1, 0, 0, 0, 2, 0, 4, 700, 0, 0, 1000, 0, 10 };

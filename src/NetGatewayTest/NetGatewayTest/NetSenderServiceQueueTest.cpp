@@ -1,6 +1,10 @@
 ﻿#include "NetServiceTestAccess.h"
 #include "NetSenderTestAccess.h"
 #include <LibuvTcp/LibuvTcpAPI.h>
+#include "NetSenderServiceQueueTest.h"
+#include "NetServiceRegistrationHeapScope.h"
+#include "NetIsolatedTest.h"
+#include "NetSenderServiceWhiteBoxCases.h"
 #include "NetWorkConcurrencyTestCases.h"
 #include "NetGatewayTestAccess.h"
 #include "NetSenderTestAccess.h"
@@ -14,9 +18,120 @@
 #include <chrono>
 #include <algorithm>
 #include <cstdlib>
+#include <atomic>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#endif
+
+#if defined(_WIN32) && defined(_DEBUG)
+// 在钩子读取任何可变预算之前核对拥有线程，其他线程的分配直接放行。
+static std::atomic<DWORD> s_serviceManagedOwner(0);
+// 只由已核对的审计线程读写；负数表示不拒绝分配。
+static int32_t s_serviceManagedRejectAfter = -1;
+// 当前拥有线程本轮实际请求的普通分配数，包含失败请求。
+static uint32_t s_serviceManagedAllocations = 0;
+// 当前拥有线程本轮因预算耗尽实际拒绝的分配数。
+static uint32_t s_serviceManagedRejected = 0;
+// 仅拥有线程读取，首次拒绝后是否立即恢复后续分配。
+static bool s_serviceManagedSingle = false;
+// 只延迟拥有线程在本作用域的首次分配，以观察登记解析跨过绝对期限。
+static uint32_t s_serviceAllocationPauseMs = 0;
+
+/** 对独立审计的当前线程注入普通CRT分配失败，不影响其他线程或CRT内部块
+@param [in] operation 分配、重分配或释放操作
+@param [in] pointer 未使用的原地址
+@param [in] size 未使用的请求长度
+@param [in] block CRT块类型
+@param [in] request 未使用的分配序号
+@param [in] filename 未使用的来源文件
+@param [in] line 未使用的来源行号
+@return TRUE允许，FALSE仅拒绝当前拥有线程预算耗尽的分配
+*/
+static int __cdecl ServiceManagedMemoryHook(int operation, void* pointer, size_t size, int block,
+    long request, const unsigned char* filename, int line)
+{
+    (void)pointer; (void)size; (void)request; (void)filename; (void)line;
+    if (s_serviceManagedOwner.load(std::memory_order_relaxed) != GetCurrentThreadId() ||
+        _BLOCK_TYPE(block) == _CRT_BLOCK || (operation != _HOOK_ALLOC && operation != _HOOK_REALLOC))
+    {
+        return TRUE;
+    }
+    ++s_serviceManagedAllocations;
+    if (s_serviceManagedAllocations == 1 && s_serviceAllocationPauseMs)
+    {
+        ::Sleep(s_serviceAllocationPauseMs);
+    }
+    if (s_serviceManagedRejectAfter == 0)
+    {
+        ++s_serviceManagedRejected;
+        if (s_serviceManagedSingle) { s_serviceManagedRejectAfter = -1; }
+        return FALSE;
+    }
+    if (s_serviceManagedRejectAfter > 0) { --s_serviceManagedRejectAfter; }
+    return TRUE;
+}
+
+NetServiceRegistrationHeapScope::NetServiceRegistrationHeapScope(int32_t budget, bool single, uint32_t pauseMs) : m_previous(nullptr)
+{
+    s_serviceManagedRejectAfter = budget;
+    s_serviceManagedSingle = single;
+    s_serviceAllocationPauseMs = pauseMs;
+    s_serviceManagedAllocations = 0;
+    s_serviceManagedRejected = 0;
+    s_serviceManagedOwner.store(GetCurrentThreadId(), std::memory_order_relaxed);
+    m_previous = _CrtSetAllocHook(ServiceManagedMemoryHook);
+}
+
+NetServiceRegistrationHeapScope::~NetServiceRegistrationHeapScope()
+{
+    _CrtSetAllocHook(m_previous);
+    s_serviceManagedOwner.store(0, std::memory_order_relaxed);
+    s_serviceManagedRejectAfter = -1;
+}
+
+uint32_t NetServiceRegistrationHeapScope::attempts() const
+{
+    return s_serviceManagedAllocations;
+}
+
+uint32_t NetServiceRegistrationHeapScope::rejected() const
+{
+    return s_serviceManagedRejected;
+}
+
+/** 用真实分配验证预算已启用且只约束安装线程，安装期间不创建测试线程
+*/
+static void ServiceRegistrationHookCheck()
+{
+    std::atomic<bool> begin(false), done(false), otherAllowed(false);
+    // 无参数、无返回值；在旁支线程等待测试启动，尝试一次实际分配并记录成功与完成状态。
+    std::thread other([&]() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!begin.load() && std::chrono::steady_clock::now() < deadline) { Sleep(0); }
+        void* bytes = std::malloc(32);
+        otherAllowed.store(bytes != nullptr);
+        std::free(bytes);
+        done.store(true);
+    });
+    void* denied = nullptr;
+    uint32_t rejected = 0;
+    bool completedUnderHook = false;
+    {
+        NetServiceRegistrationHeapScope heap(0);
+        begin.store(true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!done.load() && std::chrono::steady_clock::now() < deadline) { Sleep(0); }
+        completedUnderHook = done.load();
+        denied = std::malloc(32);
+        rejected = heap.rejected();
+    }
+    other.join();
+    const bool valid = completedUnderHook && otherAllowed.load() && denied == nullptr && rejected != 0;
+    std::free(denied);
+    if (!valid) { throw std::runtime_error("service allocation hook inactive or affected another thread"); }
+}
 #endif
 
 NetSenderServiceQueueTest::NetSenderServiceQueueTest() :
@@ -99,6 +214,7 @@ bool NetSenderServiceQueueTest::onServiceFrame(const NetInterfaceFrame& frame, c
 */
 static void ServiceQueuePoolCheck()
 {
+    // passed 为独立预期，message 为借用说明；无返回值，失败抛出 runtime_error。
     const auto require = [](bool passed, const char* message)
     {
         if (!passed) { throw std::runtime_error(message); }
@@ -165,17 +281,22 @@ static void ServiceQueuePoolCheck()
     frame.m_payloadSize = sizeof(saved);
     for (uint32_t round = 0; round < 4; ++round)
     {
-        require(bounded.room(2, 12) == NI_OK && bounded.size() == 0 && bounded.bytes() == 0,
-            "broadcast storage probe releases its temporary leases");
-        require(bounded.push(0, 1, frame, origin, 1) == NI_OK && bounded.room(2, 12) == NI_LIMIT_EXCEEDED &&
-            bounded.room(1, 6) == NI_OK && bounded.push(1, 1, frame, origin, 1) == NI_OK &&
-            bounded.push(2, 1, frame, origin, 1) == NI_LIMIT_EXCEEDED && bounded.size() == 2 && bounded.bytes() == 12,
-            "actual full pool has no partial admission or overwritten bytes");
+        require(bounded.size() == 0 && bounded.bytes() == 0, "released records restore all capacity");
+        require(bounded.push(0, 1, frame, origin, 1) == NI_OK && bounded.push(1, 1, frame, origin, 1) == NI_OK,
+            "two six-byte records use two distinct finite pool slots");
+        require(bounded.push(2, 1, frame, origin, 1) == NI_LIMIT_EXCEEDED && bounded.size() == 2 && bounded.bytes() == 12 &&
+            bounded.first(2) == UINT32_MAX && !std::memcmp(bounded.get(bounded.first(1))->m_bytes.data(), saved, sizeof(saved)),
+            "full pool leaves the previous bytes and queue order intact");
         bounded.clear();
     }
-    require(bounded.room(0, 0) == NI_OK && bounded.room(0, 1) == NI_INVALID_ARGUMENT &&
-        bounded.room(2, 3) == NI_INVALID_ARGUMENT && bounded.room(1, 1048705) == NI_INVALID_ARGUMENT,
-        "broadcast storage check validates exact lengths");
+    NetInterfaceFrame empty = {};
+    require(bounded.push(3, 1, empty, origin, 1) == NI_INVALID_ARGUMENT, "invalid lane refuses even an empty frame");
+    empty.m_payloadSize = 1;
+    require(bounded.push(1, 1, empty, origin, 1) == NI_INVALID_ARGUMENT && bounded.size() == 0,
+        "nonempty body requires readable input and admits no partial record");
+    empty.m_payloadSize = 0;
+    require(bounded.push(1, 1, empty, origin, 1) == NI_OK && bounded.bytes() == 0, "valid empty body consumes only a record");
+    bounded.clear();
     NetSenderLocalInbox inbox;
     NetSenderService service(inbox);
     records.initialCapacity = 2;
@@ -188,6 +309,13 @@ static void ServiceQueuePoolCheck()
 void NetSenderServiceQueueTest::run()
 {
     ServiceQueuePoolCheck();
+    NetSenderServiceQueueTest one;
+    if (!NetSenderServiceWhiteBoxCases::queueBudget(one, one.m_allow, one.m_healthy, one.m_seen) || one.m_bad)
+    {
+        throw std::runtime_error("one-frame budget starved a source or bypassed its FIFO");
+    }
+    std::printf("SERVICE_QUEUE_BUDGET budget=1 healthy_on_poll=2 resumed_fifo=%u,%u PASS\n",
+        static_cast<unsigned>(one.m_seen[0]), static_cast<unsigned>(one.m_seen[1]));
     NetSenderLocalInbox inbox;
     NetSenderServiceManaged service(inbox);
     NetSenderServiceQueueTest observer;
@@ -213,12 +341,12 @@ void NetSenderServiceQueueTest::run()
             throw std::runtime_error("service FIFO fixture admission failed");
         }
     }
-    ((service).*netServiceTestMember(NetServiceTestManagedPump()))(0, NetSenderSubmission::now());
+    ((service).*netServiceTestMember(NetServiceTestManagedPump()))(0);
     const uint32_t healthyDuringPressure = observer.m_healthy;
     observer.m_allow = true;
     for (uint32_t round = 0; round < 8 && ((service).*netServiceTestMember(NetServiceTestManagedQueue())).size(0) != 0; ++round)
     {
-        ((service).*netServiceTestMember(NetServiceTestManagedPump()))(0, NetSenderSubmission::now());
+        ((service).*netServiceTestMember(NetServiceTestManagedPump()))(0);
     }
     bool ordered = observer.m_seen.size() == 100;
     for (uint32_t index = 0; ordered && index < observer.m_seen.size(); ++index) { ordered = observer.m_seen[index] == index; }
@@ -270,7 +398,7 @@ void NetSenderServiceQueueTest::reentrant()
         bool caught = false;
         try
         {
-            ((service).*netServiceTestMember(NetServiceTestManagedPump()))(0, NetSenderSubmission::now());
+            ((service).*netServiceTestMember(NetServiceTestManagedPump()))(0);
         }
         catch (...)
         {
@@ -289,6 +417,20 @@ void NetSenderServiceQueueTest::reentrant()
 
 void NetSenderServiceQueueTest::registration()
 {
+    if (NetIsolatedTest::run("--isolated-allocation=service-registration", 25000) != 0)
+    {
+        throw std::runtime_error("isolated service registration audit failed");
+    }
+    netTestCheckpoint();
+}
+
+int32_t NetSenderServiceQueueTest::registrationAudit()
+{
+#if defined(_WIN32) && defined(_DEBUG)
+    ServiceRegistrationHookCheck();
+#else
+    std::puts("SERVICE_REGISTRATION_FAULTS NOT_EXECUTED requires_Windows_Debug_CRT");
+#endif
     uint32_t rejected = 0;
     bool completed = false;
     for (uint32_t step = 0; step < 64 && !completed; ++step)
@@ -308,18 +450,26 @@ void NetSenderServiceQueueTest::registration()
         origin.m_device[0] = 9;
         uint32_t fields[4] = {1, 7, 128, 65536};
         uint64_t endpoint = 99;
-#if defined(_WIN32) && defined(_DEBUG) && defined(NET_SERVICE_MANAGED_HEAP)
-        s_serviceManagedRejectAfter = static_cast<int32_t>(step);
-        _CRT_ALLOC_HOOK previous = _CrtSetAllocHook(ServiceManagedMemoryHook);
-#endif
-        const int32_t result = ((service).*netServiceTestMember(NetServiceTestManagedAdd()))(11, NI_LINK_CLIENT, origin, fields, endpoint);
-#if defined(_WIN32) && defined(_DEBUG) && defined(NET_SERVICE_MANAGED_HEAP)
-        _CrtSetAllocHook(previous);
-        s_serviceManagedRejectAfter = -1;
+        int32_t result = NI_INVALID_STATE;
+        uint32_t injected = 0;
+#if defined(_WIN32) && defined(_DEBUG)
+        uint32_t attempts = 0;
+        {
+            NetServiceRegistrationHeapScope heap(static_cast<int32_t>(step));
+            result = ((service).*netServiceTestMember(NetServiceTestManagedAdd()))(11, NI_LINK_CLIENT, origin, fields, endpoint);
+            attempts = heap.attempts();
+            injected = heap.rejected();
+        }
+        if (attempts == 0 || (result != NI_OK && injected == 0))
+        {
+            throw std::runtime_error("service registration fault sweep did not observe real allocation failure");
+        }
+#else
+        result = ((service).*netServiceTestMember(NetServiceTestManagedAdd()))(11, NI_LINK_CLIENT, origin, fields, endpoint);
 #endif
         if (result == NI_OK)
         {
-            completed = true;
+            completed = injected == 0;
         }
         else
         {
@@ -365,19 +515,19 @@ void NetSenderServiceQueueTest::registration()
                 throw std::runtime_error("service close fixture failed");
             }
         }
-#if defined(_WIN32) && defined(_DEBUG) && defined(NET_SERVICE_MANAGED_HEAP)
-        s_serviceManagedRejectAfter = 0;
-        s_serviceManagedAllocations = 0;
-        previous = _CrtSetAllocHook(ServiceManagedMemoryHook);
-#endif
-        ((service).*netServiceTestMember(NetServiceTestManagedClientClosed()))(11, NI_TRUNCATED);
-#if defined(_WIN32) && defined(_DEBUG) && defined(NET_SERVICE_MANAGED_HEAP)
-        _CrtSetAllocHook(previous);
-        s_serviceManagedRejectAfter = -1;
-        if (s_serviceManagedAllocations != 0)
+#if defined(_WIN32) && defined(_DEBUG)
+        uint32_t cleanupAllocations = 0;
+        {
+            NetServiceRegistrationHeapScope heap(0);
+            ((service).*netServiceTestMember(NetServiceTestManagedClientClosed()))(11, NI_TRUNCATED);
+            cleanupAllocations = heap.attempts();
+        }
+        if (cleanupAllocations != 0)
         {
             throw std::runtime_error("service channel cleanup attempted allocation");
         }
+#else
+        ((service).*netServiceTestMember(NetServiceTestManagedClientClosed()))(11, NI_TRUNCATED);
 #endif
         if (((service).*netServiceTestMember(NetServiceTestManagedPeers())).size() != 8 || ((service).*netServiceTestMember(NetServiceTestManagedRoots())).size() != 8)
         {
@@ -395,11 +545,15 @@ void NetSenderServiceQueueTest::registration()
     {
         throw std::runtime_error("service registration never reached successful allocation");
     }
-#if defined(_WIN32) && defined(_DEBUG) && defined(NET_SERVICE_MANAGED_HEAP)
+#if defined(_WIN32) && defined(_DEBUG)
     if (rejected < 4)
     {
         throw std::runtime_error("service registration fault sweep did not exercise all ownership layers");
     }
 #endif
-    std::printf("Service registration rejected=%u PASS\n", rejected);
+    std::printf("Service registration rejected=%u identity_routes=PASS\n", rejected);
+#if defined(_WIN32) && defined(_DEBUG)
+    std::puts("SERVICE_REGISTRATION_FAULTS injected=1 owner_thread_only=1 cleanup_allocations=0 PASS");
+#endif
+    return 0;
 }

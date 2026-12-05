@@ -177,9 +177,9 @@ void NetInterfaceProtoTestCases::ownership()
 void NetInterfaceProtoTestCases::cBoundary()
 {
     NetInterfaceMessageHandle handle = nullptr;
-    CheckProto(NetInterface::messageCreate(&handle) == NI_OK, "create C message");
     try
     {
+        CheckProto(NetInterface::messageCreate(&handle) == NI_OK, "create C message");
         const uint8_t value[] = {1, 0, 2, 255};
         CheckProto(NetInterface::messageSetValue(handle, 2, 5, 5, value, sizeof(value)) == NI_OK, "set binary field");
         CheckProto(NetInterface::messageSetCode(handle, 123, value, 3) == NI_OK, "set response code");

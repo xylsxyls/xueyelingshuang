@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
-# Test-only Wasm targets use prepared Release archives and matching private C++ headers.
+include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayPortableSources.cmake")
+# Test-only Wasm targets use configuration-matched archives and matching private C++ headers.
 if(BIT MATCHES "^wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
     if(NOT BIT MATCHES "^wasm(32|64)$")
         message(FATAL_ERROR "Set BIT=wasm32 or wasm64 and use the Emscripten toolchain")
@@ -16,33 +17,64 @@ if(BIT MATCHES "^wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten
     if(NOT EMSCRIPTEN)
         message(FATAL_ERROR "A real Emscripten toolchain is required")
     endif()
+    if(NOT TEST_HEADERS)
+        set(TEST_HEADERS "${SDK_ROOT}/include/wasm")
+    endif()
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" wasm_build_type)
+    if(wasm_build_type STREQUAL "debug")
+        set(wasm_mode debug)
+    else()
+        set(wasm_mode release)
+    endif()
+    if(DEBUGRELEASE)
+        string(TOLOWER "${DEBUGRELEASE}" requested_mode)
+        if(NOT requested_mode MATCHES "^(debug|release)$" OR (CMAKE_BUILD_TYPE AND NOT requested_mode STREQUAL wasm_mode))
+            message(FATAL_ERROR "DEBUGRELEASE must match the prepared Wasm SDK and CMAKE_BUILD_TYPE")
+        endif()
+        set(wasm_mode "${requested_mode}")
+    endif()
+    if(wasm_mode STREQUAL "debug")
+        set(wasm_suffix d)
+        set(wasm_optimization -O0)
+    else()
+        set(wasm_suffix "")
+        set(wasm_optimization -O2)
+    endif()
     if(NOT IS_DIRECTORY "${SDK_ROOT}/lib" OR NOT EXISTS "${TEST_HEADERS}/NetInterface/NetInterfaceAPI.h")
         message(FATAL_ERROR "Set SDK_ROOT to the target Wasm SDK and TEST_HEADERS to matching C++ headers")
     endif()
+    file(TO_CMAKE_PATH "${SDK_ROOT}" SDK_ROOT)
+    file(TO_CMAKE_PATH "${TEST_HEADERS}" TEST_HEADERS)
     set(CMAKE_CXX_STANDARD 11)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
+    get_filename_component(native_repository "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+    set(NET_GATEWAY_TEST_REPOSITORY "${native_repository}" CACHE PATH "Source repository for isolated fixture generation")
+    get_filename_component(native_repository "${NET_GATEWAY_TEST_REPOSITORY}" ABSOLUTE)
+    include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayFixture.cmake")
     set(test_libraries)
-    foreach(test_library NetInterface CEncodeDecode ProtoMessageManager Variant Compress NetChannel)
-        list(APPEND test_libraries "${SDK_ROOT}/lib/${test_library}.a")
+    foreach(test_library NetInterface CEncodeDecode ProtoMessageManager Variant Compress NetChannel CStringManager)
+        list(APPEND test_libraries "${SDK_ROOT}/lib/${test_library}${wasm_suffix}.a")
     endforeach()
     foreach(test_vendor zstd protobuf-lite mbedtls)
         list(APPEND test_libraries "${SDK_ROOT}/lib/lib${test_vendor}.a")
     endforeach()
     foreach(test_library IN LISTS test_libraries)
         if(NOT EXISTS "${test_library}")
-            message(FATAL_ERROR "Missing prepared Release archive: ${test_library}")
+            message(FATAL_ERROR "Missing prepared ${wasm_mode} archive: ${test_library}")
         endif()
     endforeach()
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/test-sdk.js" "module.exports.sdk = { bits: ${test_bits} };\n")
     function(configure_wasm_test target)
-        target_include_directories(${target} PRIVATE "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/mbedtls")
+        target_sources(${target} PRIVATE "${NET_GATEWAY_FIXTURE_DIR}/NetInterface.cpp")
+        target_include_directories(${target} PRIVATE "${TEST_HEADERS}/NetInterface")
+        target_include_directories(${target} PRIVATE "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
         target_compile_definitions(${target} PRIVATE STATIC_LIB)
-        target_compile_options(${target} PRIVATE -O2 -g1 -fexceptions
-            "SHELL:-iquote \"${SDK_ROOT}/include\"" "SHELL:-iquote \"${TEST_HEADERS}\""
-            "SHELL:-iquote \"${CMAKE_CURRENT_SOURCE_DIR}\"")
+        target_compile_options(${target} PRIVATE ${wasm_optimization} -g1 -fexceptions
+            "-iquote${TEST_HEADERS}" "-iquote${SDK_ROOT}/include/wasm" "-iquote${SDK_ROOT}/include"
+            "-iquote${CMAKE_CURRENT_SOURCE_DIR}")
         target_link_libraries(${target} PRIVATE "-Wl,--start-group" ${test_libraries} "-Wl,--end-group")
-        target_link_options(${target} PRIVATE -O2 -g1 -fexceptions "-sMEMORY64=${test_memory64}" -sMODULARIZE=1 -sENVIRONMENT=node
+        target_link_options(${target} PRIVATE ${wasm_optimization} -g1 -fexceptions "-sMEMORY64=${test_memory64}" -sMODULARIZE=1 -sENVIRONMENT=node
             -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 -sSTACK_SIZE=1048576 -sWASM_BIGINT=1
             "-sEXPORT_NAME=create${target}" --extern-post-js "${CMAKE_CURRENT_BINARY_DIR}/test-sdk.js")
         set_target_properties(${target} PROPERTIES SUFFIX ".js")
@@ -82,22 +114,16 @@ if(BIT MATCHES "^wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten
         file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/conversions.json" "${test_conversions}]")
         target_link_options(NetProtocolTest PRIVATE "-sSIGNATURE_CONVERSIONS=@${CMAKE_CURRENT_BINARY_DIR}/conversions.json")
     endif()
-    add_executable(NetGatewayWasmTest
-        NetGatewayTest.cpp NetGatewaySuiteCases.cpp NetInterfaceCppProbe.cpp NetSenderProviderCProbe.c
-        NetInterfaceTlsTestCases.cpp NetCertificateBufferTest.cpp NetDirectoryValueTest.cpp
-        NetTransportContractTest.cpp NetInterfaceTransportTest.cpp NetGatewayHistoryTest.cpp
-        ../../NetServerManager/NetServerManager/NetGatewayPeerHistory.cpp
-        NetInterfaceProtoTestCases.cpp NetInterfaceConnectionTestCases.cpp NetInterfaceConnectionTestCasesHelper.cpp
-        NetInterfaceHandshakeTestCases.cpp NetInterfaceRequestsTestCases.cpp NetInterfaceRpcTestCases.cpp
-        NetIdentityTestCases.cpp NetTunnelTestCases.cpp NetLinkTestCases.cpp NetTestTlsCertificates.c)
+    add_executable(NetGatewayWasmTest ${gateway_portable_sources})
     configure_wasm_test(NetGatewayWasmTest)
     target_link_options(NetGatewayWasmTest PRIVATE "-sEXPORTED_RUNTIME_METHODS=['FS','callMain']")
     foreach(test_library NetPeer CSystem LockFreeHashMap LockFreeQueue)
-        if(NOT EXISTS "${SDK_ROOT}/lib/${test_library}.a")
-            message(FATAL_ERROR "Missing prepared Release archive: ${test_library}.a")
+        if(NOT EXISTS "${SDK_ROOT}/lib/${test_library}${wasm_suffix}.a")
+            message(FATAL_ERROR "Missing prepared ${wasm_mode} archive: ${test_library}${wasm_suffix}.a")
         endif()
-        target_link_libraries(NetGatewayWasmTest PRIVATE "${SDK_ROOT}/lib/${test_library}.a")
+        target_link_libraries(NetGatewayWasmTest PRIVATE "${SDK_ROOT}/lib/${test_library}${wasm_suffix}.a")
     endforeach()
+    include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayWasmApi.cmake")
     return()
 endif()
 
@@ -215,6 +241,10 @@ if(ANDROID)
         message(FATAL_ERROR "BIT disagrees with the selected Android NDK ABI")
     endif()
 endif()
+set(NETSENDER_ABI_DEFINITIONS_ONLY TRUE)
+include("${CMAKE_CURRENT_LIST_DIR}/../../NetSender/scripts/CMakeLists.txt")
+unset(NETSENDER_ABI_DEFINITIONS_ONLY)
+check_netsender_linux_arm_abi()
 # Equal pointer widths do not distinguish x86_64 from arm64: compile an ABI assertion.
 if(BIT STREQUAL "32")
     set(native_arch_condition "defined(__i386__) || defined(_M_IX86)")
@@ -247,11 +277,17 @@ endif()
 set(SDK_ROOT "${native_default_sdk}" CACHE PATH "Target SDK prepared by before/version")
 get_filename_component(SDK_ROOT "${SDK_ROOT}" ABSOLUTE)
 
-if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    message(FATAL_ERROR "Desktop gateway processes and IPC NetSender are not mobile targets; use NetWork or NetPeer")
+option(NET_GATEWAY_PORTABLE_ONLY "Build only the shared protocol cases on this target" OFF)
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR NET_GATEWAY_PORTABLE_ONLY)
+    include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayMobile.cmake")
+    return()
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayFixture.cmake")
+
 # The Visual Studio project remains the single list of native test translation units.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/NetGatewayTest.vcxproj")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/NetGatewayTest.vcxproj" native_compile_items REGEX "<ClCompile Include=")
 set(native_test_sources)
 foreach(native_item IN LISTS native_compile_items)
@@ -260,16 +296,33 @@ foreach(native_item IN LISTS native_compile_items)
         message(FATAL_ERROR "Invalid native test source registration")
     endif()
     string(REPLACE "\\" "/" native_path "${CMAKE_MATCH_1}")
+    string(REPLACE "$(NetGatewayFixtureGeneratedDir)" "${NET_GATEWAY_FIXTURE_DIR}" native_path "${native_path}")
     list(APPEND native_test_sources "${native_path}")
 endforeach()
 list(REMOVE_DUPLICATES native_test_sources)
 add_executable(NetGatewayTest ${native_test_sources})
+set(NET_SENDER_TEST_HEADERS_ONLY TRUE)
+include("${CMAKE_CURRENT_LIST_DIR}/../../NetSenderTest/NetSenderTest/CMakeLists.txt")
+unset(NET_SENDER_TEST_HEADERS_ONLY)
+net_sender_test_headers(NetGatewayTest NetPeer NetWork)
+# The launch-failure test recompiles the actual process owner with local OS-call substitution.
+set_property(SOURCE NetTestProcessStartTest.cpp APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/NetTestProcess.cpp")
+
+# Desktop POSIX test ownership only; mobile/Wasm returned above and production
+# libraries never depend on this executable. All test modules share its directory.
+add_executable(NetTestProcessSupervisor NetTestProcessSupervisor.cpp NetTestProbeCatalog.cpp)
+set_target_properties(NetTestProcessSupervisor PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
+foreach(native_config DEBUG RELEASE)
+    set_target_properties(NetTestProcessSupervisor PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
+endforeach()
+add_dependencies(NetGatewayTest NetTestProcessSupervisor)
 
 set_target_properties(NetGatewayTest PROPERTIES OUTPUT_NAME NetGatewayTest1.0 RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetGatewayTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
-target_include_directories(NetGatewayTest PRIVATE "${SDK_ROOT}/include/libuv" "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+target_include_directories(NetGatewayTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../NetSenderTest/NetSenderTest" "${SDK_ROOT}/include/libuv" "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
 target_compile_options(NetGatewayTest PRIVATE "$<$<CONFIG:Release>:-O2>" "$<$<CONFIG:Release>:-g>")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(NetGatewayTest PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
@@ -301,7 +354,9 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(NetGatewayTest PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(NetGatewayTest PUBLIC rt atomic)
+    include("${CMAKE_CURRENT_LIST_DIR}/../../../common/linux/LinuxArmAtomics.cmake")
+    target_linux_arm_atomics(NetGatewayTest PUBLIC)
+    target_link_libraries(NetGatewayTest PUBLIC rt)
 endif()
 
 if(APPLE)
@@ -316,6 +371,7 @@ if(APPLE)
             message(FATAL_ERROR "Target macOS libproc is required")
         endif()
         target_link_libraries(NetGatewayTest PUBLIC "${native_proc}")
+        target_link_libraries(NetTestProcessSupervisor PRIVATE "${native_proc}")
     endif()
 endif()
 target_compile_definitions(NetGatewayTest PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
@@ -326,22 +382,35 @@ endif()
 target_link_libraries(NetGatewayTest PUBLIC "${SDK_ROOT}/lib/libmbedtls.a")
 target_include_directories(NetGatewayTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
 enable_testing()
-add_test(NAME NetGatewayInstant COMMAND NetGatewayTest --instant "--report=${CMAKE_CURRENT_BINARY_DIR}/NetGatewayInstant.csv")
+add_test(NAME NetGatewayInstant COMMAND NetGatewayTest --instant)
 
 # White-box declarations and implementation access are owned by this test project.
-target_compile_definitions(NetGatewayTest PRIVATE NET_GATEWAY_TEST_ACCESS)
+target_compile_definitions(NetGatewayTest PRIVATE NET_GATEWAY_TEST_ACCESS STATIC_LIB)
+target_include_directories(NetGatewayTest PRIVATE "${native_repository}/src/NetInterface/NetInterface/src")
+
 
 # Standalone consumer executables share the same source cases without linking the gateway test runner.
 function(add_native_test_module name)
     set(target "NetGatewayTest-${name}")
     add_executable(${target} ${ARGN})
-    target_include_directories(${target} PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf"
+    if(name STREQUAL "sender" OR name STREQUAL "sdk")
+        net_sender_test_headers(${target} NetPeer NetWork)
+    endif()
+    add_dependencies(${target} NetTestProcessSupervisor)
+    if(NOT name STREQUAL "wire")
+        target_sources(${target} PRIVATE "${NET_GATEWAY_FIXTURE_DIR}/NetInterface.cpp")
+    endif()
+    target_compile_definitions(${target} PRIVATE STATIC_LIB)
+    target_include_directories(${target} PRIVATE "${native_repository}/src/NetInterface/NetInterface/src")
+
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../NetSenderTest/NetSenderTest" "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf"
         "${SDK_ROOT}/include/mbedtls" "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(${target} PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
     target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-O2>")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(${target} PRIVATE "-Wl,--start-group" ${native_prepared_libraries}
-            "${SDK_ROOT}/lib/libmbedtls.a" "-Wl,--end-group" Threads::Threads ${CMAKE_DL_LIBS} rt atomic)
+            "${SDK_ROOT}/lib/libmbedtls.a" "-Wl,--end-group" Threads::Threads ${CMAKE_DL_LIBS} rt)
+        target_linux_arm_atomics(${target} PRIVATE)
         set_target_properties(${target} PROPERTIES BUILD_RPATH "$ORIGIN")
     else()
         target_link_libraries(${target} PRIVATE ${native_prepared_libraries} "${SDK_ROOT}/lib/libmbedtls.a"
@@ -351,8 +420,16 @@ function(add_native_test_module name)
     foreach(configuration DEBUG RELEASE)
         set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${configuration} "${SDK_ROOT}/lib")
     endforeach()
-    if(name STREQUAL "wire")
-        add_test(NAME "Module-${name}" COMMAND ${target} "${CMAKE_CURRENT_BINARY_DIR}/wire-samples.bin" "${WIRE_BASELINE}")
+    if(name STREQUAL "sender")
+        set(NET_SENDER_TEST_IDENTITY "" CACHE FILEPATH "Test node identity.dat for the sender gateway regression")
+        add_test(NAME Module-sender COMMAND ${target} "${NET_SENDER_TEST_IDENTITY}")
+        set_tests_properties(Module-sender PROPERTIES TIMEOUT 120)
+        if("${NET_SENDER_TEST_IDENTITY}" STREQUAL "")
+            set_tests_properties(Module-sender PROPERTIES DISABLED TRUE)
+            message(STATUS "Set NET_SENDER_TEST_IDENTITY to a test node identity.dat to run Module-sender")
+        endif()
+    elseif(name STREQUAL "wire")
+        add_test(NAME "Module-${name}" COMMAND ${target} --verify "${WIRE_BASELINE}")
         if(NOT EXISTS "${WIRE_BASELINE}" OR IS_DIRECTORY "${WIRE_BASELINE}")
             set_tests_properties("Module-${name}" PROPERTIES DISABLED TRUE)
             message(STATUS "Wire compatibility test is NOT_RUN until WIRE_BASELINE supplies an independent reference")
@@ -361,12 +438,26 @@ function(add_native_test_module name)
         add_test(NAME "Module-${name}" COMMAND ${target})
     endif()
 endfunction()
-add_native_test_module(crypto NetCryptoMain.cpp NetCryptoTestCases.cpp NetCryptoCertificateTest.cpp NetTestTlsCertificates.c)
 add_native_test_module(proto NetGatewayProtoMain.cpp NetInterfaceProtoTestCases.cpp)
-add_native_test_module(interface NetInterfaceModuleMain.cpp NetCryptoTestCases.cpp NetInterfaceProtoTestCases.cpp
+add_native_test_module(interface NetInterfaceModuleMain.cpp NetInterfaceProtoTestCases.cpp
     NetGatewaySuiteCases.cpp NetInterfaceCppProbe.cpp NetSenderProviderCProbe.c)
 add_native_test_module(sdk NetGatewaySdkMain.cpp NetSenderFacadeNetSenderCppTest.cpp NetSenderFacadeNetPeerCppTest.cpp
     NetSenderFacadeNetPeerCTest.cpp NetSenderFacadeNetWorkCppTest.cpp NetSenderFacadeNetWorkCTest.cpp)
-add_native_test_module(tls NetTlsConsumerMain.cpp NetInterfaceTlsTestCases.cpp NetCompactTest.cpp NetCryptoTestCases.cpp NetTestTlsCertificates.c)
-add_native_test_module(protobuf ProtoMessageManagerTest.cpp)
+add_native_test_module(tls NetTlsConsumerMain.cpp NetInterfaceTlsTestCases.cpp NetCompactTest.cpp NetTestTlsCertificates.c)
 add_native_test_module(wire ProtoMessageManagerWireTest.cpp)
+set(sender_cases "../../NetSenderTest/NetSenderTest")
+add_native_test_module(sender "${sender_cases}/NetSenderGatewayModuleMain.cpp"
+    "${sender_cases}/NetSenderInboundGatewayCase.cpp" "${sender_cases}/NetSenderManagedAccountCase.cpp"
+    "${sender_cases}/NetSenderServiceWhiteBoxCases.cpp" "${sender_cases}/NetSenderTlsDeadlineCase.cpp"
+    "${sender_cases}/NetSenderLinkOrderCase.cpp"
+    "${sender_cases}/NetSenderLinkIdentityCase.cpp"
+    "${sender_cases}/NetSenderPreparedLinkCase.cpp"
+    NetGatewayCrtHookScope.cpp NetIsolatedTest.cpp
+    NetGatewayReceiveTest.cpp NetSenderServiceQueueTest.cpp NetSenderServiceProxyTest.cpp
+    NetSenderServiceGatewayTest.cpp NetSenderServiceOutgoingTest.cpp NetClientSessionTest.cpp
+    NetInterfaceConnectionTestCasesHelper.cpp NetInterfaceTlsTestCases.cpp NetLinkTestCases.cpp
+    NetInterfaceLinkAuthTest.cpp NetInterfaceLinkAuditTest.cpp NetSenderLinkAuditTest.cpp
+    NetTestTlsCertificates.c NetTestProcess.cpp "${NET_GATEWAY_FIXTURE_DIR}/NetGatewayAuthority.cpp"
+    ../../NetServerManager/NetServerManager/NetGatewayIdentity.cpp)
+target_include_directories(NetGatewayTest-sender PRIVATE "${SDK_ROOT}/include/libuv" "${native_repository}/src/NetServerManager/NetServerManager")
+include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayNativeFixtures.cmake")
