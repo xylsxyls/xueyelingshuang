@@ -13,7 +13,6 @@
 #include <cwchar>
 #include <fcntl.h>
 #include <io.h>
-#include <share.h>
 #include <sys/stat.h>
 
 // 安装完成后路径和函数地址一直有效，DbgHelp 与过滤器均驻留到进程退出
@@ -24,7 +23,9 @@ static decltype(&SymInitialize) s_initSymbols = nullptr;
 static decltype(&SymCleanup) s_cleanupSymbols = nullptr;
 static PFUNCTION_TABLE_ACCESS_ROUTINE64 s_functions = nullptr;
 static PGET_MODULE_BASE_ROUTINE64 s_moduleBase = nullptr;
-// DbgHelp 不支持在多个故障线程中同时调用
+// 0 可申请，1 正在安装，2 已发布路径及可选函数地址。
+static LONG s_installClaimed = 0;
+// 仅一条故障线程可使用 DbgHelp，其他线程仍可提交各自的基本报告。
 static LONG s_writing = 0;
 
 /** 从故障线程的上下文记录地址，转储另含完整线程上下文供调试器解析
@@ -53,8 +54,7 @@ static void WriteExceptionLog(FILE* log, EXCEPTION_POINTERS* fault)
             WideCharToMultiByte(CP_UTF8, 0, path, -1, module, sizeof(module), nullptr, nullptr);
         }
     }
-    std::fprintf(log, "Error Module: %s\nCode: 0x%08lx\nFlag: 0x%08lx\nAddr: %p\n",
-        module, record.ExceptionCode, record.ExceptionFlags, record.ExceptionAddress);
+    std::fprintf(log, "Error Module: %s\nFlag: 0x%08lx\n", module, record.ExceptionFlags);
     for (DWORD i = 0; i < record.NumberParameters && i < EXCEPTION_MAXIMUM_PARAMETERS; ++i)
     {
         std::fprintf(log, "Parameter %lu: %p\n", i, reinterpret_cast<void*>(record.ExceptionInformation[i]));
@@ -103,14 +103,14 @@ static void WriteExceptionLog(FILE* log, EXCEPTION_POINTERS* fault)
     CloseHandle(process);
 }
 
-/** 写出 minidump 和同名日志，将异常的最终处置交还系统
+/** 先提交基本故障报告，再补充栈信息并尝试 minidump
 @param [in] fault 系统异常信息，缺少上下文时交给系统继续处理
 @return 转储成功为 EXCEPTION_EXECUTE_HANDLER，其余情况为 EXCEPTION_CONTINUE_SEARCH
 */
 static LONG WINAPI WriteDump(EXCEPTION_POINTERS* fault)
 {
     if (!fault || !fault->ExceptionRecord || !fault->ContextRecord ||
-        InterlockedCompareExchange(&s_writing, 1, 0) != 0)
+        InterlockedCompareExchange(&s_installClaimed, 2, 2) != 2)
     {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -123,44 +123,82 @@ static LONG WINAPI WriteDump(EXCEPTION_POINTERS* fault)
     BOOL saved = FALSE;
     if (length > 4)
     {
-        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE)
-        {
-            MINIDUMP_EXCEPTION_INFORMATION exception = {};
-            exception.ThreadId = GetCurrentThreadId();
-            exception.ExceptionPointers = fault;
-            saved = s_writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpNormal,
-                &exception, nullptr, nullptr);
-            CloseHandle(file);
-            if (!saved)
-            {
-                DeleteFileW(path);
-            }
-        }
         std::wmemcpy(path + length - 3, L"log", 4);
-        int descriptor = -1;
-        if (_wsopen_s(&descriptor, path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT,
-            _SH_DENYWR, _S_IREAD | _S_IWRITE) == 0)
+        FILE* log = nullptr;
+        HANDLE report = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (report != INVALID_HANDLE_VALUE)
         {
-            FILE* log = _fdopen(descriptor, "w");
-            if (log)
+            char header[160];
+            const int size = _snprintf_s(header, sizeof(header), _TRUNCATE,
+                "Process: %lu\r\nThread: %lu\r\nCode: 0x%08lx\r\nAddr: %p\r\n",
+                GetCurrentProcessId(), GetCurrentThreadId(), fault->ExceptionRecord->ExceptionCode,
+                fault->ExceptionRecord->ExceptionAddress);
+            DWORD written = 0;
+            if (size > 0 && WriteFile(report, header, static_cast<DWORD>(size), &written, nullptr) &&
+                written == static_cast<DWORD>(size)) { FlushFileBuffers(report); }
+            // 文件句柄已提交基本报告，此后 CRT 或 DbgHelp 失败也会保留该文件。
+            const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(report), _O_WRONLY | _O_TEXT);
+            if (descriptor < 0)
             {
-                WriteExceptionLog(log, fault);
-                std::fprintf(log, "MiniDumpWriteDump: %s\n", saved ? "OK" : "failed");
-                std::fclose(log);
+                CloseHandle(report);
             }
             else
             {
-                _close(descriptor);
+                log = _fdopen(descriptor, "w");
+                if (!log)
+                {
+                    _close(descriptor);
+                }
             }
         }
+        if (InterlockedCompareExchange(&s_writing, 1, 0) != 0)
+        {
+            if (log)
+            {
+                std::fclose(log);
+            }
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (log)
+        {
+            WriteExceptionLog(log, fault);
+            std::fflush(log);
+        }
+        if (s_writeDump)
+        {
+            std::wmemcpy(path + length - 3, L"dmp", 4);
+            HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE)
+            {
+                MINIDUMP_EXCEPTION_INFORMATION exception = {};
+                exception.ThreadId = GetCurrentThreadId();
+                exception.ExceptionPointers = fault;
+                saved = s_writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpNormal,
+                    &exception, nullptr, nullptr);
+                CloseHandle(file);
+                if (!saved)
+                {
+                    DeleteFileW(path);
+                }
+            }
+        }
+        if (log)
+        {
+            std::fprintf(log, "MiniDumpWriteDump: %s\n", saved ? "OK" : "failed");
+            std::fclose(log);
+        }
+        InterlockedExchange(&s_writing, 0);
     }
-    InterlockedExchange(&s_writing, 0);
     return saved ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
 }
 
 bool InstallWindowsDump(const std::string& directory)
 {
+    if (InterlockedCompareExchange(&s_installClaimed, 0, 0) != 0)
+    {
+        return false;
+    }
     wchar_t image[MAX_PATH];
     const DWORD imageSize = GetModuleFileNameW(nullptr, image, MAX_PATH);
     if (!imageSize || imageSize >= MAX_PATH)
@@ -212,27 +250,28 @@ bool InstallWindowsDump(const std::string& directory)
     }
     wchar_t system[MAX_PATH];
     const UINT count = GetSystemDirectoryW(system, MAX_PATH);
-    if (!count || count >= MAX_PATH)
+    HMODULE helper = count && count < MAX_PATH ?
+        LoadLibraryW((std::wstring(system, count) + L"\\dbghelp.dll").c_str()) : nullptr;
+    if (InterlockedCompareExchange(&s_installClaimed, 1, 0) != 0)
     {
+        if (helper)
+        {
+            FreeLibrary(helper);
+        }
         return false;
     }
-    HMODULE helper = LoadLibraryW((std::wstring(system, count) + L"\\dbghelp.dll").c_str());
-    if (!helper)
+    // DbgHelp 是补充诊断；基础报告仅依赖系统与 CRT。
+    if (helper)
     {
-        return false;
+        s_writeDump = reinterpret_cast<decltype(s_writeDump)>(GetProcAddress(helper, "MiniDumpWriteDump"));
+        s_walk = reinterpret_cast<decltype(s_walk)>(GetProcAddress(helper, "StackWalk64"));
+        s_functions = reinterpret_cast<decltype(s_functions)>(GetProcAddress(helper, "SymFunctionTableAccess64"));
+        s_moduleBase = reinterpret_cast<decltype(s_moduleBase)>(GetProcAddress(helper, "SymGetModuleBase64"));
+        s_initSymbols = reinterpret_cast<decltype(s_initSymbols)>(GetProcAddress(helper, "SymInitialize"));
+        s_cleanupSymbols = reinterpret_cast<decltype(s_cleanupSymbols)>(GetProcAddress(helper, "SymCleanup"));
     }
-    s_writeDump = reinterpret_cast<decltype(s_writeDump)>(GetProcAddress(helper, "MiniDumpWriteDump"));
-    if (!s_writeDump)
-    {
-        FreeLibrary(helper);
-        return false;
-    }
-    s_walk = reinterpret_cast<decltype(s_walk)>(GetProcAddress(helper, "StackWalk64"));
-    s_functions = reinterpret_cast<decltype(s_functions)>(GetProcAddress(helper, "SymFunctionTableAccess64"));
-    s_moduleBase = reinterpret_cast<decltype(s_moduleBase)>(GetProcAddress(helper, "SymGetModuleBase64"));
-    s_initSymbols = reinterpret_cast<decltype(s_initSymbols)>(GetProcAddress(helper, "SymInitialize"));
-    s_cleanupSymbols = reinterpret_cast<decltype(s_cleanupSymbols)>(GetProcAddress(helper, "SymCleanup"));
     std::wmemcpy(s_prefix, prefix.c_str(), prefix.size() + 1);
+    InterlockedExchange(&s_installClaimed, 2);
     SetUnhandledExceptionFilter(WriteDump);
     return true;
 }
