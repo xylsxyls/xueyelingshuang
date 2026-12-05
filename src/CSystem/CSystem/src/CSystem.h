@@ -1666,36 +1666,27 @@ private:
     */
     static std::string& processDirectory();
 
-    /** 取得身份登记目录的封存标记，首次发布尝试后禁止更换路径
-    @return 进程内原子标记引用，不承担目录字符串的并发修改同步
-    @note 支持平台 Windows、Linux、macOS、Android、iOS（移动端默认启用，桌面端需定义PROCESS_WORK_PORTABLE_IDENTITY）
-    */
-    static std::atomic<bool>& processDirectorySealed();
-
-    /** 一次性生成并发布本进程的随机实例身份，初始化失败可重试
+    /** 并发调用选定同一随机身份，各自可完成首次登记；失败可重试，成功后直接读取缓存
     @return 本进程非零64位身份；随机源、目录或登记失败返回0
     @note 支持平台 Windows、Linux、macOS、Android、iOS（移动端默认启用，桌面端需定义PROCESS_WORK_PORTABLE_IDENTITY）
     */
     static uint64_t mobileSelfIdentity();
 
-#ifdef _WIN32
-    /** 以 Windows InitOnce 发布共享目录后端的身份，失败时允许重试
-    @param [in] once 系统初始化状态，不保存
-    @param [out] parameter 不可空，指向进程级64位身份存储，仅完整发布后写入
-    @param [out] context 未使用，不写入
-    @return 完整发布返回TRUE；失败返回FALSE允许后续重试，不向系统回调传播异常
-    @note 支持平台 Windows（需定义PROCESS_WORK_PORTABLE_IDENTITY）
-    */
-    static BOOL CALLBACK initializeProcessIdentity(PINIT_ONCE once, PVOID parameter, PVOID* context);
-
-#endif
-
-    /** 通过同目录临时文件原子替换发布完整身份，不使用共享映射或跨进程文件锁
-    @param [in] identity 非零随机64位身份
-    @return 完整记录已发布时true；失败清理本次临时文件并保留原记录
+    /** 排他创建本次调用的同目录草稿，完整写入并关闭后才允许交给其他线程发布
+    @param [in] identity 进程已选定的非零随机64位身份
+    @param [in] attempt 本次调用的随机数，用于排他创建独立临时文件
+    @param [out] draft 成功后要发布的草稿标识，可能来自另一个线程
+    @return 草稿完整写入并选定待发布文件时true；写入失败或已有其他草稿时清理本次临时文件
     @note 支持平台 Windows、Linux、macOS、Android、iOS（移动端默认启用，桌面端需定义PROCESS_WORK_PORTABLE_IDENTITY）
     */
-    static bool publishProcessIdentity(uint64_t identity);
+    static bool stageProcessIdentity(uint64_t identity, uint64_t attempt, uint64_t& draft);
+
+    /** 将选定的完整草稿原子改名为本进程的身份记录，改名失败时清理残留草稿
+    @param [in] draft 草稿文件的非零随机标识
+    @return 文件操作成功为true；源已被其他线程改名或删除时也会返回false
+    @note 支持平台 Windows、Linux、macOS、Android、iOS（桌面端需定义PROCESS_WORK_PORTABLE_IDENTITY）
+    */
+    static bool publishProcessIdentity(uint64_t draft);
 
     /** 读取参与进程的完整身份登记，不创建缺失记录
     @param [in] processId 已校验且尚未明确退出的正进程号

@@ -27,7 +27,6 @@ static const int32_t kChildRunning = -1;
 static const int32_t kChildUnwaitable = -2;
 #endif
 #if CSYSTEM_HAS_NATIVE_API
-#include <mutex>
 #include <algorithm>
 #include <limits.h>
 #ifdef _WIN32
@@ -5455,10 +5454,15 @@ int32_t CSystem::secureRandomBytesCallback(void* context, uint8_t* output, uint3
     return secureRandomBytes(output, size) ? 0 : -1;
 }
 
+#ifdef CSYSTEM_SHARED_IDENTITY
+// 0 未配置，1 已串行配置，2 已尝试发布。查询在配置完成前不访问目录字符串。
+static std::atomic<uint32_t> s_processDirectoryState(0);
+#endif
+
 bool CSystem::setProcessDirectory(const std::string& directory)
 {
 #ifdef CSYSTEM_SHARED_IDENTITY
-    if (processDirectorySealed().load())
+    if (s_processDirectoryState.load(std::memory_order_acquire) == 2)
     {
         return directory == processDirectory();
     }
@@ -5489,6 +5493,7 @@ bool CSystem::setProcessDirectory(const std::string& directory)
     ::close(descriptor);
 #endif
     processDirectory() = directory;
+    s_processDirectoryState.store(1, std::memory_order_release);
     return true;
 #else
     return directory.empty();
@@ -5618,65 +5623,63 @@ int CSystem::getConsoleCharacter()
 #endif // CSYSTEM_PLATFORM_CAPABILITY
 
 #ifdef CSYSTEM_SHARED_IDENTITY
+// 首次并发查询通过 CAS 选定同一个身份，任何查询线程都可以把它发布到登记目录。
+static std::atomic<uint64_t> s_selectedProcessIdentity(0);
+// 指向已写完并关闭的临时文件；任一线程均可把它改名。零表示可以提交新草稿。
+static std::atomic<uint64_t> s_processIdentityDraft(0);
+// 完整登记成功后才缓存非零值，后续查询只需读取一次。
+static std::atomic<uint64_t> s_publishedProcessIdentity(0);
+
 uint64_t CSystem::mobileSelfIdentity()
 {
+    const uint64_t published = s_publishedProcessIdentity.load(std::memory_order_acquire);
+    if (published != 0)
+    {
+        return published;
+    }
     try
     {
-        static uint64_t s_identity = 0;
-#ifdef _WIN32
-        static INIT_ONCE s_once = INIT_ONCE_STATIC_INIT;
-        if (!::InitOnceExecuteOnce(&s_once, initializeProcessIdentity, &s_identity, nullptr))
+        uint64_t draft = s_processIdentityDraft.load(std::memory_order_acquire);
+        if (draft == 0)
         {
-            return 0;
-        }
-#else
-        // 完成发布后身份不再修改，后续查询可直接读取；失败不封存缓存。
-        static std::atomic<bool> s_ready(false);
-        if (!s_ready.load(std::memory_order_acquire))
-        {
-            static std::mutex s_mutex;
-            std::lock_guard<std::mutex> lock(s_mutex);
-            if (!s_ready.load(std::memory_order_relaxed))
+            uint64_t attempt = 0;
+            if (s_processDirectoryState.load(std::memory_order_acquire) == 0 ||
+                !secureRandomBytes(reinterpret_cast<uint8_t*>(&attempt), sizeof(attempt)) || attempt == 0)
             {
-                uint64_t identity = 0;
-                if (!secureRandomBytes(reinterpret_cast<uint8_t*>(&identity), sizeof(identity)) || identity == 0 ||
-                    !publishProcessIdentity(identity))
-                {
-                    return 0;
-                }
-                s_identity = identity;
-                s_ready.store(true, std::memory_order_release);
+                return s_publishedProcessIdentity.load(std::memory_order_acquire);
+            }
+            uint64_t identity = 0;
+            if (s_selectedProcessIdentity.compare_exchange_strong(identity, attempt, std::memory_order_relaxed))
+            {
+                identity = attempt;
+            }
+            if (!stageProcessIdentity(identity, attempt, draft))
+            {
+                return s_publishedProcessIdentity.load(std::memory_order_acquire);
             }
         }
-#endif
-        return s_identity;
-    }
-    catch (...)
-    {
-        return 0;
-    }
-}
-#endif
-
-#if defined(CSYSTEM_SHARED_IDENTITY) && defined(_WIN32)
-BOOL CALLBACK CSystem::initializeProcessIdentity(PINIT_ONCE once, PVOID parameter, PVOID* context)
-{
-    (void)once;
-    (void)context;
-    try
-    {
-        uint64_t identity = 0;
-        if (parameter == nullptr || !secureRandomBytes(reinterpret_cast<uint8_t*>(&identity), sizeof(identity)) ||
-            identity == 0 || !publishProcessIdentity(identity))
+        const uint64_t identity = s_selectedProcessIdentity.load(std::memory_order_relaxed);
+        if (s_publishedProcessIdentity.load(std::memory_order_acquire) != 0)
         {
-            return FALSE;
+            return identity;
         }
-        *static_cast<uint64_t*>(parameter) = identity;
-        return TRUE;
+        if (!publishProcessIdentity(draft))
+        {
+            // 草稿可能已由另一个线程改名，核实最终记录后即可完成登记。
+            uint64_t recorded = 0;
+            if (!readProcessIdentity(currentProcessPid(), recorded) || recorded != identity)
+            {
+                s_processIdentityDraft.compare_exchange_strong(draft, 0,
+                    std::memory_order_release, std::memory_order_relaxed);
+                return s_publishedProcessIdentity.load(std::memory_order_acquire);
+            }
+        }
+        s_publishedProcessIdentity.store(identity, std::memory_order_release);
+        return identity;
     }
     catch (...)
     {
-        return FALSE;
+        return s_publishedProcessIdentity.load(std::memory_order_acquire);
     }
 }
 #endif
@@ -6227,12 +6230,6 @@ std::string& CSystem::processDirectory()
     return s_directory;
 }
 
-std::atomic<bool>& CSystem::processDirectorySealed()
-{
-    static std::atomic<bool> s_sealed(false);
-    return s_sealed;
-}
-
 #ifndef _WIN32
 int CSystem::openProcessDirectory(const std::string& directory)
 {
@@ -6255,20 +6252,15 @@ int CSystem::openProcessDirectory(const std::string& directory)
 }
 #endif
 
-bool CSystem::publishProcessIdentity(uint64_t identity)
+bool CSystem::stageProcessIdentity(uint64_t identity, uint64_t attempt, uint64_t& draft)
 {
-    if (identity == 0 || processDirectory().empty())
-    {
-        return false;
-    }
-    // 保留原来的m_P2I<PID>名称和8字节格式；只替换完整文件，读者不会见到半写入记录。
+    // 每次尝试单独写入八字节身份。关闭之前不向其他线程公布文件名。
     const std::string name = "m_P2I" + std::to_string(currentProcessPid());
-    const std::string temporary = name + "." + std::to_string(identity) + ".tmp";
-    processDirectorySealed().store(true);
+    const std::string temporary = name + "." + std::to_string(attempt) + ".tmp";
+    s_processDirectoryState.store(2, std::memory_order_release);
 #ifdef _WIN32
-    const std::wstring path = utf8PathToWide(joinPath(processDirectory(), name));
     const std::wstring staging = utf8PathToWide(joinPath(processDirectory(), temporary));
-    if (path.empty() || staging.empty())
+    if (staging.empty())
     {
         return false;
     }
@@ -6283,15 +6275,6 @@ bool CSystem::publishProcessIdentity(uint64_t identity)
     {
         success = false;
     }
-    if (success)
-    {
-        success = ::MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
-    }
-    if (!success)
-    {
-        ::DeleteFileW(staging.c_str());
-    }
-    return success;
 #else
     const int directory = openProcessDirectory(processDirectory());
     if (directory < 0)
@@ -6324,17 +6307,53 @@ bool CSystem::publishProcessIdentity(uint64_t identity)
     {
         success = false;
     }
-    if (success)
+#endif
+    draft = 0;
+    if (success && s_processIdentityDraft.compare_exchange_strong(draft, attempt,
+        std::memory_order_acq_rel, std::memory_order_acquire))
     {
-        success = ::renameat(directory, temporary.c_str(), directory, name.c_str()) == 0;
+        draft = attempt;
     }
+    else
+    {
+#ifdef _WIN32
+        ::DeleteFileW(staging.c_str());
+#else
+        ::unlinkat(directory, temporary.c_str(), 0);
+#endif
+    }
+#ifndef _WIN32
+    ::close(directory);
+#endif
+    return success;
+}
+
+bool CSystem::publishProcessIdentity(uint64_t draft)
+{
+    const std::string name = "m_P2I" + std::to_string(currentProcessPid());
+    const std::string temporary = name + "." + std::to_string(draft) + ".tmp";
+#ifdef _WIN32
+    const std::wstring staging = utf8PathToWide(joinPath(processDirectory(), temporary));
+    const std::wstring path = utf8PathToWide(joinPath(processDirectory(), name));
+    const bool success = ::MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    if (!success)
+    {
+        ::DeleteFileW(staging.c_str());
+    }
+#else
+    const int directory = openProcessDirectory(processDirectory());
+    if (directory < 0)
+    {
+        return false;
+    }
+    const bool success = ::renameat(directory, temporary.c_str(), directory, name.c_str()) == 0;
     if (!success)
     {
         ::unlinkat(directory, temporary.c_str(), 0);
     }
     ::close(directory);
-    return success;
 #endif
+    return success;
 }
 
 bool CSystem::readProcessIdentity(uint32_t processId, uint64_t& identity)
