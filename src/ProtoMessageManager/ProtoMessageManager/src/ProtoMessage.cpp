@@ -110,6 +110,11 @@ int32_t ProtoMessage::getCode() const
     return m_code;
 }
 
+bool ProtoMessage::hasResponseStatus() const
+{
+    return m_hasCode;
+}
+
 std::string ProtoMessage::getErrorMessage() const
 {
     return m_error;

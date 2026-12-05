@@ -166,6 +166,12 @@ public:
     */
     int32_t getCode() const;
 
+    /** 查询当前消息是否携带响应状态块，不分配。
+    @return 成功解码后反映线上 rspCode 的存在性，块内省略整数表示零；
+            setCode 及解析失败保存的本地错误也有状态。应先检查 from 的返回值。
+    */
+    bool hasResponseStatus() const;
+
     /** 复制响应文本
     @return 独立文本；内存不足导致的解析失败可能没有具体文本
     */
