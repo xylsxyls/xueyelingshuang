@@ -134,6 +134,41 @@ bool CTaskThreadConfig::validStartupParameters() const
         CTaskStorage::validProtectionCount(m_taskMap.protectionRecordCount);
 }
 
+bool CTaskThreadConfig::validStartupResources() const
+{
+    if (!validStartupParameters() || !CTaskStorage::validPoolConfig(m_taskMap) ||
+        !LockFreeMap<int32_t, std::shared_ptr<CTaskPriorityBucket>>::lockFreeMapValidConfig(m_priorityMap))
+    {
+        return false;
+    }
+    for (const SemaphoreConfig* semaphore : { &m_wakeupSemaphore, &m_completionSemaphore })
+    {
+        for (const SemaphorePoolConfig* pool : { semaphore->eventPool(), semaphore->countPool() })
+        {
+            if (pool && !pool->valid()) { return false; }
+        }
+    }
+    // 与 start 一致：优先级 1 有覆盖项时仍检查默认队列。configure 不建立节点池或执行策略。
+    CTaskPriorityBucket probe(1);
+    const CTaskQueueConfig& first = priorityQueueConfig(1);
+    return probe.configure(*this).m_status == CTaskThreadOk &&
+        (&first == static_cast<const CTaskQueueConfig*>(this) || probe.configure(first).m_status == CTaskThreadOk);
+}
+
+bool CTaskThreadConfig::acceptsStartupTask() const
+{
+    const int64_t queueMaximum = priorityQueueConfig(1).m_queue.maximumCapacity;
+    if (!validStartupResources() || m_maximumTasks == 0 || m_taskMap.maximumCapacity == 0 || queueMaximum == 1)
+    {
+        return false;
+    }
+    for (const LockFreeMapPoolConfig* pool : { &m_priorityMap.nodes, &m_priorityMap.values })
+    {
+        if (pool->maximumCapacity == 0 || (pool->initialCapacity == 0 && !pool->grow)) { return false; }
+    }
+    return true;
+}
+
 CTaskThreadResult CTaskThreadConfig::setPriorityQueueConfig(int32_t level, const CTaskQueueConfig& config)
 {
     if (level < 1)

@@ -240,6 +240,16 @@ public:
     */
     bool validStartupParameters() const;
 
+    /** 在维护操作前检查所用任务池、优先级索引、信号量和默认及一级队列的启动配置。
+    @return 配置能用于初始化时返回 true；不预分配物理池或调用增长策略
+    */
+    bool validStartupResources() const;
+
+    /** 检查该线程能否登记一级队列并接纳一个启动任务，不执行增长策略。
+    @return 初始配置及硬容量允许接纳时返回 true
+    */
+    bool acceptsStartupTask() const;
+
     /** 初始化前为一个正优先级指定独立 FIFO 配置，失败保留已有设置。
     @param [in] level 正任务优先级
     @param [in] config 该级的完整配置，成功时复制

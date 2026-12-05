@@ -27,6 +27,12 @@ public:
     */
     static bool validProtectionCount(size_t count);
 
+    /** 检查稳定记录池目录容量、初始槽数与容量上限，不建立目录。
+    @param [in] config 记录池配置
+    @return 全部初始槽可在该目录和上限内表示时返回 true
+    */
+    static bool validPoolConfig(const LockFreeHashMapPoolConfig& config);
+
     /** 静止建立目录和初始槽位；失败后对象仍可安全析构
     @param [in] config 兼容任务记录池的容量及动态策略
     @return 初始化结果

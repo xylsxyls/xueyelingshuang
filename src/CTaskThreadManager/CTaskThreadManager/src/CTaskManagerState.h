@@ -21,6 +21,12 @@ public:
     */
     CTaskThreadResult configure(const CTaskThreadManagerConfig& config);
 
+    /** 观察当前登记表能否增加所需线程，并按需检查无参 init 的启动任务。
+    @param [in] additional,usesDefault 新增登记数、是否有线程继承默认配置
+    @return 当前配置可启动时返回 true；不预留编号或条目
+    */
+    bool canStartThreads(uint32_t additional, bool usesDefault) const;
+
     /** 使用静止期配置的默认线程参数创建线程。
     @param [out] threadId 成功为新编号，失败为0
     @return 创建结果

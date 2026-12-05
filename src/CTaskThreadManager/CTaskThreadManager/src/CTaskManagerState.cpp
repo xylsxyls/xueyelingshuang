@@ -49,6 +49,12 @@ CTaskThreadResult CTaskManagerState::configure(const CTaskThreadManagerConfig& c
     }
 }
 
+bool CTaskManagerState::canStartThreads(uint32_t additional, bool usesDefault) const
+{
+    return m_threadId.load(std::memory_order_relaxed) <= UINT32_MAX - additional &&
+        m_threads.lockFreeMapCanAdd(additional) && (!usesDefault || (m_defaultThread && m_defaultThread->acceptsStartupTask()));
+}
+
 CTaskThreadResult CTaskManagerState::initializeDefault(uint32_t& threadId)
 {
     threadId = 0;

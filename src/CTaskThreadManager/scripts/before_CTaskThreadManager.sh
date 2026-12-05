@@ -18,7 +18,7 @@ Semaphore_dlllib=$2
 Semaphore_debugRelease=$3
 Semaphore_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" Semaphore "$Semaphore_bit" "$Semaphore_dlllib" "$Semaphore_debugRelease" "$Semaphore_allSame"
+    "$CLOUD_REBUILD" Semaphore "$Semaphore_bit" "$Semaphore_dlllib" "$Semaphore_debugRelease" "$Semaphore_allSame" || exit $?
 fi
 librariesrely+=($'project\tSemaphore\t'"$Semaphore_dlllib")
 
@@ -28,7 +28,7 @@ LockFreeQueue_dlllib=$2
 LockFreeQueue_debugRelease=$3
 LockFreeQueue_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" LockFreeQueue "$LockFreeQueue_bit" "$LockFreeQueue_dlllib" "$LockFreeQueue_debugRelease" "$LockFreeQueue_allSame"
+    "$CLOUD_REBUILD" LockFreeQueue "$LockFreeQueue_bit" "$LockFreeQueue_dlllib" "$LockFreeQueue_debugRelease" "$LockFreeQueue_allSame" || exit $?
 fi
 librariesrely+=($'project\tLockFreeQueue\t'"$LockFreeQueue_dlllib")
 
@@ -38,7 +38,7 @@ LockFreeMap_dlllib=$2
 LockFreeMap_debugRelease=$3
 LockFreeMap_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" LockFreeMap "$LockFreeMap_bit" "$LockFreeMap_dlllib" "$LockFreeMap_debugRelease" "$LockFreeMap_allSame"
+    "$CLOUD_REBUILD" LockFreeMap "$LockFreeMap_bit" "$LockFreeMap_dlllib" "$LockFreeMap_debugRelease" "$LockFreeMap_allSame" || exit $?
 fi
 librariesrely+=($'project\tLockFreeMap\t'"$LockFreeMap_dlllib")
 
@@ -48,7 +48,7 @@ LockFreeHashMap_dlllib=$2
 LockFreeHashMap_debugRelease=$3
 LockFreeHashMap_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" LockFreeHashMap "$LockFreeHashMap_bit" "$LockFreeHashMap_dlllib" "$LockFreeHashMap_debugRelease" "$LockFreeHashMap_allSame"
+    "$CLOUD_REBUILD" LockFreeHashMap "$LockFreeHashMap_bit" "$LockFreeHashMap_dlllib" "$LockFreeHashMap_debugRelease" "$LockFreeHashMap_allSame" || exit $?
 fi
 librariesrely+=($'project\tLockFreeHashMap\t'"$LockFreeHashMap_dlllib")
 

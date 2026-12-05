@@ -30,6 +30,13 @@ public:
     */
     CTaskThreadResult configure(const CTaskThreadManagerConfig& config);
 
+    /** 启动前检查实际注册表的剩余容量及所选默认线程，须与 configure 串行。
+    @param [in] additional 新增并同时保留的线程数
+    @param [in] usesDefault 是否有新增线程使用无参 init 并提交一级任务
+    @return 当前配置允许时返回 true；不创建线程、不预留登记或执行增长策略
+    */
+    bool canStartThreads(uint32_t additional, bool usesDefault);
+
     /** 使用默认配置创建线程
     @return 非零不复用 ID，失败为 0；不得在 Windows DLL loader lock 下调用
     */

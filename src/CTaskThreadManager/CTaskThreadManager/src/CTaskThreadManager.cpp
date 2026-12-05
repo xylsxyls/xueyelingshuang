@@ -64,6 +64,12 @@ CTaskThreadResult CTaskThreadManager::configure(const CTaskThreadManagerConfig& 
     return prepareState(current, &config);
 }
 
+bool CTaskThreadManager::canStartThreads(uint32_t additional, bool usesDefault)
+{
+    CTaskManagerState* current = nullptr;
+    return prepareState(current, nullptr).m_status == CTaskThreadOk && current->canStartThreads(additional, usesDefault);
+}
+
 uint32_t CTaskThreadManager::init()
 {
     uint32_t id = 0;

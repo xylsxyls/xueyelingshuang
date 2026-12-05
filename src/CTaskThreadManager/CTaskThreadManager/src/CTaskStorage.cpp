@@ -51,13 +51,17 @@ bool CTaskStorage::validProtectionCount(size_t count)
         count < ((std::numeric_limits<size_t>::max)() - 63) / sizeof(CTaskStorageCache);
 }
 
+bool CTaskStorage::validPoolConfig(const LockFreeHashMapPoolConfig& config)
+{
+    return config.directoryCapacity != 0 &&
+        config.directoryCapacity <= (std::numeric_limits<size_t>::max)() / sizeof(std::atomic<uintptr_t>) &&
+        config.maximumCapacity >= -1 && (config.maximumCapacity < 0 || config.initialCapacity <= static_cast<uint64_t>(config.maximumCapacity)) &&
+        config.initialCapacity / 65535 + (config.initialCapacity % 65535 != 0 ? 1 : 0) <= config.directoryCapacity;
+}
+
 CTaskThreadResult CTaskStorage::initialize(const LockFreeHashMapPoolConfig& config)
 {
-    if (m_directory != nullptr || m_cacheStorage != nullptr || !validProtectionCount(m_domain->capacity()) ||
-        config.directoryCapacity == 0 ||
-        config.directoryCapacity > (std::numeric_limits<size_t>::max)() / sizeof(std::atomic<uintptr_t>) ||
-        config.maximumCapacity < -1 || (config.maximumCapacity >= 0 && config.initialCapacity > static_cast<uint64_t>(config.maximumCapacity)) ||
-        config.initialCapacity / 65535 + (config.initialCapacity % 65535 != 0 ? 1 : 0) > config.directoryCapacity)
+    if (m_directory != nullptr || m_cacheStorage != nullptr || !validProtectionCount(m_domain->capacity()) || !validPoolConfig(config))
     {
         return CTaskThreadResult(CTaskThreadInvalid);
     }
