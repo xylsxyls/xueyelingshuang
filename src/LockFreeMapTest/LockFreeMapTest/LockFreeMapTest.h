@@ -176,7 +176,7 @@ int main(int argc, char** argv);
 // 版本：2.4
 // 更新日期：2026-11-20
 // 职责：登记当前公开接口、并发协议、配置与资源边界用例，给出独立预期和实际执行结果。
-// 依据：common/AI文档/工程测试规范.txt、代码开发规范.txt、common/Base/LockFreeMap使用说明.txt。
+// 依据：common/AI文档/工程测试规范.txt、代码开发规范.txt、common/AI文档/使用说明/LockFreeMap使用说明.txt。
 // 被测实现位于 src/LockFreeMap/LockFreeMap/src。测试代码、白盒、故障注入及诊断均位于本工程。
 //
 // 一、范围和需求依据
