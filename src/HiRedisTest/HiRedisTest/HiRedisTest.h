@@ -25,7 +25,7 @@ ID 12〔瞬时〕同一个不存在的列表，两次 BLPOP 均要求服务端�
 2026-11-23 的 Windows 实测采用 VS2013 和独立回环 Redis 8.10.3 实例。x86、x64 各运行 Debug /MDd 和 Release /MT。四种构建均通过 12/12 个用例（瞬时 9、压力 3），失败、取消、跳过均为 0。默认入口和 --all 分别跑完全量，另测 --instant、--stress、指定范围和重复 ID。用例 1、2 在认证实例分别输出 10、197 项子检查，其余用例按独立 ID 判定。无效编号返回 2，畸形数据库号或错误密码运行相应在线用例返回 1。用例 1 在连接环境变量无效时仍能离线通过。
 每组使用独立端口和密码，业务库为 DB 11，配置用例另查 DB 0、1、2。x64 Release 另以免密实例运行用例 2，196 项检查全部通过。HiRedis.cpp 的注释示例在 x64 Release 静态库和只引用公开头的 DLL 调用方中均正常完成，畸形库号返回 1。每个实例结束时由独立客户端确认 INFO keyspace 为空。
 在 x64 Release 隔离副本中，省略 auth 成功后的密码保存时，用例 9 在重连认证处返回 1；强制使用 3000 ms 读写期限时，用例 12 在短期限分支返回 1。Linux x86、x64、ARM32 硬浮点、ARM64 的库和测试程序已用临时目标工具链交叉编译链接，未执行目标程序。
-2026-11-30 平台验证。Windows x86、x64 的 Debug、Release 四种配置分别在隔离的 Redis 8.10.3 认证实例执行 --all，每种配置 12/12 通过。macOS Intel x86_64（部署目标 10.15）、Apple Silicon arm64（部署目标 11.0）均从 Windows 交叉编译链接了 Debug、Release 测试程序、HiRedis 静态库和动态库，另用 Release 公开 SDK 链接了动态库调用方。CTest 在每个 Mac 构建目录各登记一个 HiRedisTest。两种架构均待 Mac 真机执行，未取得运行结果。真机执行入口及环境见 common/Base/HiRedis使用说明.txt。保活空闲时间用例在 macOS 读取 TCP_KEEPALIVE，默认和自定义值应分别等于本例配置的秒数。
+2026-11-30 平台验证。Windows x86、x64 的 Debug、Release 四种配置分别在隔离的 Redis 8.10.3 认证实例执行 --all，每种配置 12/12 通过。macOS Intel x86_64（部署目标 10.15）、Apple Silicon arm64（部署目标 11.0）均从 Windows 交叉编译链接了 Debug、Release 测试程序、HiRedis 静态库和动态库，另用 Release 公开 SDK 链接了动态库调用方。CTest 在每个 Mac 构建目录各登记一个 HiRedisTest。两种架构均待 Mac 真机执行，未取得运行结果。真机执行入口及环境见 common/AI文档/使用说明/HiRedis使用说明.txt。保活空闲时间用例在 macOS 读取 TCP_KEEPALIVE，默认和自定义值应分别等于本例配置的秒数。
 2026-11-23 的 --all 进程耗时与测试 EXE 的 SHA-256。耗时含用例 7 和 12 主动等待，仅用于识别本批功能测试。
   x86 Debug  HiRedisTestd.exe  5.255 s  e437ae7292507f0e2ce7dac9b3b3b53f52672293f9ad8f8872c0a01e5de1433e
   x86 Release  HiRedisTest.exe  5.438 s  1f454bc8daa78510ad7c393f04b2ecf04c96d91aeb277df3f001d153cad81155
