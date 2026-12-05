@@ -16,7 +16,8 @@ chmod 777 ../../*/*/*.sh
 chmod 777 ../../*/*/*/*.sh
 chmod 777 ../../src/DllTest/DllProduce1.2
 chmod 777 ../../src/QtDllTest/DllProduce1.2
-chmod 777 ../../tools/protobuf/protoc
+chmod +x ../../tools/protobuf-3.3.0/bin/linux/x64/protoc ../../tools/protobuf-3.3.0/bin/arm/x86/protoc ../../tools/protobuf-3.3.0/bin/arm/x64/protoc
+chmod +x ../../tools/protobuf-3.19.3/bin/linux/x64/protoc ../../tools/protobuf-3.19.3/bin/arm/x86/protoc ../../tools/protobuf-3.19.3/bin/arm/x64/protoc
 chmod 777 ../../tools/git/git-diff.sh
 
 #sudo gedit /etc/profile
