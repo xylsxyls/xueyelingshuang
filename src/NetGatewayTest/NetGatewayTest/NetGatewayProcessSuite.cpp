@@ -172,7 +172,7 @@ bool ProcessSuiteScope::set(const std::string& value)
 
 void NetGatewayProcessSuite::verifyHosts()
 {
-    const char* files[] = { "NetClientManager1.1.exe", "NetServerManager1.1.exe", "NetClientManagerGuard1.1.exe" };
+    const char* files[] = { "NetClientManager1.2.exe", "NetServerManager1.2.exe", "NetClientManagerGuard1.2.exe" };
     const char* roles[] = { "Client", "Server", "Guard" };
     for (unsigned index = 0; index < 3; ++index)
     {
@@ -325,7 +325,7 @@ void NetGatewayProcessSuite::stop(const std::string& name)
 
 NetTestProcess& NetGatewayProcessSuite::server(const std::string& name, uint32_t& port)
 {
-    NetTestProcess& process = launch(name, "NetServerManager1.1.exe", {
+    NetTestProcess& process = launch(name, "NetServerManager1.2.exe", {
         "--listen=127.0.0.1", "--advertise=127.0.0.1", "--port=" + std::to_string(port),
         "--identity-directory=" + m_output + "/identity", "--seeds=127.0.0.1:1" }, true);
     const std::string line = waitLine(process, "GATEWAY_READY ", 12000);
@@ -387,8 +387,8 @@ NetSenderGatewayRuntime NetGatewayProcessSuite::clientRuntime(NetTestProcess& ro
                 runtime.m_managerBirth != previous->m_managerBirth) && runtime.m_launch > previous->m_launch)))
         {
             std::vector<uint32_t> managers, guards;
-            if (!root.ownedProcesses(m_binaries + "/NetClientManager1.1.exe", managers) ||
-                !root.ownedProcesses(m_binaries + "/NetClientManagerGuard1.1.exe", guards))
+            if (!root.ownedProcesses(m_binaries + "/NetClientManager1.2.exe", managers) ||
+                !root.ownedProcesses(m_binaries + "/NetClientManagerGuard1.2.exe", guards))
             {
                 throw std::runtime_error("Cannot inspect owned Guard and Manager processes");
             }
@@ -465,7 +465,7 @@ NetTestProcess& NetGatewayProcessSuite::client(const std::string& name, uint32_t
     {
         arguments.push_back("--replace");
     }
-    NetTestProcess& process = launch(name, "NetClientManagerGuard1.1.exe", arguments, true, normalStartup);
+    NetTestProcess& process = launch(name, "NetClientManagerGuard1.2.exe", arguments, true, normalStartup);
     exited(process, 12000);
     clientReceipt(process, clientRuntime(process), CSystem::currentProcessPid());
     return process;
@@ -473,7 +473,7 @@ NetTestProcess& NetGatewayProcessSuite::client(const std::string& name, uint32_t
 
 void NetGatewayProcessSuite::destroyClient(NetTestProcess& root, const std::string& name)
 {
-    NetTestProcess& command = launch(name, "NetClientManagerGuard1.1.exe", {"--destroy"}, false);
+    NetTestProcess& command = launch(name, "NetClientManagerGuard1.2.exe", {"--destroy"}, false);
     exited(command, 5000);
     if (root.waitTree(10000) != 1)
     {
@@ -586,7 +586,7 @@ void NetGatewayProcessSuite::manualClientStartup(uint32_t port)
             "--port=" + std::to_string(port), "--seeds=127.0.0.1:" + std::to_string(port),
             "--cache-file=" + m_output + "/" + name + ".cache"};
         if (index == 1) { arguments.push_back("--replace"); }
-        NetTestProcess& command = launch(name, "NetClientManagerGuard1.1.exe", arguments, true);
+        NetTestProcess& command = launch(name, "NetClientManagerGuard1.2.exe", arguments, true);
         exited(command, 12000);
         const NetSenderGatewayRuntime runtime = clientRuntime(command, previous ? &previousRuntime : nullptr);
         const std::string line = finalLine(command, "CLIENT_GATEWAY_STARTED ");
@@ -635,14 +635,14 @@ void NetGatewayProcessSuite::clientSingleton()
     for (uint32_t index = 0; index < 8; ++index)
     {
         const std::string request = "singleton-client-reuse-" + std::to_string(index);
-        reuse.push_back(&launch(request, "NetClientManagerGuard1.1.exe", clientArguments(request), false));
+        reuse.push_back(&launch(request, "NetClientManagerGuard1.2.exe", clientArguments(request), false));
     }
     for (NetTestProcess* command : reuse)
     {
         exited(*command, 5000);
         clientReceipt(*command, original, CSystem::currentProcessPid());
     }
-    NetTestProcess& plain = launch("singleton-client-default", "NetClientManagerGuard1.1.exe", {}, false);
+    NetTestProcess& plain = launch("singleton-client-default", "NetClientManagerGuard1.2.exe", {}, false);
     exited(plain, 5000);
     clientManualReceipt(plain, original);
     const NetSenderGatewayRuntime reused = clientRuntime(first);
@@ -672,12 +672,12 @@ void NetGatewayProcessSuite::clientSingleton()
     {
         throw std::runtime_error("Replacement discarded the existing business binding");
     }
-    if (!next.terminateOwned(replacement.m_managerPid, m_binaries + "/NetClientManager1.1.exe",
+    if (!next.terminateOwned(replacement.m_managerPid, m_binaries + "/NetClientManager1.2.exe",
         replacement.m_managerBirth))
     {
         throw std::runtime_error("Cannot inject owned Manager crash");
     }
-    NetTestProcess& backoff = launch("singleton-client-backoff", "NetClientManagerGuard1.1.exe",
+    NetTestProcess& backoff = launch("singleton-client-backoff", "NetClientManagerGuard1.2.exe",
         clientArguments("singleton-client-backoff"), false);
     exited(backoff, 12000);
     const NetSenderGatewayRuntime restarted = clientRuntime(next, &replacement);
@@ -697,7 +697,7 @@ void NetGatewayProcessSuite::clientSingleton()
 void NetGatewayProcessSuite::singleton()
 {
 #ifdef _WIN32
-    const std::string executable = "NetServerManager1.1.exe";
+    const std::string executable = "NetServerManager1.2.exe";
     const std::vector<std::string> options = {"--listen=127.0.0.1", "--advertise=127.0.0.1", "--port=0",
         "--identity-directory=" + m_output + "/singleton-identity", "--seeds=127.0.0.1:1"};
     NetTestProcess& first = launch("NetServerManager-old", executable, options, true);
@@ -766,8 +766,8 @@ void NetGatewayProcessSuite::singleton()
 void NetGatewayProcessSuite::background()
 {
 #ifdef _WIN32
-    const std::string executable = m_binaries + "/NetClientManager1.1.exe";
-    const std::string guardExecutable = m_binaries + "/NetClientManagerGuard1.1.exe";
+    const std::string executable = m_binaries + "/NetClientManager1.2.exe";
+    const std::string guardExecutable = m_binaries + "/NetClientManagerGuard1.2.exe";
     NetGatewayWindowsProbe windows;
     uint32_t port = 0;
     NetTestProcess& gatewayServer = server("background-server", port);
@@ -790,7 +790,7 @@ void NetGatewayProcessSuite::background()
     for (uint32_t index = 0; index < 8; ++index)
     {
         const std::string request = "background-reuse-" + std::to_string(index);
-        reuse.push_back(&launch(request, "NetClientManagerGuard1.1.exe",
+        reuse.push_back(&launch(request, "NetClientManagerGuard1.2.exe",
             index % 2 == 0 ? std::vector<std::string>() : clientArguments(request), false, true));
     }
     for (uint32_t index = 0; index < reuse.size(); ++index)
@@ -871,11 +871,11 @@ void NetGatewayProcessSuite::background()
         throw std::runtime_error("Canceled session end changed Guard");
     }
     NetGatewayWindowsProbe::message(window, againPid, WM_ENDSESSION, TRUE);
-    descendantsStopped(gateway, "NetClientManager1.1.exe", 7000);
-    descendantsStopped(gateway, "NetClientManagerGuard1.1.exe", 7000);
+    descendantsStopped(gateway, "NetClientManager1.2.exe", 7000);
+    descendantsStopped(gateway, "NetClientManagerGuard1.2.exe", 7000);
     CSystem::Sleep(1200);
-    descendantsStopped(gateway, "NetClientManager1.1.exe", 1);
-    descendantsStopped(gateway, "NetClientManagerGuard1.1.exe", 1);
+    descendantsStopped(gateway, "NetClientManager1.2.exe", 1);
+    descendantsStopped(gateway, "NetClientManagerGuard1.2.exe", 1);
     deployments(port);
     startup();
     stop("background-client");
@@ -892,8 +892,8 @@ void NetGatewayProcessSuite::background()
 void NetGatewayProcessSuite::deployments(uint32_t port)
 {
 #ifdef _WIN32
-    const std::string executable = m_binaries + "/NetClientManager1.1.exe";
-    const std::string guardExecutable = m_binaries + "/NetClientManagerGuard1.1.exe";
+    const std::string executable = m_binaries + "/NetClientManager1.2.exe";
+    const std::string guardExecutable = m_binaries + "/NetClientManagerGuard1.2.exe";
     NetGatewayWindowsProbe windows;
     for (uint32_t layout = 0; layout < 4; ++layout)
     {
@@ -902,8 +902,8 @@ void NetGatewayProcessSuite::deployments(uint32_t port)
             "-\xe4\xb8\xad\xe6\x96\x87 \xe7\xa9\xba\xe6\xa0\xbc";
         const std::string base = layout == 0 ? root + "/Business" : root;
         const std::string targetDirectory = layout == 0 ? root + "/NetClientManager" : root;
-        const std::string target = targetDirectory + "/NetClientManager1.1.exe";
-        const std::string targetGuard = targetDirectory + "/NetClientManagerGuard1.1.exe";
+        const std::string target = targetDirectory + "/NetClientManager1.2.exe";
+        const std::string targetGuard = targetDirectory + "/NetClientManagerGuard1.2.exe";
         const std::string businessPath = base + "/Business.exe";
         if (!CSystem::createDirectoriesUtf8(base) ||
             !CopyFileW(CStringManager::Utf8ToUnicode(m_binaries + "/NetGatewayTest1.0.exe").c_str(),
@@ -920,7 +920,7 @@ void NetGatewayProcessSuite::deployments(uint32_t port)
             {
                 throw std::runtime_error("Cannot prepare candidate gateway deployment");
             }
-            if (layout == 0 && !ProcessSuiteWrite(base + "/NetClientManagerGuard1.1.exe", "invalid stale private image"))
+            if (layout == 0 && !ProcessSuiteWrite(base + "/NetClientManagerGuard1.2.exe", "invalid stale private image"))
             {
                 throw std::runtime_error("Cannot prepare sibling-precedence negative fixture");
             }
@@ -997,8 +997,8 @@ void NetGatewayProcessSuite::startup()
 {
 #ifdef _WIN32
     NetTestStartupEntry original(m_output + "/startup-original.bin");
-    const std::string executable = m_binaries + "/NetClientManagerGuard1.1.exe";
-    NetTestProcess& install = launch("background-install", "NetClientManagerGuard1.1.exe", { "--install-autostart" }, false);
+    const std::string executable = m_binaries + "/NetClientManagerGuard1.2.exe";
+    NetTestProcess& install = launch("background-install", "NetClientManagerGuard1.2.exe", { "--install-autostart" }, false);
     exited(install, 5000);
     const std::wstring input = CStringManager::Utf8ToUnicode(executable);
     const DWORD required = GetFullPathNameW(input.c_str(), 0, nullptr, nullptr);
@@ -1011,7 +1011,7 @@ void NetGatewayProcessSuite::startup()
     }
     for (uint32_t index = 0; index < 2; ++index)
     {
-        NetTestProcess& remove = launch("background-uninstall-" + std::to_string(index), "NetClientManagerGuard1.1.exe",
+        NetTestProcess& remove = launch("background-uninstall-" + std::to_string(index), "NetClientManagerGuard1.2.exe",
             { "--uninstall-autostart" }, false);
         exited(remove, 5000);
         if (!original.absent()) { throw std::runtime_error("Uninstall left the startup value"); }
@@ -1060,7 +1060,7 @@ void NetGatewayProcessSuite::luma(const std::string& serverExecutable, const std
     {
         throw std::runtime_error("Luma gateway selection boundary checks incomplete");
     }
-    NetTestProcess& gateway = launch("luma-gateway", "NetServerManager1.1.exe", { "--protocol=3", "--listen=127.0.0.1",
+    NetTestProcess& gateway = launch("luma-gateway", "NetServerManager1.2.exe", { "--protocol=3", "--listen=127.0.0.1",
         "--advertise=127.0.0.1", "--port=0", "--seeds=127.0.0.1:1", "--identity-directory=" + m_output + "/luma-identity" }, true);
     const std::string ready = waitLine(gateway, "GATEWAY_READY ", 12000);
     const uint32_t port = number(ready, "port=");

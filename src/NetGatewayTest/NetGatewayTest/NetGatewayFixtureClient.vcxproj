@@ -195,7 +195,7 @@
   <PropertyGroup>
     <OutDir>$(ProjectDir)..\..\temp\NetGatewayTest\fixtures\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\NetGatewayTest\fixture-obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>NetClientManager1.1</TargetName>
+    <TargetName>NetClientManager1.2</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile><AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)../../NetClientManager/NetClientManager;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>

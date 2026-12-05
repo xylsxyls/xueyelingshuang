@@ -112,8 +112,8 @@ void NetTestBatch::catalog(const std::map<std::string, std::string>& options, st
         }
     }
     const std::string hosts = option("--test-hosts");
-    const std::string server = (hosts.empty() ? binaries + "/NetServerManager1.1" : hosts + "/NetGatewayTestNode") + suffix;
-    const std::string client = (hosts.empty() ? binaries + "/NetClientManager1.1" : hosts + "/NetGatewayTestClient") + suffix;
+    const std::string server = (hosts.empty() ? binaries + "/NetServerManager1.2" : hosts + "/NetGatewayTestNode") + suffix;
+    const std::string client = (hosts.empty() ? binaries + "/NetClientManager1.2" : hosts + "/NetGatewayTestClient") + suffix;
     cases.push_back(NetTestBatchCase("native", test, { "--all", "--report=" + output + "/native.csv" }, 300000));
     for (const std::string& name : { "singleton", "replacement", "client-background" })
     {

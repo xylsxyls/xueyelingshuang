@@ -111,9 +111,9 @@ std::wstring NetGatewayLaunchString::Utf8ToUnicode(const std::string& input)
 bool NetGatewayLaunchSystem::fileExists(const std::wstring& path)
 {
 #ifdef _WIN32
-    const std::wstring name = L"NetClientManagerGuard1.1.exe";
+    const std::wstring name = L"NetClientManagerGuard1.2.exe";
 #else
-    const std::wstring name = L"NetClientManagerGuard1.1";
+    const std::wstring name = L"NetClientManagerGuard1.2";
 #endif
     return (s_sibling && path == L"/suite/Product/../NetClientManager/" + name) ||
         (s_flat && path == L"/suite/Product/" + name);
@@ -163,7 +163,7 @@ int NetGatewayLaunchTest::check()
     LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_NOT_FOUND && pid == 0 && s_starts == 0 && s_binds == binds);
     s_sibling = true; s_flat = true;
     LAUNCH_CHECK(NetGatewayLaunchSubject::acquire(permit) == NI_OK && permit && s_starts == 1 && s_closes == 0);
-    LAUNCH_CHECK(s_executable.find("/../NetClientManager/NetClientManagerGuard1.1") != std::string::npos &&
+    LAUNCH_CHECK(s_executable.find("/../NetClientManager/NetClientManagerGuard1.2") != std::string::npos &&
         s_arguments.size() == 2 && s_arguments[1] == "--epoch=1:123:1123:3:1:automatic");
 #ifdef _WIN32
     LAUNCH_CHECK(s_arguments[0] == "--daemon");
@@ -176,7 +176,7 @@ int NetGatewayLaunchTest::check()
     LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_OK && s_closes == 1 && permit->ready(pid) == NI_READY);
     permit.reset(); s_sibling = false; s_monitorState = 0;
     LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && s_starts == 2 &&
-        s_executable.find("/Product/NetClientManagerGuard1.1") != std::string::npos);
+        s_executable.find("/Product/NetClientManagerGuard1.2") != std::string::npos);
     s_monitorState = 1; s_exitCode = 2;
     LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_INVALID_STATE && s_closes == 2);
     s_exitCode = 0; s_startError = 5;

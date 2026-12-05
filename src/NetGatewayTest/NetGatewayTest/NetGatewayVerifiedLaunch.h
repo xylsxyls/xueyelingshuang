@@ -17,9 +17,9 @@ public:
         if (root.empty() || guard.empty() || !CSystem::createDirectoriesUtf8(root)) { return false; }
         const std::string directory = CSystem::parentDirectoryUtf8(guard);
 #ifdef _WIN32
-        const char* managerName = "NetClientManager1.1.exe";
+        const char* managerName = "NetClientManager1.2.exe";
 #else
-        const char* managerName = "NetClientManager1.1";
+        const char* managerName = "NetClientManager1.2";
 #endif
         const std::string programs[] = {guard, CSystem::joinPath(directory, managerName)};
         const char* roles[] = {"Guard", "Client"};

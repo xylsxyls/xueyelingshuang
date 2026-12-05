@@ -34,8 +34,8 @@ static int StackTestOwned(const NetTestProcess& root, const NetSenderGatewayRunt
 {
 #ifdef _WIN32
     std::vector<uint32_t> managers, guards;
-    if (!root.ownedProcesses(CSystem::joinPath(directory, "NetClientManager1.1.exe"), managers) ||
-        !root.ownedProcesses(CSystem::joinPath(directory, "NetClientManagerGuard1.1.exe"), guards))
+    if (!root.ownedProcesses(CSystem::joinPath(directory, "NetClientManager1.2.exe"), managers) ||
+        !root.ownedProcesses(CSystem::joinPath(directory, "NetClientManagerGuard1.2.exe"), guards))
     {
         return -1;
     }
@@ -68,9 +68,9 @@ int NetGatewayClientStackTest::run(const std::vector<std::string>& arguments)
     const std::string directory = CSystem::GetName(CSystem::currentExecutablePathUtf8(), 4);
     const std::string token = CSystem::uuid(0);
 #ifdef _WIN32
-    const std::string guard = CSystem::joinPath(directory, "NetClientManagerGuard1.1.exe");
+    const std::string guard = CSystem::joinPath(directory, "NetClientManagerGuard1.2.exe");
 #else
-    const std::string guard = CSystem::joinPath(directory, "NetClientManagerGuard1.1");
+    const std::string guard = CSystem::joinPath(directory, "NetClientManagerGuard1.2");
 #endif
     uint64_t birth = 0;
     const uint32_t self = CSystem::currentProcessPid();

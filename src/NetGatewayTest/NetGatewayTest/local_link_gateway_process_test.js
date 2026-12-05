@@ -17,7 +17,7 @@ function start(executable, args, name, output, readiness, environment) {
             path.extname(executable).toLowerCase() === '.exe' ? 'NetGatewayTest1.0.exe' : 'NetGatewayTest1.0');
     }
     // 桌面客户端始终由C++夹具启动真实Guard；JS不伪造许可或使用原Manager直启入口。
-    else if (/^(?:NetClientManager(?:1\.1)?|NetGatewayTestClient)(?:\.exe)?$/i.test(path.basename(executable)) ||
+    else if (/^(?:NetClientManager(?:1\.2)?|NetGatewayTestClient)(?:\.exe)?$/i.test(path.basename(executable)) ||
         (/^NetGatewayTest1\.0(?:\.exe)?$/i.test(path.basename(executable)) &&
         args.some(value => value.startsWith('--address=')))) {
         executable = path.join(path.dirname(executable),

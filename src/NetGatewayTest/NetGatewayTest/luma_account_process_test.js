@@ -46,7 +46,7 @@ async function main() {
     let client;
     let account;
     try {
-        const gateway = run(path.join(bin, 'NetServerManager1.1.exe'), ['--protocol=3', '--listen=127.0.0.1', '--port=0',
+        const gateway = run(path.join(bin, 'NetServerManager1.2.exe'), ['--protocol=3', '--listen=127.0.0.1', '--port=0',
             '--identity-directory=' + path.join(output, 'identity'), '--stop-file=' + path.join(output, 'gateway.stop'),
             '--run-for-ms=80000'], 'gateway', /GATEWAY_READY port=(\d+) pid=(\d+)/);
         const ready = await deadline.wait(gateway.ready);
@@ -112,7 +112,7 @@ async function main() {
             const qt = path.resolve(options['--qt']);
             process.env.PATH = path.join(qt, 'bin') + path.delimiter + process.env.PATH;
             process.env.QT_PLUGIN_PATH = path.join(qt, 'plugins');
-            const manager = run(path.join(bin, 'NetClientManager1.1.exe'), ['--protocol=3', '--address=127.0.0.1', '--port=' + ready[1],
+            const manager = run(path.join(bin, 'NetClientManager1.2.exe'), ['--protocol=3', '--address=127.0.0.1', '--port=' + ready[1],
                 '--cache-file=' + path.join(output, 'client.cache'), '--stop-file=' + path.join(output, 'client.stop'),
                 '--run-for-ms=80000'], 'client', /CLIENT_STACK_STARTED pid=/);
             await deadline.wait(manager.ready);

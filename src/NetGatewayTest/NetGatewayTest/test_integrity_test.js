@@ -80,11 +80,11 @@ function fixtureCases() {
     assert.throws(() => fixture.verify(path.join(root, 'UnknownProductServer.exe')));
     assert.equal(spawns, 9, 'Product paths still require their own isolated marker');
     marker = 'Guard';
-    for (const name of ['NetClientManagerGuard1.1.exe', 'NetClientManagerGuard1.1', 'Guard'])
+    for (const name of ['NetClientManagerGuard1.2.exe', 'NetClientManagerGuard1.2', 'Guard'])
         fixture.verify(path.join(root, name));
     assert.equal(spawns, 12, 'Guard aliases must each perform the actual isolated Guard selfcheck');
     marker = 'Client';
-    assert.throws(() => fixture.verify(path.join(root, 'other/NetClientManagerGuard1.1.exe')));
+    assert.throws(() => fixture.verify(path.join(root, 'other/NetClientManagerGuard1.2.exe')));
     assert.throws(() => fixture.verify(path.join(root, 'NetClientManagerGuardInjected.exe')));
     assert.equal(spawns, 13);
 
@@ -411,7 +411,7 @@ function fixtureScopeCase(mode) {
         } }
     }, { process: processHost });
     fixture.scope();
-    if (mode !== 'missing') fixture.verify(path.join(root, 'NetServerManager1.1'));
+    if (mode !== 'missing') fixture.verify(path.join(root, 'NetServerManager1.2'));
     processHost.emit('beforeExit');
     assert.equal(cleanups, mode === 'inherited' || mode === 'missing' ? 0 : 1);
     assert.equal(processHost.exitCode || 0, mode === 'busy' || mode === 'missing' ? 1 : 0);
