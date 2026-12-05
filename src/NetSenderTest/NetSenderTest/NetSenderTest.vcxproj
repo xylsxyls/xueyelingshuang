@@ -19,8 +19,9 @@
     </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
-    <ProjectGuid>{E90D5971-B6DE-5E7C-8DFC-4E1389329416}</ProjectGuid>
-    <RootNamespace>NetSenderTest</RootNamespace>
+    <ProjectGuid Condition="'$(MSBuildProjectName)'!='NetSenderIdentityFixture'">{E90D5971-B6DE-5E7C-8DFC-4E1389329416}</ProjectGuid>
+    <ProjectGuid Condition="'$(MSBuildProjectName)'=='NetSenderIdentityFixture'">{789C8AC1-C12F-4E76-BDD0-E26D33B6EF41}</ProjectGuid>
+    <RootNamespace>$(MSBuildProjectName)</RootNamespace>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
@@ -95,14 +96,14 @@
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)NetSenderTestHeaders;$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <MinimalRebuild>false</MinimalRebuild>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>NetSenderd.lib;ProcessWorkd.lib;SharedMemoryd.lib;CorrespondParamd.lib;CStringManagerd.lib;CTaskThreadManagerd.lib;Semaphored.lib;LockFreeMapd.lib;LockFreeQueued.lib;LockFreeHashMapd.lib;NetInterfaced.lib;NetChanneld.lib;Compressd.lib;ProtoMessageManagerd.lib;Variantd.lib;CEncodeDecoded.lib;CSystemd.lib;zstdd.lib;libprotobuf-lited.lib;mbedtlsd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSenderd.lib;ProcessWorkd.lib;SharedMemoryd.lib;CorrespondParamd.lib;CStringManagerd.lib;CTaskThreadManagerd.lib;Semaphored.lib;NetInterfaced.lib;NetChanneld.lib;Compressd.lib;ProtoMessageManagerd.lib;Variantd.lib;CEncodeDecoded.lib;CSystemd.lib;zstdd.lib;libprotobuf-lited.lib;mbedtlsd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(TestSdkRoot)\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -112,14 +113,14 @@
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)NetSenderTestHeaders;$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <MinimalRebuild>false</MinimalRebuild>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>NetSenderd.lib;ProcessWorkd.lib;SharedMemoryd.lib;CorrespondParamd.lib;CStringManagerd.lib;CTaskThreadManagerd.lib;Semaphored.lib;LockFreeMapd.lib;LockFreeQueued.lib;LockFreeHashMapd.lib;NetInterfaced.lib;NetChanneld.lib;Compressd.lib;ProtoMessageManagerd.lib;Variantd.lib;CEncodeDecoded.lib;CSystemd.lib;zstdd.lib;libprotobuf-lited.lib;mbedtlsd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSenderd.lib;ProcessWorkd.lib;SharedMemoryd.lib;CorrespondParamd.lib;CStringManagerd.lib;CTaskThreadManagerd.lib;Semaphored.lib;NetInterfaced.lib;NetChanneld.lib;Compressd.lib;ProtoMessageManagerd.lib;Variantd.lib;CEncodeDecoded.lib;CSystemd.lib;zstdd.lib;libprotobuf-lited.lib;mbedtlsd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(TestSdkRoot)\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -131,14 +132,14 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)NetSenderTestHeaders;$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>NetSender.lib;ProcessWork.lib;SharedMemory.lib;CorrespondParam.lib;CStringManager.lib;CTaskThreadManager.lib;Semaphore.lib;LockFreeMap.lib;LockFreeQueue.lib;LockFreeHashMap.lib;NetInterface.lib;NetChannel.lib;Compress.lib;ProtoMessageManager.lib;Variant.lib;CEncodeDecode.lib;CSystem.lib;zstd.lib;libprotobuf-lite.lib;mbedtls.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSender.lib;ProcessWork.lib;SharedMemory.lib;CorrespondParam.lib;CStringManager.lib;CTaskThreadManager.lib;Semaphore.lib;NetInterface.lib;NetChannel.lib;Compress.lib;ProtoMessageManager.lib;Variant.lib;CEncodeDecode.lib;CSystem.lib;zstd.lib;libprotobuf-lite.lib;mbedtls.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -152,27 +153,92 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)NetSenderTestHeaders;$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>NetSender.lib;ProcessWork.lib;SharedMemory.lib;CorrespondParam.lib;CStringManager.lib;CTaskThreadManager.lib;Semaphore.lib;LockFreeMap.lib;LockFreeQueue.lib;LockFreeHashMap.lib;NetInterface.lib;NetChannel.lib;Compress.lib;ProtoMessageManager.lib;Variant.lib;CEncodeDecode.lib;CSystem.lib;zstd.lib;libprotobuf-lite.lib;mbedtls.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSender.lib;ProcessWork.lib;SharedMemory.lib;CorrespondParam.lib;CStringManager.lib;CTaskThreadManager.lib;Semaphore.lib;NetInterface.lib;NetChannel.lib;Compress.lib;ProtoMessageManager.lib;Variant.lib;CEncodeDecode.lib;CSystem.lib;zstd.lib;libprotobuf-lite.lib;mbedtls.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(TestSdkRoot)\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)'!='NetSenderIdentityFixture'">
+    <ClInclude Include="NetSenderTestTemp.inl" />
+    <ClInclude Include="NetSenderTestTemp.h" />
+    <ClInclude Include="NetSenderServiceConfigCases.h" />
+    <ClInclude Include="NetSenderServiceConfigCases.inl" />
+    <ClInclude Include="NetSenderWaitingBoundaryTest.h" />
+    <ClInclude Include="NetSenderPreparedLocalTest.h" />
+    <ClInclude Include="NetSenderTlsCase.h" />
+    <ClInclude Include="NetSenderTlsCase.inl" />
+    <ClInclude Include="NetSenderTlsDeadlineCase.h" />
+    <ClInclude Include="NetSenderLegacyCase.h" />
+    <ClInclude Include="NetSenderLegacyCase.inl" />
+    <ClInclude Include="NetSenderTestReport.h" />
+    <ClInclude Include="NetSenderManagedAccountCase.h" />
+    <ClInclude Include="NetSenderInboundGatewayCase.h" />
+    <ClInclude Include="NetSenderLinkOrderCase.h" />
+    <ClInclude Include="NetSenderLinkIdentityCase.h" />
+    <ClInclude Include="NetSenderServiceWhiteBoxCases.h" />
+    <ClInclude Include="NetSenderInboxInspection.h" />
+    <ClInclude Include="NetSenderTestMembers.inl" />
+    <ClInclude Include="NetSenderTestMembers.h" />
+    <ClInclude Include="NetSenderInboxInspection.inl" />
     <ClInclude Include="NetSenderTest.h" />
   </ItemGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)'!='NetSenderIdentityFixture'">
     <ClCompile Include="NetSenderTest.cpp" />
+    <ClCompile Include="NetSenderServiceConfigCases.cpp" />
+    <ClCompile Include="NetSenderWaitingBoundaryTest.cpp" />
+    <ClCompile Include="NetSenderPreparedLocalTest.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetTestProcess.cpp" />
+    <ClCompile Include="NetSenderTlsCase.cpp" />
+    <ClCompile Include="NetSenderLegacyCase.cpp" />
+    <ClCompile Include="NetSenderTestReport.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NetSenderServiceConfigProbe.cpp">
+      <PreprocessorDefinitions Condition="'$(MSBuildProjectName)'=='NetSenderIdentityFixture'">NET_SENDER_IDENTITY_FIXTURE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)'=='NetSenderIdentityFixture'">
+    <ClCompile Include="NetSenderIdentityFixture.cpp" />
+    <ClCompile Include="..\..\NetSender\NetSender\src\*.cpp" Exclude="..\..\NetSender\NetSender\src\NetSenderServerLease.cpp" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)'!='NetSenderIdentityFixture'">
+    <ProjectReference Include="NetSenderIdentityFixture.vcxproj">
+      <Project>{789C8AC1-C12F-4E76-BDD0-E26D33B6EF41}</Project>
+      <AdditionalProperties Condition="'$(BuildingSolutionFile)'!='true' and '$(BuildingInsideVisualStudio)'!='true'">IntDir=$(IntDir)IdentityFixture\</AdditionalProperties>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)'!='NetSenderIdentityFixture'">
+    <None Include="NetSenderInboundGatewayCase.cpp" />
+    <None Include="NetSenderManagedAccountCase.cpp" />
+    <None Include="NetSenderServiceWhiteBoxCases.cpp" />
+    <None Include="NetSenderTlsDeadlineCase.cpp" />
+    <None Include="NetSenderLinkOrderCase.cpp" />
+    <None Include="NetSenderLinkIdentityCase.cpp" />
+    <None Include="NetSenderPreparedLinkCase.cpp" />
+    <ClInclude Include="NetSenderPreparedLinkCase.h" />
+    <ClInclude Include="NetSenderLinkOrderCase.inl" />
+  </ItemGroup>
+  <Target Name="PrepareSenderWhiteBoxHeaders" BeforeTargets="ClCompile" Condition="'$(MSBuildProjectName)'!='NetSenderIdentityFixture'">
+    <ItemGroup>
+      <SenderWhiteBoxHeader Include="$(ProjectDir)..\..\NetSender\NetSender\src\NetSenderClientChannel.cpp;$(ProjectDir)..\..\NetSender\NetSender\src\NetSenderGatewayTransport.cpp" />
+      <SenderWhiteBoxHeader Include="$(ProjectDir)..\..\NetSender\NetSender\src\*.h;$(ProjectDir)..\..\NetSender\NetSender\src\*.inl" Exclude="$(ProjectDir)..\..\NetSender\NetSender\src\NetSenderMacro.h" />
+    </ItemGroup>
+    <MakeDir Directories="$(IntDir)NetSenderTestHeaders\NetSender" />
+    <Copy SourceFiles="@(SenderWhiteBoxHeader)" DestinationFolder="$(IntDir)NetSenderTestHeaders\NetSender" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TestSdkRoot)\include\NetSender\NetSenderMacro.h" DestinationFiles="$(IntDir)NetSenderTestHeaders\NetSender\NetSenderMacro.h" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

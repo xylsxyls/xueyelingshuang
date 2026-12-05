@@ -15,13 +15,98 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="NetSenderServiceConfigCases.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderServiceConfigCases.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderWaitingBoundaryTest.h" />
+    <ClInclude Include="NetSenderPreparedLocalTest.h" />
+    <ClInclude Include="NetSenderTlsCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderTlsCase.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderTlsDeadlineCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderLegacyCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderLegacyCase.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderManagedAccountCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderLinkOrderCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderLinkIdentityCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderInboundGatewayCase.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderServiceWhiteBoxCases.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderInboxInspection.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderTestMembers.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderTestMembers.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NetSenderInboxInspection.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="NetSenderTest.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="NetSenderServiceConfigProbe.cpp">
+    <ClCompile Include="NetSenderIdentityFixture.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="NetSenderServiceConfigCases.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="NetSenderWaitingBoundaryTest.cpp" />
+    <ClCompile Include="NetSenderPreparedLocalTest.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetTestProcess.cpp" />
+    <ClCompile Include="NetSenderTlsCase.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="NetSenderLegacyCase.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="NetSenderTest.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="NetSenderTestReport.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClInclude Include="NetSenderTestReport.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="NetSenderInboundGatewayCase.cpp" />
+    <None Include="NetSenderManagedAccountCase.cpp" />
+    <None Include="NetSenderServiceWhiteBoxCases.cpp" />
+    <None Include="NetSenderTlsDeadlineCase.cpp" />
+    <None Include="NetSenderLinkOrderCase.cpp" />
+    <None Include="NetSenderLinkIdentityCase.cpp" />
+    <None Include="NetSenderPreparedLinkCase.cpp" />
+    <ClInclude Include="NetSenderPreparedLinkCase.h" />
+    <ClInclude Include="NetSenderLinkOrderCase.inl" />
+    <ClInclude Include="NetSenderTestTemp.inl" />
+    <ClInclude Include="NetSenderTestTemp.h" />
   </ItemGroup>
 </Project>
