@@ -110,6 +110,13 @@ public:
     */
     ~LockFreeHashMapPool();
 
+    /** 按本池的实际槽大小校验容量、目录、保护记录和缓存参数，不分配存储或执行策略
+    @param [in] config 将用于初始化的配置
+    @param [in] required 启动时须能同时持有的槽数，默认 0。自定义增长策略只按单块物理上限估算
+    @return 参数有效且硬上限、目录和默认增长步长可达到 required 时返回 true；实际分配和用户策略仍可失败
+    */
+    static bool validConfig(const LockFreeHashMapPoolConfig& config, size_t required = 0);
+
     /** 外部静止时一次性初始化配置和保护域
     @param [in] config 容量、策略及保护记录配置，复制仅共享策略句柄
     @return 明确的初始化状态，失败可安全析构

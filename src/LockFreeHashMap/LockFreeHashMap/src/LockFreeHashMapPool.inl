@@ -139,16 +139,47 @@ LockFreeHashMapPool<T>::~LockFreeHashMapPool()
     delete[] m_directory;
 }
 
+/** 无业务增长策略时，每次扩充当前容量的一半且至少 64 个槽；grow 再按物理单块上限裁剪
+@param [in] capacity 已发布的容量
+@return 请求新增的槽数
+*/
+inline size_t LockFreeHashMapDefaultGrowth(size_t capacity)
+{
+    return (std::max)(size_t(64), capacity / 2);
+}
+
+template <typename T>
+bool LockFreeHashMapPool<T>::validConfig(const LockFreeHashMapPoolConfig& config, size_t required)
+{
+    const size_t maximum = (std::numeric_limits<size_t>::max)();
+    const size_t blockLimit = 65535;
+    const size_t initialBlocks = config.initialCapacity / blockLimit + (config.initialCapacity % blockLimit != 0 ? 1 : 0);
+    const bool shape = config.maximumCapacity >= -1 && config.directoryCapacity != 0 &&
+        config.directoryCapacity <= maximum / sizeof(LockFreeHashMapPoolEntry) && LockFreeHashMapEpoch::validCount(config.protectionRecordCount) &&
+        config.initialCapacity <= maximum / sizeof(LockFreeHashMapPoolSlot<T>) &&
+        (config.maximumCapacity < 0 || static_cast<uint64_t>(config.maximumCapacity) >= (std::max)(config.initialCapacity, required)) &&
+        (config.lookupCacheCapacity == 0 || (config.lookupCacheCapacity & (config.lookupCacheCapacity - 1)) == 0) &&
+        initialBlocks <= config.directoryCapacity;
+    if (!shape || required <= config.initialCapacity) { return shape; }
+    size_t remainingBlocks = config.directoryCapacity - initialBlocks;
+    size_t capacity = config.initialCapacity;
+    while (remainingBlocks != 0 && !config.growPolicy)
+    {
+        const size_t count = LockFreeHashMapDefaultGrowth(capacity);
+        if (count >= blockLimit) { break; }
+        if (count >= required - capacity) { return true; }
+        capacity += count;
+        --remainingBlocks;
+    }
+    // 初始尾块不能填大；每次增长另用一项目录。用户策略不在预检中执行，只排除必然放不下的情况。
+    const size_t missing = required - capacity;
+    return missing / blockLimit + (missing % blockLimit != 0 ? 1 : 0) <= remainingBlocks;
+}
+
 template <typename T>
 LockFreeHashMapStatus LockFreeHashMapPool<T>::initialize(const LockFreeHashMapPoolConfig& config)
 {
-    const size_t maximum = (std::numeric_limits<size_t>::max)();
-    if (m_directory != nullptr || config.maximumCapacity < -1 || config.directoryCapacity == 0 ||
-        config.directoryCapacity > maximum / sizeof(LockFreeHashMapPoolEntry) || !LockFreeHashMapEpoch::validCount(config.protectionRecordCount) ||
-        config.initialCapacity > maximum / sizeof(LockFreeHashMapPoolSlot<T>) ||
-        (config.maximumCapacity >= 0 && static_cast<uint64_t>(config.maximumCapacity) < config.initialCapacity) ||
-        (config.lookupCacheCapacity != 0 && (config.lookupCacheCapacity & (config.lookupCacheCapacity - 1)) != 0) ||
-        config.initialCapacity / 65535 + (config.initialCapacity % 65535 != 0 ? 1 : 0) > config.directoryCapacity)
+    if (m_directory != nullptr || !validConfig(config))
     {
         return LockFreeHashMapInvalidArgument;
     }
@@ -691,7 +722,7 @@ LockFreeHashMapStatus LockFreeHashMapPool<T>::evaluateGrowth(bool exhausted)
     size_t count = 0;
     try
     {
-        count = m_config.growPolicy ? m_config.growPolicy(context) : (std::max)(size_t(64), capacity / 2);
+        count = m_config.growPolicy ? m_config.growPolicy(context) : LockFreeHashMapDefaultGrowth(capacity);
     }
     catch (...)
     {
