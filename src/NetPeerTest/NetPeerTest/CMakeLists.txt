@@ -33,7 +33,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (net_peer_processor MATCHES "^(arm|aar
 endif()
 option(NET_PEER_SERVICE_FIXTURE "Build the native isolated service identity generator" OFF)
 if(NET_PEER_SERVICE_FIXTURE)
-    include("${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManagerTest/service_fixture/NetPeerServiceFixture.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManagerTest/NetServerManagerTest/NetPeerServiceFixture.cmake")
     target_compile_features(NetPeerServiceFixture PRIVATE cxx_std_11)
     if(MINGW)
         target_link_options(NetPeerServiceFixture PRIVATE -municode)
