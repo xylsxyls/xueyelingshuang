@@ -10,9 +10,9 @@ std::string NetSenderGatewayLaunch::find(const std::string& businessExecutable)
     const std::string base = CSystem::parentDirectoryUtf8(businessExecutable);
     if (base.empty()) { return ""; }
 #ifdef _WIN32
-    const std::string name = "NetClientManagerGuard1.1.exe";
+    const std::string name = "NetClientManagerGuard1.2.exe";
 #else
-    const std::string name = "NetClientManagerGuard1.1";
+    const std::string name = "NetClientManagerGuard1.2";
 #endif
     const std::string sibling = base + "../NetClientManager/" + name;
     if (CSystem::fileExists(CStringManager::Utf8ToUnicode(sibling)))
