@@ -31,7 +31,7 @@ Windows x64 Release 验证了停止和失败报告。运行用例 17 时请求�
 20 压力。真实父子进程验证prepare时配置副本、只消费一次准备结果、物理池容量边界以及TLS完整正文回显；停止后由父进程确认子进程已退出。
 各项独立选择，6～11 在唯一生命周期执行者上完成。6、7、9、10、11、15 由主报告进程逐项启动客户端夹具，各自最多运行 15 秒。未正常退出的夹具记为失败，调度器继续执行其余选中项。Windows x64 Release 的临时验证副本将第 7 项延迟 20 秒，选择 7、12 两项后约 15.1 秒退出，报告分别为失败和通过，总计执行 2 项。正式用例无此延迟。7～9、11、15～17 的共享内存接收器在测试进程中创建和释放。用例 8 单独启动限时子进程，避免改写后续用例的模块池默认值。生产网关部署和跨网络重连须另有对端证据。
 Windows 和 Linux 先按实际目标运行 bash src/NetSenderTest/version_release.sh <bit> <lib或dll>。x86 用 32 或 64，小端 Linux ARMv7-A hard-float 用 arm32，小端 Linux AArch64 用 arm64。Debug 对应 version_debug.sh；网关宿主只链接静态库，入口为 bash src/NetGatewayTest/version_release.sh <bit>。不带参数时，Debug 默认 32、Release 默认 64，两者都用静态库。
-macOS 使用与本版源码、目标架构和配置匹配的预构建 SDK。CloudRebuild 准备第三方依赖时，Intel Mac 的平台选择器是 mac-intel64，Apple Silicon 是 mac-apple-silicon64。NetSenderTest 构建时从本版源码准备白盒头。网关联调宿主使用独立的静态测试 SDK，按其说明执行 bash src/NetGatewayTest/prepare_test_headers.sh "<静态测试SDK>"。
+macOS 使用与本版源码、目标架构和配置匹配的预构建 SDK。CloudRebuild 准备第三方依赖时，Intel Mac 的平台选择器是 mac-intel64，Apple Silicon 是 mac-apple-silicon64。NetSenderTest 构建时从本版源码准备白盒头。网关联调宿主使用独立的静态测试 SDK，按其说明执行 bash src/NetGatewayTest/version_release.sh --headers-only "<静态测试SDK>"。
 原生 CMake 及 SDK 发布后，NetSender 发布当前 NetSenderAPI.h 所引用的公开头，包含桌面协调和服务端角色租约接口。增量构建 NetSender 目标也会同步公开头；在 Linux x86-64 交叉构建目录删除或改写 SDK 的 NetSenderAPI.h 后重新构建，已核对恢复内容与源码一致。NetSenderTest 的 VS 和 CMake 工程在各自的构建目录准备内部头、两个受控运输用例的实现文件和当前 SDK 的 NetSenderMacro.h。
 Windows 使用同位宽和运行库的目标 SDK 构建 NetSenderTest.sln。Linux、macOS 使用 cmake -S src/NetSenderTest/NetSenderTest -B <build> -DSDK_ROOT=<SDK> -DCMAKE_BUILD_TYPE=Release。
 Linux ARM 在同一 CMake 命令添加 -DBIT=arm32（ARMv7 hard-float）或 -DBIT=arm64（AArch64）；使用匹配 ABI 的 SDK 和工具链，在相应设备运行构建出的程序。
