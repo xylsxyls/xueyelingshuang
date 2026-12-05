@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <cstring>
 
 inline LockFreeHashMapAssignmentError::LockFreeHashMapAssignmentError(LockFreeHashMapStatus status) throw() :
 m_status(status)
@@ -25,10 +26,9 @@ m_count(count)
 }
 
 inline LockFreeHashMapIdentityReference::LockFreeHashMapIdentityReference(const std::shared_ptr<const LockFreeHashMapIdentity>& identity) throw() :
-m_identity(identity),
-m_padding()
+m_identity(identity)
 {
-
+    std::memset(m_padding, 0, sizeof(m_padding));
 }
 
 inline LockFreeHashMapVersion::LockFreeHashMapVersion() :

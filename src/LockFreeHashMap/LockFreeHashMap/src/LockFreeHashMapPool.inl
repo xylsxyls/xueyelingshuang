@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <cstring>
 #include <algorithm>
 #include <chrono>
 #include <limits>
@@ -40,7 +41,6 @@ m_slots(nullptr),
 m_bits(nullptr),
 m_count(0),
 m_words(0),
-m_metadataPadding(),
 m_leases(0),
 m_retired(0),
 m_idle(0),
@@ -48,7 +48,7 @@ m_idleLease(0),
 m_allocationAttempts(0),
 m_reclaimCursor(0)
 {
-
+    std::memset(m_metadataPadding, 0, sizeof(m_metadataPadding));
 }
 
 template <typename T>
