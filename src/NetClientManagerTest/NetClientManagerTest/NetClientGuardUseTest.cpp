@@ -151,13 +151,12 @@ m_previousRoot(CSystem::GetEnvironment("NET_GATEWAY_TEST_CONTROL_ROOT")),
 m_environmentChanged(false),
 m_expectBusinessB(true),
 m_sender(false),
-m_senderOperations(),
 m_guardPid(0),
 m_managerPid(0),
 m_guardIdentity(0),
 m_managerIdentity(0)
 {
-
+    std::memset(m_senderOperations, 0, sizeof(m_senderOperations));
 }
 
 NetClientGuardUseTest::~NetClientGuardUseTest()

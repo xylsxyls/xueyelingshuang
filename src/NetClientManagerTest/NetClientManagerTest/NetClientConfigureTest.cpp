@@ -1,5 +1,6 @@
 ﻿#include "NetClientManagerTest.h"
 #include "NetClientConfigureTest.h"
+#include "CSystem/CSystemAPI.h"
 #include <cstdio>
 
 // 核对配置的独立预期，失败输出位置并返回用例错误，不主动终止进程。
@@ -41,6 +42,20 @@ static bool ClientReceiverDefaults(const NetClientLocalConfig& local)
 
 int TestClientConfigure()
 {
+    // 省略缓存参数时跟随程序目录；绝对路径覆盖默认值，不接触实际节点缓存。
+    const std::string executableDirectory = CSystem::parentDirectoryUtf8(CSystem::currentExecutablePathUtf8());
+    const std::string expectedCache = CSystem::joinPath(executableDirectory, "gatewaycache/nodes.cache");
+    NetClientGatewayConfiguration defaults;
+    std::vector<std::string> arguments;
+    std::string stopFile;
+    CHECK_CONFIG(!executableDirectory.empty() && NetClientGatewayConfiguration::parseArguments(arguments, defaults, stopFile) &&
+        defaults.m_cachePath == expectedCache);
+    NetClientGatewayConfiguration custom;
+    const std::string customCache = CSystem::joinPath(executableDirectory, "explicit-nodes.cache");
+    arguments.push_back("--cache-file=" + customCache);
+    CHECK_CONFIG(NetClientGatewayConfiguration::parseArguments(arguments, custom, stopFile) &&
+        custom.m_cachePath == customCache);
+
     NetClientManager& manager = NetClientManager::instance();
     NetClientResourceConfig source;
     const NetClientSessionConfig& s = source.m_session;

@@ -650,7 +650,7 @@ int NetClientBridgeTest::guardRecovery()
             return oldBytes == pending.size();
         }, "recovery original in-flight request");
         BridgeRequire(host.m_received == 0, "recovery old request unexpectedly completed");
-        BridgeRequire(TerminateProcess(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(host.m_monitor)), 1),
+        BridgeRequire(TerminateProcess(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(host.m_monitor)), 1) != FALSE,
             "recovery terminate exact original process");
         /** 保留原始句柄直至观察到指定异常退出码，不把提交终止当完成
         @return 原管理器已退出并回收时true

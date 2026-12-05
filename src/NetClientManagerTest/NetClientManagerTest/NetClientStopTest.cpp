@@ -9,15 +9,16 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <thread>
 
 // 子进程独占真实登记器；增长回调占用操作记录，暂时阻止接收器停止。
 ClientStopGate::ClientStopGate() :
-m_armed(false), m_open(false), m_entered(0), m_ids()
+m_armed(false), m_open(false), m_entered(0)
 {
-
+    std::memset(m_ids, 0, sizeof(m_ids));
 }
 
 ClientStopGate::~ClientStopGate()
