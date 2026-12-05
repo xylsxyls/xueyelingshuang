@@ -1,5 +1,6 @@
 ﻿#include "NetSenderMacro.h"
 #include "NetSenderLocalPacket.h"
+#include "NetSenderMemory.h"
 #include "NetInterface/NetInterfaceAPI.h"
 #include <cstring>
 
@@ -62,8 +63,16 @@ static bool ValidLocalPacket(const NetSenderLocalPacketView& packet)
 int32_t NetSenderLocalPacket::encode(const NetSenderLocalPacketView& packet, uint8_t* output,
     uint32_t capacity, uint32_t& required)
 {
+    if (NetSenderMemory::overlaps(&required, sizeof(required), &packet, sizeof(packet)) ||
+        NetSenderMemory::overlaps(&required, sizeof(required), packet.m_data, packet.m_size) ||
+        NetSenderMemory::overlaps(&required, sizeof(required), output, capacity))
+    {
+        return NI_INVALID_ARGUMENT;
+    }
     required = 0;
-    if (!ValidLocalPacket(packet) || (capacity != 0 && output == nullptr))
+    if (!ValidLocalPacket(packet) || (capacity != 0 && output == nullptr) ||
+        NetSenderMemory::overlaps(output, capacity, &packet, sizeof(packet)) ||
+        NetSenderMemory::overlaps(output, capacity, packet.m_data, packet.m_size))
     {
         return NI_INVALID_ARGUMENT;
     }
@@ -89,6 +98,10 @@ int32_t NetSenderLocalPacket::encode(const NetSenderLocalPacketView& packet, uin
 
 int32_t NetSenderLocalPacket::parse(const uint8_t* bytes, uint32_t size, NetSenderLocalPacketView& packet)
 {
+    if (NetSenderMemory::overlaps(bytes, size, &packet, sizeof(packet)))
+    {
+        return NI_INVALID_ARGUMENT;
+    }
     std::memset(&packet, 0, sizeof(packet));
     if (bytes == nullptr || size < 56 || size > 16440 || std::memcmp(bytes, "NIP2", 4) != 0 ||
         LocalWord(bytes + 52) != 0 || LocalWord(bytes + 48) != size - 56)
@@ -158,7 +171,7 @@ int32_t NetSenderLocalWindow::received(uint64_t packet)
     {
         return NI_NOT_FOUND;
     }
-    if (m_received == UINT64_MAX || packet != m_received + 1)
+    if (packet != m_received + 1)
     {
         return NI_PROTOCOL_ERROR;
     }

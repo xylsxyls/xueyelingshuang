@@ -9,6 +9,8 @@
 // 网关进程及服务接入所需的公开IPC辅助声明；不包含内部NetSenderIpc核心
 #include "NetSenderLegacy.h"
 #include "NetSenderDesktopBackend.h"
+#include "NetSenderGatewaySupervisor.h"
+#include "NetSenderServerLease.h"
 #include "NetSenderIpcChannel.h"
 #include "NetSenderLocalPacket.h"
 #include "NetSenderLocal.h"
@@ -19,8 +21,6 @@
 #include "NetSenderService.h"
 #include "NetSenderServiceProxy.h"
 #include "NetSenderClientChannel.h"
-
-
 
 #ifdef _WIN32
 #if defined _DEBUG

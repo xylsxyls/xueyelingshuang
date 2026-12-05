@@ -2,7 +2,6 @@
 #include "NetSenderMacro.h"
 #include "CSystem/CSystemAPI.h"
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <utility>
 
@@ -13,7 +12,13 @@ int32_t NetSenderLocalState::configureRaw(NetInterfaceEntropyFunction entropy, v
     {
         return NI_INVALID_ARGUMENT;
     }
-    const int32_t capacity = ProcessWork::instance().receivePayloadCapacity();
+    if (m_inbox->active())
+    {
+        return NI_INVALID_STATE;
+    }
+    // 默认输出池的初始化失败是持久状态，必须在发布IPC代次前报告，允许启动前重新配置。
+    if (m_outputPool->status() != NI_OK) { return m_outputPool->status(); }
+    const int32_t capacity = ProcessWork::instance().receivePayloadLimit();
     if (ProcessWork::instance().receiveBufferCount() == 0)
     {
         return NI_INVALID_STATE;
@@ -25,19 +30,19 @@ int32_t NetSenderLocalState::configureRaw(NetInterfaceEntropyFunction entropy, v
     const int32_t peersReady = preparePeers(maximum);
     if (peersReady != NI_OK) { return peersReady; }
     m_started = true;
-    m_rawListener = listener;
     m_options = NetInterfaceTlsOptions();
     m_options.server = server ? 1 : 0;
     m_options.entropy = entropy;
     m_options.entropyContext = context;
-    
+
     m_now = now();
-    m_inbox->start(server);
-    if (!m_inbox->m_state->m_active)
+    const int32_t started = m_inbox->start(server);
+    if (started != NI_OK)
     {
         m_started = false;
-        return NI_NO_MEMORY;
+        return started;
     }
+    m_rawListener = listener;
     return NI_OK;
 }
 
@@ -49,25 +54,39 @@ void NetSenderLocalState::pumpRaw(uint64_t id, NetSenderLocalPeer& peer)
         peer.m_ready = true;
         m_rawListener->onRawLocalReady(id, peer.m_pid);
     }
-    for (uint32_t step = 0; step < 64 && peer.m_phase != NET_LOCAL_CLOSED && !m_stopping; ++step)
+    uint32_t inputSteps = 0;
+    for (; inputSteps < m_policy.m_peerSteps && peer.m_phase != NET_LOCAL_CLOSED && !m_stopping; ++inputSteps)
     {
         NetInterfaceTunnelRecord record = {};
         const int32_t ready = peer.m_rawDecoder->peek(record);
         if (ready == NI_READY)
         {
+            const uint64_t admitted = peer.m_rawDeadline != 0 || peer.m_phase != NET_LOCAL_ACTIVE ? now() : 0;
+            if (expireDrain(id, peer, admitted))
+            {
+                return;
+            }
+            if (peer.m_rawDeadline != 0 && admitted >= peer.m_rawDeadline)
+            {
+                close(id, NI_TIMEOUT);
+                return;
+            }
             if (!m_rawListener->onRawLocalRecord(id, record))
             {
-                if (peer.m_rawBlockedSince == 0)
+                const uint64_t rejected = now();
+                if (peer.m_rawDeadline == 0)
                 {
-                    peer.m_rawBlockedSince = m_now;
+                    peer.m_rawDeadline = rejected > UINT64_MAX - m_policy.m_backpressureMs ? UINT64_MAX : rejected + m_policy.m_backpressureMs;
                 }
-                else if (m_now - peer.m_rawBlockedSince >= 5000)
+                if (rejected >= peer.m_rawDeadline)
                 {
                     close(id, NI_TIMEOUT);
+                    return;
                 }
+                NetExecution::deadline(peer.m_rawDeadline, rejected);
                 break;
             }
-            peer.m_rawBlockedSince = 0;
+            peer.m_rawDeadline = 0;
             peer.m_rawDecoder->consume();
             peer.m_activity = m_now;
         }
@@ -113,6 +132,15 @@ void NetSenderLocalState::pumpRaw(uint64_t id, NetSenderLocalPeer& peer)
     {
         return;
     }
+    if (inputSteps == m_policy.m_peerSteps)
+    {
+        NetInterfaceTunnelRecord pending = {};
+        // 解码、派发和处理有序 END 各占一步。仅预算用尽且本地还有工作时立即续轮。
+        if (!peer.m_input.empty() || peer.m_phase == NET_LOCAL_ENDED || peer.m_rawDecoder->peek(pending) == NI_READY)
+        {
+            NetExecution::progress();
+        }
+    }
     if (peer.m_ackPending != 0 && peer.m_remoteKnown && peer.m_phase == NET_LOCAL_ACTIVE)
     {
         const int32_t sent = transmit(peer, NET_LOCAL_ACK, peer.m_ackPending, nullptr, 0);
@@ -126,8 +154,8 @@ void NetSenderLocalState::pumpRaw(uint64_t id, NetSenderLocalPeer& peer)
             return;
         }
     }
-    uint32_t budget = 65536;
-    for (uint32_t step = 0; step < 64 && !peer.m_rawOutput.empty() && peer.m_phase == NET_LOCAL_ACTIVE && !m_stopping; ++step)
+    uint32_t budget = m_policy.m_outputBytes;
+    for (uint32_t step = 0; step < m_policy.m_peerSteps && !peer.m_rawOutput.empty() && peer.m_phase == NET_LOCAL_ACTIVE && !m_stopping; ++step)
     {
         const uint64_t next = peer.m_window.next();
         if (next == 0 || budget == 0)
@@ -149,7 +177,7 @@ void NetSenderLocalState::pumpRaw(uint64_t id, NetSenderLocalPeer& peer)
         }
         if (peer.m_window.outstanding() == 0)
         {
-            peer.m_ackTime = m_now;
+            peer.m_ackTime = now();
         }
         if (peer.m_window.published(next) != NI_OK)
         {
@@ -161,6 +189,11 @@ void NetSenderLocalState::pumpRaw(uint64_t id, NetSenderLocalPeer& peer)
         if (front.m_offset == front.m_bytes.size())
         {
             peer.m_rawOutput.pop_front();
+        }
+        if ((budget == 0 || step + 1 == m_policy.m_peerSteps) && !peer.m_rawOutput.empty() && peer.m_window.next() != 0)
+        {
+            NetExecution::progress();
+            break;
         }
     }
 }
@@ -219,8 +252,7 @@ bool NetSenderLocalInboxCall::accepted() const
 NetSenderLocalInput::NetSenderLocalInput() :
 m_pid(0),
 m_peer(0),
-m_reason(NI_OK),
-m_kind(0)
+m_reason(NI_OK)
 {
 
 }
@@ -230,13 +262,11 @@ m_lane(std::move(other.m_lane)),
 m_pid(other.m_pid),
 m_peer(other.m_peer),
 m_reason(other.m_reason),
-m_kind(other.m_kind),
 m_bytes(std::move(other.m_bytes))
 {
     other.m_pid = 0;
     other.m_peer = 0;
     other.m_reason = NI_OK;
-    other.m_kind = 0;
 }
 
 NetSenderLocalInput& NetSenderLocalInput::operator=(NetSenderLocalInput&& other)
@@ -247,12 +277,10 @@ NetSenderLocalInput& NetSenderLocalInput::operator=(NetSenderLocalInput&& other)
         m_pid = other.m_pid;
         m_peer = other.m_peer;
         m_reason = other.m_reason;
-        m_kind = other.m_kind;
         m_bytes = std::move(other.m_bytes);
         other.m_pid = 0;
         other.m_peer = 0;
         other.m_reason = NI_OK;
-        other.m_kind = 0;
     }
     return *this;
 }
@@ -279,11 +307,15 @@ m_execution(nullptr),
 m_admission(0x80000000U),
 m_routeFailed(false),
 m_initializationResult(NI_OK),
+m_importBudget(pools.m_importBudget),
+m_queueMaintenance(pools.m_queueMaintenance),
+m_routeMaintenance(pools.m_routeMaintenance),
+m_clearMaintenance(pools.m_clearMaintenance),
 m_dataPool(pools.m_data),
 m_controlPool(pools.m_control),
 m_openPool(pools.m_open),
 m_incoming(false),
-m_routes(128, pools.m_routes),
+m_routes(pools.m_routeBuckets, pools.m_routes),
 m_open(new NetSenderLocalInboxLane(0, 0)),
 m_first(nullptr),
 m_last(nullptr),
@@ -291,6 +323,11 @@ m_started(false),
 m_active(false),
 m_acceptOpen(false)
 {
+    if (pools.m_routeBuckets == 0 || m_importBudget == 0)
+    {
+        m_initializationResult = NI_INVALID_ARGUMENT;
+        return;
+    }
     const int32_t states[] = {m_dataPool.status(), m_controlPool.status(), m_openPool.status()};
     for (size_t index = 0; index < 3; ++index)
     {
@@ -301,6 +338,34 @@ m_acceptOpen(false)
         }
     }
     LockFreeQueueResult result = m_incoming.configurePool(pools.m_queue);
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.configureAutomaticMaintenance(pools.m_queueMaintenanceInterval, pools.m_queueMaintenanceBudget);
+    }
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.configureConsumerYieldInterval(pools.m_queueConsumerYieldInterval);
+    }
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.configureCapacityWait(pools.m_queueCapacityRetriesBeforeSleep, pools.m_queueCapacitySleepMilliseconds);
+    }
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.configureProducerCounters(pools.m_queueDistributedCounters);
+    }
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.configureCancelableReservations(pools.m_queueCancelableReservations);
+    }
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.setGrowPolicy(pools.m_queueGrowPolicy);
+    }
+    if (result == LockFreeQueueSuccess)
+    {
+        result = m_incoming.setShrinkPolicy(pools.m_queueShrinkPolicy);
+    }
     if (result == LockFreeQueueSuccess)
     {
         result = m_incoming.tryInit();
@@ -452,7 +517,8 @@ void NetSenderLocalInboxState::pump()
     }
     NetSenderLocalInput* incoming = nullptr;
     // 只限制本轮导入工作量，后续轮次继续消费；不是接纳或队列容量限制。
-    for (uint32_t count = 0; count < 1344 && m_incoming.pop(&incoming); ++count)
+    uint32_t imported = 0;
+    for (; imported < m_importBudget && m_incoming.pop(&incoming); ++imported)
     {
         std::unique_ptr<NetSenderLocalInput> input(incoming);
         std::shared_ptr<NetSenderLocalInboxLane> lane = input->m_lane;
@@ -497,6 +563,11 @@ void NetSenderLocalInboxState::pump()
             }
         }
     }
+    if (imported == m_importBudget)
+    {
+        // 本批可能全属于退役通道。继续检查入口一次，空队列下一轮即可正常等待。
+        NetExecution::progress();
+    }
     // 错误标量不依赖正文队列空位；满队列/低内存仍会交付一次通道终态。
     for (const auto& item : m_generations)
     {
@@ -507,8 +578,8 @@ void NetSenderLocalInboxState::pump()
             queue(lane);
         }
     }
-    m_incoming.maintain(16);
-    m_routes.maintain(16);
+    m_incoming.maintain(m_queueMaintenance);
+    m_routes.maintain(m_routeMaintenance);
 }
 
 void NetSenderLocalInboxState::adoptOpen(NetSenderLocalInboxLane& lane)
@@ -559,7 +630,7 @@ void NetSenderLocalInboxState::clear()
         discard(*item.second);
     }
     m_routeFailed = !m_routes.tryClear(true, false).m_committed;
-    m_routes.maintain(128);
+    m_routes.maintain(m_clearMaintenance);
     m_first = nullptr;
     m_last = nullptr;
     m_generations.clear();
@@ -600,13 +671,16 @@ m_reason(0),
 m_ready(false),
 m_phase(NET_LOCAL_ACTIVE),
 m_remoteKnown(false),
+m_endPending(false),
 m_ackPending(0),
 m_ackTime(0),
 m_activity(0),
 m_drainSince(0),
+m_outputDeadline(0),
 m_pingTime(0),
 m_pingId(0),
-m_rawBlockedSince(0)
+m_pingSubmitDeadline(0),
+m_rawDeadline(0)
 {
     std::memset(m_local, 0, sizeof(m_local));
     std::memset(m_remote, 0, sizeof(m_remote));
@@ -626,7 +700,7 @@ void NetSenderLocalPeer::drain(uint64_t now, bool end)
 }
 
 NetSenderLocalState::NetSenderLocalState(NetSenderLocalInbox& inbox) : m_inbox(&inbox), m_listener(nullptr), m_rawListener(nullptr),
-    m_options(), m_outputPool(new NetBufferPool(NetBufferPoolConfig())), m_peerConfig(new LockFreeHashMapPoolConfig), m_pid(static_cast<int32_t>(CSystem::currentProcessPid())), m_lastPeer(0), m_lastPing(0), m_now(0), m_processCheckAt(0), m_started(false), m_stopping(false), m_polling(false)
+    m_options(), m_connectionPools(new NetConnectionPoolConfig()), m_outputPool(new NetBufferPool(NetBufferPoolConfig())), m_peerConfig(new LockFreeHashMapPoolConfig), m_pid(static_cast<int32_t>(CSystem::currentProcessPid())), m_lastPeer(0), m_lastPing(0), m_now(0), m_processCheckAt(0), m_listenerHeartbeat(false), m_started(false), m_stopping(false), m_polling(false)
 {
     m_peerConfig->initialCapacity = 128;
     m_peerConfig->maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetSenderLocalPeer>>);
@@ -636,13 +710,17 @@ NetSenderLocalState::NetSenderLocalState(NetSenderLocalInbox& inbox) : m_inbox(&
 
 NetSenderLocalState::~NetSenderLocalState()
 {
+    wipePrivateKey();
+}
+
+void NetSenderLocalState::wipePrivateKey()
+{
+    m_options.privateKey = nullptr;
+    m_options.privateKeySize = 0;
     if (!m_privateKey.empty())
     {
-        volatile uint8_t* bytes = m_privateKey.data();
-        for (size_t index = 0; index < m_privateKey.size(); ++index)
-        {
-            bytes[index] = 0;
-        }
+        NetInterface::wipe(m_privateKey.data(), static_cast<uint32_t>(m_privateKey.size()));
+        m_privateKey.clear();
     }
 }
 
@@ -651,6 +729,11 @@ int32_t NetSenderLocalState::preparePeers(uint32_t initialPeers)
     try
     {
         LockFreeHashMapPoolConfig config = *m_peerConfig;
+        // 监听参数只提示预热。先按 64 位比较，仅在上限小于提示时才缩窄。
+        if (config.maximumCapacity >= 0 && config.maximumCapacity < static_cast<int64_t>(initialPeers))
+        {
+            initialPeers = static_cast<uint32_t>(config.maximumCapacity);
+        }
         config.initialCapacity = (std::max)(config.initialCapacity, static_cast<size_t>(initialPeers));
         std::unique_ptr<NetObjectPool<NetSenderLocalPeer>> pool(new NetObjectPool<NetSenderLocalPeer>(config));
         if (pool->status() != NI_OK) { return pool->status(); }
@@ -665,8 +748,7 @@ int32_t NetSenderLocalState::preparePeers(uint32_t initialPeers)
 
 uint64_t NetSenderLocalState::now()
 {
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return NetInterface::monotonicMilliseconds();
 }
 
 int32_t NetSenderLocalState::configure(const NetInterfaceTlsOptions& tls,
@@ -677,7 +759,11 @@ int32_t NetSenderLocalState::configure(const NetInterfaceTlsOptions& tls,
     {
         return NI_INVALID_ARGUMENT;
     }
-    const int32_t capacity = ProcessWork::instance().receivePayloadCapacity();
+    if (m_inbox->active())
+    {
+        return NI_INVALID_STATE;
+    }
+    const int32_t capacity = ProcessWork::instance().receivePayloadLimit();
     if (ProcessWork::instance().receiveBufferCount() == 0)
     {
         return NI_INVALID_STATE;
@@ -692,10 +778,12 @@ int32_t NetSenderLocalState::configure(const NetInterfaceTlsOptions& tls,
     m_options = tls;
     try
     {
-        NetInterfaceConnection validation(tls);
+        NetInterfaceConnection validation(tls, NET_INTERFACE_DEFAULT_PAYLOAD_LIMIT + 32,
+            *m_connectionPools, m_ciphertext);
         if (validation.status() < 0)
         {
-            m_stopping = true;
+            m_options = NetInterfaceTlsOptions();
+            m_started = false;
             return validation.status();
         }
         if (server)
@@ -717,20 +805,23 @@ int32_t NetSenderLocalState::configure(const NetInterfaceTlsOptions& tls,
             m_options.certificate = m_options.privateKey = nullptr;
             m_options.certificateSize = m_options.privateKeySize = 0;
         }
-        m_listener = listener;
-        
         m_now = now();
-        m_inbox->start(server);
-        if (!m_inbox->m_state->m_active)
+        const int32_t started = m_inbox->start(server);
+        if (started != NI_OK)
         {
+            wipePrivateKey();
+            m_options = NetInterfaceTlsOptions();
             m_started = false;
-            return NI_NO_MEMORY;
+            return started;
         }
+        m_listener = listener;
         return NI_OK;
     }
     catch (...)
     {
-        m_stopping = true;
+        wipePrivateKey();
+        m_options = NetInterfaceTlsOptions();
+        m_started = false;
         return NI_NO_MEMORY;
     }
 }
@@ -768,10 +859,20 @@ int32_t NetSenderLocalState::createPeer(int32_t pid, const uint8_t* remote, uint
             std::memcpy(peer->m_remote, remote, 16);
             peer->m_remoteKnown = true;
         }
+        if (m_ipcOptions && peer->m_sender.configureOptions(*m_ipcOptions) != NET_SENDER_IPC_ACCEPTED)
+        {
+            return NI_NO_MEMORY;
+        }
+        if (m_producers && peer->m_sender.configureProducers(*m_producers) != NET_SENDER_IPC_ACCEPTED)
+        {
+            return NI_NO_MEMORY;
+        }
         const int32_t opened = peer->m_sender.open(pid, m_pid, 16440);
         if (opened != NET_SENDER_IPC_ACCEPTED)
         {
-            return opened == NET_SENDER_IPC_TOO_LARGE ? NI_BUFFER_TOO_SMALL : NI_NOT_FOUND;
+            return opened == NET_SENDER_IPC_TOO_LARGE ? NI_BUFFER_TOO_SMALL :
+                opened == NET_SENDER_IPC_NO_MEMORY ? NI_NO_MEMORY :
+                opened == NET_SENDER_IPC_RESOURCE ? NI_LIMIT_EXCEEDED : NI_NOT_FOUND;
         }
         if (m_rawListener != nullptr)
         {
@@ -779,15 +880,8 @@ int32_t NetSenderLocalState::createPeer(int32_t pid, const uint8_t* remote, uint
         }
         else
         {
-            peer->m_connection.reset(new NetInterfaceConnection(m_options, NET_INTERFACE_DEFAULT_PAYLOAD_LIMIT + 32));
-            if (m_connectionPools)
-            {
-                const int32_t configured = peer->m_connection->configurePools(*m_connectionPools);
-                if (configured != NI_OK)
-                {
-                    return configured;
-                }
-            }
+            peer->m_connection.reset(new NetInterfaceConnection(m_options, NET_INTERFACE_DEFAULT_PAYLOAD_LIMIT + 32,
+                *m_connectionPools, m_ciphertext));
             if (peer->m_connection->status() < 0)
             {
                 return peer->m_connection->status();
@@ -798,6 +892,11 @@ int32_t NetSenderLocalState::createPeer(int32_t pid, const uint8_t* remote, uint
         const int32_t allowed = m_inbox->allowGeneration(m_peers.find(next)->second->m_local, pid, next, remote);
         if (allowed != NI_OK) { m_peers.erase(next); return allowed; }
         id = next;
+        // 出站连接在下一轮交付透明就绪回调或生成 TLS 首包，尚无远端输入可唤醒宿主。
+        if (remote == nullptr)
+        {
+            NetExecution::progress();
+        }
         return NI_OK;
     }
     catch (...)
@@ -827,11 +926,29 @@ void NetSenderLocalState::accept(NetSenderLocalInput& input)
     if (input.m_peer != 0)
     {
         const auto found = m_peers.find(input.m_peer);
-        if (found == m_peers.end() || found->second->m_pid != input.m_pid || found->second->m_phase == NET_LOCAL_CLOSED ||
+        if (found == m_peers.end() || found->second->m_pid != input.m_pid ||
             (packet.m_kind == NET_LOCAL_OPEN ? !found->second->m_remoteKnown ||
             !NetSenderLocalPacket::sameGeneration(found->second->m_remote, packet.m_source) :
             !NetSenderLocalPacket::sameGeneration(found->second->m_local, packet.m_target)))
         {
+            return;
+        }
+        NetSenderLocalPeer& peer = *found->second;
+        if (peer.m_phase == NET_LOCAL_CLOSED)
+        {
+            // OPEN 已发布但 close 先于首个反向包。只认本代有效回复的寻址信息，不恢复业务。
+            if (peer.m_endPending && packet.m_kind == NET_LOCAL_END &&
+                (!peer.m_remoteKnown || NetSenderLocalPacket::sameGeneration(peer.m_remote, packet.m_source)))
+            {
+                peer.m_endPending = false;
+            }
+            else if (peer.m_endPending && !peer.m_remoteKnown && m_now - peer.m_drainSince < m_policy.m_drainTimeoutMs &&
+                ((packet.m_kind == NET_LOCAL_ACK && peer.m_window.acknowledge(packet.m_packet) == NI_OK) ||
+                (packet.m_kind == NET_LOCAL_DATA && packet.m_packet == 1)))
+            {
+                std::memcpy(peer.m_remote, packet.m_source, sizeof(peer.m_remote));
+                peer.m_remoteKnown = true;
+            }
             return;
         }
         id = found->first;
@@ -874,6 +991,11 @@ void NetSenderLocalState::accept(NetSenderLocalInput& input)
     if (packet.m_kind == NET_LOCAL_ACK)
     {
         const uint64_t before = peer.m_window.outstanding();
+        if (peer.m_phase == NET_LOCAL_ACTIVE && before != 0 && m_now - peer.m_ackTime >= m_policy.m_ackTimeoutMs)
+        {
+            // 本轮随后仍可接纳有序 END；迟到确认不能刷新活跃连接的既有截止。
+            return;
+        }
         if (peer.m_window.acknowledge(packet.m_packet) != NI_OK)
         {
             close(id, NI_PROTOCOL_ERROR);
@@ -940,7 +1062,29 @@ int32_t NetSenderLocalState::transmit(NetSenderLocalPeer& peer, uint32_t kind,
     {
         return NET_SENDER_IPC_INVALID;
     }
-    return peer.m_sender.trySend(bytes, required, NET_SENDER_LOCAL_MESSAGE);
+    if (kind != NET_LOCAL_END && peer.m_outputDeadline != 0 && now() >= peer.m_outputDeadline)
+    {
+        // 未提交；由本轮 pump 的期限结算关闭，不能把 NI 错误混入 IPC 返回域。
+        return NET_SENDER_IPC_BUSY;
+    }
+    const int32_t sent = peer.m_sender.trySend(bytes, required, NET_SENDER_LOCAL_MESSAGE);
+    if (kind != NET_LOCAL_END && NetSenderIpcChannel::retryable(sent))
+    {
+        // 对端归还 IPC 槽不会唤醒本执行者；OPEN、DATA 和累计 ACK 均尚未发布。
+        NetExecution::deadline(1, 0);
+    }
+    return sent;
+}
+
+NetInterfaceConnection* NetSenderLocalState::writableConnection(uint64_t id) const
+{
+    const auto found = m_peers.find(id);
+    if (m_stopping || found == m_peers.end() || !found->second->m_ready ||
+        found->second->m_phase != NET_LOCAL_ACTIVE)
+    {
+        return nullptr;
+    }
+    return found->second->m_connection.get();
 }
 
 void NetSenderLocalState::sendFailure(uint64_t id, NetSenderLocalPeer& peer, int32_t result)
@@ -948,7 +1092,7 @@ void NetSenderLocalState::sendFailure(uint64_t id, NetSenderLocalPeer& peer, int
     if (result == NET_SENDER_IPC_UNAVAILABLE)
     {
         // 这只证明反向接收入口关闭；本方向先前提交的END仍可能等待原IPC回调。
-        peer.drain(m_now, false);
+        peer.drain(now(), false);
     }
     else if (result != NET_SENDER_IPC_ACCEPTED && !NetSenderIpcChannel::retryable(result))
     {
@@ -960,11 +1104,37 @@ void NetSenderLocalState::pump(uint64_t id, NetSenderLocalPeer& peer)
 {
     if (peer.m_phase == NET_LOCAL_CLOSED)
     {
+        if (peer.m_endPending)
+        {
+            const uint64_t elapsed = m_now - peer.m_drainSince;
+            if (elapsed >= m_policy.m_drainTimeoutMs || peer.m_sender.flushNotifications() < 0)
+            {
+                peer.m_endPending = false;
+            }
+            else if (peer.m_remoteKnown)
+            {
+                peer.m_endPending = NetSenderIpcChannel::retryable(transmit(peer, NET_LOCAL_END, 0, nullptr, 0));
+            }
+            if (peer.m_endPending)
+            {
+                // 对端归还 IPC 槽不会唤醒本执行循环；在截止前再次尝试，避免零等待轮询。
+                NetExecution::deadline((std::max)(UINT64_C(1), (m_policy.m_drainTimeoutMs - elapsed) / 2), 0);
+            }
+        }
+        return;
+    }
+    if (peer.m_outputDeadline != 0 && now() >= peer.m_outputDeadline)
+    {
+        close(id, NI_TIMEOUT);
         return;
     }
     if (peer.m_phase == NET_LOCAL_ACTIVE && peer.m_sender.flushNotifications() < 0)
     {
-        peer.drain(m_now, false);
+        peer.drain(now(), false);
+    }
+    if (peer.m_phase != NET_LOCAL_ACTIVE && expireDrain(id, peer, now()))
+    {
+        return;
     }
     if (m_rawListener != nullptr)
     {
@@ -974,28 +1144,77 @@ void NetSenderLocalState::pump(uint64_t id, NetSenderLocalPeer& peer)
     {
         pumpTls(id, peer);
     }
+    checkTransportDeadline(id, peer, now());
+}
+
+void NetSenderLocalState::checkTransportDeadline(uint64_t id, NetSenderLocalPeer& peer, uint64_t current)
+{
     if (peer.m_phase == NET_LOCAL_CLOSED || m_stopping)
     {
         return;
     }
-    // 先交付已进入本层的完整输入，再检查期限；END不能被反向失败或未回ACK覆盖。
+    if (peer.m_outputDeadline != 0)
+    {
+        if (current >= peer.m_outputDeadline)
+        {
+            close(id, NI_TIMEOUT);
+            return;
+        }
+        NetExecution::deadline(peer.m_outputDeadline, current);
+    }
+    // 排空期间只允许在原期限内交付完整前缀；END不被反向失败或未回ACK覆盖。
     if (peer.m_phase != NET_LOCAL_ACTIVE)
     {
-        if (m_now - peer.m_drainSince >= 5000)
+        NetExecution::deadline(m_policy.m_drainTimeoutMs, current - peer.m_drainSince);
+        expireDrain(id, peer, current);
+    }
+    else if (peer.m_window.outstanding() != 0)
+    {
+        NetExecution::deadline(m_policy.m_ackTimeoutMs, current - peer.m_ackTime);
+        if (current - peer.m_ackTime >= m_policy.m_ackTimeoutMs)
         {
-            close(id, peer.m_phase == NET_LOCAL_ENDED ? NI_TIMEOUT : NI_TRUNCATED);
+            close(id, NI_TIMEOUT);
         }
     }
-    else if (peer.m_window.outstanding() != 0 && m_now - peer.m_ackTime >= 5000)
+    else if (peer.m_window.next() == 0)
+    {
+        // 末包已累计确认，本代不能再分配 DATA 编号。显式收尾以释放尚未发布的输出。
+        close(id, NI_LIMIT_EXCEEDED);
+    }
+}
+
+bool NetSenderLocalState::expireDrain(uint64_t id, NetSenderLocalPeer& peer, uint64_t current)
+{
+    if ((peer.m_phase == NET_LOCAL_DRAINING || peer.m_phase == NET_LOCAL_ENDED) &&
+        current - peer.m_drainSince >= m_policy.m_drainTimeoutMs)
+    {
+        close(id, peer.m_phase == NET_LOCAL_ENDED ? NI_TIMEOUT : NI_TRUNCATED);
+        return true;
+    }
+    return false;
+}
+
+bool NetSenderLocalState::expireHeartbeat(uint64_t id, NetSenderLocalPeer& peer, uint64_t current)
+{
+    // 进入排空的代次仍按顺序交付前缀；活跃代次的迟到帧不能延长已经到期的心跳。
+    if (!m_listenerHeartbeat && peer.m_phase == NET_LOCAL_ACTIVE && peer.m_ready && !m_stopping &&
+        (current - peer.m_activity >= m_policy.m_idleTimeoutMs ||
+        (peer.m_pingId != 0 && current - peer.m_pingTime >= m_policy.m_pongTimeoutMs)))
     {
         close(id, NI_TIMEOUT);
+        return true;
     }
+    return false;
 }
 
 void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
 {
-    uint32_t outputBudget = 65536;
-    for (uint32_t step = 0; step < 64 && peer.m_phase != NET_LOCAL_CLOSED && !m_stopping; ++step)
+    if (expireHeartbeat(id, peer, now()))
+    {
+        return;
+    }
+    uint32_t outputBudget = m_policy.m_outputBytes;
+    for (uint32_t step = 0; step < m_policy.m_peerSteps && peer.m_phase != NET_LOCAL_CLOSED && !m_stopping; ++step)
     {
         bool moved = false;
         bool blocked = false;
@@ -1027,7 +1246,7 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
         {
             peer.m_connection->finishInput();
         }
-        const int32_t state = peer.m_connection->progress(m_now);
+        const int32_t state = peer.m_connection->progress(now());
         if (state < 0 || state == NET_INTERFACE_TLS_CLOSED)
         {
             close(id, state < 0 ? state : NI_OK);
@@ -1035,10 +1254,14 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
         }
         if (state == NET_INTERFACE_TLS_READY)
         {
+            if (peer.m_phase != NET_LOCAL_ACTIVE && expireDrain(id, peer, now()))
+            {
+                return;
+            }
             if (!peer.m_ready)
             {
                 peer.m_ready = true;
-                peer.m_activity = peer.m_pingTime = m_now;
+                peer.m_activity = peer.m_pingTime = now();
                 m_listener->onLocalReady(id, peer.m_pid);
                 moved = true;
             }
@@ -1049,8 +1272,14 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
             NetInterfaceFrame frame = {};
             if (peer.m_connection->peek(frame) == NI_READY)
             {
+                // 解码和前一回调都可能跨截止。已接纳帧的活动时刻取回调入口。
+                const uint64_t admitted = now();
+                if (expireDrain(id, peer, admitted) || expireHeartbeat(id, peer, admitted))
+                {
+                    return;
+                }
                 bool consume = true;
-                if (frame.m_kind == NI_PING || frame.m_kind == NI_PONG)
+                if (!m_listenerHeartbeat && (frame.m_kind == NI_PING || frame.m_kind == NI_PONG))
                 {
                     NetInterfaceFrame reply = {};
                     const int32_t control = NetInterfaceRpc::control(frame, reply);
@@ -1059,10 +1288,20 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
                         close(id, NI_PROTOCOL_ERROR);
                         break;
                     }
-                    if (control == NI_READY && peer.m_phase == NET_LOCAL_ACTIVE && peer.m_connection->send(reply) != NI_OK)
+                    if (control == NI_READY && peer.m_phase == NET_LOCAL_ACTIVE)
                     {
-                        close(id, NI_LIMIT_EXCEEDED);
-                        break;
+                        const int32_t sent = peer.m_connection->send(reply);
+                        if (sent == NI_LIMIT_EXCEEDED)
+                        {
+                            // 保留当前 PING；本轮仍把占用容量的密文交给 IPC。
+                            consume = false;
+                            NetExecution::deadline(1, 0);
+                        }
+                        else if (sent != NI_OK)
+                        {
+                            close(id, sent);
+                            break;
+                        }
                     }
                     if (frame.m_kind == NI_PONG)
                     {
@@ -1076,7 +1315,7 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
                 if (consume)
                 {
                     peer.m_connection->consume();
-                    peer.m_activity = m_now;
+                    peer.m_activity = admitted;
                     moved = true;
                 }
                 else
@@ -1115,7 +1354,7 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
             {
                 if (peer.m_window.outstanding() == 0)
                 {
-                    peer.m_ackTime = m_now;
+                    peer.m_ackTime = now();
                 }
                 peer.m_window.published(next);
                 peer.m_connection->consumeOutput(size);
@@ -1133,14 +1372,20 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
             break;
         }
     }
-    if (peer.m_phase == NET_LOCAL_ACTIVE && peer.m_ready && !m_stopping)
+    if (!m_listenerHeartbeat && peer.m_phase == NET_LOCAL_ACTIVE && peer.m_ready && !m_stopping)
     {
-        if (m_now - peer.m_activity >= 15000 || (peer.m_pingId != 0 && m_now - peer.m_pingTime >= 10000))
+        uint64_t current = now();
+        if (expireHeartbeat(id, peer, current))
         {
-            close(id, NI_TIMEOUT);
+            return;
         }
-        else if (peer.m_pingId == 0 && m_now - peer.m_pingTime >= 5000)
+        if (peer.m_pingId == 0 && current - peer.m_pingTime >= m_policy.m_pingIntervalMs)
         {
+            if (peer.m_pingSubmitDeadline && current >= peer.m_pingSubmitDeadline)
+            {
+                close(id, NI_TIMEOUT);
+                return;
+            }
             if (m_lastPing == UINT64_MAX)
             {
                 close(id, NI_LIMIT_EXCEEDED);
@@ -1148,54 +1393,76 @@ void NetSenderLocalState::pumpTls(uint64_t id, NetSenderLocalPeer& peer)
             }
             NetInterfaceFrame ping = {};
             ping.m_kind = NI_PING;
-            ping.m_requestId = ++m_lastPing;
-            if (peer.m_connection->send(ping) != NI_OK)
+            ping.m_requestId = m_lastPing + 1;
+            const int32_t sent = peer.m_connection->send(ping);
+            if (sent == NI_LIMIT_EXCEEDED)
             {
-                close(id, NI_LIMIT_EXCEEDED);
+                if (peer.m_pingSubmitDeadline == 0)
+                {
+                    const uint64_t refused = now();
+                    peer.m_pingSubmitDeadline = refused > UINT64_MAX - m_policy.m_backpressureMs ?
+                        UINT64_MAX : refused + m_policy.m_backpressureMs;
+                }
+                NetExecution::deadline(1, 0);
                 return;
             }
-            peer.m_pingTime = m_now;
+            if (sent != NI_OK)
+            {
+                close(id, sent);
+                return;
+            }
+            peer.m_pingSubmitDeadline = 0;
+            m_lastPing = ping.m_requestId;
+            current = now();
+            peer.m_pingTime = current;
             peer.m_pingId = ping.m_requestId;
         }
+        NetExecution::deadline(m_policy.m_idleTimeoutMs, current - peer.m_activity);
+        NetExecution::deadline(peer.m_pingId == 0 ? m_policy.m_pingIntervalMs : m_policy.m_pongTimeoutMs,
+            current - peer.m_pingTime);
     }
 }
 
-void NetSenderLocalState::close(uint64_t id, int32_t reason)
+bool NetSenderLocalState::close(uint64_t id, int32_t reason)
 {
     const auto found = m_peers.find(id);
     if (found == m_peers.end() || found->second->m_phase == NET_LOCAL_CLOSED)
     {
-        return;
+        return false;
     }
     NetSenderLocalPeer& peer = *found->second;
-    const bool notify = peer.m_phase == NET_LOCAL_ACTIVE && peer.m_remoteKnown;
+    const bool notify = peer.m_phase == NET_LOCAL_ACTIVE && (peer.m_remoteKnown || peer.m_window.outstanding() != 0);
     peer.m_phase = NET_LOCAL_CLOSED;
     peer.m_reason = reason;
     if (notify)
     {
-        transmit(peer, NET_LOCAL_END, 0, nullptr, 0);
+        // 只有确认未提交的临时状态才保留发送器；已发布的 END 绝不重复。
+        const bool pending = !peer.m_remoteKnown || NetSenderIpcChannel::retryable(transmit(peer, NET_LOCAL_END, 0, nullptr, 0));
+        peer.m_endPending = !m_stopping && pending;
+        if (peer.m_endPending)
+        {
+            peer.m_drainSince = now();
+            NetExecution::deadline((std::max)(1U, m_policy.m_drainTimeoutMs / 2), 0);
+        }
     }
+    return !peer.m_endPending;
 }
 
 void NetSenderLocalState::collect()
 {
-    // 回调可能shutdown并关闭先前仍活动的通道，须在返回false前收敛这些终态。
-    // 每次先移除再通知；本实例最多64条，运行中不允许重新configure，整批有界。
-    for (uint32_t index = 0; index < 64; ++index)
+    // 先移除再回调。回调可能停止所有通道，这时回到表头收敛先前跳过的活动项。
+    for (auto entry = m_peers.begin(); entry != m_peers.end();)
     {
-        auto entry = m_peers.begin();
-        while (entry != m_peers.end() && entry->second->m_phase != NET_LOCAL_CLOSED)
+        if (entry->second->m_phase != NET_LOCAL_CLOSED || entry->second->m_endPending)
         {
             ++entry;
+            continue;
         }
-        if (entry == m_peers.end())
-        {
-            break;
-        }
+        const bool stopping = m_stopping;
         const uint64_t id = entry->first;
         const int32_t reason = entry->second->m_reason;
         m_inbox->removeGeneration(entry->second->m_local);
-        m_peers.erase(entry);
+        entry = m_peers.erase(entry);
         try
         {
             if (m_rawListener != nullptr)
@@ -1211,6 +1478,15 @@ void NetSenderLocalState::collect()
         {
             // 已经移除本代资源；业务回调异常不得触发重复终态。
         }
+        if (!stopping && m_stopping)
+        {
+            entry = m_peers.begin();
+        }
+    }
+    // 回调内可请求停止；最后一个关闭回调返回后再清除监听身份。
+    if (m_stopping)
+    {
+        wipePrivateKey();
     }
 }
 
@@ -1221,10 +1497,9 @@ bool NetSenderLocalState::poll()
         return m_started && !m_stopping && (m_listener != nullptr || m_rawListener != nullptr);
     }
     m_polling = true;
-    m_now = now();
     try
     {
-        for (uint32_t index = 0; index < 64; ++index)
+        for (uint32_t index = 0; index < m_policy.m_inputBudget; ++index)
         {
             NetSenderLocalInput input;
             const int32_t received = m_inbox->take(input);
@@ -1237,9 +1512,11 @@ bool NetSenderLocalState::poll()
             {
                 break;
             }
+            m_now = now();
             accept(input);
         }
-        if (m_now - m_processCheckAt >= 500)
+        m_now = now();
+        if (m_now - m_processCheckAt >= m_policy.m_processCheckMs)
         {
             m_processCheckAt = m_now;
             for (const auto& entry : m_peers)
@@ -1247,14 +1524,19 @@ bool NetSenderLocalState::poll()
                 if (entry.second->m_phase == NET_LOCAL_ACTIVE &&
                     CSystem::processDefinitelyExited(static_cast<uint32_t>(entry.second->m_pid)))
                 {
-                    entry.second->drain(m_now, false);
+                    entry.second->drain(now(), false);
                 }
             }
+        }
+        if (!m_peers.empty() && !m_stopping)
+        {
+            NetExecution::deadline(m_policy.m_processCheckMs, now() - m_processCheckAt);
         }
         for (const auto& entry : m_peers)
         {
             try
             {
+                m_now = now();
                 pump(entry.first, *entry.second);
             }
             catch (...)
@@ -1274,11 +1556,26 @@ bool NetSenderLocalState::poll()
 
 void NetSenderLocalState::shutdown()
 {
+    if (m_started && !m_stopping)
+    {
+        m_inbox->stop();
+    }
     m_stopping = true;
-    m_inbox->stop();
     for (const auto& entry : m_peers)
     {
-        close(entry.first, NI_CANCELLED);
+        if (entry.second->m_endPending)
+        {
+            // 显式停止或析构后没有下一轮 poll，最后尝试一次便释放。
+            if (entry.second->m_remoteKnown)
+            {
+                transmit(*entry.second, NET_LOCAL_END, 0, nullptr, 0);
+            }
+            entry.second->m_endPending = false;
+        }
+        else
+        {
+            close(entry.first, NI_CANCELLED);
+        }
     }
     if (!m_polling)
     {

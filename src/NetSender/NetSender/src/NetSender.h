@@ -18,7 +18,7 @@ class NetSenderAPI NetSender
 public:
     /** 统一初始化接口；本提供方由调用者驱动，不创建工作线程
     @param [in] count 只支持1，多个并行执行者由NetWork提供
-    @return 1为NI_OK，0为参数错误，其他为NI_NOT_SUPPORTED
+    @return count 为 1 时返回 NI_OK，为 0 时返回 NI_INVALID_ARGUMENT，其余返回 NI_NOT_SUPPORTED
     */
     static int32_t configureWorkers(uint32_t count);
 
@@ -28,6 +28,19 @@ public:
     @return NI_OK或参数/生命周期错误
     */
     int32_t configureDispatch(NetSenderClient* client, bool parallel);
+
+    /** 控制本业务对网关运行时的使用；默认连接自动常驻启动，跨提供方使用同一接口
+    @param [in] action START显式登记/启动，REPLACE覆盖，STOP解绑且仅最后使用者关闭，
+    DETACH只解绑，DESTROY请求客户端网关体系优雅退出；不代替各client的close/destroy
+    @return NI_OK仅接纳或幂等成功，不代表业务ready；仍以真实会话通知及gatewayReady为准
+    */
+    int32_t controlGateway(NetSenderGatewayControl action);
+
+    /** 唯一生命周期owner推进本模块创建的启动辅助进程，关闭client后仍可单独调用
+    @return NI_READY仍待移交/回收，NI_OK本模块无待回收启动或自管接收器，负数实际错误；进程内提供方恒NI_OK
+    @note 不代表业务ready或全机停止；卸载模块前须取得NI_OK。禁止与该模块其他生命周期调用并发
+    */
+    int32_t pollGatewayControl();
 
     /** 取得无业务成员的单例入口；不创建连接或线程
     @return 本库管理入口，首次取得应在启动生产者前完成
@@ -102,7 +115,7 @@ public:
     int32_t configureCompression(NetSenderClient* client, const uint32_t* types, uint32_t count);
 
     /** 非阻塞推进或观察；桌面和NetPeer由单一owner推进，NetWork仅观察内部执行者状态。
-    线程：桌面和NetPeer仅唯一owner推进，禁止重入及回调中调用；NetWork允许外部线程并发观察，但禁止本客户端内部协议回调线程调用。均不得与释放并发
+    线程：桌面版的各client共享模块唯一生命周期owner；NetPeer仅由其owner推进，禁止重入及回调中调用；NetWork允许外部线程并发观察，但禁止本客户端内部协议回调线程调用。均不得与释放并发
     NetWork允许并发beginRequest、postRequest、cancelRequest、sendData及关闭；准备、连接、配置和释放仍串行。
     NetPeer和桌面由后续poll推进队列，NetWork唤醒内部执行者；post不要求创建后台线程。
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
@@ -164,7 +177,7 @@ public:
 
     /** 由非GUI生命期owner释放完整上下文，仅在实际停止、生产者退出及回调收敛之后调用
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
-    回调/poll或异步资源未收敛时保留对象，继续推进后重试；成功后须重新createClient再prepare。
+    回调/poll或异步资源未收敛时保留对象。桌面端继续 poll 并对每张已取得的交付票据调用 sendResult 至终态，再重试销毁。成功后须重新createClient再prepare。
     @param [in,out] client 本提供方创建的客户端或空；成功销毁置空，失败保留
     @return NI_OK已释放或原本为空；负数表示未释放，调用方仍须持有对象
     */
@@ -227,7 +240,7 @@ public:
     @param [in] requestId 当前预留请求号
     @param [in] bytes size非零时不可空，接纳时复制
     @param [in] size 正文字节数，受请求额度限制
-    @param [out] ticket 失败清零；接纳后须推进并读取最终结果，不得丢弃票据
+    @param [out] ticket 与正文重叠返回NI_INVALID_ARGUMENT并保留输入，其他失败清零；接纳后须推进并读取最终结果
     @return NI_OK只表示票据已接纳；负数失败，不表示已交付网络
     */
     int32_t beginSendRequest(NetSenderClient* client, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t& ticket);
@@ -236,7 +249,7 @@ public:
     线程：NetWork允许生产者调用；其他提供方唯一执行者；禁止本客户端协议回调内调用
     @param [in] client 本提供方有效客户端
     @param [in] frame 接纳时复制的帧与正文
-    @param [out] ticket 失败清零；成功后必须查询至终态
+    @param [out] ticket 与帧或正文重叠返回NI_INVALID_ARGUMENT并保留输入，其他失败清零；成功后必须查询至终态
     @return NI_OK只表示票据接纳，完成需查询sendResult
     */
     int32_t beginSendData(NetSenderClient* client, const NetInterfaceFrame& frame, uint64_t& ticket);

@@ -63,8 +63,6 @@ public:
     uint64_t m_peer;
     // 正常输入为NI_OK；负数表示仅此通道的唯一接纳失败通知。
     int32_t m_reason;
-    // 验证后的NIP2种类，用于协议分发；物理槽由正文租约独占归还
-    uint32_t m_kind;
     // 本模块独占字节，回调复制一次，随后只转移所有权。
     NetSenderLocalBuffer m_bytes;
 
@@ -131,7 +129,7 @@ public:
     std::deque<NetSenderLocalInput> m_input;
 };
 
-// 回调与协议owner之间的有界同步状态；就绪通道轮流交付，不扫描空通道。
+// 回调与协议owner之间的有界同步状态；就绪链轮转出队，导入时仍扫描已登记通道的失败通知。
 class NetSenderLocalInboxState
 {
 public:
@@ -208,6 +206,14 @@ public:
     std::atomic<bool> m_routeFailed;
     // 构造期实际池初始化结果，start失败时不开放回调
     int32_t m_initializationResult;
+    // 单次导入和两个底层池独立的维护预算
+    uint32_t m_importBudget;
+    // 入口队列维护工作量
+    uint32_t m_queueMaintenance;
+    // 路由表运行期维护工作量
+    uint32_t m_routeMaintenance;
+    // 路由清理后的维护工作量
+    uint32_t m_clearMaintenance;
     // 基础池必须晚于所有输入和owner持有的租约销毁
     NetBufferPool m_dataPool;
     // 控制消息独立池
@@ -220,9 +226,9 @@ public:
     LockFreeHashMap<NetSenderLocalRouteKey, std::shared_ptr<NetSenderLocalInboxLane>, NetSenderLocalRouteHash> m_routes;
     // 随机目标到稳定通道；并发路由物理池决定可登记量，PID仅作运输绑定
     std::map<std::array<uint8_t, 16>, std::shared_ptr<NetSenderLocalInboxLane>> m_generations;
-    // 未识别OPEN独立限额，洪泛只能影响新连接，不能终止已有通道。
+    // 未识别OPEN单独限制在途正文与数量。所有通道共用入口队列，队列满时已绑定通道也可能入队失败。
     std::shared_ptr<NetSenderLocalInboxLane> m_open;
-    // 就绪链首项，take为常数时间并轮转仍有输入的通道。
+    // 就绪链首项，摘取为常数时间并轮转仍有输入的通道；take 还会执行导入及失败扫描。
     NetSenderLocalInboxLane* m_first;
     // 就绪链末项。
     NetSenderLocalInboxLane* m_last;
@@ -329,7 +335,7 @@ public:
     */
     NetSenderLocalPeer();
 
-    /** 单向进入排空阶段，不因重复失效或重复END延长首次五秒总期限
+    /** 单向进入排空阶段，期限由所属运输策略决定，不因重复失效或重复END重置首次排空起点
     @param [in] now 单调毫秒，与所属poll同一时钟
     @param [in] end true表示已收到本代有序END；false仅表示反向传输已失效
     */
@@ -346,6 +352,8 @@ public:
     NetSenderLocalPhase m_phase;
     // 是否已绑定对端非零随机代次
     bool m_remoteKnown;
+    // CLOSED 时仍需交付 END；等待已发布 OPEN 的反向代次，或等待同一发送器恢复容量
+    bool m_endPending;
     // 本端16字节随机代次，绑定本实例输入
     uint8_t m_local[16];
     // 对端16字节随机代次，绑定本实例输出
@@ -356,12 +364,16 @@ public:
     uint64_t m_ackTime;
     // 最后消费业务帧的单调毫秒
     uint64_t m_activity;
-    // 首次进入DRAINING或ENDED的毫秒，不随新消息重置
+    // 首次进入输入排空，或本地关闭开始等待发布 END 的毫秒；重试不续期
     uint64_t m_drainSince;
+    // 上层关闭排空的绝对输出截止毫秒，0 表示未限制；首次设置后只允许缩短
+    uint64_t m_outputDeadline;
     // 最近一次心跳提交的单调毫秒
     uint64_t m_pingTime;
     // 待回心跳号，0表示没有在途心跳
     uint64_t m_pingId;
+    // 定时 PING 首次遇到发送池背压后的提交截止；接纳后清零，再开始等待 PONG。
+    uint64_t m_pingSubmitDeadline;
     // 本代独占的发送和累计接收序号，不按未确认包数阻止发送
     NetSenderLocalWindow m_window;
     // 只绑定本代ProcessWork接收器的反向发送通道
@@ -374,8 +386,8 @@ public:
     std::unique_ptr<NetInterfaceTunnel> m_rawDecoder;
     // Raw待发记录，正文已经复制，按入队顺序分片
     std::deque<NetSenderLocalChunk> m_rawOutput;
-    // Raw监听者首次拒绝当前完整记录的毫秒，0表示未背压
-    uint64_t m_rawBlockedSince;
+    // 透明监听者拒收当前记录后的单调截止毫秒；零表示尚未拒收。
+    uint64_t m_rawDeadline;
 };
 
 // 本机通道协调器，借用收件箱和监听者，不拥有ProcessWork生命周期或线程
@@ -396,6 +408,10 @@ public:
     @return NI_OK或配置/分配错误
     */
     int32_t preparePeers(uint32_t initialPeers);
+
+    /** 擦除本次 TLS 配置复制的服务端私钥，并解除下次建连使用的引用
+    */
+    void wipePrivateKey();
 
     /** 复制TLS配置并启用收件箱
     @param [in] tls 配置
@@ -441,11 +457,40 @@ public:
     */
     void pump(uint64_t id, NetSenderLocalPeer& peer);
 
-    /** TLS路径只推进协议与真实输入，关闭和排空期限由共同pump维护
+    /** TLS路径推进协议与真实输入；在每次业务交付前检查排空总期限
     @param [in] id 本轮号
     @param [in,out] peer 独占状态
     */
     void pumpTls(uint64_t id, NetSenderLocalPeer& peer);
+
+    /** 在排空阶段交付下一条前缀前检查原始总期限，活动代次不关闭
+    @param [in] id 本轮通道号
+    @param [in,out] peer 仍由唯一执行者持有的通道
+    @param [in] current 当前同域单调毫秒
+    @return 本次到期并关闭时true
+    */
+    bool expireDrain(uint64_t id, NetSenderLocalPeer& peer, uint64_t current);
+
+    /** 用本次观察时刻检查活跃 TLS 代次的心跳，在到期时关闭并返回 true。
+    @param [in] id 本轮通道号
+    @param [in,out] peer 已绑定通道
+    @param [in] current 当前单调毫秒
+    @return true 表示已到期并关闭，false 表示仍在期限内
+    */
+    bool expireHeartbeat(uint64_t id, NetSenderLocalPeer& peer, uint64_t current);
+
+    /** 登记剩余排空或累计确认期限；排空输入另在交付前检查。
+    @param [in] id 本轮通道号
+    @param [in,out] peer 已绑定通道
+    @param [in] current 交付后的单调时刻
+    */
+    void checkTransportDeadline(uint64_t id, NetSenderLocalPeer& peer, uint64_t current);
+
+    /** 获取允许发送或设置协商选项的TLS连接，仅限本执行者当前调用
+    @param [in] id 本机运输代次
+    @return 已就绪且仍活动的TLS连接，其他代次或透明运输返回空
+    */
+    NetInterfaceConnection* writableConnection(uint64_t id) const;
 
     /** 根据未提交原因决定排空或关闭，不重发已提交字节
     @param [in] id 本轮号
@@ -467,8 +512,9 @@ public:
     /** 标记关闭，不在回调中立即删除
     @param [in] id 本轮号
     @param [in] reason 原因
+    @return 本次首次进入关闭态且可以在下一次 collect 回收时为 true
     */
-    void close(uint64_t id, int32_t reason);
+    bool close(uint64_t id, int32_t reason);
 
     /** 删除关闭对象后回报唯一终态
     */
@@ -497,13 +543,21 @@ public:
     NetSenderLocalRawListener* m_rawListener;
     // 本实例固定TLS参数，指针指向下列自有副本或已约定的宿主上下文
     NetInterfaceTlsOptions m_options;
+    // 当前运输使用的轮询、保活及背压期限
+    NetSenderLocalPolicy m_policy;
+    // 本运输内发送通道的独立通知和预映射参数
+    std::unique_ptr<NetSenderIpcOptions> m_ipcOptions;
+    // 每个新通道独立创建一份生产者表；为空时使用ProcessWork默认
+    std::unique_ptr<LockFreeMapConfig> m_producers;
+    // 新建本机TLS连接各自的双向密文限额
+    CEncodeDecodeTlsQueueLimits m_ciphertext;
     // 新本机TLS连接的帧池配置，运输启动后不可替换
     std::unique_ptr<NetConnectionPoolConfig> m_connectionPools;
     // 复制的受信任CA字节
     std::vector<uint8_t> m_authority;
     // 复制的本地服务证书字节
     std::vector<uint8_t> m_certificate;
-    // 复制的本地服务私钥，析构时先擦除
+    // 监听器所有的服务私钥，启动失败或停止收敛时擦除
     std::vector<uint8_t> m_privateKey;
     // 复制的TLS验证域名
     std::string m_hostname;
@@ -521,10 +575,12 @@ public:
     uint64_t m_lastPeer;
     // 已分配的最大心跳号，不回绕复用
     uint64_t m_lastPing;
-    // 本轮poll固定的单调毫秒快照
+    // 最近一次开始处理输入、进程检查或通道的单调毫秒快照
     uint64_t m_now;
     // 上一次有界进程存活扫描的毫秒
     uint64_t m_processCheckAt;
+    // true 时由应用会话接收 PING/PONG 并管理空闲与应答期限，运输只管理 TLS 与 IPC。
+    bool m_listenerHeartbeat;
     // 配置成功后启用；同一实例运行期不允许重新配置
     bool m_started;
     // owner已开始停止，拒绝新输入和发送

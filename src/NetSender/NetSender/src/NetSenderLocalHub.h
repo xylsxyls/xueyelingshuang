@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "NetSenderDesktopBackend.h"
 #include "NetSenderLocal.h"
 #include <atomic>
 
@@ -15,8 +16,10 @@ enum NetSenderLocalHubPhase
     NET_LOCAL_HUB_MANAGED,
     // 宿主拥有接收器，prepare已登记回调，但接收器不一定已启动。
     NET_LOCAL_HUB_EXTERNAL,
-    // 等待自有接收器退出；异常时保持拒绝接纳，不冒充已停止。
-    NET_LOCAL_HUB_STOPPING
+    // 等待自有接收器退出；停止过程中拒绝接纳，不冒充已停止。
+    NET_LOCAL_HUB_STOPPING,
+    // 上次停止未完成；后续生命周期调用可重新取得独占停止权。
+    NET_LOCAL_HUB_STOP_RETRY
 };
 
 // 池内稳定借用槽：地址先初始化再开放；关闭后等所有已进入回调归还才允许销毁收件箱
@@ -55,6 +58,12 @@ public:
     */
     static NetSenderLocalHub& instance();
 
+    /** 没有接收租约时设置本模块自管接收区
+    @param [in] config 下次启动使用的区块及增长参数
+    @return NI_OK或参数、状态错误
+    */
+    int32_t configureReceiver(const NetSenderReceiverConfig& config);
+
     /** 无租约/收件箱/回调时替换稳定借用槽的实际池，只由启动owner调用
     @param [in] config 真实槽容量和增长策略；失败保留原池
     @return NI_OK或配置/内存/状态错误
@@ -91,6 +100,11 @@ public:
     */
     void release();
 
+    /** 生命周期执行者重试无人使用的接收器和回调的最终回收。
+    @return NI_READY等待可重试资源，NI_OK没有遗留停止工作
+    */
+    int32_t pollCleanup();
+
     /** 稳定原回调；快速过滤无关类型，仅在有限借用表内分派有界复制
     @param [in] sendPid 原传输PID，不作为业务授权
     @param [in] bytes 回调期间借用的完整NIP2字节
@@ -114,9 +128,20 @@ private:
     */
     int32_t prepare(bool external);
 
+    /** 在持有启动阶段时建立新槽池，分配成功后替换原池
+    @param [in] config 真实槽池的容量和增长参数
+    @return NI_OK 或负数，失败时保留原池
+    */
+    int32_t replacePool(const LockFreeHashMapPoolConfig& config);
+
     /** 最后租约与借用均退出后，停止仅由本Hub拥有的接收器
     */
     void stopUnused();
+
+    /** 已独占 STOPPING 阶段时关闭本 Hub 创建的接收器，成功清除回调后开放下一代
+    @return 接收器和登记已回收返回true，否则保留可重试归属
+    */
+    bool stopManaged();
 
     /** 禁止复制稳定回调和接收器所有权
     @param [in] other 原实例
@@ -130,6 +155,8 @@ private:
     NetSenderLocalHub& operator=(const NetSenderLocalHub& other);
 
 private:
+    // 下次自管启动使用的接收参数，外部接收器保持宿主配置
+    NetSenderReceiverConfig m_receiver;
     // 稳定槽实际存储，借用链不额外申请节点
     std::unique_ptr<NetObjectPool<NetSenderLocalHubSlot>> m_slots;
     // 已分配槽的只追加链，未占用槽可复用，读者不承担动态节点回收

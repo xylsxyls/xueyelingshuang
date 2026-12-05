@@ -31,7 +31,7 @@ struct NetSenderLocalPacketView
     uint8_t m_target[16];
     // 借用的密文字节首地址，解析结果只活到原输入缓冲失效
     const uint8_t* m_data;
-    // 密文字节数，DATA最多16384，其他控制类型不携带正文
+    // OPEN 和 DATA 携带 1 至 16384 字节，ACK 和 END 正文长度为零
     uint32_t m_size;
 };
 
@@ -41,9 +41,9 @@ class NetSenderAPI NetSenderLocalPacket
 public:
     /** 编码NIP2固定56字节头和至多16KiB密文，不分配输出内存
     @param [in] packet 本地源/目标随机代次，OPEN目标全零，其他目标非零
-    @param [out] output 与密文不重叠的调用者空间
+    @param [out] output 独立输出空间，与 packet、正文及 required 分离
     @param [in] capacity 容量
-    @param [out] required 所需空间，错误参数为0
+    @param [out] required 所需空间；与输入或输出重叠时保留原值，其他参数错误时为0
     @return NetInterface结果码
     */
     static int32_t encode(const NetSenderLocalPacketView& packet, uint8_t* output,
@@ -52,8 +52,8 @@ public:
     /** 解析完整ProcessWork消息，不接纳拼接尾部或声明长度不符
     @param [in] bytes 完整本地包
     @param [in] size 消息体字节数
-    @param [out] packet 成功借用密文，失败清零
-    @return OK或PROTOCOL_ERROR
+    @param [out] packet 成功时借用正文；独立输出在报文错误时清零，与输入重叠时保留原值
+    @return NI_OK、NI_PROTOCOL_ERROR；输入与输出重叠时为 NI_INVALID_ARGUMENT
     */
     static int32_t parse(const uint8_t* bytes, uint32_t size, NetSenderLocalPacketView& packet);
 

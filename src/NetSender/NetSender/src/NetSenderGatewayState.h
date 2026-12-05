@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetInterface/NetInterfaceAPI.h"
+#include "NetSenderDesktopBackend.h"
 #include "NetSenderClientChannel.h"
 #include "NetSenderGatewayTransport.h"
 
@@ -18,6 +19,8 @@ class NetSenderGatewayState
     static NetInterfaceTlsOptions clientTls(const NetInterfaceTlsOptions& options);
 
   public:
+    // 已复制的客户端配置，恢复运输时仍可使用绑定的宿主上下文
+    NetSenderDesktopConfig m_config;
     // 本Sender独占的IPC收件箱，租约释放并收敛回调后才能销毁
     NetSenderLocalInbox m_inbox;
     // 显式旧链路模式的独占IPC会话通道，生命周期覆盖m_session

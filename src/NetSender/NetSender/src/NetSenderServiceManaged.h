@@ -61,8 +61,11 @@ class NetSenderServiceManaged : private NetSenderServiceGatewayListener, private
 public:
     /** 创建停用的服务组合；所有入口由同一执行者串行调用
     @param [in] inbox 借用收件箱，须覆盖本对象生命周期
+    @param [in] config 本服务独立的配置和各方向的配置回调，构造时复制
+    @param [in] dependencyCompression Account 方向的独立公开 RPC 白名单，构造时复制
     */
-    explicit NetSenderServiceManaged(NetSenderLocalInbox& inbox);
+    explicit NetSenderServiceManaged(NetSenderLocalInbox& inbox, const NetSenderServiceConfig& config = NetSenderServiceConfig(),
+        const std::vector<uint32_t>& dependencyCompression = std::vector<uint32_t>());
 
     /** 收敛网关和路由器，再释放内部依赖；禁止在自身回调中析构
     */
@@ -117,7 +120,6 @@ public:
     uint64_t endpoint() const;
 
 private:
-    friend class NetSenderServiceManagedSink;
 
     /** 生成非零服务代次并通知业务监听者，重复就绪视为协议错误
     */
@@ -169,6 +171,7 @@ private:
     */
     virtual void onClosed(uint64_t peer, int32_t reason, int32_t detail);
 
+public:
     /** 在库拥有队列中接纳路由器输出，禁止同步业务回调
     @param [in] clients true为客户端输出，false为服务处理器或内部依赖
     @param [in] endpoint 本地路由端点
@@ -184,6 +187,7 @@ private:
     */
     void closeEndpoint(bool clients, uint64_t endpoint);
 
+private:
     /** 复用匹配来源或事务式登记新路由端点
     @param [in] channel 网关通道
     @param [in] role 已验证角色
@@ -204,10 +208,15 @@ private:
     int32_t addPeer(uint64_t channel, uint32_t role, const NetInterfaceOrigin& origin,
         const uint32_t fields[4], uint64_t& endpoint);
 
-    /** 推进内部Account依赖，失败退避重连且不重放旧请求
-    @param [in] now 单调毫秒，执行中刷新以排除回调耗时
+    /** 判断 Account 已有接收期限和在途心跳期限；相等时到期。
+    @param [in] now 当前单调毫秒
+    @return 任一期限已到返回 true
     */
-    void pumpInternal(uint64_t now);
+    bool dependencyExpired(uint64_t now) const;
+
+    /** 在内部通道轮询后采集单调时间，推进Account依赖，失败退避重连且不重放旧请求
+    */
+    void pumpInternal();
 
     /** 查询同来源／同目标的保序键，不改变队列
     @param [in] frame 队列拥有的消息
@@ -216,11 +225,10 @@ private:
     */
     uint64_t queueTarget(const NetSenderServiceManagedFrame& frame, uint32_t kind) const;
 
-    /** 每轮最多32次实际投递，跳过本轮已背压来源，保留其在后继消息之前
+    /** 按配置的单次预算投递，每项投递前采集单调时间；跨次推进时跳过已背压来源，保持同来源顺序
     @param [in] kind 回调／客户端／内部依赖
-    @param [in] now 单调毫秒，实际投递前刷新
     */
-    void pumpQueue(uint32_t kind, uint64_t now);
+    void pumpQueue(uint32_t kind);
 
     /** 使内部端点立即失效，丢弃其队列并延迟释放运输对象
     @param [in] reason 该依赖关闭原因
@@ -232,12 +240,12 @@ private:
     */
     void fail(int32_t reason);
 
-    /** 临时申请广播所需的真实存储后归还，不替代后续入队分配
-    @param [in] count 待新增项数
-    @param [in] bytes 待新增正文总字节数
-    @return NI_OK或真实池容量、分配错误
+    /** 路由服务帧；撤销文件分组时，取消通知与广播全部入队后才撤销文件流。
+    @param [in] source 已登记的服务或依赖端点
+    @param [in] frame 调用期间借用的完整服务帧
+    @return NI_OK 已接纳；池满返回 NI_LIMIT_EXCEEDED，撤销请求可按原样重试
     */
-    int32_t room(uint32_t count, uint64_t bytes);
+    int32_t routeServiceFrame(uint64_t source, const NetInterfaceFrame& frame);
 
     /** 复制消息到一条队列并保存入队时间
     @param [in] lane 0业务回调、1客户端、2内部依赖
@@ -263,6 +271,14 @@ private:
     NetSenderServiceManagedSink m_services;
     // 路由器到已登记客户端的借用接收入口
     NetSenderServiceManagedSink m_clients;
+    // 服务启动时保存的参数与借用到停止的回调上下文
+    NetSenderServiceConfig m_config;
+    // 每次建立 Account 通道时读取的独立压缩类型表
+    std::vector<uint32_t> m_dependencyCompression;
+    // 三路队列独立记录当前遍历中已背压的目标，跨 poll 保留其顺序
+    std::vector<uint64_t> m_blockedTargets[3];
+    // 当前遍历剩余尝试次数；耗尽后允许此前受阻的目标重新参与
+    uint32_t m_roundLeft[3];
     // 拥有请求关联、来源隔离、取消及文件状态的路由器
     NetEndpointRouter m_router;
     // 拥有本机网关登记及客户端端点会话，借用外部收件箱
@@ -291,13 +307,15 @@ private:
     uint64_t m_foreignParent;
     // 内部依赖下次允许重连的单调毫秒
     uint64_t m_retryAt;
-    // 内部依赖最后收到有效帧的单调毫秒，45秒无输入则断开
+    // 内部依赖最后收到有效帧的单调毫秒，超过配置的空闲期限则断开
     uint64_t m_internalReceive;
     // 内部依赖最近发送心跳或收到匹配响应的单调毫秒
     uint64_t m_pingAt;
     // 内部依赖心跳递增编号，溢出时停止该连接
     uint64_t m_ping;
-    // 内部依赖重连退避毫秒，250起步，最大5000
+    // 当前 Account 代次只允许一个已发送且未确认的心跳
+    bool m_waitingPong;
+    // 内部依赖重连退避毫秒，使用本服务配置的初始和最大间隔
     uint32_t m_retryDelay;
     // 本服务产品号，0为公共Account服务
     uint32_t m_product;

@@ -1,8 +1,33 @@
 ﻿#pragma once
 #include "NetSenderMacro.h"
+#include "Semaphore/SemaphoreAPI.h"
 #include <stdint.h>
 
+struct LockFreeMapConfig;
 class NetSenderIpcState;
+
+// 单个IPC发送通道的两套通知和预映射参数，默认按需映射。
+struct NetSenderAPI NetSenderIpcOptions
+{
+public:
+    // 等待数据和等待空间分别使用独立的信号量配置
+    SemaphoreConfig m_dataReady;
+    // 空间就绪通知的等待策略及事件、计数池
+    SemaphoreConfig m_spaceReady;
+    // 预映射保护的系统可用内存字节和百分比，默认沿用ProcessWork
+    uint64_t m_reserveBytes;
+    // 预映射保留的内存百分比，0至90
+    uint32_t m_reservePercent;
+    // 0按需，正数预映射指定的初始块前缀，-1预映射全部初始块
+    int32_t m_prepareBlocks;
+    // 是否连同非内联正文映射一并准备
+    bool m_preparePayloads;
+
+public:
+    /** 采用依赖的发送通道默认配置，首次发送时按需映射
+    */
+    NetSenderIpcOptions();
+};
 
 // 新网关使用的ProcessWork发送结果；桌面链路与ProcessWork v2配套重编。
 enum NetSenderIpcResult
@@ -38,11 +63,23 @@ public:
     */
     ~NetSenderIpcChannel();
 
+    /** 打开前复制本通道的ProcessWork生产者表参数
+    @param [in] config 本通道专属的键、值池及并发记录
+    @return ACCEPTED已复制，INVALID已打开或NO_MEMORY无法复制；基础库在open时验证
+    */
+    int32_t configureProducers(const LockFreeMapConfig& config);
+
+    /** 打开前分别配置数据、空间通知及发送端预映射
+    @param [in] options 复制本通道配置，重开继续使用
+    @return ACCEPTED或INVALID、NO_MEMORY；失败保留原配置
+    */
+    int32_t configureOptions(const NetSenderIpcOptions& options);
+
     /** 打开接收端的既有ProcessWork共享对象，不创建接收端
     @param [in] destinationPid 注册并验证过的真实接收进程号
     @param [in] senderPid 当前发送进程号，上层不得从网络请求采用此值
     @param [in] payloadLimit 注册时声明的最大消息体，1至1048608，不含12字节IPC头
-    @return ACCEPTED已打开；TOO_LARGE表示目标声明正文容量小于payloadLimit；失败不保留半通道，尚未发送正文
+    @return ACCEPTED已打开；TOO_LARGE表示目标代次实际单包上限小于payloadLimit；失败不保留半通道，尚未发送正文
     */
     int32_t open(int32_t destinationPid, int32_t senderPid, uint32_t payloadLimit);
 

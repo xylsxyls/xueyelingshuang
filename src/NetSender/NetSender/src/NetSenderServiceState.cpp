@@ -1,7 +1,5 @@
 ﻿#include "NetSenderServiceState.h"
 #include "NetSenderMacro.h"
-#include "CSystem/CSystemAPI.h"
-#include <chrono>
 #include "NetSenderServiceManaged.h"
 #include <cstring>
 
@@ -29,9 +27,5 @@ NetSenderServiceState::~NetSenderServiceState()
 
 void NetSenderServiceState::wipe()
 {
-    volatile uint8_t* bytes = m_hello;
-    for (uint32_t index = 0; index < sizeof(m_hello); ++index)
-    {
-        bytes[index] = 0;
-    }
+    NetInterface::wipe(m_hello, sizeof(m_hello));
 }

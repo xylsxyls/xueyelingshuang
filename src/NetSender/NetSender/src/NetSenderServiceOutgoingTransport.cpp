@@ -1,11 +1,12 @@
 ﻿#include "NetSenderMacro.h"
 #include "NetSenderServiceOutgoingTransport.h"
 #include "NetSenderServiceGatewayState.h"
+#include "NetSenderServiceGatewayHelper.h"
 #include "NetInterface/NetInterfaceAPI.h"
 #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
 
 NetSenderServiceOutgoingTransport::NetSenderServiceOutgoingTransport(NetSenderServiceGateway& gateway) :
-m_owner(gateway.m_state),
+m_owner(gateway.outgoingState()),
 m_listener(nullptr),
 m_channel(0),
 m_request(0),
@@ -44,6 +45,7 @@ int32_t NetSenderServiceOutgoingTransport::connect(const char* address, uint32_t
     m_listener = listener;
     m_phase = NET_SERVICE_OUTGOING_ATTACHED;
     peer = m_channel;
+    NetExecution::progress();
     return NI_OK;
 }
 
@@ -107,7 +109,7 @@ int32_t NetSenderServiceOutgoingTransport::sendControl(uint64_t peer, const NetI
             return NI_INVALID_ARGUMENT;
         }
         Variant channel;
-        if (!message.getKeyValue(NI_GATEWAY_CHANNEL, channel) || channel.type() != Variant::UINT64 || static_cast<uint64_t>(channel) != 1)
+        if (!message.getKeyValue(NI_GATEWAY_CHANNEL, channel) || channel.type() != Variant::UINT64 || NetSenderServiceGatewayHelper::littleEndian(static_cast<uint64_t>(channel)) != 1)
         {
             return NI_INVALID_ARGUMENT;
         }
@@ -115,14 +117,18 @@ int32_t NetSenderServiceOutgoingTransport::sendControl(uint64_t peer, const NetI
         if (opening)
         {
             Variant target;
-            if (!message.getKeyValue(NI_GATEWAY_TARGET_PRODUCT, target) || target.type() != Variant::UINT64 ||
-                static_cast<uint64_t>(target) > UINT32_MAX)
+            if (!message.getKeyValue(NI_GATEWAY_TARGET_PRODUCT, target) || target.type() != Variant::UINT64)
             {
                 return NI_INVALID_ARGUMENT;
             }
-            product = static_cast<uint32_t>(static_cast<uint64_t>(target));
+            const uint64_t requested = NetSenderServiceGatewayHelper::littleEndian(static_cast<uint64_t>(target));
+            if (requested > UINT32_MAX)
+            {
+                return NI_INVALID_ARGUMENT;
+            }
+            product = static_cast<uint32_t>(requested);
         }
-        message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(m_channel));
+        message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(NetSenderServiceGatewayHelper::littleEndian(m_channel)));
         std::string bytes;
         if (!message.toString(bytes))
         {
@@ -183,7 +189,8 @@ bool NetSenderServiceOutgoingTransport::control(const NetInterfaceFrame& frame)
     try
     {
         ProtoMessage message;
-        if (!message.from(std::string(reinterpret_cast<const char*>(frame.m_payload), frame.m_payloadSize)))
+        if (!message.from(std::string(reinterpret_cast<const char*>(frame.m_payload), frame.m_payloadSize)) ||
+            (opening && !message.hasResponseStatus()))
         {
             m_owner->fail(NI_PROTOCOL_ERROR);
             return true;
@@ -192,12 +199,12 @@ bool NetSenderServiceOutgoingTransport::control(const NetInterfaceFrame& frame)
         if (!opening || opened)
         {
             Variant channel;
-            if (!message.getKeyValue(NI_GATEWAY_CHANNEL, channel) || channel.type() != Variant::UINT64 || static_cast<uint64_t>(channel) != m_channel)
+            if (!message.getKeyValue(NI_GATEWAY_CHANNEL, channel) || channel.type() != Variant::UINT64 || NetSenderServiceGatewayHelper::littleEndian(static_cast<uint64_t>(channel)) != m_channel)
             {
                 m_owner->fail(NI_PROTOCOL_ERROR);
                 return true;
             }
-            message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(UINT64_C(1)));
+            message.setKeyValue(NI_GATEWAY_CHANNEL, Variant(NetSenderServiceGatewayHelper::littleEndian(UINT64_C(1))));
         }
         std::string bytes;
         if (!message.toString(bytes))
@@ -250,7 +257,7 @@ bool NetSenderServiceOutgoingTransport::record(const NetInterfaceTunnelRecord& r
     }
     if (record.m_kind == NI_TUNNEL_CLOSE)
     {
-        closed(NI_TRUNCATED);
+        closed(NetSenderServiceGatewayHelper::closeReason(record.m_data));
         return true;
     }
     NetInterfaceTunnelRecord mapped = record;
@@ -277,7 +284,8 @@ void NetSenderServiceOutgoingTransport::detach(bool notifyRemote)
         if (notifyRemote && pending && !m_owner->closing())
         {
             m_owner->m_outgoingClose = m_channel;
-            m_owner->m_outgoingCloseSince = 0;
+            m_owner->m_outgoingCloseSince = NetSenderServiceGatewayHelper::serviceGatewayNow();
+            NetExecution::progress();
         }
     }
 }
@@ -290,7 +298,8 @@ void NetSenderServiceOutgoingTransport::closed(int32_t reason, bool notifyRemote
     {
         try
         {
-            listener->onLinkClosed(m_channel, reason < 0 ? reason : NI_TRUNCATED);
+            // 外层正常结束后由业务 TLS 校验 close_notify，并排空已接纳的帧。
+            listener->onLinkClosed(m_channel, reason > NI_OK ? NI_PROTOCOL_ERROR : reason);
         }
         catch (...)
         {

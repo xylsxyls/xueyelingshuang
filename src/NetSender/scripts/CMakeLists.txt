@@ -1,5 +1,126 @@
 #设置CMAKE最低版本
 cmake_minimum_required(VERSION 3.15)
+
+set(native_private_headers
+    NetSenderServerLeaseContext.h
+    NetSenderGatewaySnapshot.h
+    NetSenderGatewayRegistry.h
+    NetSenderGatewayCoordinator.h
+    NetSenderGatewayLaunch.h
+    NetSenderGatewayState.h
+    NetSenderGatewayTypes.h
+    NetSenderIpc.h
+    NetSenderIpcState.h
+    NetSenderLegacyState.h
+    NetSenderLinkState.h
+    NetSenderLocalBuffer.h
+    NetSenderLocalHub.h
+    NetSenderLocalState.h
+    NetSenderMacroDll.h
+    NetSenderMacroLib.h
+    NetSenderMemory.h
+    NetSenderMemory.inl
+    NetSenderServiceGatewayHelper.h
+    NetSenderServiceGatewayHelper.inl
+    NetSenderServiceGatewayState.h
+    NetSenderServiceManaged.h
+    NetSenderServiceProxyState.h
+    NetSenderServiceQueue.h
+    NetSenderServiceState.h
+)
+if(CMAKE_SCRIPT_MODE_FILE)
+    # 成功归档或链接后发布本目标头文件。
+    # 只删除本发布入口先前登记的旧头文件，保留 SDK 内其他文件。
+    foreach(required SOURCE_DIR DESTINATION_DIR MACRO_HEADER)
+        if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+            message(FATAL_ERROR "Missing header publication parameter: ${required}")
+        endif()
+    endforeach()
+    file(GLOB headers "${SOURCE_DIR}/*.h" "${SOURCE_DIR}/*.hpp" "${SOURCE_DIR}/*.inl")
+    foreach(private IN LISTS native_private_headers)
+        list(REMOVE_ITEM headers "${SOURCE_DIR}/${private}")
+    endforeach()
+    list(REMOVE_ITEM headers "${SOURCE_DIR}/NetSenderMacro.h")
+    if(NOT headers OR NOT EXISTS "${MACRO_HEADER}")
+        message(FATAL_ERROR "Missing NetSender source headers")
+    endif()
+    file(MAKE_DIRECTORY "${DESTINATION_DIR}")
+    set(manifest "${DESTINATION_DIR}/.NetSenderSdkHeaders.txt")
+    set(names NetSenderMacro.h)
+    foreach(header IN LISTS headers)
+        get_filename_component(name "${header}" NAME)
+        list(APPEND names "${name}")
+    endforeach()
+    if(EXISTS "${manifest}")
+        file(STRINGS "${manifest}" previous)
+        foreach(name IN LISTS previous)
+            if(NOT name MATCHES "^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.(h|hpp|inl)$")
+                message(FATAL_ERROR "Invalid owned SDK header name: ${name}")
+            endif()
+            if(NOT name IN_LIST names)
+                file(REMOVE "${DESTINATION_DIR}/${name}")
+            endif()
+        endforeach()
+    endif()
+    foreach(private IN LISTS native_private_headers)
+        file(REMOVE "${DESTINATION_DIR}/${private}")
+    endforeach()
+    foreach(header IN LISTS headers)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${header}" "${DESTINATION_DIR}"
+            RESULT_VARIABLE result)
+        if(NOT result EQUAL 0)
+            message(FATAL_ERROR "Cannot publish NetSender header: ${header}")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${MACRO_HEADER}"
+        "${DESTINATION_DIR}/NetSenderMacro.h" RESULT_VARIABLE result)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Cannot publish NetSender macro header")
+    endif()
+    string(REPLACE ";" "\n" names "${names}")
+    file(WRITE "${manifest}" "${names}\n")
+    return()
+endif()
+
+# 验证桌面 IPC 使用的 Linux ARM 字节序、架构、调用约定和指针宽度。
+function(check_netsender_linux_arm_abi)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        return()
+    endif()
+    set(arch "${BIT}")
+    if(NOT arch)
+        string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" processor)
+        if(processor MATCHES "^(aarch64|arm64)")
+            set(arch arm64)
+        elseif(processor MATCHES "^arm")
+            set(arch arm32)
+        endif()
+    endif()
+    if(arch STREQUAL "arm32")
+        set(test "defined(__arm__) && defined(__ARMEL__) && defined(__ARM_PCS_VFP) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && (defined(__ARM_ARCH_7A__) || __ARM_ARCH_PROFILE == 'A')")
+        set(width 4)
+    elseif(arch STREQUAL "arm64")
+        set(test "defined(__aarch64__) && defined(__AARCH64EL__)")
+        set(width 8)
+    else()
+        return()
+    endif()
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    unset(NETSENDER_LINUX_ARM_ABI_MATCHES CACHE)
+    check_cxx_source_compiles("#if !defined(__linux__) || defined(__ANDROID__) || !(${test})
+#error Unsupported Linux ARM IPC ABI
+#endif
+typedef char CheckPointerWidth[sizeof(void*) == ${width} ? 1 : -1];" NETSENDER_LINUX_ARM_ABI_MATCHES)
+    if(NOT NETSENDER_LINUX_ARM_ABI_MATCHES)
+        message(FATAL_ERROR "Linux IPC requires little-endian ARMv7-A hard-float or AArch64 with matching pointer width")
+    endif()
+endfunction()
+
+# 管理器及测试只导入 ABI 检查定义，不进入 NetSender 构建流程。
+if(NETSENDER_ABI_DEFINITIONS_ONLY)
+    return()
+endif()
 SET(CMAKE_CXX_STANDARD 11)
 
 # Wasm: prepare dependencies, compile, then publish. Native CMake follows below.
@@ -109,7 +230,8 @@ sys.dont_write_bytecode = True
 
 def StopBuildProcess(process):
     """Reap this build and its descendants; POSIX callers start a private process group."""
-    if process.poll() is not None:
+    # A reaped POSIX leader can leave its private group holding the output pipe.
+    if os.name == 'nt' and process.poll() is not None:
         return
     try:
         if os.name == 'nt':
@@ -1342,6 +1464,7 @@ if(ANDROID)
         message(FATAL_ERROR "BIT disagrees with the selected Android NDK ABI")
     endif()
 endif()
+check_netsender_linux_arm_abi()
 # Equal pointer widths do not distinguish x86_64 from arm64: compile an ABI assertion.
 if(BIT STREQUAL "32")
     set(native_arch_condition "defined(__i386__) || defined(_M_IX86)")
@@ -1349,6 +1472,9 @@ elseif(BIT STREQUAL "64")
     set(native_arch_condition "defined(__x86_64__) || defined(_M_X64)")
 elseif(BIT STREQUAL "arm32")
     set(native_arch_condition "defined(__arm__) || defined(_M_ARM)")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(native_arch_condition "defined(__arm__) && defined(__ARM_PCS_VFP) && defined(__ARM_ARCH) && __ARM_ARCH >= 7")
+    endif()
 else()
     set(native_arch_condition "defined(__aarch64__) || defined(_M_ARM64)")
 endif()
@@ -1436,10 +1562,22 @@ endif()
 if(NOT EXISTS "${native_macro}")
     set(native_macro "${native_source}/NetSenderMacro.h")
 endif()
+# SDK-only public headers must trigger a successful archive/link before publication.
+# The inventory also changes when a header is added or removed.
+set(native_header_inventory "${CMAKE_CURRENT_BINARY_DIR}/NetSenderSdkHeaders.txt")
+string(REPLACE ";" "\n" native_header_names "${native_headers}")
+file(GENERATE OUTPUT "${native_header_inventory}" CONTENT "${native_header_names}\n")
+set(native_publish_dependency "${CMAKE_CURRENT_BINARY_DIR}/NetSenderSdkHeaders.cpp")
+add_custom_command(OUTPUT "${native_publish_dependency}"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${native_publish_dependency}"
+    DEPENDS ${native_headers} "${native_header_inventory}" "${CMAKE_CURRENT_LIST_FILE}"
+        "${CMAKE_CURRENT_LIST_DIR}/after_NetSender.sh"
+    VERBATIM)
+target_sources(NetSender PRIVATE "${native_publish_dependency}")
 add_custom_command(TARGET NetSender POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SDK_ROOT}/include/NetSender"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_headers} "${SDK_ROOT}/include/NetSender"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/NetSender/NetSenderMacro.h"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${native_source}"
+        "-DDESTINATION_DIR=${SDK_ROOT}/include/NetSender" "-DMACRO_HEADER=${native_macro}"
+        -P "${CMAKE_CURRENT_LIST_FILE}"
     VERBATIM)
 
 if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -1449,7 +1587,9 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(NetSender PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(NetSender PUBLIC rt atomic)
+    include("${CMAKE_CURRENT_LIST_DIR}/../../../common/linux/LinuxArmAtomics.cmake")
+    target_linux_arm_atomics(NetSender PUBLIC)
+    target_link_libraries(NetSender PUBLIC rt)
 endif()
 
 if(APPLE)

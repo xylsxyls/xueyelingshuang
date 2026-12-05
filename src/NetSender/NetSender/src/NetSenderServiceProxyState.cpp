@@ -1,7 +1,6 @@
 ﻿#include "NetSenderServiceProxyState.h"
 #include "NetSenderMacro.h"
 #include "NetInterface/NetInterfaceAPI.h"
-#include <chrono>
 #include <cstring>
 
 NetSenderProxyCall::NetSenderProxyCall() :
@@ -56,16 +55,6 @@ void NetSenderProxyCall::release()
     m_size = 0;
 }
 
-void NetSenderProxyCall::clear()
-{
-    release();
-    std::memset(&m_origin, 0, sizeof(m_origin));
-    m_phase = NET_SERVICE_PROXY_FREE;
-    m_root = m_child = m_deadline = m_cancelUntil = 0;
-    m_product = m_type = m_status = 0;
-    m_previous = m_next = UINT32_MAX;
-}
-
 bool NetSenderProxyCall::matches(const NetInterfaceFrame& frame, const NetInterfaceOrigin& origin) const
 {
     return m_product == frame.m_productId && m_type == frame.m_messageType &&
@@ -97,11 +86,10 @@ m_service(&service),
 m_bodies(new NetBufferPool(NetBufferPoolConfig())),
 m_records(new NetObjectPool<NetSenderProxyCall>(ProxyRecords())),
 m_free(UINT32_MAX),
+m_cancelTimeout(5000),
 m_used(false),
 m_first(UINT32_MAX),
 m_last(UINT32_MAX),
-m_count(0),
-m_bytes(0),
 m_valid(m_bodies->status() == NI_OK && m_records->status() == NI_OK),
 m_polling(false)
 {
@@ -206,8 +194,6 @@ void NetSenderServiceProxyState::append(uint32_t index)
     }
     m_last = index;
     m_used = true;
-    ++m_count;
-    m_bytes += call.m_size;
 }
 
 void NetSenderServiceProxyState::erase(uint32_t index)
@@ -229,8 +215,6 @@ void NetSenderServiceProxyState::erase(uint32_t index)
     {
         this->call(call.m_next).m_previous = call.m_previous;
     }
-    --m_count;
-    m_bytes -= call.m_size;
     m_calls[index].m_value.reset();
     m_calls[index].m_next = m_free;
     m_free = index;
@@ -245,7 +229,8 @@ bool NetSenderServiceProxyState::prepare(uint32_t index, uint64_t now, NetInterf
         if (call.m_phase == NET_SERVICE_PROXY_WAITING)
         {
             call.m_phase = NET_SERVICE_PROXY_CANCEL;
-            call.m_cancelUntil = call.m_deadline + 5000;
+            call.m_cancelUntil = call.m_deadline > UINT64_MAX - m_cancelTimeout ?
+                UINT64_MAX : call.m_deadline + m_cancelTimeout;
         }
         else
         {
@@ -314,7 +299,6 @@ bool NetSenderServiceProxyState::finish(uint32_t index, int32_t result)
     }
     else if (call.m_phase == NET_SERVICE_PROXY_QUEUED)
     {
-        m_bytes -= call.m_size;
         call.release();
         call.m_phase = NET_SERVICE_PROXY_WAITING;
     }

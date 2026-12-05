@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetSenderLocal.h"
+#include "NetSenderServiceConfig.h"
 
 class NetSenderServiceState;
 
@@ -32,7 +33,6 @@ class NetSenderAPI NetSenderServiceListener
 // 各业务服务器复用的本地服务接入。宿主仍负责ProcessWork接收生命周期。
 class NetSenderAPI NetSenderService : private NetSenderLocalListener
 {
-    // 仅注释main配置白盒服务状态，不改变运行时接入入口。
   public:
     /** 发现本机已就绪服务端网关，启动或替换窗口返回NOT_FOUND
     @param [in] specified 0自动发现，正数固定到该PID
@@ -50,6 +50,12 @@ class NetSenderAPI NetSenderService : private NetSenderLocalListener
     */
     ~NetSenderService();
 
+    /** 启动前复制服务策略及各组件独立的配置回调
+    @param [in] config 各字段默认值见 NetSenderServiceConfig，业务上下文借用到停止
+    @return NI_OK、NI_INVALID_STATE 或 NI_INVALID_ARGUMENT；错误保留原设置
+    */
+    int32_t configure(const NetSenderServiceConfig& config);
+
     /** connectManaged前设置业务回调、客户端输出及内部依赖共用的实际池
     本方法由生命周期owner串行调用，不可与连接、发送、poll或回调并发。
     @param [in] bodies 各正文大小级的初始、最大容量和增长配置，复制到本对象
@@ -63,7 +69,7 @@ class NetSenderAPI NetSenderService : private NetSenderLocalListener
     @param [in] tls 客户端TLS配置，根/域名不可空
     @param [in] product 0为通用内部服务，其余为独立产品
     @param [in] secret 32字节配置秘密，调用时复制
-    @param [in] listener 本实例借用至shutdown
+    @param [in] listener 借用至唯一关闭回调返回；就绪或业务回调内可调用 shutdown，终态在该回调退出后交付
     @param [in] limit 非零兼容请求协商提示，实际接纳由存储池决定
     @return OK表示启动，认证结果通过回调给出
     */
@@ -78,13 +84,15 @@ class NetSenderAPI NetSenderService : private NetSenderLocalListener
     @param [in] listener 借用至shutdown，回调内可以send但不能重入poll或销毁本对象
     @param [in] limit 非零兼容握手请求提示，实际请求由请求存储池接纳
     @param [in] weight 网关分配权重1至1000
-    @param [in] channels 在线通道容量1至512，0沿用limit；未登录握手也占位
-    @return NI_OK启动，完成注册通过onServiceReady报告，不重放断线前业务
+    @param [in] channels 0 沿用网关会话池的配置，正数覆盖最大槽数；握手中也占槽
+    @return NI_OK 接纳本代连接，完成注册时回调 onServiceReady。启动返回负数时释放本次资源，
+    保留启动配置，不交付本次监听器的事件；调用方可更正参数或等待网关就绪后在同一实例重试。
+    已接纳连接的代次终止后不会重放旧业务。
     */
     int32_t connectManaged(int32_t pid, uint32_t product, NetInterfaceLinkServiceProof proof, void* context,
         NetSenderServiceListener* listener, uint32_t limit = 32, uint32_t weight = 1, uint32_t channels = 0);
 
-    /** 推进同一执行者上的I/O及固定5秒认证期限
+    /** 推进同一执行者上的I/O及配置的认证期限
     @return 是否仍运行
     */
     bool poll();
@@ -95,12 +103,19 @@ class NetSenderAPI NetSenderService : private NetSenderLocalListener
     */
     int32_t send(const NetInterfaceFrame& frame);
 
-    /** connectManaged后、首次poll前配置公开RPC白名单；默认空，不能放入含秘密或文件内容的类型。
+    /** connectManaged 前或连接后首次 poll 前配置公开 RPC 白名单；默认空，不能放入含秘密或文件内容的类型。
     @param [in] types 公开RPC类型数组，调用时复制；count为0可为空
     @param [in] count 类型数量非负项数，0清空白名单
     @return NI_OK或状态、参数、内存错误
     */
     int32_t configureCompression(const uint32_t* types, uint32_t count);
+
+    /** 启动前复制 Account 依赖方向可压缩的公开 RPC 类型，默认空表
+    @param [in] types 公开类型数组，清空时可为空
+    @param [in] count 数组元素个数
+    @return NI_OK 或参数、内存、生命周期错误
+    */
+    int32_t configureDependencyCompression(const uint32_t* types, uint32_t count);
 
     /** 分配本服务代次唯一的内部子请求号，所有业务处理器共用此计数
     @param [out] requestId 成功非零，否则0；分配后不回退、不复用，按号递增发送
@@ -119,7 +134,8 @@ class NetSenderAPI NetSenderService : private NetSenderLocalListener
     */
     int32_t sendEvent(uint64_t target, uint32_t product, uint32_t type, const uint8_t* bytes, uint32_t size, bool revokeScope = false);
 
-    /** 停止本代次，之后不得重用旧请求号和回调
+    /** 停止本代次，之后不得重用旧请求号和回调。直连在就绪或业务回调中停止时，
+    当前 poll 收尾时交付 onServiceClosed；重复停止只交付一次终态。
     */
     void shutdown();
 

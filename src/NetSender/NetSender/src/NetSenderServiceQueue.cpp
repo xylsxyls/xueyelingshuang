@@ -7,7 +7,7 @@ m_frame(),
 m_origin(),
 m_endpoint(0),
 m_created(0),
-m_blocked(0),
+m_deliveryDeadline(0),
 m_channel(0),
 m_next(UINT32_MAX),
 m_previous(UINT32_MAX),
@@ -133,39 +133,6 @@ int32_t NetSenderServiceQueue::status() const
     return m_bodies->status() == NI_OK ? m_records->status() : m_bodies->status();
 }
 
-int32_t NetSenderServiceQueue::room(uint32_t count, uint64_t bytes)
-{
-    if (count == 0)
-    {
-        return bytes == 0 ? NI_OK : NI_INVALID_ARGUMENT;
-    }
-    if (bytes % count != 0 || bytes / count > 1048704)
-    {
-        return NI_INVALID_ARGUMENT;
-    }
-    try
-    {
-        std::vector<NetObjectReference<NetSenderServiceManagedFrame>> reserved(count);
-        for (uint32_t index = 0; index < count; ++index)
-        {
-            int32_t result = m_records->create(reserved[index]);
-            if (result == NI_OK)
-            {
-                result = m_bodies->allocate(static_cast<uint32_t>(bytes / count), reserved[index]->m_bytes);
-            }
-            if (result != NI_OK)
-            {
-                return result;
-            }
-        }
-        return NI_OK;
-    }
-    catch (...)
-    {
-        return NI_NO_MEMORY;
-    }
-}
-
 int32_t NetSenderServiceQueue::push(uint32_t lane, uint64_t endpoint, const NetInterfaceFrame& frame,
     const NetInterfaceOrigin& origin, uint64_t now)
 {
@@ -231,7 +198,7 @@ int32_t NetSenderServiceQueue::push(uint32_t lane, uint64_t endpoint, const NetI
     item.m_origin = origin;
     item.m_endpoint = endpoint;
     item.m_created = now;
-    item.m_blocked = item.m_channel = 0;
+    item.m_deliveryDeadline = item.m_channel = 0;
     item.m_next = UINT32_MAX;
     item.m_previous = m_tails[lane];
     item.m_lane = lane;

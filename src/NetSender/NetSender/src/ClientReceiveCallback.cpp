@@ -18,7 +18,7 @@ void ClientReceiveCallback::NetServerMessage(const char* buffer, int32_t length)
 void ClientReceiveCallback::receive(int32_t sendPid, const char* buffer, int32_t length, MessageType type)
 {
     (void)sendPid;
-    if (length < 0 || length > 1048576 || buffer == nullptr)
+    if (length < 0 || length > 1048576 || (length != 0 && buffer == nullptr))
     {
         return;
     }

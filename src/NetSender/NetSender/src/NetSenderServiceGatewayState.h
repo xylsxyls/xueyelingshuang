@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetSenderServiceGateway.h"
+#include "CEncodeDecode/CEncodeDecodeAPI.h"
 #include <map>
 #include <memory>
 #include <vector>
@@ -17,6 +18,8 @@ enum NetSenderServiceGatewayPhase
     NET_SERVICE_REGISTERING,
     // 网关确认服务可用
     NET_SERVICE_READY,
+    // 外层已结束，停止新接纳，仍向各通道交付已接纳的业务输入
+    NET_SERVICE_DRAINING,
     // 停止接纳，正在回收客户端和出站依赖
     NET_SERVICE_CLOSING,
     // 已交付唯一服务终态，不允许复活
@@ -33,6 +36,15 @@ public:
     */
     NetSenderServiceGatewayClient(const NetInterfaceTlsOptions& tls, uint32_t role);
 
+    /** 按本实例的入站业务池和密文额度建立独占连接
+    @param [in] tls 业务身份与期限
+    @param [in] role 网关已认证的源角色
+    @param [in] pools 本连接独占的帧/正文池
+    @param [in] limits TLS 密文输入输出上限
+    */
+    NetSenderServiceGatewayClient(const NetInterfaceTlsOptions& tls, uint32_t role,
+        const NetConnectionPoolConfig& pools, const CEncodeDecodeTlsQueueLimits& limits);
+
     // 独占本客户端的业务TLS和帧解析器
     NetInterfaceConnection m_connection;
     // 本网关分配的双向密文额度
@@ -47,7 +59,7 @@ public:
     uint64_t m_lastReceive;
     // 持续背压起点，重试不延长期限
     uint64_t m_blockedSince;
-    // 首次请求关闭的单调毫秒
+    // 待通知管理对端关闭的起点，仅在客户端进入关闭态时设置
     uint64_t m_closeSince;
     // 管理网关已认证的来源角色
     uint32_t m_role;
@@ -55,10 +67,14 @@ public:
     int32_t m_reason;
     // 本客户端业务握手已完成
     bool m_ready;
+    // 已收到远端结束标记，仍可交付先前接纳的完整业务帧
+    bool m_draining;
     // 本客户端已停止接纳，等待统一回收
     bool m_closing;
     // 回收前是否还需通知远端关闭
     bool m_notifyRemote;
+    // 当前待交付的业务帧曾被拒收，m_blockedSince 可为零
+    bool m_blocked;
 };
 
 // 单执行者服务管理状态，拥有本机管理链路及各客户端业务会话
@@ -84,10 +100,9 @@ public:
     */
     bool closing() const;
 
-    /** 推进注册、关闭请求及业务通道；异常由poll统一收敛
-    @param [in] now 单调毫秒
+    /** 在链接回调结束后采集单调时间，推进注册、关闭请求及业务通道；异常由poll统一收敛
     */
-    void advance(uint64_t now);
+    void advance();
 
     /** 无分配地摘除失效客户端；单个业务回调异常不能阻止其他通道回收
     @param [in] now 单调毫秒
@@ -101,17 +116,28 @@ public:
     */
     void pump(uint64_t id, NetSenderServiceGatewayClient& client, uint64_t now);
 
+    /** 关闭输入并保留外层原因，等待已接纳密文有界排空
+    @param [in] id 远端结束的逻辑号
+    @param [in] reason 已解码的关闭原因
+    */
+    void endInput(uint64_t id, int32_t reason);
+
     /** 保存首次关闭原因，由poll负责通知和回收
     @param [in] id 逻辑号
     @param [in] reason 原因
     @param [in] remote 是否还需告知网关
+    @return 本次调用首次登记关闭时返回 true
     */
-    void close(uint64_t id, int32_t reason, bool remote = true);
+    bool close(uint64_t id, int32_t reason, bool remote = true);
 
     /** 标记本轮管理接入终态，延后交付关闭回调
     @param [in] reason 原因
     */
     void fail(int32_t reason);
+
+    /** 擦除本次服务证书请求对应的独占私钥
+    */
+    void wipePrivateKey();
 
 public:
     // 本服务的管理IPC链接，停止后才能销毁其回调目标
@@ -130,6 +156,14 @@ public:
     std::string m_nodeName;
     // 已认证管理节点公开证书
     std::string m_nodeCertificate;
+    // 管理及入站业务通道独立的推进和时间参数
+    NetSenderServiceGatewayConfig m_config;
+    // 单连接业务池配置，后续入站端点各自创建物理池
+    std::unique_ptr<NetConnectionPoolConfig> m_connectionPools;
+    // 每个入站 TLS 实例的密文额度
+    CEncodeDecodeTlsQueueLimits m_tlsLimits;
+    // 建立会话记录池的完整设置，显式 channels 参数只覆盖容量
+    std::unique_ptr<LockFreeHashMapPoolConfig> m_clientPoolConfig;
     // 真实客户端会话池，覆盖TLS状态及其关闭回调生命周期
     std::unique_ptr<NetObjectPool<NetSenderServiceGatewayClient>> m_clientPool;
     // 本管理代次持有池记录，不额外设置客户端数量门槛
@@ -142,7 +176,7 @@ public:
     uint64_t m_highestOutgoing;
     // 等待提交关闭的出站逻辑号；零表示没有
     uint64_t m_outgoingClose;
-    // 出站关闭持续背压起点
+    // 出站关闭从登记时开始的固定起点；m_outgoingClose 非零时有效，零时刻合法
     uint64_t m_outgoingCloseSince;
     // 本次管理链接代次
     uint64_t m_peer;
@@ -162,6 +196,8 @@ public:
     int32_t m_reason;
     // 唯一服务注册/停止阶段，不能同时就绪且关闭
     NetSenderServiceGatewayPhase m_phase;
+    // 认证成功后固定的登记期限；登记结束后由阶段决定是否检查
+    uint64_t m_registrationDeadline;
     // 单执行者回调重入守卫，不是跨线程同步锁
     bool m_polling;
 };

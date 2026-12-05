@@ -5,10 +5,6 @@
 #include "CSystem/CSystemAPI.h"
 #include "NetSenderLegacyState.h"
 #include <cstring>
-#include <limits>
-
-#define NET_CLIENT_VERSION "1.1"
-#define NET_SERVER_VERSION "1.1"
 
 static const uint32_t kLegacyPayloadLimit = 1048512;
 
@@ -40,10 +36,6 @@ static std::string LegacyFrame(int32_t first, int32_t second, bool pair, const c
     return result;
 }
 
-#define NET_CLIENT_VERSION "1.1"
-#define NET_SERVER_VERSION "1.1"
-
-//发送类型由发送方决定
 // 旧接口仍保留给尚未迁移的工程；它不属于安全网关接入。
 
 NetSenderLegacy::NetSenderLegacy() :
@@ -175,7 +167,7 @@ void NetSenderLegacy::initServerReceive(ServerReceiveCallback* callback)
 
 void NetSenderLegacy::initClient(int32_t serverId, const std::string& serverName, const std::string& initInfo)
 {
-    if (initInfo.size() > kLegacyPayloadLimit)
+    if (serverName.size() > kLegacyPayloadLimit || initInfo.size() > kLegacyPayloadLimit - serverName.size())
     {
         return;
     }
@@ -186,8 +178,8 @@ void NetSenderLegacy::initClient(int32_t serverId, const std::string& serverName
     message[SERVER_ID] = serverId;
     message[SERVER_NAME] = serverName;
     message[CLIENT_INIT_INFO] = initInfo;
-    std::string strMessage = message.toString();
-    if (strMessage.size() > kLegacyPayloadLimit)
+    std::string strMessage;
+    if (!message.toString(strMessage) || strMessage.size() > kLegacyPayloadLimit)
     {
         return;
     }
@@ -207,8 +199,8 @@ void NetSenderLegacy::sendClientInitResponse(int32_t connectId, int32_t clientPi
     message[CONNECT_ID] = connectId;
     message[CLIENT_PID] = clientPid;
     message[CLIENT_INIT_RESPONSE_INFO] = responseInfo;
-    std::string strMessage = message.toString();
-    if (strMessage.size() > kLegacyPayloadLimit)
+    std::string strMessage;
+    if (!message.toString(strMessage) || strMessage.size() > kLegacyPayloadLimit)
     {
         return;
     }
@@ -229,5 +221,3 @@ void NetSenderLegacy::initServer(const std::string& initInfo)
         static_cast<int32_t>(initInfo.length()),
         MessageType::SERVER_INIT);
 }
-
-// 旧二进制继续转发到真实兼容后端，公共业务声明不再暴露这些方法。

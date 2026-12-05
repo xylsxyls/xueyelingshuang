@@ -3,6 +3,35 @@
 #include "NetSenderIpcState.h"
 #include "CSystem/CSystemAPI.h"
 
+NetSenderIpcOptions::NetSenderIpcOptions() :
+m_reserveBytes(0),
+m_reservePercent(0),
+m_prepareBlocks(0),
+m_preparePayloads(false)
+{
+    const ProcessWorkMemoryConfig defaults;
+    m_reserveBytes = defaults.m_reserveBytes;
+    m_reservePercent = defaults.m_reservePercent;
+}
+
+int32_t NetSenderIpcChannel::configureOptions(const NetSenderIpcOptions& options)
+{
+    if (m_state->m_channel || options.m_reservePercent > 90 || options.m_prepareBlocks < -1)
+    {
+        return NET_SENDER_IPC_INVALID;
+    }
+    try
+    {
+        std::unique_ptr<NetSenderIpcOptions> copy(new NetSenderIpcOptions(options));
+        m_state->m_options.swap(copy);
+        return NET_SENDER_IPC_ACCEPTED;
+    }
+    catch (...)
+    {
+        return NET_SENDER_IPC_NO_MEMORY;
+    }
+}
+
 NetSenderIpcChannel::NetSenderIpcChannel(): m_state(new NetSenderIpcState)
 {
 
@@ -11,6 +40,24 @@ NetSenderIpcChannel::NetSenderIpcChannel(): m_state(new NetSenderIpcState)
 NetSenderIpcChannel::~NetSenderIpcChannel()
 {
     delete m_state;
+}
+
+int32_t NetSenderIpcChannel::configureProducers(const LockFreeMapConfig& config)
+{
+    if (m_state->m_channel)
+    {
+        return NET_SENDER_IPC_INVALID;
+    }
+    try
+    {
+        std::unique_ptr<LockFreeMapConfig> copy(new LockFreeMapConfig(config));
+        m_state->m_producers.swap(copy);
+        return NET_SENDER_IPC_ACCEPTED;
+    }
+    catch (...)
+    {
+        return NET_SENDER_IPC_NO_MEMORY;
+    }
 }
 
 int32_t NetSenderIpcChannel::open(int32_t destinationPid, int32_t senderPid, uint32_t payloadLimit)
@@ -22,19 +69,34 @@ int32_t NetSenderIpcChannel::open(int32_t destinationPid, int32_t senderPid, uin
     }
     try
     {
-        std::unique_ptr<ProcessWorkChannel> channel(new ProcessWorkChannel);
-        if (!channel->openSender(destinationPid))
+        const NetSenderIpcOptions* options = m_state->m_options.get();
+        std::unique_ptr<ProcessWorkChannel> channel(options ?
+            new ProcessWorkChannel(options->m_dataReady, options->m_spaceReady) : new ProcessWorkChannel());
+        if (m_state->m_producers && !channel->configureProducers(*m_state->m_producers))
+        {
+            return NET_SENDER_IPC_NO_MEMORY;
+        }
+        if (!(options ? channel->openSender(destinationPid, options->m_reserveBytes, options->m_reservePercent) :
+            channel->openSender(destinationPid)))
         {
             return NET_SENDER_IPC_UNAVAILABLE;
         }
-        if (channel->payloadCapacity() < static_cast<int32_t>(payloadLimit))
+        if (channel->payloadLimit() < static_cast<int32_t>(payloadLimit))
         {
-            // 只认接收器本代声明值；不能用系统按页分配的额外空间掩盖配置过小。
-            return NET_SENDER_IPC_TOO_LARGE;
+            // 查询远端本代公布的单包上限，包括接收块、积压和批次池配置。
+            return channel->ready() ? NET_SENDER_IPC_TOO_LARGE : NET_SENDER_IPC_UNAVAILABLE;
+        }
+        if (options && options->m_prepareBlocks != 0 && !channel->prepareSend(options->m_prepareBlocks, options->m_preparePayloads))
+        {
+            return NET_SENDER_IPC_RESOURCE;
         }
         m_state->m_channel = std::move(channel);
         m_state->m_payloadLimit = payloadLimit;
         return NET_SENDER_IPC_ACCEPTED;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return NET_SENDER_IPC_NO_MEMORY;
     }
     catch (...)
     {

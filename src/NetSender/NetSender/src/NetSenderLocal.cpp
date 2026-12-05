@@ -4,23 +4,118 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
-#include "CSystem/CSystemAPI.h"
-#include <chrono>
 
 NetSenderLocalListener::~NetSenderLocalListener()
 {
 
 }
 
-NetSenderLocal::NetSenderLocal(NetSenderLocalInbox& inbox) : m_state(new NetSenderLocalState(inbox))
+NetSenderLocal::NetSenderLocal(NetSenderLocalInbox& inbox) : m_state(new NetSenderLocalState(inbox)), m_prepared(false)
 {
 
+}
+
+bool NetSenderLocal::polling() const
+{
+    return m_state->m_polling;
 }
 
 NetSenderLocal::~NetSenderLocal()
 {
     shutdown();
     delete m_state;
+}
+
+NetSenderLocalPolicy::NetSenderLocalPolicy() :
+m_inputBudget(64),
+m_peerSteps(64),
+m_outputBytes(65536),
+m_processCheckMs(500),
+m_drainTimeoutMs(5000),
+m_ackTimeoutMs(5000),
+m_backpressureMs(5000),
+m_pingIntervalMs(5000),
+m_pongTimeoutMs(10000),
+m_idleTimeoutMs(15000)
+{
+
+}
+
+int32_t NetSenderLocal::configurePolicy(const NetSenderLocalPolicy& policy)
+{
+    if (m_state->m_started || m_state->m_stopping)
+    {
+        return NI_INVALID_STATE;
+    }
+    if (policy.m_inputBudget == 0 || policy.m_peerSteps == 0 || policy.m_outputBytes == 0 ||
+        policy.m_processCheckMs == 0 || policy.m_drainTimeoutMs == 0 || policy.m_ackTimeoutMs == 0 ||
+        policy.m_backpressureMs == 0 || policy.m_pingIntervalMs == 0 || policy.m_pongTimeoutMs == 0 ||
+        policy.m_idleTimeoutMs == 0)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    m_state->m_policy = policy;
+    return NI_OK;
+}
+
+int32_t NetSenderLocal::configureListenerHeartbeat(bool enabled)
+{
+    if (m_state->m_started || m_state->m_stopping)
+    {
+        return NI_INVALID_STATE;
+    }
+    m_state->m_listenerHeartbeat = enabled;
+    return NI_OK;
+}
+
+int32_t NetSenderLocal::configureIpcOptions(const NetSenderIpcOptions& options)
+{
+    if (m_state->m_started || m_state->m_stopping)
+    {
+        return NI_INVALID_STATE;
+    }
+    if (options.m_reservePercent > 90 || options.m_prepareBlocks < -1)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    try
+    {
+        std::unique_ptr<NetSenderIpcOptions> copy(new NetSenderIpcOptions(options));
+        m_state->m_ipcOptions.swap(copy);
+        return NI_OK;
+    }
+    catch (...)
+    {
+        return NI_NO_MEMORY;
+    }
+}
+
+int32_t NetSenderLocal::configureProducers(const LockFreeMapConfig& config)
+{
+    if (m_state->m_started || m_state->m_stopping)
+    {
+        return NI_INVALID_STATE;
+    }
+    try
+    {
+        std::unique_ptr<LockFreeMapConfig> copy(new LockFreeMapConfig(config));
+        m_state->m_producers.swap(copy);
+        return NI_OK;
+    }
+    catch (...)
+    {
+        return NI_NO_MEMORY;
+    }
+}
+
+int32_t NetSenderLocal::configureTlsQueueLimits(const CEncodeDecodeTlsQueueLimits& limits)
+{
+    if (m_state->m_started || m_state->m_stopping)
+    {
+        return NI_INVALID_STATE;
+    }
+    m_state->m_ciphertext = limits;
+    return NI_OK;
 }
 
 int32_t NetSenderLocal::configureOutputPool(const NetBufferPoolConfig& config)
@@ -64,9 +159,13 @@ int32_t NetSenderLocal::configurePeerPool(const LockFreeHashMapPoolConfig& confi
 
 int32_t NetSenderLocal::configureConnectionPools(const NetConnectionPoolConfig& config)
 {
-    if (m_state->m_started)
+    if (m_state->m_started || m_state->m_stopping)
     {
         return NI_INVALID_STATE;
+    }
+    if (!config.validCodecSettings())
+    {
+        return NI_INVALID_ARGUMENT;
     }
     try
     {
@@ -89,12 +188,27 @@ int32_t NetSenderLocal::connect(int32_t pid, const NetInterfaceTlsOptions& tls,
     NetSenderLocalListener* listener, uint64_t& peer)
 {
     peer = 0;
-    if (pid <= 0 || pid == m_state->m_pid)
-    {
-        return NI_INVALID_ARGUMENT;
-    }
-    const int32_t configured = m_state->configure(tls, listener, false, 1);
-    return configured != NI_OK ? configured : m_state->createPeer(pid, nullptr, peer);
+    if (pid <= 0 || pid == m_state->m_pid) { return NI_INVALID_ARGUMENT; }
+    const int32_t configured = prepareConnect(tls, listener);
+    return configured != NI_OK ? configured : connectPrepared(pid, peer);
+}
+
+int32_t NetSenderLocal::prepareConnect(const NetInterfaceTlsOptions& options, NetSenderLocalListener* listener)
+{
+    if (m_state->m_started || m_state->m_stopping) { return NI_INVALID_STATE; }
+    const int32_t result = m_state->configure(options, listener, false, 1);
+    m_prepared = result == NI_OK;
+    return result;
+}
+
+int32_t NetSenderLocal::connectPrepared(int32_t pid, uint64_t& peer)
+{
+    peer = 0;
+    if (!m_prepared || m_state->m_stopping) { return NI_INVALID_STATE; }
+    if (pid <= 0 || pid == m_state->m_pid) { return NI_INVALID_ARGUMENT; }
+    m_prepared = false;
+    m_state->m_now = NetSenderLocalState::now();
+    return m_state->createPeer(pid, nullptr, peer);
 }
 
 bool NetSenderLocal::poll()
@@ -104,18 +218,34 @@ bool NetSenderLocal::poll()
 
 int32_t NetSenderLocal::send(uint64_t peer, const NetInterfaceFrame& frame)
 {
-    const auto found = m_state->m_peers.find(peer);
-    if (m_state->m_rawListener != nullptr || m_state->m_stopping || found == m_state->m_peers.end() ||
-        !found->second->m_ready || found->second->m_phase != NET_LOCAL_ACTIVE)
+    NetInterfaceConnection* connection = m_state->writableConnection(peer);
+    return connection ? connection->send(frame) : NI_INVALID_STATE;
+}
+
+int32_t NetSenderLocal::configureCompression(uint64_t peer, const uint32_t* types, uint32_t count, bool negotiated)
+{
+    NetInterfaceConnection* connection = m_state->writableConnection(peer);
+    return connection ? connection->configureCompression(types, count, negotiated) : NI_INVALID_STATE;
+}
+
+int32_t NetSenderLocal::configureCompact(uint64_t peer, bool enabled)
+{
+    NetInterfaceConnection* connection = m_state->writableConnection(peer);
+    if (!connection)
     {
         return NI_INVALID_STATE;
     }
-    return found->second->m_connection->send(frame);
+    connection->configureCompact(enabled);
+    return NI_OK;
 }
 
 void NetSenderLocal::close(uint64_t peer, int32_t reason)
 {
-    m_state->close(peer, reason);
+    // 首次可回收的显式关闭可能发生在本运输 poll 之后，或发生在其他连接的关闭回调内。
+    if (m_state->close(peer, reason))
+    {
+        NetExecution::progress();
+    }
 }
 
 void NetSenderLocal::shutdown()
@@ -126,6 +256,20 @@ void NetSenderLocal::shutdown()
 uint32_t NetSenderLocal::peerCount() const
 {
     return static_cast<uint32_t>(m_state->m_peers.size());
+}
+
+int32_t NetSenderLocal::limitOutput(uint64_t peer, uint64_t deadline)
+{
+    if (deadline == 0) { return NI_INVALID_ARGUMENT; }
+    const auto found = m_state->m_peers.find(peer);
+    if (m_state->m_stopping || found == m_state->m_peers.end() || found->second->m_phase != NET_LOCAL_ACTIVE)
+    {
+        return NI_INVALID_STATE;
+    }
+    uint64_t& previous = found->second->m_outputDeadline;
+    if (previous == 0 || deadline < previous) { previous = deadline; }
+    NetExecution::deadline(previous, NetSenderLocalState::now());
+    return NI_OK;
 }
 
 int32_t NetSenderLocal::outputState(uint64_t peer) const
@@ -169,6 +313,7 @@ int32_t NetSenderLocal::sendRecord(uint64_t id, const NetInterfaceTunnelRecord& 
         return checked;
     }
     NetSenderLocalPeer& peer = *found->second;
+    if (peer.m_window.next() == 0) { return NI_LIMIT_EXCEEDED; }
     try
     {
         NetSenderLocalChunk output;
@@ -185,6 +330,7 @@ int32_t NetSenderLocal::sendRecord(uint64_t id, const NetInterfaceTunnelRecord& 
             return encoded;
         }
         peer.m_rawOutput.push_back(std::move(output));
+        NetExecution::progress();
         return NI_OK;
     }
     catch (...)
@@ -291,7 +437,6 @@ void NetSenderLocalInbox::receive(int32_t sendPid, const char* buffer, int32_t l
         input->m_lane = lane;
         input->m_pid = sendPid;
         input->m_peer = lane->m_peer;
-        input->m_kind = packet.m_kind;
         NetBufferPool& pool = lane == m_state->m_open ? m_state->m_openPool :
             (packet.m_kind == NET_LOCAL_ACK || packet.m_kind == NET_LOCAL_END) ? m_state->m_controlPool : m_state->m_dataPool;
         failure = input->m_bytes.allocate(pool, static_cast<uint32_t>(length));
@@ -325,7 +470,7 @@ void NetSenderLocalInbox::receive(int32_t sendPid, const char* buffer, int32_t l
     }
 }
 
-void NetSenderLocalInbox::start(bool server)
+int32_t NetSenderLocalInbox::start(bool server)
 {
     m_state->m_started = true;
     m_state->quiesce();
@@ -333,11 +478,12 @@ void NetSenderLocalInbox::start(bool server)
     m_state->m_active = m_state->m_initializationResult == NI_OK && !m_state->m_routeFailed && m_state->m_routes.status() == LockFreeHashMapOk;
     if (!m_state->m_active)
     {
-        return;
+        return m_state->m_initializationResult != NI_OK ? m_state->m_initializationResult : NI_INVALID_STATE;
     }
     m_state->m_execution = NetExecution::current();
     m_state->m_acceptOpen = server;
     m_state->m_admission.store(0, std::memory_order_release);
+    return NI_OK;
 }
 
 void NetSenderLocalInbox::stop()
@@ -356,7 +502,6 @@ int32_t NetSenderLocalInbox::take(NetSenderLocalInput& input)
     input.m_pid = 0;
     input.m_peer = 0;
     input.m_reason = NI_OK;
-    input.m_kind = 0;
     input.m_bytes.clear();
     NetSenderLocalInboxLane* lane = m_state->m_first;
     if (lane == nullptr)
@@ -454,4 +599,9 @@ void NetSenderLocalInbox::removeGeneration(const uint8_t* generation)
         m_state->discard(*lane);
         m_state->m_generations.erase(found);
     }
+}
+
+bool NetSenderLocalInbox::active() const
+{
+    return m_state->m_active;
 }

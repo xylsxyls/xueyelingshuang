@@ -185,9 +185,9 @@ public:
     int32_t lastGatewayError(NetSenderGatewayState* client) const;
 
     /** 同步交付预留请求，不等待远端回应；仅NI_OK表示本次数据已全部交给下一责任层
-    线程：NetWork允许外部生产者并发调用，同步交付票据使用可配置的实际记录池；桌面和NetPeer仅同一执行者。均禁止在协议回调／poll中调用，原生调用会等待
+    由桌面客户端的唯一协议执行者调用。函数会推进交付并可能触发回调，禁止在协议回调或 poll 中调用。
     提交前登记请求上下文；原生单执行者send内部推进时可交付回调，不能假定回调晚于函数返回。
-    桌面完成边界为写入ProcessWork共享内存，Peer／NetWork为实际网络宿主接口接纳。
+    写入目标 ProcessWork 共享内存后即完成本层交付。
     禁止在协议回调／poll内同步等待；GUI宜用post。原请求总期限包含等待，同步交付票据使用实际记录池，实际池耗尽时未接纳并背压。
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
     @param [in] requestId 当前未投递的预留号
@@ -197,8 +197,8 @@ public:
     */
     int32_t sendRequest(NetSenderGatewayState* client, uint64_t requestId, const uint8_t* bytes, uint32_t size);
 
-    /** 同步交付已授权的流帧，责任边界与sendRequest相同，最多等待五秒
-    线程：NetWork允许外部生产者并发调用，同步交付票据使用可配置的实际记录池；桌面和NetPeer仅同一执行者。均禁止在协议回调／poll中调用，原生调用会等待
+    /** 同步交付已授权的流帧，责任边界与sendRequest相同，使用当前提交选项的交付期限，默认5000毫秒
+    由桌面客户端的唯一协议执行者调用。函数会推进交付并可能触发回调，禁止在协议回调或 poll 中调用。
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
     @param [in] frame DATA／ACK／文件CANCEL，调用时复制载荷
     @return OK已交付，负数失败；失败不代表远端未收到，不能盲目重复流块
@@ -220,7 +220,7 @@ public:
     @param [in] requestId 当前预留请求号
     @param [in] bytes size非零时不可空，接纳时复制
     @param [in] size 正文字节数，受请求额度限制
-    @param [out] ticket 失败清零；接纳后须推进并读取最终结果，不得丢弃票据
+    @param [out] ticket 与正文重叠返回NI_INVALID_ARGUMENT并保留输入，其他失败清零；接纳后须推进并读取最终结果
     @return NI_OK只表示票据已接纳；负数失败，不表示已交付网络
     */
     int32_t beginSendRequest(NetSenderGatewayState* client, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t& ticket);
@@ -229,7 +229,7 @@ public:
     线程：NetWork允许生产者调用；其他提供方唯一执行者；禁止本客户端协议回调内调用
     @param [in] client 本提供方有效客户端
     @param [in] frame 接纳时复制的帧与正文
-    @param [out] ticket 失败清零；成功后必须查询至终态
+    @param [out] ticket 与帧或正文重叠返回NI_INVALID_ARGUMENT并保留输入，其他失败清零；成功后必须查询至终态
     @return NI_OK只表示票据接纳，完成需查询sendResult
     */
     int32_t beginSendData(NetSenderGatewayState* client, const NetInterfaceFrame& frame, uint64_t& ticket);

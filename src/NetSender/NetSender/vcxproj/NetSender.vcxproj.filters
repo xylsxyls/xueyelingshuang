@@ -1,6 +1,19 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <ClCompile Include="..\src\NetSenderGatewaySnapshot.cpp" />
+    <ClInclude Include="..\src\NetSenderGatewaySnapshot.h" />
+    <ClCompile Include="..\src\NetSenderGatewayRegistry.cpp" />
+    <ClInclude Include="..\src\NetSenderGatewayRegistry.h" />
+    <ClCompile Include="..\src\NetSenderGatewayCoordinator.cpp" />
+    <ClInclude Include="..\src\NetSenderGatewayCoordinator.h" />
+    <ClCompile Include="..\src\NetSenderGatewaySupervisor.cpp" />
+    <ClCompile Include="..\src\NetSenderServerLease.cpp" />
+    <ClInclude Include="..\src\NetSenderServerLease.h" />
+    <ClInclude Include="..\src\NetSenderServerLeaseContext.h" />
+    <ClInclude Include="..\src\NetSenderGatewaySupervisor.h" />
+  </ItemGroup>
+  <ItemGroup>
     <Filter Include="源文件">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
@@ -18,6 +31,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\src\NetSenderServiceGatewayHelper.inl"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="..\src\NetSenderServiceConfig.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="..\src\NetSenderServiceGatewayConfig.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="..\src\NetSenderLocalInboxPools.h" />
     <ClInclude Include="..\src\NetSenderLocalBuffer.h" />
     <ClInclude Include="..\src\NetSender.h">
@@ -62,13 +78,14 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\NetSenderLocalPacket.h" />
+    <ClInclude Include="..\src\NetSenderMemory.h" />
+    <ClInclude Include="..\src\NetSenderMemory.inl" />
     <ClCompile Include="..\src\NetSenderLocalPacket.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\NetSenderLocal.h" />
     <ClInclude Include="..\src\NetSenderLocalState.h" />
     <ClCompile Include="..\src\NetSenderLocal.cpp" />
-    <ClCompile Include="..\src\NetSenderLocalInbox.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\NetSenderService.h" />
@@ -84,7 +101,6 @@
     <ClInclude Include="..\src\NetSenderGatewayTypes.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="..\src\NetSenderReceiveBase.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="..\src\NetSenderGatewayState.h"><Filter>头文件</Filter></ClInclude>
-    <ClCompile Include="..\src\NetSenderMobile.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\NetSenderLink.cpp">
@@ -121,6 +137,9 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\NetSenderServiceOutgoingTransport.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\NetSenderServiceOutgoingTransport.inl">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\NetSenderServiceManaged.h">

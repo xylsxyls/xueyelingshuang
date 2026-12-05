@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetSenderLink.h"
+#include "NetSenderServiceGatewayConfig.h"
 
 class NetSenderServiceGatewayState;
 class NetSenderServiceOutgoingTransport;
@@ -58,6 +59,24 @@ public:
     /** 收敛所属通道并擦除业务私钥副本，监听者仍须有效
     */
     ~NetSenderServiceGateway();
+
+    /** 在首次连接前复制网关的时限、推进预算和管理链路配置入口
+    @param [in] config 当前网关专用的配置；非法值保留原设置
+    @return NI_OK、NI_INVALID_ARGUMENT 或 NI_INVALID_STATE
+    */
+    int32_t configure(const NetSenderServiceGatewayConfig& config);
+
+    /** 设置以后每条入站业务 TLS 连接独立使用的记录池和正文池
+    @param [in] pools 启动前复制；池容量在物理连接创建时验证
+    @return NI_OK 或配置、状态、内存错误
+    */
+    int32_t configureConnectionPools(const NetConnectionPoolConfig& pools);
+
+    /** 设置入站业务 TLS 的输入和输出密文字节额度
+    @param [in] limits 启动前复制；各方向 -1 表示按需增长
+    @return NI_OK 或 NI_INVALID_STATE
+    */
+    int32_t configureTlsQueueLimits(const CEncodeDecodeTlsQueueLimits& limits);
 
     /** 启动前配置真实会话池，并向管理网关公开其可接纳槽数
     @param [in] config 基础池配置；maximumCapacity=-1时按协议uint32表示范围公布
@@ -119,10 +138,12 @@ public:
     */
     int32_t clientInfo(uint64_t channel, uint32_t fields[4]) const;
 
-private:
-    friend class NetSenderServiceOutgoingTransport;
-    // 仅隔离测试建立不联网的生命周期夹具，不添加运行时入口。
 public:
+    /** 为同模块出站适配器借用当前服务代次状态，不转移所有权
+    仅协议执行者调用；上层业务不应操作此内部状态，借用不得超过本网关寿命
+    @return 本实例状态，生命周期内非空
+    */
+    NetSenderServiceGatewayState* outgoingState();
     /** 仅在尚无业务客户端时配置公开RPC压缩白名单
     @param [in] types 调用期间借用的消息类型数组，count为0时可为空
     @param [in] count 允许压缩的类型数，0清空

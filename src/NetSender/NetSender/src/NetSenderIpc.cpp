@@ -1,11 +1,94 @@
 ﻿#include "NetSenderMacro.h"
 #include "NetSenderIpc.h"
+#include "NetSenderMemory.h"
 #include "NetSenderGatewayState.h"
 #include "NetSenderLocalHub.h"
 #include "NetSenderDesktopBackend.h"
 #include "NetSenderGatewayLaunch.h"
 #include <cstring>
 #include "CSystem/CSystemAPI.h"
+
+/** 记录桌面门面最近一次配置或提交结果
+@param [in,out] client 有效客户端保存结果，空指针仅返回结果
+@param [in] result 本次操作的返回码
+@return 原返回码
+*/
+static int32_t SenderResult(NetSenderGatewayState* client, int32_t result)
+{
+    if (client != nullptr)
+    {
+        client->m_lastError = result;
+    }
+    return result;
+}
+
+/** 保存提交结果，并提示当前执行者推进已经接纳的工作
+@param [in,out] client 本次提交所属客户端
+@param [in] result 提交入口返回码
+@return 原返回码
+*/
+static int32_t SenderSubmissionResult(NetSenderGatewayState* client, int32_t result)
+{
+    if (result == NI_OK)
+    {
+        NetExecution::progress();
+    }
+    return SenderResult(client, result);
+}
+
+/** 将同一组公开客户端握手设置传给直连和服务连接
+@param [in] network 已校验版本的客户端参数
+@return 值复制的握手参数，不借用设备字节
+*/
+static NetInterfaceHandshakeOptions SenderHandshake(const NetWorkClientOptions& network)
+{
+    NetInterfaceHandshakeOptions handshake = {};
+    handshake.m_platform = network.platform;
+    handshake.m_capabilities = network.capabilities;
+    handshake.m_maxRequests = network.maxRequests;
+    handshake.m_maxChunk = network.maxChunk;
+    handshake.m_timeoutMs = network.handshakeTimeoutMs;
+    std::memcpy(handshake.m_device, network.device, sizeof(handshake.m_device));
+    return handshake;
+}
+
+/** 在解绑旧通道和发现网关之前检查两个入口共用的客户端握手参数
+@param [in,out] client 已登记租约和收件箱的客户端
+@param [in] network 已校验结构版本和平台的客户端设置
+@return NI_OK 表示旧通道已解绑，可开始准备本次运输
+*/
+static int32_t SenderPrepareConnection(NetSenderGatewayState& client, const NetWorkClientOptions& network)
+{
+    // 活跃会话仍借用旧通道，保持既有状态错误的优先级。
+    if (!client.m_dispatch.quiescent())
+    {
+        return NI_INVALID_STATE;
+    }
+    const uint8_t emptyDevice[sizeof(network.device)] = {};
+    NetInterfaceTlsOptions tls = {};
+    if (network.tls.server != 0 || !tls.setHandshakeTimeout(network.tls.handshakeTimeoutMs) ||
+        !NetInterfaceHandshake::validLimits(network.capabilities, network.maxRequests, network.maxChunk, network.handshakeTimeoutMs) ||
+        std::memcmp(network.device, emptyDevice, sizeof(emptyDevice)) == 0)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    return client.m_session.bindChannel(nullptr);
+}
+
+/** 将已启动的会话绑定提交代次，提交端无法启动时收敛已接纳的会话
+@param [in,out] client 已准备监听者的客户端
+@param [in] product 直连为零，服务连接为本代目标
+@return NI_OK或提交层启动错误
+*/
+static int32_t SenderStartDispatch(NetSenderGatewayState* client, uint32_t product)
+{
+    const int32_t result = client->m_dispatch.started(client->m_session.generation(), product);
+    if (result != NI_OK)
+    {
+        client->m_dispatch.shutdown();
+    }
+    return result;
+}
 
 NetSenderIpc::NetSenderIpc()
 {
@@ -25,19 +108,7 @@ NetSenderIpc& NetSenderIpc::instance()
 
 int32_t NetSenderIpc::createClient(NetSenderGatewayState*& client)
 {
-    if (client != nullptr)
-    {
-        return NI_INVALID_ARGUMENT;
-    }
-    try
-    {
-        client = new NetSenderGatewayState();
-        return NI_OK;
-    }
-    catch (...)
-    {
-        return NI_NO_MEMORY;
-    }
+    return NetSenderDesktopBackend::createClient(client, NetSenderDesktopConfig());
 }
 
 int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
@@ -48,8 +119,7 @@ int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
     }
     if (client->m_dispatch.executing())
     {
-        client->m_lastError = NI_INVALID_STATE;
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     try
     {
@@ -58,7 +128,7 @@ int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
             const int32_t acquired = NetSenderLocalHub::instance().acquire();
             if (acquired != NI_OK)
             {
-                client->m_lastError = acquired; return acquired;
+                return SenderResult(client, acquired);
             }
             client->m_receiverLease = true;
         }
@@ -67,7 +137,9 @@ int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
             const int32_t attached = NetSenderLocalHub::instance().attach(&client->m_inbox);
             if (attached != NI_OK)
             {
-                client->m_lastError = attached; return attached;
+                NetSenderLocalHub::instance().release();
+                client->m_receiverLease = false;
+                return SenderResult(client, attached);
             }
             client->m_registered = true;
         }
@@ -76,7 +148,7 @@ int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
     }
     catch (...)
     {
-        return NI_NO_MEMORY;
+        return SenderResult(client, NI_NO_MEMORY);
     }
 }
 
@@ -84,52 +156,25 @@ int32_t NetSenderIpc::connectGateway(NetSenderGatewayState* client, const NetSen
 {
     if (client == nullptr || !client->m_receiverLease || !client->m_registered)
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
-    if (options.m_network.structSize != sizeof(NetWorkClientOptions) || options.m_network.version != 1 || listener == nullptr)
+    if (options.m_network.structSize != sizeof(NetWorkClientOptions) || options.m_network.version != 1 ||
+        options.m_localGatewayPid != 0 || options.m_network.platform < 1 || options.m_network.platform > 3 || listener == nullptr)
     {
         client->m_lastError = NI_INVALID_ARGUMENT;
         return client->m_lastError;
     }
-    // 先核对活跃/回调状态，不能提前销毁会话仍借用的旧通道。
-    if (!client->m_dispatch.quiescent())
+    const int32_t prepared = SenderPrepareConnection(*client, options.m_network);
+    if (prepared != NI_OK)
     {
-        client->m_lastError = NI_INVALID_STATE; return NI_INVALID_STATE;
-    }
-    const int32_t detached = client->m_session.bindChannel(nullptr);
-    if (detached != NI_OK)
-    {
-        client->m_lastError = detached;
-        return detached;
+        return SenderResult(client, prepared);
     }
     try
     {
-        NetInterfaceHandshakeOptions handshake = {};
+        const NetInterfaceHandshakeOptions handshake = SenderHandshake(options.m_network);
         client->m_serviceFactory.reset();
-        handshake.m_platform = options.m_network.platform;
-        handshake.m_capabilities = options.m_network.capabilities;
-        handshake.m_maxRequests = options.m_network.maxRequests;
-        handshake.m_maxChunk = options.m_network.maxChunk;
-        handshake.m_timeoutMs = options.m_network.handshakeTimeoutMs;
-        std::memcpy(handshake.m_device, options.m_network.device, sizeof(handshake.m_device));
-        if (options.m_localGatewayPid != 0 || handshake.m_platform < 1 || handshake.m_platform > 3)
-        {
-            client->m_lastError = NI_INVALID_ARGUMENT;
-            return NI_INVALID_ARGUMENT;
-        }
-        int32_t pid = client->m_backendPid;
-        if (pid == 0)
-        {
-            uint32_t launched = 0;
-            const int32_t ensured = NetSenderGatewayLaunch::ensure(launched);
-            if (ensured != NI_OK || launched == 0 || launched > INT32_MAX)
-            {
-                client->m_lastError = ensured == NI_OK ? NI_NOT_FOUND : ensured;
-                return client->m_lastError;
-            }
-            pid = static_cast<int32_t>(launched);
-        }
-        client->m_channel.reset(new NetSenderClientChannel(client->m_inbox, pid));
+        const int32_t pid = client->m_backendPid;
+        client->m_channel.reset(new NetSenderClientChannel(client->m_inbox, pid, client->m_config, true));
         const int32_t bound = client->m_session.bindChannel(client->m_channel.get());
         if (bound != NI_OK)
         {
@@ -144,14 +189,13 @@ int32_t NetSenderIpc::connectGateway(NetSenderGatewayState* client, const NetSen
         client->m_lastError = client->m_session.connect("local", 1, NetSenderGatewayState::clientTls(options.m_network.tls), handshake, client->m_dispatch.listener());
         if (client->m_lastError == NI_OK)
         {
-            client->m_lastError = client->m_dispatch.started(client->m_session.generation(), 0);
+            client->m_lastError = SenderStartDispatch(client, 0);
         }
         return client->m_lastError;
     }
     catch (...)
     {
-        client->m_lastError = NI_NO_MEMORY;
-        return NI_NO_MEMORY;
+        return SenderResult(client, NI_NO_MEMORY);
     }
 }
 
@@ -159,56 +203,42 @@ int32_t NetSenderIpc::connectServiceGateway(NetSenderGatewayState* client, uint3
 {
     if (client == nullptr || !client->m_receiverLease || !client->m_registered)
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
-    if (product == 0 || product > INT32_MAX || listener == nullptr || options.m_network.structSize != sizeof(NetWorkClientOptions) || options.m_network.version != 1)
+    if (product == 0 || product > INT32_MAX || listener == nullptr || options.m_network.structSize != sizeof(NetWorkClientOptions) || options.m_network.version != 1 ||
+        options.m_localGatewayPid != 0 || options.m_network.platform < 1 || options.m_network.platform > 3)
     {
         client->m_lastError = NI_INVALID_ARGUMENT;
         return NI_INVALID_ARGUMENT;
     }
-    if (!client->m_dispatch.quiescent())
+    const int32_t prepared = SenderPrepareConnection(*client, options.m_network);
+    if (prepared != NI_OK)
     {
-        client->m_lastError = NI_INVALID_STATE; return NI_INVALID_STATE;
-    }
-    const int32_t detached = client->m_session.bindChannel(nullptr);
-    if (detached != NI_OK)
-    {
-        client->m_lastError = detached; return detached;
+        return SenderResult(client, prepared);
     }
     try
     {
-        NetInterfaceHandshakeOptions handshake = {};
-        handshake.m_platform = options.m_network.platform;
-        handshake.m_capabilities = options.m_network.capabilities;
-        handshake.m_maxRequests = options.m_network.maxRequests;
-        handshake.m_maxChunk = options.m_network.maxChunk;
-        handshake.m_timeoutMs = options.m_network.handshakeTimeoutMs;
-        std::memcpy(handshake.m_device, options.m_network.device, sizeof(handshake.m_device));
-        client->m_serviceProduct = product;
-        if (options.m_localGatewayPid != 0 || handshake.m_platform < 1 || handshake.m_platform > 3)
-        {
-            client->m_lastError = NI_INVALID_ARGUMENT;
-            return NI_INVALID_ARGUMENT;
-        }
-        client->m_serviceFactory.reset(new NetSenderGatewayTransportFactory(client->m_inbox, client->m_backendPid));
-        NetGatewayTransportFactory* factory = client->m_serviceFactory.get();
-        const char* address = "local";
-        const uint32_t port = 1;
+        const NetInterfaceHandshakeOptions handshake = SenderHandshake(options.m_network);
+        client->m_serviceFactory.reset(new NetSenderGatewayTransportFactory(client->m_inbox, client->m_backendPid, client->m_config));
+        const int32_t acquired = client->m_serviceFactory->prepareGateway();
+        if (acquired != NI_OK) { return SenderResult(client, acquired); }
         client->m_lastError = client->m_dispatch.prepare(listener);
         if (client->m_lastError != NI_OK)
         {
             return client->m_lastError;
         }
-        client->m_lastError = client->m_session.connectService(product, address, port, NetSenderGatewayState::clientTls(options.m_network.tls), handshake, client->m_dispatch.listener(), factory);
+        client->m_lastError = client->m_session.connectService(product, "local", 1,
+            NetSenderGatewayState::clientTls(options.m_network.tls), handshake, client->m_dispatch.listener(), client->m_serviceFactory.get());
         if (client->m_lastError == NI_OK)
         {
-            client->m_lastError = client->m_dispatch.started(client->m_session.generation(), product);
+            client->m_serviceProduct = product;
+            client->m_lastError = SenderStartDispatch(client, product);
         }
         return client->m_lastError;
     }
     catch (...)
     {
-        client->m_lastError = NI_NO_MEMORY; return NI_NO_MEMORY;
+        return SenderResult(client, NI_NO_MEMORY);
     }
 }
 
@@ -216,7 +246,7 @@ int32_t NetSenderIpc::configureConnectionPools(NetSenderGatewayState* client, co
 {
     if (client == nullptr || !client->m_receiverLease || !client->m_registered || !client->m_dispatch.quiescent())
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     client->m_lastError = client->m_session.configureConnectionPools(config);
     return client->m_lastError;
@@ -226,7 +256,7 @@ int32_t NetSenderIpc::configureRequestPool(NetSenderGatewayState* client, const 
 {
     if (client == nullptr || !client->m_receiverLease || !client->m_registered || !client->m_dispatch.quiescent())
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     client->m_lastError = client->m_session.configureRequestPool(config);
     return client->m_lastError;
@@ -236,7 +266,7 @@ int32_t NetSenderIpc::configureSubmissionPools(NetSenderGatewayState* client, co
 {
     if (client == nullptr || !client->m_receiverLease || !client->m_registered || !client->m_dispatch.quiescent())
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     client->m_lastError = client->m_dispatch.submission().configurePools(pools);
     return client->m_lastError;
@@ -246,7 +276,7 @@ int32_t NetSenderIpc::configureCompression(NetSenderGatewayState* client, const 
 {
     if (client == nullptr || !client->m_receiverLease || !client->m_registered)
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     client->m_lastError = client->m_session.configureCompression(types, count);
     return client->m_lastError;
@@ -260,8 +290,9 @@ int32_t NetSenderIpc::pollGateway(NetSenderGatewayState* client)
     }
     if (client->m_dispatch.executing())
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
+    NetSenderGatewayLaunch::advance();
     return client->m_dispatch.poll() ? NI_READY : NI_OK;
 }
 
@@ -277,8 +308,7 @@ int32_t NetSenderIpc::beginRequest(NetSenderGatewayState* client, uint32_t produ
         client->m_lastError = NI_INVALID_ARGUMENT;
         return NI_INVALID_ARGUMENT;
     }
-    client->m_lastError = client->m_dispatch.submission().begin(product, type, timeoutMs, requestId);
-    return client->m_lastError;
+    return SenderSubmissionResult(client, client->m_dispatch.submission().begin(product, type, timeoutMs, requestId));
 }
 
 int32_t NetSenderIpc::postRequest(NetSenderGatewayState* client, uint64_t requestId, const uint8_t* bytes, uint32_t size)
@@ -287,8 +317,7 @@ int32_t NetSenderIpc::postRequest(NetSenderGatewayState* client, uint64_t reques
     {
         return NI_INVALID_STATE;
     }
-    client->m_lastError = client->m_dispatch.submission().send(requestId, bytes, size);
-    return client->m_lastError;
+    return SenderSubmissionResult(client, client->m_dispatch.submission().send(requestId, bytes, size));
 }
 
 int32_t NetSenderIpc::cancelRequest(NetSenderGatewayState* client, uint64_t requestId)
@@ -297,8 +326,7 @@ int32_t NetSenderIpc::cancelRequest(NetSenderGatewayState* client, uint64_t requ
     {
         return NI_INVALID_STATE;
     }
-    client->m_lastError = client->m_dispatch.submission().cancel(requestId);
-    return client->m_lastError;
+    return SenderSubmissionResult(client, client->m_dispatch.submission().cancel(requestId));
 }
 
 int32_t NetSenderIpc::postData(NetSenderGatewayState* client, const NetInterfaceFrame& frame)
@@ -307,24 +335,27 @@ int32_t NetSenderIpc::postData(NetSenderGatewayState* client, const NetInterface
     {
         return NI_INVALID_STATE;
     }
-    client->m_lastError = client->m_dispatch.submission().data(frame);
-    return client->m_lastError;
+    return SenderSubmissionResult(client, client->m_dispatch.submission().data(frame));
 }
 
 void NetSenderIpc::closeGateway(NetSenderGatewayState* client, int32_t reason)
 {
     if (client != nullptr)
     {
-        client->m_dispatch.submission().close(reason);
+        NetSenderSubmission& submission = client->m_dispatch.submission();
+        int32_t previous = NI_OK;
+        const bool firstClose = !submission.closeRequested(previous) && !client->m_session.quiescent();
+        submission.close(reason);
+        if (firstClose)
+        {
+            NetExecution::progress();
+        }
     }
 }
 
 void NetSenderIpc::uninitGateway(NetSenderGatewayState* client)
 {
-    if (client != nullptr)
-    {
-        client->m_dispatch.submission().close(0);
-    }
+    closeGateway(client, 0);
 }
 
 int32_t NetSenderIpc::destroyClient(NetSenderGatewayState*& client)
@@ -406,6 +437,10 @@ int32_t NetSenderIpc::gatewayState(NetSenderGatewayState* client, uint64_t& gene
 
 int32_t NetSenderIpc::beginSendRequest(NetSenderGatewayState* client, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t& ticket)
 {
+    if (NetSenderMemory::overlaps(&ticket, sizeof(ticket), bytes, size))
+    {
+        return SenderResult(client, NI_INVALID_ARGUMENT);
+    }
     ticket = 0;
     if (client == nullptr)
     {
@@ -413,25 +448,30 @@ int32_t NetSenderIpc::beginSendRequest(NetSenderGatewayState* client, uint64_t r
     }
     if (client->m_dispatch.executing())
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     try
     {
         const int32_t capability = client->m_session.outputState();
         if (capability < 0)
         {
-            return capability;
+            return SenderResult(client, capability);
         }
-        return client->m_dispatch.submission().sendSynchronous(requestId, bytes, size, ticket);
+        return SenderSubmissionResult(client, client->m_dispatch.submission().sendSynchronous(requestId, bytes, size, ticket));
     }
     catch (...)
     {
-        return NI_NO_MEMORY;
+        return SenderResult(client, NI_NO_MEMORY);
     }
 }
 
 int32_t NetSenderIpc::beginSendData(NetSenderGatewayState* client, const NetInterfaceFrame& frame, uint64_t& ticket)
 {
+    if (NetSenderMemory::overlaps(&ticket, sizeof(ticket), &frame, sizeof(frame)) ||
+        NetSenderMemory::overlaps(&ticket, sizeof(ticket), frame.m_payload, frame.m_payloadSize))
+    {
+        return SenderResult(client, NI_INVALID_ARGUMENT);
+    }
     ticket = 0;
     if (client == nullptr)
     {
@@ -439,20 +479,20 @@ int32_t NetSenderIpc::beginSendData(NetSenderGatewayState* client, const NetInte
     }
     if (client->m_dispatch.executing())
     {
-        return NI_INVALID_STATE;
+        return SenderResult(client, NI_INVALID_STATE);
     }
     try
     {
         const int32_t capability = client->m_session.outputState();
         if (capability < 0)
         {
-            return capability;
+            return SenderResult(client, capability);
         }
-        return client->m_dispatch.submission().dataSynchronous(frame, ticket);
+        return SenderSubmissionResult(client, client->m_dispatch.submission().dataSynchronous(frame, ticket));
     }
     catch (...)
     {
-        return NI_NO_MEMORY;
+        return SenderResult(client, NI_NO_MEMORY);
     }
 }
 
@@ -527,5 +567,6 @@ int32_t NetSenderIpc::configureDispatch(NetSenderGatewayState* client, bool para
 {
     (void)parallel;
     if (client == nullptr) { return NI_INVALID_ARGUMENT; }
-    return gatewayGeneration(client) == 0 ? NI_OK : NI_INVALID_STATE;
+    return SenderResult(client, client->m_registered && client->m_receiverLease &&
+        client->m_dispatch.quiescent() && gatewayGeneration(client) == 0 ? NI_OK : NI_INVALID_STATE);
 }

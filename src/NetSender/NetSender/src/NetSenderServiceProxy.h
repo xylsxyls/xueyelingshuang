@@ -25,6 +25,12 @@ public:
     */
     int32_t configurePools(const NetBufferPoolConfig& bodies, const LockFreeHashMapPoolConfig& records);
 
+    /** 首次接纳前设置取消宽限，默认 5000 毫秒
+    @param [in] milliseconds 非零毫秒
+    @return NI_OK、NI_INVALID_ARGUMENT 或 NI_INVALID_STATE
+    */
+    int32_t configureCancelTimeout(uint32_t milliseconds);
+
     /** 复制根请求、内部响应或根取消；正文复制失败或实际池耗尽时不提交状态
     @param [in] frame 已认证服务交付的RPC帧，正文最多1048560字节，借用到返回
     @param [in] origin 网关附加的根来源，响应及取消必须精确匹配

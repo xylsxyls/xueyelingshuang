@@ -14,7 +14,7 @@ enum NetSenderProxyPhase
     NET_SERVICE_PROXY_WAITING,
     // 响应已复制，等待交回根请求
     NET_SERVICE_PROXY_REPLY,
-    // 根已取消，最多保留五秒交付子取消
+    // 根已取消，在配置的取消宽限内尝试交付子取消，默认5000毫秒
     NET_SERVICE_PROXY_CANCEL
 };
 
@@ -40,10 +40,6 @@ public:
     /** 擦除正文及内联头，保留请求关联
     */
     void release();
-
-    /** 擦除正文后恢复未占用状态
-    */
-    void clear();
 
     /** 验证同一来源、产品及命令，不能仅用请求号授权取消或响应
     @param [in] frame 已验证的取消或响应
@@ -157,12 +153,12 @@ public:
     */
     uint32_t find(uint64_t id, bool root) const;
 
-    /** 将已准备槽位追加至FIFO并计入正文预算
+    /** 将已持有正文的记录追加至FIFO
     @param [in] index 空槽位，关联及正文已经完整构造
     */
     void append(uint32_t index);
 
-    /** 从FIFO摘除后归还预算，最后擦除正文和关联
+    /** 从FIFO摘除记录并归还其正文和记录槽
     @param [in] index 活跃槽位
     */
     void erase(uint32_t index);
@@ -193,16 +189,14 @@ public:
     std::vector<NetSenderProxySlot> m_calls;
     // 空闲编号链，UINT32_MAX表示需要增长目录
     uint32_t m_free;
+    // 已发送子请求等待取消的最长毫秒数
+    uint32_t m_cancelTimeout;
     // 首次成功接纳后不得替换实际池
     bool m_used;
     // 活跃FIFO首尾，UINT32_MAX为空
     uint32_t m_first;
     // 活跃FIFO尾槽，UINT32_MAX表示没有活跃请求
     uint32_t m_last;
-    // 已接纳记录数，仅作统计，不用于限制入队
-    uint32_t m_count;
-    // 当前独占正文总字节数，仅作统计，erase归还实际存储
-    uint64_t m_bytes;
     // 协议或服务是否仍有效；reset开始新代次
     bool m_valid;
     // 同执行者poll重入守卫，不是跨线程锁

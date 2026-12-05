@@ -76,8 +76,16 @@ public:
     */
     virtual int32_t outputState(uint64_t peer) const;
 
-private:
-    friend class NetSenderServiceGateway;
+public:
+    /** 读取所属管理链接内的出站逻辑号，供管理分发校验
+    @return 当前逻辑号；未接纳连接时为零
+    */
+    uint64_t channel() const;
+
+    /** 读取所属管理链接内的 OPEN 关联号，供管理应答分发校验
+    @return 当前请求号；未接纳连接时为零
+    */
+    uint64_t request() const;
 
     /** 交付网关管理响应，恢复调用方独立的逻辑号
     @param [in] frame 当前出站通道的认证控制帧
@@ -97,6 +105,7 @@ private:
     */
     void closed(int32_t reason, bool notifyRemote = false);
 
+private:
     /** 无分配解除借用，远端清理由所属服务poll执行
     @param [in] notifyRemote 是否需要发送逻辑关闭
     */
@@ -112,6 +121,7 @@ private:
     @return 不可调用
     */
     NetSenderServiceOutgoingTransport& operator=(const NetSenderServiceOutgoingTransport& other);
+private:
     // 借用服务状态，生命周期覆盖本对象
     NetSenderServiceGatewayState* m_owner;
     // 终态提交前摘除的借用监听者
@@ -127,3 +137,4 @@ private:
     // 单执行者重入守卫，不是跨线程同步锁
     bool m_polling;
 };
+#include "NetSenderServiceOutgoingTransport.inl"

@@ -2,17 +2,8 @@
 #include "NetSenderMacro.h"
 #include "NetSenderServiceProxyState.h"
 #include "NetInterface/NetInterfaceAPI.h"
-#include <chrono>
+#include <algorithm>
 #include <cstring>
-
-/** 取得本执行者的单调毫秒；期限不使用业务上报UTC
-@return 单调毫秒
-*/
-static uint64_t ProxyNow()
-{
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-}
 
 NetSenderServiceProxy::NetSenderServiceProxy(NetSenderService& service) :
 m_state(new NetSenderServiceProxyState(service))
@@ -24,6 +15,20 @@ NetSenderServiceProxy::~NetSenderServiceProxy()
 {
     reset();
     delete m_state;
+}
+
+int32_t NetSenderServiceProxy::configureCancelTimeout(uint32_t milliseconds)
+{
+    if (m_state->m_used || m_state->m_polling)
+    {
+        return NI_INVALID_STATE;
+    }
+    if (milliseconds == 0)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    m_state->m_cancelTimeout = milliseconds;
+    return NI_OK;
 }
 
 int32_t NetSenderServiceProxy::configurePools(const NetBufferPoolConfig& bodies, const LockFreeHashMapPoolConfig& records)
@@ -47,6 +52,8 @@ bool NetSenderServiceProxy::accept(const NetInterfaceFrame& frame, const NetInte
     {
         return true;
     }
+    // 根请求的准备、池增长和正文复制都计入调用入口的原始预算。
+    const uint64_t started = frame.m_kind == NI_REQUEST ? NetInterface::monotonicMilliseconds() : 0;
     if (origin.m_endpoint == 0)
     {
         m_state->fail();
@@ -67,7 +74,10 @@ bool NetSenderServiceProxy::accept(const NetInterfaceFrame& frame, const NetInte
             if (call.m_phase == NET_SERVICE_PROXY_WAITING)
             {
                 call.m_phase = NET_SERVICE_PROXY_CANCEL;
-                call.m_cancelUntil = ProxyNow() + 5000;
+                const uint64_t now = NetInterface::monotonicMilliseconds();
+                call.m_cancelUntil = now > UINT64_MAX - m_state->m_cancelTimeout ?
+                    UINT64_MAX : now + m_state->m_cancelTimeout;
+                NetExecution::progress();
             }
             else if (call.m_phase != NET_SERVICE_PROXY_CANCEL)
             {
@@ -105,9 +115,9 @@ bool NetSenderServiceProxy::accept(const NetInterfaceFrame& frame, const NetInte
         {
             return false;
         }
-        m_state->m_bytes += rpc.m_size;
         call.m_phase = NET_SERVICE_PROXY_REPLY;
         call.m_status = rpc.m_value;
+        NetExecution::progress();
         return true;
     }
     if (rpc.m_parent != 0 || m_state->find(frame.m_requestId, true) != UINT32_MAX)
@@ -125,9 +135,10 @@ bool NetSenderServiceProxy::accept(const NetInterfaceFrame& frame, const NetInte
     call.m_root = frame.m_requestId;
     call.m_product = frame.m_productId;
     call.m_type = frame.m_messageType;
-    call.m_deadline = ProxyNow() + rpc.m_value;
+    call.m_deadline = started > UINT64_MAX - rpc.m_value ? UINT64_MAX : started + rpc.m_value;
     call.m_phase = NET_SERVICE_PROXY_QUEUED;
     m_state->append(index);
+    NetExecution::progress();
     return true;
 }
 
@@ -139,11 +150,12 @@ void NetSenderServiceProxy::poll()
     }
     m_state->m_polling = true;
     bool blocked = false;
+    uint64_t earliest = UINT64_MAX;
     for (uint32_t index = m_state->m_first; m_state->m_valid && index != UINT32_MAX;)
     {
         const uint32_t next = m_state->call(index).m_next;
         NetInterfaceFrame frame = {};
-        const uint64_t now = ProxyNow();
+        const uint64_t now = NetInterface::monotonicMilliseconds();
         const bool queued = m_state->call(index).m_phase == NET_SERVICE_PROXY_QUEUED;
         if (!(blocked && queued && now < m_state->call(index).m_deadline) && m_state->prepare(index, now, frame))
         {
@@ -161,7 +173,17 @@ void NetSenderServiceProxy::poll()
             if (!m_state->m_valid) { break; }
             blocked = m_state->finish(index, result) || blocked;
         }
+        if (m_state->m_valid && m_state->m_calls[index].m_value)
+        {
+            const NetSenderProxyCall& pending = m_state->call(index);
+            const uint64_t expiry = pending.m_phase == NET_SERVICE_PROXY_CANCEL ? pending.m_cancelUntil : pending.m_deadline;
+            earliest = (std::min)(earliest, expiry);
+        }
         index = next;
+    }
+    if (m_state->m_valid && earliest != UINT64_MAX)
+    {
+        NetExecution::deadline(earliest, NetInterface::monotonicMilliseconds());
     }
     m_state->m_polling = false;
 }

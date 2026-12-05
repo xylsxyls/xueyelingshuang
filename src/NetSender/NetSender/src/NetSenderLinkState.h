@@ -11,12 +11,15 @@ class NetSenderLinkPeer
 public:
     /** 创建独占管理状态
     @param [in] options 已复制配置
+    @param [in] pools 本链路的管理TLS及输出记录配置
     */
-    explicit NetSenderLinkPeer(const NetInterfaceLinkOptions& options);
+    NetSenderLinkPeer(const NetInterfaceLinkOptions& options, const NetInterfaceLinkPools& pools);
 
 public:
     // 本代管理认证、控制帧与透明数据状态；只由所属poll执行者访问
     NetInterfaceLink m_link;
+    // 首次管理协议推进确定的总认证截止；零表示尚未推进，ready 后不再检查。
+    uint64_t m_handshakeDeadline;
     // 下层已报告连接就绪，允许推进管理握手
     bool m_connected;
     // 已向监听者报告本代认证就绪，防止重复通知
@@ -25,8 +28,12 @@ public:
     bool m_closing;
     // 原始运输已经收敛；保留协议状态到已接纳输入排空
     bool m_closed;
-    // 上层首次拒绝输入的单调毫秒；0表示当前未背压，连续5秒后关闭
-    uint64_t m_blockedSince;
+    // 已由本代接纳、尚未转交原始运输的 NTW3 业务记录数。
+    size_t m_pendingRecords;
+    // 已有输出先于待重试的管理 CLOSE，暂缓新增业务记录直至前缀交付。
+    bool m_waitingClose;
+    // 当前有序输入首次拒收后的单调截止毫秒；零表示尚未拒收。
+    uint64_t m_inputDeadline;
     // 本代保存的关闭原因，原始运输失败优先保留
     int32_t m_reason;
 };
@@ -50,6 +57,17 @@ public:
     @return NI_OK或错误
     */
     int32_t configure(const NetInterfaceLinkOptions& options, NetLinkTransportListener* listener);
+
+    /** 创建唯一的出站代次，返回前该代次已复制所需身份
+    @param [in] pid 目标本机进程
+    @param [out] peer 成功的代次，失败为0
+    @return NI_OK或启动错误
+    */
+    int32_t connectPeer(int32_t pid, uint64_t& peer);
+
+    /** 擦除配置拥有的私钥，并撤销配置中的借用指针
+    */
+    void wipePrivateKey();
 
     /** 有界推进一代管理状态，不处理业务明文
     @param [in] id 代次
@@ -80,7 +98,7 @@ public:
     */
     virtual bool onRawLocalRecord(uint64_t peer, const NetInterfaceTunnelRecord& record);
 
-    /** 记录原始运输终态，保留已接纳输入供后续poll排空
+    /** 记录原始运输终态；已连接代次继续排空已接纳输入，未连接代次直接回收
     @param [in] peer 原运输代次，未知或已关闭代次忽略
     @param [in] reason 下层关闭原因
     */
@@ -89,6 +107,12 @@ public:
 public:
     // 拥有的底层透明运输适配，生命周期覆盖全部管理通道
     NetSenderLocal m_raw;
+    // 每个管理代次构造时独立应用的配置
+    std::unique_ptr<NetInterfaceLinkPools> m_linkPools;
+    // 每轮各方向的工作步数
+    uint32_t m_steps;
+    // 持续业务背压的毫秒期限
+    uint32_t m_backpressureMs;
     // 借用宿主监听者，必须存活到shutdown返回
     NetLinkTransportListener* m_listener;
     // 校验后的身份配置；字符串和凭据指向本状态拥有的副本
@@ -97,7 +121,7 @@ public:
     std::string m_name;
     // 本端节点证书副本；非NODE角色不保留该证书
     std::vector<uint8_t> m_certificate;
-    // 本端身份私钥副本，析构前主动擦除
+    // 配置拥有的私钥，出站构造结束或监听停止后主动擦除
     std::vector<uint8_t> m_privateKey;
     // 服务角色声明的独占副本
     std::vector<uint8_t> m_claims;
@@ -105,7 +129,7 @@ public:
     std::unique_ptr<NetObjectPool<NetSenderLinkPeer>> m_peerPool;
     // 运输代次到独占管理状态；删除前等待原始运输关闭及输入收敛
     std::map<uint64_t, NetObjectReference<NetSenderLinkPeer>> m_peers;
-    // 已消费一次配置机会，失败后不复用半初始化状态
+    // 正在校验或已通过身份检查；校验失败恢复为空闲，运输启动后只供本次使用
     bool m_started;
     // 停止接纳标志；回调中只标记，外层poll退出后收敛
     bool m_stopping;

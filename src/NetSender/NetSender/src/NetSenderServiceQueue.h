@@ -34,8 +34,8 @@ public:
     uint64_t m_endpoint;
     // 首次进入本库队列的时刻，背压重试不刷新
     uint64_t m_created;
-    // 首次接收背压的时刻，0表示尚未背压
-    uint64_t m_blocked;
+    // 本条记录首次拒收后的单调截止毫秒，零表示尚未背压。
+    uint64_t m_deliveryDeadline;
     // 可选的直接目标物理通道，0时按端点映射
     uint64_t m_channel;
     // 队列或空闲链中的后继；UINT32_MAX表示末尾
@@ -100,13 +100,6 @@ public:
     */
     int32_t push(uint32_t lane, uint64_t endpoint, const NetInterfaceFrame& frame,
         const NetInterfaceOrigin& origin, uint64_t now);
-
-    /** 实际预申请相同大小的广播项并立即归还，不承诺后续重入操作后仍有容量
-    @param [in] count 新增条数
-    @param [in] bytes 相同长度消息的合计正文大小；必须能被count整除
-    @return NI_OK、真实池容量或分配错误；结果不是后续操作的存储预留
-    */
-    int32_t room(uint32_t count, uint64_t bytes);
 
     /** 查看指定队列第一项
     @param [in] lane 0至2

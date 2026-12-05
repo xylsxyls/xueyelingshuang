@@ -58,7 +58,7 @@ static LockFreeHashMapPoolConfig NetLocalHubPool()
 }
 
 NetSenderLocalHub::NetSenderLocalHub() :
-m_slots(new NetObjectPool<NetSenderLocalHubSlot>(NetLocalHubPool())), m_first(nullptr), m_ownership(NET_LOCAL_HUB_IDLE)
+m_first(nullptr), m_ownership(NET_LOCAL_HUB_IDLE)
 {
 
 }
@@ -74,9 +74,46 @@ NetSenderLocalHub::~NetSenderLocalHub()
     }
 }
 
+int32_t NetSenderLocalHub::configureReceiver(const NetSenderReceiverConfig& config)
+{
+    const uint64_t stage = m_ownership.load();
+    if (stage != NET_LOCAL_HUB_IDLE && stage != NET_LOCAL_HUB_REGISTERED)
+    {
+        return NI_INVALID_STATE;
+    }
+    const int64_t maximum = static_cast<int64_t>(config.m_initial) +
+        static_cast<int64_t>(config.m_increment) * config.m_rounds;
+    if (config.m_bytes < kNetSenderLocalReceiveBytes || config.m_bytes == INT32_MAX ||
+        config.m_initial < 1 || config.m_initial > 0xffffff || config.m_threshold < 0 ||
+        config.m_increment < 0 || config.m_idleSeconds < 0 || config.m_rounds < -1 ||
+        (config.m_increment == 0) != (config.m_rounds == 0) || maximum > 0xffffff)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    uint64_t expected = stage;
+    if (!m_ownership.compare_exchange_strong(expected, NET_LOCAL_HUB_STARTING))
+    {
+        return NI_INVALID_STATE;
+    }
+    m_receiver = config;
+    m_ownership.store(stage);
+    return NI_OK;
+}
+
 int32_t NetSenderLocalHub::configurePool(const LockFreeHashMapPoolConfig& config)
 {
-    if (m_ownership.load() != NET_LOCAL_HUB_IDLE) { return NI_INVALID_STATE; }
+    uint64_t expected = NET_LOCAL_HUB_IDLE;
+    if (!m_ownership.compare_exchange_strong(expected, NET_LOCAL_HUB_STARTING))
+    {
+        return NI_INVALID_STATE;
+    }
+    const int32_t result = replacePool(config);
+    m_ownership.store(NET_LOCAL_HUB_IDLE);
+    return result;
+}
+
+int32_t NetSenderLocalHub::replacePool(const LockFreeHashMapPoolConfig& config)
+{
     try
     {
         std::unique_ptr<NetObjectPool<NetSenderLocalHubSlot>> prepared(new NetObjectPool<NetSenderLocalHubSlot>(config));
@@ -185,6 +222,26 @@ void NetSenderLocalHub::detach(NetSenderLocalInbox* inbox)
     stopUnused();
 }
 
+/** 在启动事务或有效租约保护下检查本进程接收器的实际单包上限
+@return NI_OK、NI_INVALID_STATE 未就绪或 NI_BUFFER_TOO_SMALL 放不下最大 NIP2 包
+*/
+static int32_t NetLocalReceiverStatus()
+{
+    try
+    {
+        ProcessWork& work = ProcessWork::instance();
+        if (work.receiveBufferCount() == 0)
+        {
+            return NI_INVALID_STATE;
+        }
+        return work.receivePayloadLimit() < kNetSenderLocalReceiveBytes - 12 ? NI_BUFFER_TOO_SMALL : NI_OK;
+    }
+    catch (...)
+    {
+        return NI_INVALID_STATE;
+    }
+}
+
 int32_t NetSenderLocalHub::prepare(bool external)
 {
     uint64_t state = m_ownership.load();
@@ -193,6 +250,19 @@ int32_t NetSenderLocalHub::prepare(bool external)
     for (;;)
     {
         const uint64_t phase = state & 7;
+        if (state == NET_LOCAL_HUB_STOP_RETRY)
+        {
+            if (!m_ownership.compare_exchange_strong(state, NET_LOCAL_HUB_STOPPING))
+            {
+                continue;
+            }
+            if (!stopManaged())
+            {
+                return NI_INVALID_STATE;
+            }
+            state = m_ownership.load();
+            continue;
+        }
         if (external && phase == NET_LOCAL_HUB_EXTERNAL)
         {
             return NI_OK;
@@ -206,22 +276,7 @@ int32_t NetSenderLocalHub::prepare(bool external)
             if (m_ownership.compare_exchange_weak(state, state + 8))
             {
                 // 先取得租约再读接收器，防止最后release并发uninit期间读取其配置。
-                int32_t checked = NI_OK;
-                try
-                {
-                    if (ProcessWork::instance().receiveBufferCount() == 0)
-                    {
-                        checked = NI_INVALID_STATE;
-                    }
-                    else if (ProcessWork::instance().receivePayloadCapacity() < kNetSenderLocalReceiveBytes - 12)
-                    {
-                        checked = NI_BUFFER_TOO_SMALL;
-                    }
-                }
-                catch (...)
-                {
-                    checked = NI_INVALID_STATE;
-                }
+                const int32_t checked = NetLocalReceiverStatus();
                 if (checked != NI_OK)
                 {
                     release();
@@ -242,7 +297,17 @@ int32_t NetSenderLocalHub::prepare(bool external)
         }
         NetLocalHubContention(retries);
     }
+    if (!m_slots)
+    {
+        const int32_t prepared = replacePool(NetLocalHubPool());
+        if (prepared != NI_OK)
+        {
+            m_ownership.store(state);
+            return prepared;
+        }
+    }
     int32_t result = NI_INVALID_STATE;
+    bool managedStart = false;
     try
     {
         if (ProcessWork::instance().receiveBufferCount() == 0)
@@ -251,13 +316,35 @@ int32_t NetSenderLocalHub::prepare(bool external)
             {
                 registered = ProcessWork::instance().addProcessReceiveCallback(this);
             }
-            result = !registered ? NI_NO_MEMORY :
-                (external || ProcessWork::instance().initReceive(kNetSenderLocalReceiveBytes, 64) ? NI_OK : NI_INVALID_STATE);
+            if (!registered)
+            {
+                result = NI_NO_MEMORY;
+            }
+            else if (external)
+            {
+                result = NI_OK;
+            }
+            else
+            {
+                managedStart = true;
+                if (ProcessWork::instance().initReceive(m_receiver.m_bytes, m_receiver.m_initial,
+                    m_receiver.m_threshold, m_receiver.m_increment, m_receiver.m_idleSeconds, m_receiver.m_rounds))
+                {
+                    result = NetLocalReceiverStatus();
+                }
+            }
         }
     }
     catch (...)
     {
         result = NI_NO_MEMORY;
+    }
+    if (managedStart && result != NI_OK)
+    {
+        // 自管初始化即使失败也可能仍持有接收区和线程，由同一归属负责延后回收。
+        m_ownership.store(NET_LOCAL_HUB_STOPPING);
+        stopManaged();
+        return result;
     }
     // STARTING期间其他调用立即拒绝；只有本事务可以发布启动结果。
     m_ownership.store(result == NI_OK ? (external ? NET_LOCAL_HUB_EXTERNAL : NET_LOCAL_HUB_MANAGED + 8) :
@@ -302,27 +389,54 @@ void NetSenderLocalHub::release()
     stopUnused();
 }
 
+int32_t NetSenderLocalHub::pollCleanup()
+{
+    uint64_t state = m_ownership.load();
+    if (state == NET_LOCAL_HUB_REGISTERED)
+    {
+        if (!m_ownership.compare_exchange_strong(state, NET_LOCAL_HUB_STOPPING)) { return NI_READY; }
+        if (ProcessWork::instance().receiveBufferCount() != 0)
+        {
+            m_ownership.store(NET_LOCAL_HUB_REGISTERED);
+            return NI_READY;
+        }
+        return stopManaged() ? NI_OK : NI_READY;
+    }
+    if (state == NET_LOCAL_HUB_STOP_RETRY || state == NET_LOCAL_HUB_MANAGED)
+    {
+        stopUnused();
+        state = m_ownership.load();
+    }
+    return state == NET_LOCAL_HUB_STOP_RETRY || state == NET_LOCAL_HUB_STOPPING ? NI_READY : NI_OK;
+}
+
 void NetSenderLocalHub::stopUnused()
 {
-    uint64_t state = NET_LOCAL_HUB_MANAGED;
+    uint64_t state = m_ownership.load();
+    if (state != NET_LOCAL_HUB_MANAGED && state != NET_LOCAL_HUB_STOP_RETRY)
+    {
+        return;
+    }
     if (!m_ownership.compare_exchange_strong(state, NET_LOCAL_HUB_STOPPING))
     {
         return;
     }
+    stopManaged();
+}
+
+bool NetSenderLocalHub::stopManaged()
+{
+    bool stopped = false;
     try
     {
-        ProcessWork::instance().uninitReceive();
+        stopped = ProcessWork::instance().uninitReceiveCallback(this);
     }
     catch (...)
     {
-        // 未确认停止时保持STOPPING，不能把未知接收器让给新实例。
-        return;
+        // 保留接收器归属，交给后续生命周期调用重试。
     }
-    // 依赖的关闭接口可能拒绝回调内自回收；未确认任务收敛时不能开放下一代。
-    if (ProcessWork::instance().receiveBufferCount() == 0)
-    {
-        m_ownership.store(NET_LOCAL_HUB_IDLE);
-    }
+    m_ownership.store(stopped ? NET_LOCAL_HUB_IDLE : NET_LOCAL_HUB_STOP_RETRY);
+    return stopped;
 }
 
 void NetSenderLocalHub::receive(int32_t sendPid, const char* bytes, int32_t size, MessageType type)
