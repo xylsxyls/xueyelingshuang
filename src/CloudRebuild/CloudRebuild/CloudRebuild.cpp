@@ -188,6 +188,53 @@ static bool BuildEnvironment(const char* name, const std::string& value)
 #endif
 }
 
+#ifdef _WIN32
+/** Git sh 可能恢复共享控制台的输出模式，在实际输出彩色日志前重新启用 VT。 */
+static bool EnableBuildConsoleColor(HANDLE handle)
+{
+    DWORD mode = 0;
+    const DWORD virtualTerminalProcessing = 0x0004;
+    return GetConsoleMode(handle, &mode) &&
+        ((mode & virtualTerminalProcessing) != 0 || SetConsoleMode(handle, mode | virtualTerminalProcessing));
+}
+
+/** 识别 Git Bash/mintty 的终端输出管道，重定向到普通管道或文件时保持纯文本。 */
+static bool IsBuildTerminalPipe(HANDLE handle)
+{
+    struct { DWORD length; wchar_t name[512]; } info = {};
+    if (GetFileType(handle) != FILE_TYPE_PIPE ||
+        !GetFileInformationByHandleEx(handle, FileNameInfo, &info, sizeof(info)) ||
+        info.length > sizeof(info.name))
+    {
+        return false;
+    }
+    std::wstring name(info.name, info.length / sizeof(wchar_t));
+    name.erase(0, name.find_last_of(L'\\') + 1);
+    if (name.compare(0, 5, L"msys-") != 0 && name.compare(0, 7, L"cygwin-") != 0) return false;
+    const size_t pty = name.find(L"-pty");
+    if (pty == std::wstring::npos) return false;
+    const size_t suffix = name.find_first_not_of(L"0123456789", pty + 4);
+    return suffix != std::wstring::npos && suffix > pty + 4 &&
+        name.compare(suffix, std::wstring::npos, L"-to-master") == 0;
+}
+
+/** 依据本阶段最终输出目标选择颜色；中间依赖管道继承外层已经做出的选择。 */
+static bool PrepareBuildLog(DWORD stream, bool detect)
+{
+    const HANDLE handle = GetStdHandle(stream);
+    const char* term = std::getenv("TERM");
+    const bool permitted = std::getenv("NO_COLOR") == nullptr && (term == nullptr || std::string(term) != "dumb");
+    if (!detect)
+    {
+        const char* color = std::getenv("CLOUD_REBUILD_COLOR");
+        if (permitted && color != nullptr && std::string(color) == "1") EnableBuildConsoleColor(handle);
+        return true;
+    }
+    const bool enabled = permitted && (EnableBuildConsoleColor(handle) || IsBuildTerminalPipe(handle));
+    return BuildEnvironment("CLOUD_REBUILD_COLOR", enabled ? "1" : "0");
+}
+#endif
+
 /** 执行before并通过匿名管道读取stdout，日志转发到stderr；所有退出路径回收句柄和子进程
 @param [in] command 可执行文件及独立参数，不交给命令解释器拼接
 @param [out] records 仅包含带协议前缀的记录；总量最多4MiB
@@ -327,6 +374,8 @@ static int CaptureBefore(const std::vector<std::string>& command, std::vector<st
             {
                 // stderr只转发，不把其中类似协议前缀的诊断误当作依赖声明。
                 // 保留原始换行，不能经CRT文本模式把每层CRLF重复扩成CRCRLF。
+                if (std::find(errors, errors + received, '\x1b') != errors + received)
+                    EnableBuildConsoleColor(GetStdHandle(STD_ERROR_HANDLE));
                 std::fflush(stderr);
                 DWORD offset = 0;
                 while (offset < received)
@@ -408,6 +457,9 @@ static int CaptureBefore(const std::vector<std::string>& command, std::vector<st
             }
             else
             {
+#ifdef _WIN32
+                if (pending.find('\x1b') != std::string::npos) EnableBuildConsoleColor(GetStdHandle(STD_ERROR_HANDLE));
+#endif
                 std::fprintf(stderr, "%s%s\n", pending.c_str(), truncated ? " [line truncated]" : "");
                 std::fflush(stderr);
             }
@@ -421,6 +473,9 @@ static int CaptureBefore(const std::vector<std::string>& command, std::vector<st
     }
     else if (!pending.empty())
     {
+#ifdef _WIN32
+        if (pending.find('\x1b') != std::string::npos) EnableBuildConsoleColor(GetStdHandle(STD_ERROR_HANDLE));
+#endif
         std::fprintf(stderr, "%s\n", pending.c_str());
     }
 #ifdef _WIN32
@@ -831,28 +886,8 @@ static int RunWasmBuild(int argc, char** argv, bool& handled)
 static int RunMain(int argc, char** argv)
 {
 #ifdef _WIN32
-    // 仅最外层决定终端颜色；子构建继承选择并把颜色标记写入日志文本。
-    if (std::getenv("CLOUD_REBUILD_COLOR") == nullptr)
-    {
-        const char* term = std::getenv("TERM");
-        DWORD mode = 0;
-        HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-        bool color = false;
-        if (std::getenv("NO_COLOR") == nullptr && (term == nullptr || std::string(term) != "dumb"))
-        {
-            if (GetConsoleMode(output, &mode))
-            {
-                color = SetConsoleMode(output, mode | 4) != 0;
-                HANDLE diagnostic = GetStdHandle(STD_ERROR_HANDLE);
-                if (GetConsoleMode(diagnostic, &mode)) SetConsoleMode(diagnostic, mode | 4);
-            }
-            else
-            {
-                color = GetFileType(output) == FILE_TYPE_PIPE && std::getenv("MSYSTEM") != nullptr && term != nullptr;
-            }
-        }
-        if (!BuildEnvironment("CLOUD_REBUILD_COLOR", color ? "1" : "0")) return 2;
-    }
+    const bool detectColor = std::getenv("CLOUD_REBUILD_COLOR") == nullptr;
+    if (!PrepareBuildLog(STD_ERROR_HANDLE, detectColor)) return 2;
 #endif
     if (argc == 7 && std::string(argv[1]) == "--before")
     {
@@ -1034,6 +1069,7 @@ static int RunMain(int argc, char** argv)
     const std::string quotedPython = MARK(std::string(python));
     const std::string quotedScript = MARK(pyPath);
     const char* arguments[] = { quotedPython.c_str(), quotedScript.c_str(), bit.c_str(), dlllib.c_str(), debugRelease.c_str(), nullptr };
+    if (!PrepareBuildLog(STD_OUTPUT_HANDLE, detectColor)) return 2;
     const intptr_t buildStatus = _spawnvp(_P_WAIT, python, arguments);
     if (buildStatus != 0)
     {
