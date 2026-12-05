@@ -14,7 +14,8 @@ bool NetInterfaceCompression::supports(const NetInterfaceFrame& frame)
         (frame.m_messageType < NI_FILE_OPEN_UPLOAD || frame.m_messageType > NI_FILE_REVOKE_SCOPE);
 }
 
-int32_t NetInterfaceCompression::encode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required,
+/** 按选定帧格式编码白名单RPC；容量不足时返回该格式所需的实际长度。 */
+static int32_t EncodeRpcFrame(bool fixed, const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required,
     uint32_t minPayload, int32_t level)
 {
     if (NetInterfaceFileGuard::overlapsFrameLength(frame, output, capacity, required))
@@ -23,12 +24,14 @@ int32_t NetInterfaceCompression::encode(const NetInterfaceFrame& frame, uint8_t*
     }
     required = 0;
     if (level < 0 || level > 9 || (output == nullptr && capacity != 0)) { return NI_INVALID_ARGUMENT; }
+    typedef int32_t (*FrameEncoder)(const NetInterfaceFrame&, uint8_t*, uint32_t, uint32_t&);
+    const FrameEncoder encode = fixed ? static_cast<FrameEncoder>(&NetInterface::fixedEncode) : &NetInterface::encodeCompact;
     uint32_t raw = 0;
-    const int32_t validation = NetInterface::encode(frame, nullptr, 0, raw);
+    const int32_t validation = encode(frame, nullptr, 0, raw);
     if (validation != NI_BUFFER_TOO_SMALL) { return validation; }
-    if (!supports(frame) || frame.m_payloadSize == 0 || frame.m_payloadSize < minPayload)
+    if (!NetInterfaceCompression::supports(frame) || frame.m_payloadSize == 0 || frame.m_payloadSize < minPayload)
     {
-        return NetInterface::encode(frame, output, capacity, required);
+        return encode(frame, output, capacity, required);
     }
     try
     {
@@ -44,18 +47,39 @@ int32_t NetInterfaceCompression::encode(const NetInterfaceFrame& frame, uint8_t*
         if (status != COMPRESS_OK) { return status == COMPRESS_NO_MEMORY ? NI_NO_MEMORY : NI_PROTOCOL_ERROR; }
         if (size + 8 > frame.m_payloadSize - frame.m_payloadSize / 12)
         {
-            return NetInterface::encode(frame, output, capacity, required);
+            return encode(frame, output, capacity, required);
         }
-        if (capacity >= NET_INTERFACE_HEADER_SIZE + size + 8 && NetInterfaceFileGuard::overlap(frame.m_payload,
-            frame.m_payloadSize, output, NET_INTERFACE_HEADER_SIZE + size + 8)) { return NI_INVALID_ARGUMENT; }
         NetInterfaceFrame compressed = frame;
         compressed.m_payload = zipped.data();
         compressed.m_payloadSize = static_cast<uint32_t>(size + 8);
-        const int32_t result = NetInterface::encode(compressed, output, capacity, required);
-        if (result == NI_OK) { output[31] = 1; }
+        const int32_t measured = encode(compressed, nullptr, 0, required);
+        if (measured != NI_BUFFER_TOO_SMALL || capacity < required) { return measured; }
+        if (NetInterfaceFileGuard::overlap(frame.m_payload, frame.m_payloadSize, output, required))
+        {
+            required = 0;
+            return NI_INVALID_ARGUMENT;
+        }
+        const int32_t result = encode(compressed, output, capacity, required);
+        if (result == NI_OK)
+        {
+            if (fixed) { output[31] = 1; }
+            else { output[0] = 0xe5; } // 完整紧凑头，正文为NZC2。
+        }
         return result;
     }
     catch (...) { return NI_NO_MEMORY; }
+}
+
+int32_t NetInterfaceCompression::encode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required,
+    uint32_t minPayload, int32_t level)
+{
+    return EncodeRpcFrame(false, frame, output, capacity, required, minPayload, level);
+}
+
+int32_t NetInterfaceCompression::fixedEncode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required,
+    uint32_t minPayload, int32_t level)
+{
+    return EncodeRpcFrame(true, frame, output, capacity, required, minPayload, level);
 }
 
 int32_t NetInterfaceCompression::decode(const uint8_t* input, uint32_t size, uint32_t limit, uint8_t*& output, uint32_t& length)

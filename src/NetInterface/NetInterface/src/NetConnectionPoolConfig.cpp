@@ -10,7 +10,8 @@ m_controlBurst(32),
 m_controlPayloadLimit(4096),
 m_progressFrameBudget(512),
 m_progressStepBudget(64),
-m_compressionLevel(1)
+m_compressionLevel(1),
+m_fixedFrameHeaders(false)
 {
     m_dataRecords.initialCapacity = 128;
     m_dataRecords.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetConnectionWrite>>);

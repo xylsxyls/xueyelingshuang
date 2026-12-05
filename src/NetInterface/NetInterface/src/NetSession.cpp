@@ -310,7 +310,7 @@ bool NetSession::onFrame(uint64_t peer, const NetInterfaceFrame& frame)
             close(NI_TIMEOUT);
             return true;
         }
-        const int32_t compact = m_state->m_channel->configureCompact(m_state->m_peer, (fields[1] & 16) != 0);
+        const int32_t compact = (fields[1] & 16) != 0 ? m_state->m_channel->configureCompact(m_state->m_peer, true) : NI_OK;
         if (!m_state->m_active || m_state->m_localClose || m_state->m_generation != generation)
         {
             return true;

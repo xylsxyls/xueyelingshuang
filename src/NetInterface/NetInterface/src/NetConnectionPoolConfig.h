@@ -27,6 +27,10 @@ public:
     uint32_t m_progressStepBudget;
     // 发送端Zstandard等级0至9，默认1，0使用Compress的默认等级
     int32_t m_compressionLevel;
+    // 兼容旧端时才选用32字节固定头，包括该连接的首帧和压缩RPC。
+    bool m_fixedFrameHeaders;
+    /** 在连接初始化前选择固定头兼容模式。 */
+    void fixedUseFrameHeaders() { m_fixedFrameHeaders = true; }
 
 public:
     /** 默认物理记录预算各约8MiB；正文按大小类增长，无附加帧数阈值

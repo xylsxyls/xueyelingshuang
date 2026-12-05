@@ -31,7 +31,8 @@ NetInterfaceConnection(options, payloadLimit, pools, CEncodeDecodeTlsQueueLimits
 
 NetInterfaceConnection::NetInterfaceConnection(const NetInterfaceTlsOptions& options, uint32_t payloadLimit,
     const NetConnectionPoolConfig& pools, const CEncodeDecodeTlsQueueLimits& limits) :
-m_compact(false),
+m_compact(!pools.m_fixedFrameHeaders),
+m_fixedFrameHeaders(pools.m_fixedFrameHeaders),
 m_previousCompactData(),
 m_tls(options, limits),
 m_decoder(payloadLimit),
@@ -49,6 +50,7 @@ m_progressStepBudget(pools.m_progressStepBudget),
 m_compressionMinPayload(pools.m_compressionMinPayload),
 m_compressionLevel(pools.m_compressionLevel)
 {
+    m_decoder.allowCompact(m_compact);
     if (m_error == 0)
     {
         m_error = m_decoder.configureDecoderRetention(pools.m_decoderRetentionBytes);
@@ -89,6 +91,8 @@ int32_t NetInterfaceConnection::configurePools(const NetConnectionPoolConfig& co
         if (result == NI_OK)
         {
             m_queue.swap(replacement);
+            m_fixedFrameHeaders = config.m_fixedFrameHeaders;
+            configureCompact(!m_fixedFrameHeaders);
             m_controlPayloadLimit = config.m_controlPayloadLimit;
             m_progressFrameBudget = config.m_progressFrameBudget;
             m_progressStepBudget = config.m_progressStepBudget;
@@ -272,7 +276,7 @@ int32_t NetInterfaceConnection::send(const NetInterfaceFrame& frame)
     uint32_t required = 0;
     const bool compress = NetInterfaceCompression::supports(frame) &&
         std::binary_search(m_compressionTypes.begin(), m_compressionTypes.end(), frame.m_messageType);
-    const bool compact = m_compact && !compress;
+    const bool compact = m_compact;
     // 只在不存在待发前缀时使用TLS已有存储；短DATA不再逐帧申请/释放中转记录。
     // TLS最多转换一条已满记录，不创建额外缓冲池；容量不足时完整回退，不能重复发送部分帧。
     if (compact && frame.m_kind == NI_DATA && frame.m_payloadSize <= 64 && m_queue->empty())
@@ -321,7 +325,7 @@ int32_t NetInterfaceConnection::send(const NetInterfaceFrame& frame)
             (accepted < 0 ? accepted : NI_INVALID_STATE);
     }
     const int32_t validation = compact ? NetInterfaceCompact::encode(frame, nullptr, 0, required, &m_previousCompactData) :
-        NetInterface::encode(frame, nullptr, 0, required);
+        NetInterface::fixedEncode(frame, nullptr, 0, required);
     if (validation != NI_BUFFER_TOO_SMALL)
     {
         return validation;
@@ -338,10 +342,17 @@ int32_t NetInterfaceConnection::send(const NetInterfaceFrame& frame)
     // 编码失败可能留下前缀，租约析构必须擦除本次编码可写的全部区域。
     write->m_size = required;
     const uint32_t capacity = required;
-    const int32_t result = compress ? NetInterfaceCompression::encode(frame, write->m_buffer.data(), capacity, required,
-        m_compressionMinPayload, m_compressionLevel) :
-        (compact ? NetInterfaceCompact::encode(frame, write->m_buffer.data(), capacity, required, &m_previousCompactData) :
-        NetInterface::encode(frame, write->m_buffer.data(), capacity, required));
+    int32_t result;
+    if (compress)
+    {
+        result = compact ? NetInterfaceCompression::encode(frame, write->m_buffer.data(), capacity, required, m_compressionMinPayload, m_compressionLevel) :
+            NetInterfaceCompression::fixedEncode(frame, write->m_buffer.data(), capacity, required, m_compressionMinPayload, m_compressionLevel);
+    }
+    else
+    {
+        result = compact ? NetInterfaceCompact::encode(frame, write->m_buffer.data(), capacity, required, &m_previousCompactData) :
+            NetInterface::fixedEncode(frame, write->m_buffer.data(), capacity, required);
+    }
     if (result != NI_OK)
     {
         return result;
@@ -495,6 +506,7 @@ int32_t NetInterfaceConnection::outputState() const
 
 void NetInterfaceConnection::configureCompact(bool enabled)
 {
+    enabled = enabled && !m_fixedFrameHeaders;
     if (m_compact != enabled)
     {
         m_previousCompactData = NetInterfaceFrame();

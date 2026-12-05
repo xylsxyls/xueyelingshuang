@@ -184,14 +184,16 @@ public:
     */
     int32_t configureCompression(const uint32_t* types, uint32_t count, bool negotiated);
 
-    /** 协商完成后由owner启用紧凑帧，不重编码已排队的帧
-    @param [in] enabled 对端已经明确同意紧凑格式
+    /** 由owner选择后续帧的格式，默认从首帧启用紧凑头；已排队的帧保持原编码
+    @param [in] enabled true 使用紧凑头，false 使用固定头。显式固定头连接始终保持固定格式
     */
     void configureCompact(bool enabled);
 
 private:
-    // 当前新发帧是否使用协商后的紧凑头
+    // 当前新发帧是否使用紧凑头
     bool m_compact;
+    // 显式固定模式在重新协商时也维持同一连接格式。
+    bool m_fixedFrameHeaders;
     // 同方向已接纳的最近紧凑DATA元数据，失败不推进，不保存正文指针
     NetInterfaceFrame m_previousCompactData;
     // 独占TLS会话；不拥有外部网络。

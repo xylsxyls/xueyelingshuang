@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "NetInterfaceTypes.h"
 
-/** NIF2应用压缩扩展；TLS本身不压缩，仅显式白名单的公开RPC可以启用。
+/** 应用帧压缩扩展，默认使用紧凑头，可显式选择NIF2固定头；TLS本身不压缩，仅显式白名单的公开RPC可以启用。
 */
 class NetInterfaceAPI NetInterfaceCompression
 {
@@ -22,6 +22,10 @@ public:
     @return NI_OK编码完成，NI_BUFFER_TOO_SMALL需更大输出，或其他NI错误
     */
     static int32_t encode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required,
+        uint32_t minPayload, int32_t level);
+
+    /** 显式以固定帧头输出压缩或原始RPC，参数与encode一致。 */
+    static int32_t fixedEncode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required,
         uint32_t minPayload, int32_t level);
 
     /** 先校验声明的原长，再有界解压；输出仅由同模块delete[]释放

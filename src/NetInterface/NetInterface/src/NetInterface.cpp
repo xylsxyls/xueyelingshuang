@@ -197,7 +197,7 @@ NetInterface::NetInterface(uint32_t payloadLimit) :
 m_payloadLimit(payloadLimit),
 m_retentionLimit((std::min)(payloadLimit, static_cast<uint32_t>(NET_INTERFACE_DEFAULT_DECODER_RETENTION))),
 m_compressionAllowed(false),
-m_compactAllowed(false),
+m_compactAllowed(true),
 m_headerReady(false),
 m_compressed(false),
 m_headerSize(0),
@@ -249,10 +249,14 @@ void NetInterface::writeNumber(uint8_t* bytes, uint64_t value, uint32_t width)
 
 int32_t NetInterface::prepareHeader()
 {
-    if (m_header[0] == 0xe3 || m_header[0] == 0xe4 || (m_header[0] & 0xc0) == 0x80)
+    if (m_header[0] == 0xe5 || m_header[0] == 0xe3 || m_header[0] == 0xe4 || (m_header[0] & 0xc0) == 0x80)
     {
         // feed已完整验证变长头并保存字段；这里不重复扫描相同的整数前缀。
-        m_compressed = false;
+        m_compressed = m_header[0] == 0xe5;
+        if (m_compressed && (!m_compressionAllowed || !NetInterfaceCompression::supports(m_frame)))
+        {
+            return NI_PROTOCOL_ERROR;
+        }
         m_wireSize = m_frame.m_payloadSize;
     }
     else
@@ -382,7 +386,7 @@ int32_t NetInterface::feed(const uint8_t* data, uint32_t size, uint32_t& consume
             {
                 return NI_NEED_MORE;
             }
-            if (m_header[0] == 0xe3 || m_header[0] == 0xe4 || (m_header[0] & 0xc0) == 0x80)
+            if (m_header[0] == 0xe5 || m_header[0] == 0xe3 || m_header[0] == 0xe4 || (m_header[0] & 0xc0) == 0x80)
             {
                 if (!m_compactAllowed)
                 {
@@ -405,7 +409,7 @@ int32_t NetInterface::feed(const uint8_t* data, uint32_t size, uint32_t& consume
                 if (headerSize < m_headerSize) { wipe(m_header + headerSize, m_headerSize - headerSize); }
                 m_headerSize = headerSize;
                 m_frame = fields;
-                if (fields.m_kind == NI_DATA)
+                if (fields.m_kind == NI_DATA && m_header[0] != 0xe5)
                 {
                     // 头解析完成时建立基线。撤销许可或正文失败会清除它，消费旧帧不会再次建立。
                     m_previousCompactData = fields;
@@ -572,6 +576,11 @@ int32_t NetInterface::encodeCompact(const NetInterfaceFrame& frame, uint8_t* out
 }
 
 int32_t NetInterface::encode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required)
+{
+    return encodeCompact(frame, output, capacity, required);
+}
+
+int32_t NetInterface::fixedEncode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required)
 {
     // 先固定元数据，避免输出写入调用方frame存储时覆盖后续读取的字段。
     if (NetInterfaceFileGuard::overlapsFrameLength(frame, output, capacity, required))
@@ -2521,6 +2530,16 @@ int32_t NetInterface::create(uint32_t payloadLimit, NetInterfaceHandle* handle)
     return NI_OK;
 }
 
+int32_t NetInterface::fixedCreate(uint32_t payloadLimit, NetInterfaceHandle* handle)
+{
+    const int32_t result = create(payloadLimit, handle);
+    if (result == NI_OK)
+    {
+        reinterpret_cast<NetInterface*>(*handle)->allowCompact(false);
+    }
+    return result;
+}
+
 int32_t NetInterface::configureDecoderRetention(NetInterfaceHandle handle, int32_t bytes)
 {
     return handle ? reinterpret_cast<NetInterface*>(handle)->configureDecoderRetention(bytes) : NI_INVALID_ARGUMENT;
@@ -2575,7 +2594,8 @@ int32_t NetInterface::reset(NetInterfaceHandle handle)
     return NI_OK;
 }
 
-int32_t NetInterface::encode(const NetInterfaceFrame* frame, uint8_t* output, uint32_t capacity, uint32_t* required)
+/** 共用参数校验，fixed 选择显式兼容编码。 */
+static int32_t EncodeFramePointer(bool fixed, const NetInterfaceFrame* frame, uint8_t* output, uint32_t capacity, uint32_t* required)
 {
     if (required == nullptr)
     {
@@ -2586,7 +2606,17 @@ int32_t NetInterface::encode(const NetInterfaceFrame* frame, uint8_t* output, ui
         if (!NetInterfaceFileGuard::overlap(required, sizeof(*required), output, capacity)) { *required = 0; }
         return NI_INVALID_ARGUMENT;
     }
-    return NetInterface::encode(*frame, output, capacity, *required);
+    return fixed ? NetInterface::fixedEncode(*frame, output, capacity, *required) : NetInterface::encode(*frame, output, capacity, *required);
+}
+
+int32_t NetInterface::encode(const NetInterfaceFrame* frame, uint8_t* output, uint32_t capacity, uint32_t* required)
+{
+    return EncodeFramePointer(false, frame, output, capacity, required);
+}
+
+int32_t NetInterface::fixedEncode(const NetInterfaceFrame* frame, uint8_t* output, uint32_t capacity, uint32_t* required)
+{
+    return EncodeFramePointer(true, frame, output, capacity, required);
 }
 
 int32_t NetInterface::peekFields(NetInterfaceHandle handle, uint32_t* fields, const uint8_t** payload)
@@ -2610,7 +2640,8 @@ int32_t NetInterface::peekFields(NetInterfaceHandle handle, uint32_t* fields, co
     return result;
 }
 
-int32_t NetInterface::encodeFields(const uint32_t* fields, const uint8_t* payload, uint8_t* output, uint32_t capacity, uint32_t* required)
+/** 共用参数校验，fixed 选择显式兼容编码。 */
+static int32_t EncodeFrameFields(bool fixed, const uint32_t* fields, const uint8_t* payload, uint8_t* output, uint32_t capacity, uint32_t* required)
 {
     if (required == nullptr || NetInterfaceFileGuard::overlap(required, sizeof(*required), fields, 6 * sizeof(*fields)) ||
         NetInterfaceFileGuard::overlap(required, sizeof(*required), output, capacity) ||
@@ -2630,7 +2661,17 @@ int32_t NetInterface::encodeFields(const uint32_t* fields, const uint8_t* payloa
     frame.m_messageType = fields[4];
     frame.m_payloadSize = fields[5];
     frame.m_payload = payload;
-    return NetInterface::encode(&frame, output, capacity, required);
+    return EncodeFramePointer(fixed, &frame, output, capacity, required);
+}
+
+int32_t NetInterface::encodeFields(const uint32_t* fields, const uint8_t* payload, uint8_t* output, uint32_t capacity, uint32_t* required)
+{
+    return EncodeFrameFields(false, fields, payload, output, capacity, required);
+}
+
+int32_t NetInterface::fixedEncodeFields(const uint32_t* fields, const uint8_t* payload, uint8_t* output, uint32_t capacity, uint32_t* required)
+{
+    return EncodeFrameFields(true, fields, payload, output, capacity, required);
 }
 
 int32_t NetInterface::certificateCreateRequest(const uint8_t* name, uint32_t nameSize,
@@ -2936,7 +2977,7 @@ static bool DemoFile(DemoResources& r)
     return true;
 }
 
-// 从业务值到 protobuf、RPC 信封和 NIF2 帧，再在接收侧按层取回业务值。
+// 从业务值到 protobuf、RPC 信封和完整紧凑帧，再在接收侧按层取回业务值。
 static bool DemoMessage(DemoResources& r)
 {
     const uint8_t value[] = {'a',0,'z'};
@@ -2962,7 +3003,7 @@ static bool DemoMessage(DemoResources& r)
         return false;
     }
     // 新连接起始使用固定帧。只有业务握手已协商相应能力才开启下列选项。
-    decoder.allowCompact(false);
+    // 默认解码器直接接收首个紧凑帧。
     decoder.allowCompression(false);
     if (decoder.feed(wire,n,used) != NI_READY || used != n || decoder.peek(frame) != NI_READY) { return false; }
     uint32_t fields[] = {frame.m_kind,frame.m_productId,static_cast<uint32_t>(frame.m_requestId),

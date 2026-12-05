@@ -46,7 +46,7 @@ int32_t NetInterfaceCompact::header(const uint8_t* input, uint32_t size, NetInte
     {
         return NI_NEED_MORE;
     }
-    if (input == nullptr || reinterpret_cast<uintptr_t>(input) > UINTPTR_MAX - size || (input[0] != 0xe3 && input[0] != 0xe4 && (input[0] & 0xc0) != 0x80))
+    if (input == nullptr || reinterpret_cast<uintptr_t>(input) > UINTPTR_MAX - size || (input[0] != 0xe3 && input[0] != 0xe5 && input[0] != 0xe4 && (input[0] & 0xc0) != 0x80))
     {
         return NI_PROTOCOL_ERROR;
     }

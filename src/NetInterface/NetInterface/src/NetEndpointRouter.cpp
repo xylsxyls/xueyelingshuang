@@ -71,7 +71,7 @@ int32_t NetEndpointRouter::configureClientHandshake(uint32_t capabilities, uint3
     {
         return NI_INVALID_STATE;
     }
-    if ((capabilities & ~7U) != 0 || !NetInterfaceHandshake::validLimits(capabilities, requests, chunk, timeoutMs))
+    if ((capabilities & ~23U) != 0 || !NetInterfaceHandshake::validLimits(capabilities, requests, chunk, timeoutMs))
     {
         return NI_INVALID_ARGUMENT;
     }

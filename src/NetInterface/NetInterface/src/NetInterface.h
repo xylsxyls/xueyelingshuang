@@ -82,7 +82,7 @@ public:
     */
     uint32_t payloadLimit() const;
 
-    /** 编码固定大端头和正文；多线程可使用互不重叠的输出独立调用
+    /** 默认编码独立完整的紧凑头和正文；多线程可使用互不重叠的输出独立调用
     @param [in] frame 借用元数据及完整正文，输出可覆盖元数据但不得与正文重叠
     @param [out] output 调用方可写区域，capacity为0时可空
     @param [in] capacity 可写字节数，实际只写required字节
@@ -90,6 +90,9 @@ public:
     @return OK、BUFFER_TOO_SMALL、LIMIT_EXCEEDED或INVALID_ARGUMENT，失败不修改输出
     */
     static int32_t encode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required);
+
+    /** 显式输出32字节NIF2固定帧头；参数及错误约定同上。 */
+    static int32_t fixedEncode(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required);
 
     /** 编码紧凑帧；保留完整编号及所有字段，只缩短头表示
     @param [in] frame 元数据及正文，本次借用
@@ -100,7 +103,7 @@ public:
     */
     static int32_t encodeCompact(const NetInterfaceFrame& frame, uint8_t* output, uint32_t capacity, uint32_t& required);
 
-    /** 单执行者在协议协商后允许紧凑头，仍接受固定头
+    /** 单执行者设置紧凑头接收许可，默认开启；仍可接收固定头
     @param [in] allowed 是否允许紧凑帧；切换许可清除增量基线，已接纳完整头的当前帧仍可继续读取和消费
     */
     void allowCompact(bool allowed);
@@ -407,6 +410,13 @@ public:
     */
     static int32_t create(uint32_t payloadLimit, NetInterfaceHandle* handle);
 
+    /** 创建仅接受 NIF2 固定帧头的兼容解码器，reset 后仍使用固定头。
+    @param [in] payloadLimit 最大正文字节数，1 至 16 MiB
+    @param [out] handle 成功时返回实例，失败时清空
+    @return NI_OK、NI_INVALID_ARGUMENT 或 NI_NO_MEMORY
+    */
+    static int32_t fixedCreate(uint32_t payloadLimit, NetInterfaceHandle* handle);
+
     /** 为解码句柄设置空闲时保留的缓冲预算
     @param [in] handle 有效解码句柄，单执行者在空闲帧边界调用
     @param [in] bytes 字节数，0立即释放空闲缓存，-1保留至单帧上限
@@ -462,6 +472,9 @@ public:
     */
     static int32_t encode(const NetInterfaceFrame* frame, uint8_t* output, uint32_t capacity, uint32_t* required);
 
+    /** 显式输出32字节NIF2固定帧头；参数及错误约定同上。 */
+    static int32_t fixedEncode(const NetInterfaceFrame* frame, uint8_t* output, uint32_t capacity, uint32_t* required);
+
     /** 使用固定uint32字段读取消息，避免跨语言依赖C结构体布局
     @param [in] handle 有效解码器
     @param [out] fields 不可空，6项依次为kind、product、request低位、request高位、type、payloadSize
@@ -479,6 +492,10 @@ public:
     @return OK、BUFFER_TOO_SMALL或负数错误
     */
     static int32_t encodeFields(const uint32_t* fields, const uint8_t* payload, uint8_t* output, uint32_t capacity,
+                                                     uint32_t* required);
+
+    /** 显式输出32字节NIF2固定帧头；参数及错误约定同上。 */
+    static int32_t fixedEncodeFields(const uint32_t* fields, const uint8_t* payload, uint8_t* output, uint32_t capacity,
                                                      uint32_t* required);
 
     /** 创建客户端TLS，无需跨语言构建C结构体
@@ -1373,7 +1390,7 @@ private:
     uint32_t m_retentionLimit;
     // 下一帧能否接受已协商的RPC压缩扩展
     bool m_compressionAllowed;
-    // 下一条是否允许协商后的紧凑格式
+    // 下一条是否允许紧凑格式，默认允许
     bool m_compactAllowed;
     // 当前帧头已通过格式及长度校验，后续只接纳正文
     bool m_headerReady;
