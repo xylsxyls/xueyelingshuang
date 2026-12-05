@@ -8,17 +8,31 @@
 #include <climits>
 #include <cstdlib>
 #include <memory>
+#include <utility>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <unistd.h>
 #endif
 #include <system_error>
+#if CSYSTEM_HAS_DESKTOP_API && !defined(_WIN32)
+#include <spawn.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
+extern "C" char** environ;
+#endif
+// POSIX 监视记录保存直接子进程号和退出结果。非负结果已经由 waitpid 回收。
+using OwnedChildMonitor = std::pair<pid_t, int32_t>;
+static const int32_t kChildRunning = -1;
+static const int32_t kChildUnwaitable = -2;
+#endif
 #if CSYSTEM_HAS_NATIVE_API
 #include <mutex>
 #include <algorithm>
 #include <limits.h>
 #ifdef _WIN32
 #include <shellapi.h>
+#include <intrin.h>
 #include <sddl.h>
 #include <fcntl.h>
 #else
@@ -52,6 +66,7 @@
 #include <pwd.h>
 #include <termios.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <codecvt>
@@ -62,7 +77,6 @@
 #include <fstream>
 #include <locale>
 #include <sstream>
-#include <utility>
 #include <queue>
 #include <iostream>
 #include <iterator>
@@ -540,9 +554,47 @@ double CSystem::GetCPUSpeedGHz()
 }
 #endif // CSYSTEM_PLATFORM_CAPABILITY
 
+#ifdef _WIN32
+/** 计算一次 Windows 相对等待已经经过的毫秒数，用于补足提前唤醒的余量。
+@param [in] begin,frequency 单调性能计数器的起点及每秒频率
+@return 自起点经过的毫秒数，保留不足一毫秒的部分
+*/
+double CSystem::windowsWaitElapsed(const LARGE_INTEGER& begin, const LARGE_INTEGER& frequency)
+{
+    LARGE_INTEGER end;
+    ::QueryPerformanceCounter(&end);
+    return static_cast<double>(end.QuadPart - begin.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+}
+#endif
+
 void CSystem::Sleep(long long milliseconds)
 {
-#if (_MSC_VER >= 1800 || defined(__unix__) || defined(__APPLE__))
+#ifdef _WIN32
+    if (milliseconds <= 0)
+    {
+        ::Sleep(0);
+        return;
+    }
+    // Windows 可在请求间隔结束前的系统节拍唤醒。用单调性能计数器补足余量；
+    // 每段最多 INFINITE - 1 毫秒，所有正的 long long 输入均为有限等待。
+    LARGE_INTEGER frequency;
+    ::QueryPerformanceFrequency(&frequency);
+    while (milliseconds > 0)
+    {
+        const DWORD interval = static_cast<DWORD>((std::min<long long>)(milliseconds, INFINITE - 1));
+        LARGE_INTEGER begin;
+        ::QueryPerformanceCounter(&begin);
+        DWORD remaining = interval;
+        for (;;)
+        {
+            ::Sleep(remaining);
+            const double elapsed = windowsWaitElapsed(begin, frequency);
+            if (elapsed >= interval) { break; }
+            remaining = interval - static_cast<DWORD>(elapsed);
+        }
+        milliseconds -= interval;
+    }
+#elif defined(__unix__) || defined(__APPLE__)
     std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 #endif
 }
@@ -599,7 +651,7 @@ void CSystem::sleepWithTimerResolution(uint32_t milliseconds)
         static INIT_ONCE s_legacyTimerOnce = INIT_ONCE_STATIC_INIT;
         ::InitOnceExecuteOnce(&s_legacyTimerOnce, initializeTimerResolution, nullptr, nullptr);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+    CSystem::Sleep(milliseconds);
 }
 #endif
 
@@ -1188,6 +1240,31 @@ bool CSystem::processIdentity(uint32_t processId, uint64_t& identity)
     return identity != 0;
 #else
     return false;
+#endif
+}
+
+int32_t CSystem::processInstanceState(uint32_t processId, uint64_t identity)
+{
+    if (processId == 0 || processId > static_cast<uint32_t>(INT32_MAX) || identity == 0) { return -1; }
+#ifdef _WIN32
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, processId);
+    if (process == nullptr)
+    {
+        if (GetLastError() == ERROR_INVALID_PARAMETER) { return 0; }
+        return processDefinitelyExited(processId) ? 0 : -1;
+    }
+    FILETIME created = {}, exited = {}, kernel = {}, user = {};
+    const bool known = GetProcessTimes(process, &created, &exited, &kernel, &user) != FALSE;
+    const DWORD state = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    const uint64_t birth = (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    if (state == WAIT_OBJECT_0 || (known && birth != 0 && birth != identity)) { return 0; }
+    return state == WAIT_TIMEOUT && known && birth == identity ? 1 : -1;
+#else
+    if (processDefinitelyExited(processId)) { return 0; }
+    uint64_t current = 0;
+    if (processIdentity(processId, current)) { return current == identity ? 1 : 0; }
+    return processDefinitelyExited(processId) ? 0 : -1;
 #endif
 }
 
@@ -1916,6 +1993,16 @@ std::string CSystem::GetSystemTempPath()
 }
 #endif // CSYSTEM_NATIVE_API
 
+std::string CSystem::parentDirectoryUtf8(const std::string& path)
+{
+#ifdef _WIN32
+    const size_t separator = path.find_last_of("/\\");
+#else
+    const size_t separator = path.rfind('/');
+#endif
+    return separator == std::string::npos ? std::string() : path.substr(0, separator + 1);
+}
+
 std::string CSystem::joinPath(const std::string& directory, const std::string& name)
 {
     if (directory.empty())
@@ -2468,6 +2555,46 @@ bool CSystem::plainFileUtf8(const std::string& path)
 {
     uint64_t bytes = 0, stamp = 0;
     return fileStampUtf8(path, &bytes, &stamp);
+}
+
+bool CSystem::writeTextOutput(const char* text, FILE* stream,
+    int (*writeText)(const char* value, FILE* output), int (*flushText)(FILE* output))
+{
+    if (text == nullptr || stream == nullptr || writeText == nullptr || flushText == nullptr)
+    {
+        return false;
+    }
+#ifndef _WIN32
+    sigset_t pipes, previous, pending;
+    if (sigemptyset(&pipes) != 0 || sigaddset(&pipes, SIGPIPE) != 0 ||
+        pthread_sigmask(SIG_BLOCK, &pipes, &previous) != 0)
+    {
+        return false;
+    }
+    if (sigpending(&pending) != 0)
+    {
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        return false;
+    }
+    const bool alreadyPending = sigismember(&pending, SIGPIPE) == 1;
+#endif
+    const bool written = writeText(text, stream) >= 0 && flushText(stream) == 0;
+#ifndef _WIN32
+    if (!written && errno == EPIPE && !alreadyPending &&
+        sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1)
+    {
+        // SIG_IGN 情况没有挂起信号；只有当前线程确实收到本次写出的 SIGPIPE 才等待。
+        int received = 0;
+        while (sigwait(&pipes, &received) == EINTR)
+        {
+        }
+    }
+    if (pthread_sigmask(SIG_SETMASK, &previous, nullptr) != 0)
+    {
+        return false;
+    }
+#endif
+    return written;
 }
 
 bool CSystem::writeBinaryOutputFile(FILE* file, const void* data, size_t size)
@@ -3416,6 +3543,16 @@ bool CSystem::createDirectoriesUtf8(const std::string& path, uint32_t* error)
 
 intptr_t CSystem::openFileHandle(const char* path, uint32_t mode, uint32_t* error)
 {
+    return openRegularFileHandle(path, mode, false, error);
+}
+
+intptr_t CSystem::openSnapshotReadHandle(const char* path, uint32_t* error)
+{
+    return openRegularFileHandle(path, 1, true, error);
+}
+
+intptr_t CSystem::openRegularFileHandle(const char* path, uint32_t mode, bool snapshotRead, uint32_t* error)
+{
     if (error)
     {
         *error = 0;
@@ -3438,7 +3575,7 @@ intptr_t CSystem::openFileHandle(const char* path, uint32_t mode, uint32_t* erro
         return -1;
     }
     const HANDLE native = CreateFileW(wide.c_str(), mode == 1 ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE,
-        mode == 1 ? FILE_SHARE_READ : 0, nullptr, mode == 2 ? CREATE_NEW : OPEN_EXISTING,
+        mode == 1 ? FILE_SHARE_READ | (snapshotRead ? FILE_SHARE_DELETE : 0) : 0, nullptr, mode == 2 ? CREATE_NEW : OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (native == INVALID_HANDLE_VALUE)
     {
@@ -3450,6 +3587,7 @@ intptr_t CSystem::openFileHandle(const char* path, uint32_t mode, uint32_t* erro
     // DOS 设备名也可能返回有效句柄，非磁盘或未确定类型仍走完整校验，保留系统诊断。
     if (mode == 2 && GetFileType(native) == FILE_TYPE_DISK) { return handle; }
 #else
+    (void)snapshotRead;
     // 在识别普通文件之前避免因误传 FIFO 而等待另一端；普通文件的按偏移读写不受此标志影响。
     handle = ::open(path, O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | (mode == 1 ? O_RDONLY : O_RDWR) |
         (mode == 2 ? O_CREAT | O_EXCL : 0), 0600);
@@ -4149,6 +4287,799 @@ int32_t CSystem::acquireProcessLease(const std::string& name, bool replace, uint
     catch (...) { return -1; }
 }
 
+#ifndef _WIN32
+using ProcessLeaseClock = std::chrono::steady_clock;
+#endif
+uint32_t CSystem::startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
+    uint32_t& pid, uint64_t& monitor)
+{
+    return startChildProcess(executable, arguments, pid, monitor, false);
+}
+
+#ifdef _WIN32
+int32_t CSystem::windowsProcessJobState()
+{
+    BOOL assigned = FALSE;
+    if (!IsProcessInJob(GetCurrentProcess(), nullptr, &assigned))
+    {
+        return -1;
+    }
+    return assigned ? 1 : 0;
+}
+#endif
+
+#if defined(__linux__) && CSYSTEM_HAS_DESKTOP_API
+/** 在一次性启动线程内隔离描述符表并标记为exec关闭。返回0或系统错误码。 */
+int CSystem::isolateSpawnDescriptors()
+{
+    sigset_t blocked;
+    if (sigfillset(&blocked) != 0) { return errno; }
+    const int masked = pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
+    if (masked != 0) { return masked; }
+    if (unshare(CLONE_FILES) != 0) { return errno; }
+    DIR* directory = opendir("/proc/thread-self/fd");
+    if (!directory) { return errno; }
+    const int own = dirfd(directory);
+    int error = own < 0 ? errno : 0;
+    while (error == 0)
+    {
+        errno = 0;
+        const dirent* entry = readdir(directory);
+        if (!entry) { error = errno; break; }
+        if (entry->d_name[0] == '.') { continue; }
+        char* end = nullptr;
+        const long number = std::strtol(entry->d_name, &end, 10);
+        if (errno != 0 || *end != 0 || number < 0 || number > INT_MAX) { error = EIO; break; }
+        if (number >= 3 && number != own && fcntl(static_cast<int>(number), F_SETFD, FD_CLOEXEC) < 0)
+        {
+            error = errno;
+        }
+    }
+    if (closedir(directory) != 0 && error == 0) { error = errno; }
+    return error;
+}
+#endif
+
+uint32_t CSystem::startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
+    uint32_t& pid, uint64_t& monitor, bool breakaway)
+try
+{
+    pid = 0;
+    monitor = 0;
+#ifdef _WIN32
+    return startOwnedProcess(executable, arguments, std::string(), pid, monitor, breakaway);
+#else
+    if (breakaway)
+    {
+        return ENOTSUP;
+    }
+    if (executable.empty() || executable[0] != '/' || executable.find('\0') != std::string::npos ||
+        arguments.size() > 64)
+    {
+        return EINVAL;
+    }
+    struct sigaction childAction = {};
+    if (sigaction(SIGCHLD, nullptr, &childAction) != 0)
+    {
+        return errno;
+    }
+    if (childAction.sa_handler == SIG_IGN || (childAction.sa_flags & SA_NOCLDWAIT) != 0)
+    {
+        return EINVAL;
+    }
+    std::vector<char*> command;
+    command.reserve(arguments.size() + 2);
+    command.push_back(const_cast<char*>(executable.c_str()));
+    for (const std::string& argument : arguments)
+    {
+        if (argument.size() > 32760 || argument.find('\0') != std::string::npos)
+        {
+            return EINVAL;
+        }
+        command.push_back(const_cast<char*>(argument.c_str()));
+    }
+    command.push_back(nullptr);
+    std::unique_ptr<OwnedChildMonitor> child(new OwnedChildMonitor(0, kChildRunning));
+    posix_spawn_file_actions_t files;
+    int error = posix_spawn_file_actions_init(&files);
+    if (error != 0)
+    {
+        return static_cast<uint32_t>(error);
+    }
+    posix_spawnattr_t attributes;
+    error = posix_spawnattr_init(&attributes);
+    if (error != 0)
+    {
+        posix_spawn_file_actions_destroy(&files);
+        return static_cast<uint32_t>(error);
+    }
+    for (int descriptor = 0; descriptor < 3 && error == 0; ++descriptor)
+    {
+        error = posix_spawn_file_actions_addopen(&files, descriptor, "/dev/null",
+            descriptor == 0 ? O_RDONLY : O_WRONLY, 0);
+    }
+    short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+#ifdef __APPLE__
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#else
+    error = ENOTSUP;
+#endif
+#else
+    // 动态探测避免提高链接ABI版本；缺失时不能以继承所有fd作为退路。
+    typedef int (*AddCloseFrom)(posix_spawn_file_actions_t* actions, int first);
+    const AddCloseFrom closeFrom = reinterpret_cast<AddCloseFrom>(dlsym(RTLD_DEFAULT,
+        "posix_spawn_file_actions_addclosefrom_np"));
+    if (error == 0)
+    {
+#ifdef __linux__
+        if (closeFrom) { error = closeFrom(&files, 3); }
+#else
+        error = closeFrom ? closeFrom(&files, 3) : ENOTSUP;
+#endif
+    }
+#endif
+    sigset_t mask, defaults;
+    if (sigemptyset(&mask) != 0 || sigemptyset(&defaults) != 0 ||
+        sigaddset(&defaults, SIGINT) != 0 || sigaddset(&defaults, SIGTERM) != 0 ||
+        sigaddset(&defaults, SIGPIPE) != 0 || sigaddset(&defaults, SIGCHLD) != 0)
+    {
+        if (error == 0)
+        {
+            error = errno;
+        }
+    }
+    if (error == 0)
+    {
+        error = posix_spawnattr_setsigmask(&attributes, &mask);
+    }
+    if (error == 0)
+    {
+        error = posix_spawnattr_setsigdefault(&attributes, &defaults);
+    }
+    if (error == 0)
+    {
+        error = posix_spawnattr_setflags(&attributes, flags);
+    }
+    pid_t created = 0;
+    if (error == 0)
+    {
+#ifdef __APPLE__
+        char** environment = *_NSGetEnviron();
+#else
+        char** environment = environ;
+#endif
+#ifdef __linux__
+        if (!closeFrom)
+        {
+            // 旧glibc的慢路径仅在启动时运行。调用线程持有所有参数直到辅助线程交回真实PID。
+            try
+            {
+                std::thread worker([&]() {
+                    error = isolateSpawnDescriptors();
+                    if (error == 0)
+                    {
+                        error = posix_spawn(&created, executable.c_str(), &files, &attributes, command.data(), environment);
+                    }
+                });
+                worker.join();
+            }
+            catch (const std::system_error& failure) { error = failure.code().value(); }
+            catch (const std::bad_alloc&) { error = ENOMEM; }
+        }
+        else
+#endif
+        {
+            error = posix_spawn(&created, executable.c_str(), &files, &attributes, command.data(), environment);
+        }
+    }
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&files);
+    if (error != 0)
+    {
+        return static_cast<uint32_t>(error);
+    }
+    child->first = created;
+    pid = static_cast<uint32_t>(created);
+    monitor = reinterpret_cast<uintptr_t>(child.release());
+    return 0;
+#endif
+}
+catch (const std::bad_alloc&)
+{
+    pid = 0;
+    monitor = 0;
+#ifdef _WIN32
+    return ERROR_NOT_ENOUGH_MEMORY;
+#else
+    return ENOMEM;
+#endif
+}
+catch (...)
+{
+    pid = 0;
+    monitor = 0;
+#ifdef _WIN32
+    return ERROR_INVALID_PARAMETER;
+#else
+    return EINVAL;
+#endif
+}
+
+#ifndef _WIN32
+int32_t CSystem::pollProcessMonitor(uint64_t monitor, int32_t& exitCode)
+{
+    exitCode = 0;
+    const uintptr_t value = static_cast<uintptr_t>(monitor);
+    if (value == 0 || static_cast<uint64_t>(value) != monitor)
+    {
+        return -1;
+    }
+    OwnedChildMonitor* child = reinterpret_cast<OwnedChildMonitor*>(value);
+    int32_t& result = child->second;
+    if (result == kChildUnwaitable)
+    {
+        return -1;
+    }
+    if (result == kChildRunning)
+    {
+        int status = 0;
+        pid_t waited;
+        do
+        {
+            waited = waitpid(child->first, &status, WNOHANG);
+        } while (waited < 0 && errno == EINTR);
+        if (waited == 0)
+        {
+            return 0;
+        }
+        if (waited != child->first || (!WIFEXITED(status) && !WIFSIGNALED(status)))
+        {
+            if (waited < 0 && errno == ECHILD)
+            {
+                result = kChildUnwaitable;
+            }
+            return -1;
+        }
+        result = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+    exitCode = result;
+    return 1;
+}
+
+void CSystem::closeProcessMonitor(uint64_t& monitor)
+{
+    if (monitor == 0)
+    {
+        return;
+    }
+    int32_t code = 0;
+    const uintptr_t value = static_cast<uintptr_t>(monitor);
+    if (value == 0 || static_cast<uint64_t>(value) != monitor)
+    {
+        return;
+    }
+    OwnedChildMonitor* child = reinterpret_cast<OwnedChildMonitor*>(value);
+    if (pollProcessMonitor(monitor, code) != 1 && child->second != kChildUnwaitable)
+    {
+        return;
+    }
+    delete child;
+    monitor = 0;
+}
+#endif
+
+std::string CSystem::sharedApplicationDataDirectory()
+try
+{
+#ifdef _WIN32
+    wchar_t directory[MAX_PATH] = {};
+    if (SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, SHGFP_TYPE_CURRENT, directory) != S_OK)
+    {
+        return "";
+    }
+    return widePathToUtf8(directory);
+#elif defined(__APPLE__)
+    return "/Users/Shared";
+#elif defined(__linux__)
+    return "/var/tmp";
+#else
+    return "";
+#endif
+}
+catch (...)
+{
+    return "";
+}
+
+bool CSystem::systemBootIdentity(std::string& identity)
+try
+{
+    identity.clear();
+    uint8_t uuidBytes[16] = {};
+#ifdef _WIN32
+    // Native信息类不作静态链接依赖；未知系统上失败，不另选不一致的启动身份。
+    typedef LONG (WINAPI* QuerySystemInformation)(ULONG informationClass, PVOID buffer, ULONG bytes, PULONG returned);
+    HMODULE module = GetModuleHandleW(L"ntdll.dll");
+    QuerySystemInformation query = module ? reinterpret_cast<QuerySystemInformation>(
+        GetProcAddress(module, "NtQuerySystemInformation")) : nullptr;
+    uint64_t alignedInformation[8] = {};
+    uint8_t* information = reinterpret_cast<uint8_t*>(alignedInformation);
+    ULONG returned = 0;
+    if (!query || query(90, information, sizeof(alignedInformation), &returned) != 0 ||
+        returned < 20 || returned > sizeof(alignedInformation))
+    {
+        return false;
+    }
+    // GUID前三个整数字段以小端布局保存，后8字节按字段顺序；不截断或散列。
+    const uint32_t order[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+    for (size_t index = 0; index < 16; ++index)
+    {
+        uuidBytes[index] = information[order[index]];
+    }
+#else
+    char text[64] = {};
+    size_t length = 0;
+#if defined(__APPLE__)
+    size_t received = sizeof(text);
+    if (::sysctlbyname("kern.bootsessionuuid", text, &received, nullptr, 0) != 0 ||
+        received != 37 || text[36] != '\0')
+    {
+        return false;
+    }
+    length = 36;
+#elif defined(__linux__)
+    const int file = ::open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (file < 0)
+    {
+        return false;
+    }
+    ssize_t received = 0;
+    do
+    {
+        received = ::read(file, text, sizeof(text));
+    } while (received < 0 && errno == EINTR);
+    const int closed = ::close(file);
+    if (closed != 0 || received < 0)
+    {
+        return false;
+    }
+    length = static_cast<size_t>(received);
+    if (length == 37 && text[36] == '\n')
+    {
+        --length;
+    }
+#else
+    return false;
+#endif
+    if (length != 36)
+    {
+        return false;
+    }
+    size_t digit = 0;
+    for (size_t index = 0; index < length; ++index)
+    {
+        if (index == 8 || index == 13 || index == 18 || index == 23)
+        {
+            if (text[index] != '-')
+            {
+                return false;
+            }
+            continue;
+        }
+        const char byte = text[index];
+        uint8_t value = 0;
+        if (byte >= '0' && byte <= '9')
+        {
+            value = static_cast<uint8_t>(byte - '0');
+        }
+        else if (byte >= 'a' && byte <= 'f')
+        {
+            value = static_cast<uint8_t>(byte - 'a' + 10);
+        }
+        else if (byte >= 'A' && byte <= 'F')
+        {
+            value = static_cast<uint8_t>(byte - 'A' + 10);
+        }
+        else
+        {
+            return false;
+        }
+        uuidBytes[digit / 2] = static_cast<uint8_t>((uuidBytes[digit / 2] << 4) | value);
+        ++digit;
+    }
+#endif
+    bool nonzero = false;
+    const char hex[] = "0123456789abcdef";
+    std::string result(32, '0');
+    for (size_t index = 0; index < 16; ++index)
+    {
+        nonzero = nonzero || uuidBytes[index] != 0;
+        result[index * 2] = hex[uuidBytes[index] >> 4];
+        result[index * 2 + 1] = hex[uuidBytes[index] & 15];
+    }
+    if (!nonzero)
+    {
+        return false;
+    }
+    identity.swap(result);
+    return true;
+}
+catch (...)
+{
+    identity.clear();
+    return false;
+}
+
+bool CSystem::initializeSharedAtomicFile(const std::string& path, uint32_t words)
+{
+    const std::string token = uuid(0);
+    if (token.empty())
+    {
+        return false;
+    }
+    const std::string temporary = path + ".prepare-" + token;
+    const std::wstring wideTemporary = utf8PathToWide(temporary);
+    const std::wstring destination = utf8PathToWide(path);
+    if (wideTemporary.empty() || destination.empty())
+    {
+        return false;
+    }
+    intptr_t file = openFileHandle(temporary.c_str(), 2);
+    if (file == -1)
+    {
+        return false;
+    }
+    /** 只清理本调用已排他取得的临时文件；原子安装成功后旧临时路径可不存在
+    @param [in] value 作用域占位指针，不解引用
+    */
+    const auto cleanup = [&file, &wideTemporary](void* value)
+    {
+        (void)value;
+        closeFileHandle(&file);
+        uint32_t ignored = 0;
+        deleteFile(wideTemporary, &ignored);
+    };
+    std::unique_ptr<void, decltype(cleanup)> temporaryOwner(&file, cleanup);
+    const uint8_t zeros[65536] = {};
+    const uint64_t bytes = static_cast<uint64_t>(words) * 8;
+    uint64_t offset = 0;
+    while (offset < bytes)
+    {
+        const uint32_t count = static_cast<uint32_t>((std::min<uint64_t>)(sizeof(zeros), bytes - offset));
+        if (!writeFileHandle(file, offset, zeros, count))
+        {
+            return false;
+        }
+        offset += count;
+    }
+    if (!closeFileHandle(&file))
+    {
+        return false;
+    }
+    // 绝不把部分文件放到固定入口；并发创建者只会映射一个已经完成的后备对象。
+    return installFileIfAbsent(wideTemporary, destination) || plainFileUtf8(path);
+}
+
+int32_t CSystem::compareDirectoryIdentityUtf8(const std::string& left, const std::string& right)
+try
+{
+    if (left.empty() || right.empty() || left.find('\0') != std::string::npos || right.find('\0') != std::string::npos)
+    {
+        return -1;
+    }
+#ifdef _WIN32
+    // 保持两个句柄存活，避免比较期间的目录替换或文件号重用。
+    const auto openDirectory = [](const std::wstring& name) -> HANDLE {
+        return CreateFileW(name.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    };
+    const HANDLE first = openDirectory(utf8PathToWide(left));
+    if (first == INVALID_HANDLE_VALUE) { return -1; }
+    std::unique_ptr<void, decltype(&::CloseHandle)> firstOwner(first, &::CloseHandle);
+    const HANDLE second = openDirectory(utf8PathToWide(right));
+    if (second == INVALID_HANDLE_VALUE) { return -1; }
+    std::unique_ptr<void, decltype(&::CloseHandle)> secondOwner(second, &::CloseHandle);
+    BY_HANDLE_FILE_INFORMATION a = {}, b = {};
+    if (!GetFileInformationByHandle(first, &a) || !GetFileInformationByHandle(second, &b) ||
+        !(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(b.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) { return -1; }
+    // FileIdInfo 的缓冲区由 64 位卷号和 128 位文件号组成；旧 SDK 也可按相同布局查询。
+    uint64_t firstId[3] = {}, secondId[3] = {};
+    const FILE_INFO_BY_HANDLE_CLASS idClass = static_cast<FILE_INFO_BY_HANDLE_CLASS>(18);
+    const bool hasFirst = GetFileInformationByHandleEx(first, idClass, firstId, sizeof(firstId)) != FALSE;
+    const bool hasSecond = GetFileInformationByHandleEx(second, idClass, secondId, sizeof(secondId)) != FALSE;
+    if (hasFirst && hasSecond)
+    {
+        if ((firstId[1] == 0 && firstId[2] == 0) || (secondId[1] == 0 && secondId[2] == 0))
+        {
+            return -1;
+        }
+        return std::memcmp(firstId, secondId, sizeof(firstId)) == 0 ? 1 : 0;
+    }
+    if ((a.nFileIndexHigh == 0 && a.nFileIndexLow == 0) || (b.nFileIndexHigh == 0 && b.nFileIndexLow == 0)) { return -1; }
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
+        a.nFileIndexLow == b.nFileIndexLow ? 1 : 0;
+#else
+    struct stat a = {}, b = {};
+    if (stat(left.c_str(), &a) != 0 || stat(right.c_str(), &b) != 0 || !S_ISDIR(a.st_mode) || !S_ISDIR(b.st_mode)) { return -1; }
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino ? 1 : 0;
+#endif
+}
+catch (...)
+{
+    return -1;
+}
+
+int32_t CSystem::pathEntryStateUtf8(const std::string& path)
+{
+    if (path.empty() || path.find('\0') != std::string::npos)
+    {
+        return -1;
+    }
+    try
+    {
+#ifdef _WIN32
+        const std::wstring native = utf8PathToWide(path);
+        if (native.empty())
+        {
+            return -1;
+        }
+        if (GetFileAttributesW(native.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            return 1;
+        }
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
+#else
+        struct stat information = {};
+        if (lstat(path.c_str(), &information) == 0)
+        {
+            return 1;
+        }
+        return errno == ENOENT ? 0 : -1;
+#endif
+    }
+    catch (...)
+    {
+        return -1;
+    }
+}
+
+bool CSystem::openSharedAtomicFile(const std::string& path, uint32_t words, std::vector<uint64_t>& state, bool create)
+{
+    if (!state.empty() || path.empty() || path.find('\0') != std::string::npos ||
+        words == 0 || words > UINT32_MAX / 8)
+    {
+        return false;
+    }
+#if !defined(_MSC_VER) && (!defined(__GCC_ATOMIC_LLONG_LOCK_FREE) || __GCC_ATOMIC_LLONG_LOCK_FREE != 2)
+    // 不支持原生整宽原子的目标明确拒绝，禁止由libatomic隐藏锁实现代替。
+    return false;
+#else
+    const uint64_t bytes = static_cast<uint64_t>(words) * 8;
+    std::vector<uint64_t> opened;
+    try
+    {
+        // 先完成可能抛异常的分配，随后每项系统资源立即登记，回收不分配。
+        opened.assign(4, 0);
+#ifdef _WIN32
+        const std::wstring nativePath = utf8PathToWide(path);
+        if (nativePath.empty())
+        {
+            return false;
+        }
+        HANDLE file = INVALID_HANDLE_VALUE;
+        const uint64_t begin = monotonicMilliseconds();
+        bool installed = false;
+        for (;;)
+        {
+            file = CreateFileW(nativePath.c_str(), GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (file != INVALID_HANDLE_VALUE) { break; }
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND && create && !installed)
+            {
+                installed = true;
+                if (!initializeSharedAtomicFile(path, words)) { return false; }
+                continue;
+            }
+            // 原子改名的目标先可见，发布者的DELETE句柄随后才关闭；不放宽后备对象的删除共享。
+            // 只重试这一短暂共享冲突，启动冷路径最多等待一秒，持续占用和其他错误均正常返回失败。
+            const uint64_t now = monotonicMilliseconds();
+            if (error != ERROR_SHARING_VIOLATION || now < begin || now - begin >= 1000)
+            {
+                return false;
+            }
+            Sleep(1);
+        }
+        opened[0] = reinterpret_cast<uint64_t>(file);
+        BY_HANDLE_FILE_INFORMATION information = {};
+        LARGE_INTEGER size = {};
+        if (!GetFileInformationByHandle(file, &information) || information.nNumberOfLinks == 0 ||
+            (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+            !GetFileSizeEx(file, &size) || static_cast<uint64_t>(size.QuadPart) != bytes)
+        {
+            closeSharedAtomicFile(opened);
+            return false;
+        }
+        // 文件已经完整初始化；映射不扩展文件，不依赖文件系统对扩展区的零值保证。
+        HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(bytes), nullptr);
+        if (mapping == nullptr)
+        {
+            closeSharedAtomicFile(opened);
+            return false;
+        }
+        opened[1] = reinterpret_cast<uint64_t>(mapping);
+        void* address = MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(bytes));
+        if (address == nullptr)
+        {
+            closeSharedAtomicFile(opened);
+            return false;
+        }
+        opened[2] = reinterpret_cast<uint64_t>(address);
+#else
+        int file = ::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (file < 0 && errno == ENOENT && create && initializeSharedAtomicFile(path, words))
+        {
+            file = ::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        }
+        if (file < 0)
+        {
+            return false;
+        }
+        // 编码为fd+1，零始终表示未拥有；fd=0也可正确回收。
+        opened[0] = static_cast<uint64_t>(file) + 1;
+        struct stat information = {};
+        // POSIX排他安装使用link后删临时别名；允许这个窗口的多链接，不更换或截断inode。
+        if (fstat(file, &information) != 0 || !S_ISREG(information.st_mode) || information.st_nlink == 0 ||
+            static_cast<uint64_t>(information.st_size) != bytes)
+        {
+            closeSharedAtomicFile(opened);
+            return false;
+        }
+        void* address = mmap(nullptr, static_cast<size_t>(bytes), PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+        if (address == MAP_FAILED)
+        {
+            closeSharedAtomicFile(opened);
+            return false;
+        }
+        opened[2] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(address));
+#endif
+        opened[3] = words;
+        if ((opened[2] & 7) != 0)
+        {
+            closeSharedAtomicFile(opened);
+            return false;
+        }
+        state.swap(opened);
+        return true;
+    }
+    catch (...)
+    {
+        closeSharedAtomicFile(opened);
+        return false;
+    }
+#endif
+}
+
+bool CSystem::readSharedAtomicFile(const std::vector<uint64_t>& state, uint32_t index, uint64_t& value)
+{
+    if (state.size() != 4 || state[2] == 0 || (state[2] & 7) != 0 || index >= state[3])
+    {
+        return false;
+    }
+#if defined(_MSC_VER)
+    volatile __int64* word = reinterpret_cast<volatile __int64*>(static_cast<uintptr_t>(state[2])) + index;
+    value = static_cast<uint64_t>(_InterlockedCompareExchange64(word, 0, 0));
+    return true;
+#elif defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+    const uint64_t* word = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(state[2])) + index;
+    value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+    return true;
+#else
+    return false;
+#endif
+}
+
+int32_t CSystem::compareExchangeSharedAtomicFile(const std::vector<uint64_t>& state,
+    uint32_t index, uint64_t& expected, uint64_t desired)
+{
+    if (state.size() != 4 || state[2] == 0 || (state[2] & 7) != 0 || index >= state[3])
+    {
+        return -1;
+    }
+#if defined(_MSC_VER)
+    volatile __int64* word = reinterpret_cast<volatile __int64*>(static_cast<uintptr_t>(state[2])) + index;
+    const uint64_t actual = static_cast<uint64_t>(_InterlockedCompareExchange64(word,
+        static_cast<__int64>(desired), static_cast<__int64>(expected)));
+    if (actual == expected)
+    {
+        return 1;
+    }
+    expected = actual;
+    return 0;
+#elif defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+    uint64_t* word = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(state[2])) + index;
+    return __atomic_compare_exchange_n(word, &expected, desired, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
+#else
+    (void)expected;
+    (void)desired;
+    return -1;
+#endif
+}
+
+bool CSystem::closeSharedAtomicFile(std::vector<uint64_t>& state)
+{
+    if (state.empty())
+    {
+        return true;
+    }
+    if (state.size() != 4)
+    {
+        return false;
+    }
+#ifdef _WIN32
+    if (state[2] != 0)
+    {
+        if (!UnmapViewOfFile(reinterpret_cast<void*>(static_cast<uintptr_t>(state[2]))))
+        {
+            return false;
+        }
+        state[2] = 0;
+    }
+    if (state[1] != 0)
+    {
+        if (!CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(state[1]))))
+        {
+            return false;
+        }
+        state[1] = 0;
+    }
+    if (state[0] != 0)
+    {
+        if (!CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(state[0]))))
+        {
+            return false;
+        }
+        state[0] = 0;
+    }
+#else
+    if (state[2] != 0)
+    {
+        if (state[3] == 0 || state[3] > UINT32_MAX / 8 ||
+            munmap(reinterpret_cast<void*>(static_cast<uintptr_t>(state[2])), static_cast<size_t>(state[3] * 8)) != 0)
+        {
+            return false;
+        }
+        state[2] = 0;
+    }
+    if (state[0] != 0)
+    {
+        if (state[0] - 1 > INT32_MAX)
+        {
+            return false;
+        }
+        const int file = static_cast<int>(state[0] - 1);
+        // POSIX close发生EINTR后描述符可能已经释放，不能重试误关另一个线程新开的文件。
+        state[0] = 0;
+        if (::close(file) != 0)
+        {
+            state.clear();
+            return false;
+        }
+    }
+#endif
+    state.clear();
+    return true;
+}
+
+/** 取得桌面角色的独占租约；替换竞争者仅在单调期限内重试。
+@param [in] name,slot 就绪角色名及实际互斥对象或锁文件使用的名称
+@param [in] replace,timeoutMs 遇到占用时是否通知旧主停止及替换等待上限（毫秒）
+@param [in,out] state 输入为空，成功后持有三个租约字段，由取得租约的线程释放
+@return 1 表示取得，0 表示普通复用，-1 表示错误或超时
+*/
 int32_t CSystem::acquireNamedProcessLease(const std::string& name, const std::string& slot, bool replace,
     uint32_t timeoutMs, std::vector<uint64_t>& state)
 {
@@ -4162,13 +5093,50 @@ int32_t CSystem::acquireNamedProcessLease(const std::string& name, const std::st
         // 准备输出存储及全部对象名称后再取得系统资源；不能因异常遗留已拥有的租约。
         state.reserve(3);
 #ifdef _WIN32
+        LARGE_INTEGER start = {}, frequency = {};
+        if (replace && timeoutMs != 0)
+        {
+            ::QueryPerformanceFrequency(&frequency);
+            ::QueryPerformanceCounter(&start);
+        }
+        const auto elapsed = [&]() { return windowsWaitElapsed(start, frequency); };
+#elif defined(__linux__) || defined(__APPLE__)
+        std::chrono::steady_clock::time_point start;
+        if (replace && timeoutMs != 0)
+        {
+            start = ProcessLeaseClock::now();
+        }
+        const auto elapsed = [&]()
+        {
+            return std::chrono::duration<double, std::milli>(ProcessLeaseClock::now() - start).count();
+        };
+#endif
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+        bool retry = false;
+        const auto waitForRetry = [&]() -> bool
+        {
+            if (timeoutMs == 0)
+            {
+                return false;
+            }
+            const double used = elapsed();
+            if (used >= timeoutMs)
+            {
+                return false;
+            }
+            // 系统按整毫秒休眠，剩余不足一毫秒时睡一毫秒；醒来先检查期限再争锁。
+            CSystem::Sleep((std::min<uint32_t>)(20, timeoutMs - static_cast<uint32_t>(used)));
+            retry = true;
+            return elapsed() < timeoutMs;
+        };
+#endif
+#ifdef _WIN32
         // 固定Global名称保证不同安装目录使用同一个角色租约
         const std::string prefix = "Global\\xyls." + slot;
         const std::string ownerName = prefix + ".owner";
         const std::string stopName = prefix + ".stop";
         const std::string readyName = "Global\\xyls." + name + ".ready." + std::to_string(currentProcessPid());
         // 新建时即取得所有权。Windows 允许同线程递归等待已有互斥量，不能用等待成功判断租约空闲。
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         HANDLE owner = nullptr;
         for (;;)
         {
@@ -4210,12 +5178,17 @@ int32_t CSystem::acquireNamedProcessLease(const std::string& name, const std::st
             {
                 return 0;
             }
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline)
+            if (!waitForRetry())
             {
                 return -1;
             }
-            std::this_thread::sleep_until((std::min)(deadline, now + std::chrono::milliseconds(20)));
+        }
+        // 线程也可能在重试争锁期间被挂起；提交新持有者之前再次判定该次取得是否及时。
+        if (retry && elapsed() >= timeoutMs)
+        {
+            ::ReleaseMutex(owner);
+            ::CloseHandle(owner);
+            return -1;
         }
         ::SetLastError(ERROR_SUCCESS);
         HANDLE stop = CreateEventA(nullptr, TRUE, FALSE, stopName.c_str());
@@ -4261,7 +5234,6 @@ int32_t CSystem::acquireNamedProcessLease(const std::string& name, const std::st
             close(descriptor);
             return -1;
         }
-        const auto start = std::chrono::steady_clock::now();
         while (flock(descriptor, LOCK_EX | LOCK_NB) != 0)
         {
             if (errno != EWOULDBLOCK && errno != EAGAIN)
@@ -4275,12 +5247,15 @@ int32_t CSystem::acquireNamedProcessLease(const std::string& name, const std::st
                 return 0;
             }
             const uint32_t requested = 1;
-            if (pwrite(descriptor, &requested, 4, 8) != 4 ||
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() >= timeoutMs)
+            if (pwrite(descriptor, &requested, 4, 8) != 4 || !waitForRetry())
             {
                 close(descriptor); return -1;
             }
-            Sleep(20);
+        }
+        if (retry && elapsed() >= timeoutMs)
+        {
+            close(descriptor);
+            return -1;
         }
         const int ready = open(readyFile.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0644);
         if (ready < 0 || fstat(ready, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
@@ -5055,7 +6030,7 @@ bool CSystem::validateSystemFileHandle(intptr_t handle, uint32_t* error)
 
 #if defined(_WIN32)
 uint32_t CSystem::startOwnedProcess(const std::string& executable, const std::vector<std::string>& arguments,
-    const std::string& output, uint32_t& pid, uint64_t& monitor)
+    const std::string& output, uint32_t& pid, uint64_t& monitor, bool breakaway)
 {
     pid = 0;
     monitor = 0;
@@ -5063,7 +6038,12 @@ uint32_t CSystem::startOwnedProcess(const std::string& executable, const std::ve
     {
         return 87;
     }
-    const std::wstring path = utf8PathToWide(executable);
+    std::wstring path = utf8PathToWide(executable);
+    // 规范化的普通UNC使用斜杠，CreateProcessW需要可执行文件的本机拼写；参数仍保留原文。
+    if (path.compare(0, 2, L"//") == 0 && path.compare(0, 4, L"//?/") != 0 && path.compare(0, 4, L"//./") != 0)
+    {
+        std::replace(path.begin(), path.end(), L'/', L'\\');
+    }
     if (path.size() > 32750)
     {
         return ERROR_INVALID_PARAMETER;
@@ -5180,7 +6160,8 @@ uint32_t CSystem::startOwnedProcess(const std::string& executable, const std::ve
     }
     PROCESS_INFORMATION process = {};
     if (error == ERROR_SUCCESS && !CreateProcessW(path.c_str(), buffer.data(), nullptr, nullptr, !output.empty(),
-        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | (output.empty() ? 0 : EXTENDED_STARTUPINFO_PRESENT),
+        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | (breakaway ? CREATE_BREAKAWAY_FROM_JOB : 0) |
+            (output.empty() ? 0 : EXTENDED_STARTUPINFO_PRESENT),
         nullptr, directory.c_str(), &startup.StartupInfo, &process)) { error = GetLastError(); }
     if (attributeReady)
     {

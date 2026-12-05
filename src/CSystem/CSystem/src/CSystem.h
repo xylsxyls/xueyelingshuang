@@ -112,10 +112,121 @@ public:
     static bool setProcessDirectory(const std::string& directory);
 
 #if CSYSTEM_HAS_DESKTOP_API
+    /** 查询当前内核启动的完整身份，用于隔离重启前的同机进程协调文件
+    @param [out] identity 成功为32个小写十六进制字符；失败清空，无时间近似或随机回退
+    @return 当前系统后端取得有效非零身份时true
+    @note 仅Windows、Linux及Linux ARM、macOS。Windows动态查询Native启动信息，接口不可用或结构不符时失败；
+    macOS依赖kern.bootsessionuuid，Linux依赖可读proc/sys/kernel/random/boot_id。
+    仅低频控制使用；不同账户/位数、休眠及系统版本组合需部署验证，身份不是启动授权凭据
+    */
+    static bool systemBootIdentity(std::string& identity);
+
+    /** 查询桌面整机公共数据根目录，不创建目录、不修改权限，不读取业务工作目录或用户环境覆盖
+    @return Windows系统公共AppData、Linux /var/tmp、macOS /Users/Shared；查询失败空串
+    @note Windows、Linux及Linux ARM、macOS；上层按固定角色建立子目录，跨账户写权限由部署统一配置，不回退用户私有目录
+    */
+    static std::string sharedApplicationDataDirectory();
+
+    /** 查询UTF8路径是否存在，明确区分不存在与查询权限/IO错误
+    @param [in] path 非空且不含NUL的UTF8路径
+    @return 1存在（含符号链接），0明确不存在，-1无效输入或系统查询失败
+    @note Windows、Linux及Linux ARM、macOS；不创建文件，不证明后续打开一定成功
+    */
+    static int32_t pathEntryStateUtf8(const std::string& path);
+
+    /** 创建由调用方独占回收的后台子进程，不经shell，不自动脱离父进程监督
+    @param [in] executable UTF8绝对路径
+    @param [in] arguments 原始UTF8参数，最多64项
+    @param [out] pid 成功子进程号，失败0
+    @param [out] monitor 本模块拥有的独占监视句柄，成功后先poll确认退出再close
+    @return 0成功或系统错误码；不继承普通句柄/描述符，POSIX标准输入输出绑定/dev/null
+    @note Windows、Linux及Linux ARM、macOS；Linux优先使用closefrom，旧glibc通过一次性线程独立描述符表及/proc/thread-self/fd隔离，
+    macOS需POSIX_SPAWN_CLOEXEC_DEFAULT；缺少能力失败。POSIX宿主不得忽略SIGCHLD、
+    设置SA_NOCLDWAIT或由其他代码消费该子PID的wait状态；本接口不修改宿主信号配置
+    */
+    static uint32_t startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
+        uint32_t& pid, uint64_t& monitor);
+
+    /** 创建自有子进程，并可显式请求Windows作业脱离；不允许失败后降低独立性要求重试
+    @param [in] executable,arguments UTF8绝对程序路径及未转义参数
+    @param [out] pid,monitor 成功的子进程号与独占监视资源；失败均0
+    @param [in] breakaway Windows是否请求CREATE_BREAKAWAY_FROM_JOB；POSIX只接受false
+    @return 0或系统错误码。true仅表示请求脱离；嵌套Job可能部分脱离，子进程初始化前须查询windowsProcessJobState
+    @note Windows、Linux及Linux ARM、macOS；false与四参数重载完全一致
+    */
+    static uint32_t startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
+        uint32_t& pid, uint64_t& monitor, bool breakaway);
+
+#ifdef _WIN32
+    /** 查询本进程是否仍受任意Windows Job管理，不修改Job
+    @return 0无Job，1属于至少一个Job，-1查询失败；不以未知状态作为独立性证明
+    @note 仅Windows；独立网关在创建任何子进程或IPC前检查
+    */
+    static int32_t windowsProcessJobState();
+#endif
+
+    /** 非阻塞确认独占监视对象的退出；POSIX只回收startChildProcess创建的对应子PID
+    @param [in] monitor 本库产生且未关闭的监视句柄，禁止并发poll/close
+    @param [out] exitCode 已退出时实际退出码；POSIX信号退出为128+signal，其余情况0
+    @return 1已退出且本方回收完成，0仍运行，-1查询失败或wait状态被其他代码消费
+    @note Windows、Linux及Linux ARM、macOS；不会wait其他子进程，不把ECHILD当正常退出
+    */
+    static int32_t pollProcessMonitor(uint64_t monitor, int32_t& exitCode);
+
+    /** 释放独占监视资源，不停止进程、不偷偷创建回收线程
+    @param [in,out] monitor 本模块创建的句柄，释放后0；POSIX活动子进程保留原句柄供继续回收
+    @note Windows、Linux及Linux ARM、macOS；POSIX活动子进程保留回收责任。
+    ECHILD表示宿主已破坏独占wait约定：poll持续返回-1，close可释放失去wait能力的记录，不伪报正常退出
+    */
+    static void closeProcessMonitor(uint64_t& monitor);
+
+    /** 打开固定大小的共享原子字文件；完整零文件以无覆盖方式安装后才允许映射
+    创建中断只遗留未发布的临时文件；现存零长度或错误尺寸拒绝，不以重建替换旧对象。
+    后备文件中的全部字仅可由本接口的原子操作访问；调用方保持固定路径、尺寸与字节序，
+    不得在任何参与者存活期间删除、替换或截断文件。关闭映射不撤名、不清零。
+    文件用于同机进程协调，不是网络格式；持久化到掉电的保证由上层另行定义。
+    Windows遇到共享冲突按1毫秒间隔重试，最多一秒；持续冲突正常失败。
+    @param [in] path 非空UTF8文件路径，无内嵌NUL，父目录须已存在且由部署方管理
+    @param [in] words 原子64位字数量，范围1至UINT32_MAX/8；现存尺寸必须完全相等
+    @param [in,out] state 输入须为空，成功转交本模块映射状态；禁止复制、修改或跨CRT转交
+    @param [in] create false只打开已存在的完整文件，绝不创建后备文件或临时文件
+    @return 成功映射且平台提供原生无锁64位原子操作时true；失败不改state、不删除已有文件
+    @note 支持Windows、Linux（含具有原生64位CAS的ARM）、macOS；不向手机及Wasm提供；跨账户共享须由部署预置目录和文件访问权限，失败不切换私有落点
+    */
+    static bool openSharedAtomicFile(const std::string& path, uint32_t words, std::vector<uint64_t>& state,
+        bool create = true);
+
+    /** acquire读取共享文件中的一个完整原子字
+    @param [in] state 本模块打开且未关闭的有效状态，读取期间禁止关闭
+    @param [in] index 小于打开时words的字下标
+    @param [out] value 成功接收完整64位值；失败保持原值
+    @return 参数有效且实际读取完成时true
+    @note 支持Windows、Linux（含原生64位CAS的ARM）、macOS
+    */
+    static bool readSharedAtomicFile(const std::vector<uint64_t>& state, uint32_t index, uint64_t& value);
+
+    /** 单次无锁强CAS，成功acq_rel、失败acquire；本接口不重试、不睡眠
+    @param [in] state 本模块打开且未关闭的有效状态，操作期间禁止关闭
+    @param [in] index 小于打开时words的字下标
+    @param [in,out] expected 输入比较值，比较失败时写回实际值；参数错误保持原值
+    @param [in] desired 比较成功后发布的新值
+    @return 1交换成功，0比较失败，-1非法状态、越界或不支持原生64位原子
+    @note 支持Windows、Linux（含原生64位CAS的ARM）、macOS
+    */
+    static int32_t compareExchangeSharedAtomicFile(const std::vector<uint64_t>& state,
+        uint32_t index, uint64_t& expected, uint64_t desired);
+
+    /** 释放本进程的映射及句柄；不改变原子值、不删除后备文件
+    @param [in,out] state 由同模块打开的唯一状态，调用方保证所有访问已结束；成功清空，空输入幂等
+    @return 所有本地资源已释放时true；失败保留尚未释放的资源。POSIX已调用close的fd视为已消费，不重试以免误关复用fd
+    @note 支持Windows、Linux（含ARM）、macOS
+    */
+    static bool closeSharedAtomicFile(std::vector<uint64_t>& state);
+
     /** 取得桌面整机命名进程租约；内核锁在崩溃时自动释放
     @param [in] name ASCII角色名，所有安装目录和版本使用同一个名称
     @param [in] replace 已占用时请求原持有者正常退出并等待，同一线程再次请求也遵守此约定
-    @param [in] timeoutMs 替换等待上限，最多30000毫秒
+    @param [in] timeoutMs 替换等待上限，最多30000毫秒；首次立即争取，重试须在单调期限前取得租约
     @param [in,out] state 传入空容器，成功后由同一线程释放；传入有效租约时拒绝并保留原值
     @return 1取得，0已有实例应复用，-1系统失败或替换超时
     @note 支持平台 Windows、Linux、macOS
@@ -126,7 +237,7 @@ public:
     /** 按角色与隔离后缀取得锁；同一角色和进程号只允许一份就绪记录
     @param [in] name 用于查询就绪记录的角色名
     @param [in] replace 是否要求旧实例正常退出
-    @param [in] timeoutMs 等待上限，最多30000毫秒
+    @param [in] timeoutMs 与普通角色相同的替换等待上限，最多30000毫秒
     @param [in,out] state 传入空容器，成功取得的独占租约由当前线程释放
     @param [in] isolated 隔离后缀，最多 40 个 ASCII 字母、数字、点、下划线或连字符；空串使用角色名
     @return 1取得，0已有实例，-1失败
@@ -223,20 +334,6 @@ public:
     @note 支持平台 Windows
     */
     static uint64_t openProcessMonitor(uint32_t pid);
-
-    /** 非阻塞查询已持有进程的退出事实
-    @param [in] monitor 有效句柄
-    @param [out] exitCode 已退出时为实际退出码，其他情况0
-    @return 1已退出，0仍运行，-1错误
-    @note 支持平台 Windows
-    */
-    static int32_t pollProcessMonitor(uint64_t monitor, int32_t& exitCode);
-
-    /** 关闭监视句柄，不关闭目标进程
-    @param [in,out] monitor 本模块创建的独占句柄，释放后0
-    @note 支持平台 Windows
-    */
-    static void closeProcessMonitor(uint64_t& monitor);
 
     /** Windows无控制台程序将CRT输出绑定到调用方明确重定向的管道/文件
     @return 绑定成功；没有重定向时为true，不分配或附加控制台
@@ -646,6 +743,14 @@ public:
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static bool processIdentity(uint32_t processId, uint64_t& identity);
+
+    /** 查询指定进程实例是否仍存活。Windows 在同一句柄上核对创建时间和退出状态。
+    @param [in] processId 正进程号
+    @param [in] identity 先前取得的完整进程实例标识
+    @return 1确认该实例存活，0确认已退出或已换代，-1参数无效、权限不足或无法判定
+    @note 支持平台 Windows、Linux、macOS、Android、iOS
+    */
+    static int32_t processInstanceState(uint32_t processId, uint64_t identity);
 #endif // CSYSTEM_NATIVE_API
 
     /** 读取进程命令行参数为UTF8，不包含程序名；Windows不依赖ANSI argv
@@ -814,6 +919,13 @@ public:
     */
     static std::string GetName(const std::string& path, int32_t flag);
 
+    /** 从UTF-8路径取本机目录前缀，保留最后的分隔符，无文件系统访问
+    @param [in] path 本机路径，Windows识别两种分隔符，POSIX只识别斜杠
+    @return 包含最后一个分隔符的前缀，未提供目录返回空串
+    @note 支持Windows、Linux、Linux ARM、macOS、Android、iOS、Wasm
+    */
+    static std::string parentDirectoryUtf8(const std::string& path);
+
     /** 拼接目录和相对文件名，只处理末尾分隔符，不访问文件系统或解析..路径
     @param [in] directory 目录，可空；支持正斜杠和反斜杠，已有末尾分隔符不重复添加
     @param [in] name 相对文件名；调用方负责拒绝绝对路径和不允许的子目录
@@ -847,6 +959,13 @@ public:
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static std::string canonicalPathUtf8(const std::string& path, bool requireExisting, bool preserveCase);
+
+    /** 按文件系统提供的目录身份比较两个已有目录，跟随路径中的链接。
+    @param [in] left,right 两个已有的 UTF-8 目录路径
+    @return 1同一目录，0不同目录，-1为路径无效、访问失败或无法取得身份
+    @note 支持 Windows、Linux、macOS、Android、iOS。
+    */
+    static int32_t compareDirectoryIdentityUtf8(const std::string& left, const std::string& right);
 
     /** 为普通文件保留末级原名，解析绝对父路径，可按原路径创建缺少的父目录
     @param [in] path 最多4096字节的非空UTF-8路径，末级不能是分隔符、点或双点；Windows 显式扩展绝对路径保留前缀及反斜杠
@@ -977,6 +1096,20 @@ public:
     */
     static bool writeBinaryOutputFile(FILE* file, const void* data, size_t size);
 
+    /** 同步写入并刷新文本；POSIX仅屏蔽调用线程本次写入的SIGPIPE，不改变宿主信号处理器
+    @param [in] text 非空NUL结尾文本，换行由调用方提供，借用至返回
+    @param [in,out] stream 非空且仍打开的输出流；调用方保证本次写入期间不关闭或并发重定向
+    @param [in] writeText 调用方CRT的fputs兼容函数，默认在调用点绑定；不可空、不可抛异常
+    @param [in] flushText 同一CRT的fflush兼容函数，默认在调用点绑定；不可空、不可抛异常
+    @return 写入和刷新均成功为true；参数、信号管理或流输出失败为false
+    @note 支持Windows、Linux（含ARM）、macOS、Android、iOS；不在Wasm提供。仅供普通线程调用，不是信号处理器接口
+    @note 本库不解引用调用方FILE；EXE/DLL分别静态链接CRT时，默认回调仍使用流所属调用方的CRT
+    @note 保留调用线程原有SIGPIPE屏蔽状态和已有挂起位，失败时只消费本次写操作新产生的SIGPIPE
+    */
+    static bool writeTextOutput(const char* text, FILE* stream,
+        int (*writeText)(const char* value, FILE* output) = &::fputs,
+        int (*flushText)(FILE* output) = &::fflush);
+
     /** 关闭 CSystem 创建的输出文件并检查缓冲写入结果
     @param [in] file 本库打开的输出流；非空流调用后即不可再用，包括返回失败时
     @return 成功刷新 CRT 缓冲并关闭流返回 true。需要持久化时先调用 flushBinaryOutputFile
@@ -1093,6 +1226,13 @@ public:
     */
     static intptr_t openFileHandle(const char* path, uint32_t mode, uint32_t* error = nullptr);
 
+    /** 打开不可变快照的只读句柄；允许发布者删除旧目录项，已打开的句柄仍读取该文件。
+    @param [in] path 非空UTF8路径，普通文件，不跟随末级链接
+    @param [out] error 可空，Win32错误或errno，成功0
+    @return 调用者负责关闭的句柄，失败-1；支持Windows、Linux、macOS、Android、iOS
+    */
+    static intptr_t openSnapshotReadHandle(const char* path, uint32_t* error = nullptr);
+
     /** 独占创建可由其他执行者只读观察的输出文件，不覆盖既有文件
     @param [in] path UTF8绝对路径
     @param [out] error 可空系统错误
@@ -1205,6 +1345,21 @@ public:
 
 private:
 #ifdef _WIN32
+    /** 计算一次相对等待已用的毫秒数，保留小数部分
+    @param [in] begin,frequency 性能计数器的起点和每秒频率
+    @return 自起点经过的毫秒数
+    */
+    static double windowsWaitElapsed(const LARGE_INTEGER& begin, const LARGE_INTEGER& frequency);
+#endif
+
+#if defined(__linux__) && CSYSTEM_HAS_DESKTOP_API
+    /** 在启动辅助线程中隔离描述符表，将继承的非标准描述符标记为 exec 时关闭
+    @return 成功返回 0，失败返回系统错误码
+    */
+    static int isolateSpawnDescriptors();
+#endif
+
+#ifdef _WIN32
     /** 校验整数监视值并转换到当前进程句柄位宽
     @param [in] monitor 本库返回的监视值
     @return 可表示的句柄值，空值、越界或无效句柄哨兵返回0
@@ -1221,6 +1376,13 @@ private:
     static size_t nativeCharacterSize(const std::string& path, size_t offset);
 #endif
 #if CSYSTEM_HAS_DESKTOP_API
+    /** 在同目录写完零文件后排他安装，不写入或覆盖任何现存目标
+    @param [in] path 待建共享文件的UTF8路径，父目录已存在
+    @param [in] words 已验证为正且字节数不溢出的64位字数量
+    @return 安装成功或另一个创建者已经发布普通目标时true；具体尺寸仍由打开者验证
+    */
+    static bool initializeSharedAtomicFile(const std::string& path, uint32_t words);
+
     /** 取得角色名对应的锁、结束通知和就绪记录。
     @param [in] name 就绪查询使用的公共角色名
     @param [in] slot 已校验的锁名称
@@ -1366,17 +1528,18 @@ private:
 #endif
 
 #if defined(_WIN32)
-    /** 两种启动入口共用参数转义和进程所有权处理
+    /** Windows启动入口共用参数转义和进程所有权处理
     @param [in] executable UTF8绝对EXE路径
     @param [in] arguments 未转义参数
     @param [in] output 为空时不捕获，否则独占创建日志
     @param [out] pid 成功进程号
     @param [out] monitor 成功监视句柄
+    @param [in] breakaway 是否显式请求脱离父Job，不作继承降级
     @return 0或系统错误码
     @note 支持平台 Windows
     */
     static uint32_t startOwnedProcess(const std::string& executable, const std::vector<std::string>& arguments,
-        const std::string& output, uint32_t& pid, uint64_t& monitor);
+        const std::string& output, uint32_t& pid, uint64_t& monitor, bool breakaway = false);
 #endif // CSYSTEM_PLATFORM_CAPABILITY
 
     /** 按单字符分隔并保留空字段，先清空输出数组
@@ -1438,6 +1601,14 @@ private:
     @note 支持平台 Windows、Linux、macOS、Android、iOS
     */
     static bool validateSystemFileHandle(intptr_t handle, uint32_t* error);
+
+    /** 执行普通文件检查与打开，保持旧三种模式的共享约定。
+    @param [in] path,mode UTF8路径及openFileHandle模式
+    @param [in] snapshotRead 只读快照在Windows允许共享删除
+    @param [out] error 可空，平台错误，成功0
+    @return 由调用方关闭的句柄，失败-1
+    */
+    static intptr_t openRegularFileHandle(const char* path, uint32_t mode, bool snapshotRead, uint32_t* error);
 
 #ifdef _WIN32
 
