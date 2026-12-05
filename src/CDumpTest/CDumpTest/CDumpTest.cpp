@@ -7,10 +7,24 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
-#ifdef _WIN32
+#if defined(__APPLE__) || defined(__ANDROID__)
+#define CDUMP_TEST_POSIX_REPORT
+#include <cstdlib>
+#include <dirent.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
+#if defined(_WIN32) || defined(CDUMP_TEST_POSIX_REPORT) || (defined(__linux__) && defined(__GLIBC__) && !defined(__EMSCRIPTEN__))
+#include <atomic>
 #include <thread>
+#endif
+#ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
+// 仅测试程序编入私有副本，便于模拟 DbgHelp 返回失败并检查调用次序。
+#define InstallWindowsDump InstallIsolatedWindowsDump
+#include "../../CDump/CDump/src/mdump.cpp"
+#undef InstallWindowsDump
 #elif defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 #include <cerrno>
 #include <chrono>
@@ -18,18 +32,191 @@
 #include <dirent.h>
 #include <signal.h>
 #include <stdint.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
 
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #test); return 1; } } while (false)
 
+#if defined(_WIN32) || defined(CDUMP_TEST_POSIX_REPORT) || (defined(__linux__) && defined(__GLIBC__) && !defined(__EMSCRIPTEN__))
+/** 同时发起有效和无效的首次注册，保留各个线程的实际结果
+@param [in] first 第一组使用的有效目录
+@param [in] second 第二组使用的有效目录
+@return 唯一成功者来自第一组返回0、第二组返回1，线程启动失败或结果不符返回-1
+*/
+static int RegisterConcurrently(const std::string& first, const std::string& second)
+{
+    const unsigned count = 8;
+    const std::string invalid(512, 'x');
+    const std::string* const directories[] = {&invalid, &second, &first, &second};
+    std::thread workers[count];
+    bool results[count] = {};
+    std::atomic<unsigned> ready(0);
+    std::atomic<bool> start(false);
+    unsigned created = 0;
+    try
+    {
+        for (; created < count; ++created)
+        {
+            const unsigned index = created;
+            workers[index] = std::thread([&, index]() {
+                ready.fetch_add(1);
+                while (!start.load())
+                {
+                    std::this_thread::yield();
+                }
+                const std::string& directory = *directories[index % 4];
+                results[index] = directory.empty() ? CDump::declareDumpFile() : CDump::declareDumpFile(directory);
+            });
+        }
+    }
+    catch (...)
+    {
+        // 仍要放行并回收已经启动的线程。
+    }
+    while (ready.load() < created)
+    {
+        std::this_thread::yield();
+    }
+    start.store(true);
+    for (unsigned i = 0; i < created; ++i)
+    {
+        workers[i].join();
+    }
+    if (created != count)
+    {
+        return -1;
+    }
+    int winner = -1;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        if (results[i])
+        {
+            if (winner != -1 || i % 4 == 0)
+            {
+                return -1;
+            }
+            winner = static_cast<int>(i % 2);
+        }
+    }
+    return winner;
+}
+#endif
+
+#if defined(CDUMP_TEST_POSIX_REPORT) || (defined(__linux__) && defined(__GLIBC__) && !defined(__EMSCRIPTEN__))
+/** 读取软件投递信号的最小报告并核对故障指令地址，供独立用例继续校验后续内容。 */
+static bool ReadSignalHeader(std::istream& in, int number)
+{
+    std::string line;
+    if (!std::getline(in, line) || line != "signalNum = " + std::to_string(number) ||
+        !std::getline(in, line) || line.compare(0, 10, "si_code = ") != 0 ||
+        !std::getline(in, line) || line.compare(0, 7, "pc = 0x") != 0)
+    {
+        return false;
+    }
+    unsigned long long address = 0;
+    std::istringstream pc(line.substr(7));
+    return (pc >> std::hex >> address) && pc.eof() && address != 0;
+}
+#endif
+
+#ifdef CDUMP_TEST_POSIX_REPORT
+// 仅由原信号处理器写入，分别验证三参数和单参数转发。
+static volatile sig_atomic_t s_receivedAbort = 0, s_receivedBus = 0;
+static void ReceiveAbort(int number, siginfo_t* info, void* context)
+{
+    s_receivedAbort = number == SIGABRT && info && info->si_signo == number && context;
+}
+static void ReceiveBus(int number)
+{
+    s_receivedBus = number == SIGBUS;
+}
+
+/** 在可写目录竞争注册，验证真实信号的报告、原处理器转发和忽略处置。移动端无需派生子进程。 */
+static int RegisterAndReport()
+{
+    const char* base = std::getenv("TMPDIR");
+#ifdef __ANDROID__
+    const char* fallback = ".";
+#else
+    const char* fallback = "/tmp";
+#endif
+    std::string dir = std::string(base && *base ? base : fallback) + "/CDumpTest-XXXXXX";
+    CHECK(mkdtemp(&dir[0]));
+    struct sigaction action = {}, oldAbort = {}, oldBus = {}, oldSegv = {};
+    sigemptyset(&action.sa_mask);
+    action.sa_sigaction = ReceiveAbort;
+    action.sa_flags = SA_SIGINFO;
+    CHECK(sigaction(SIGABRT, &action, &oldAbort) == 0);
+    action.sa_handler = ReceiveBus;
+    action.sa_flags = 0;
+    CHECK(sigaction(SIGBUS, &action, &oldBus) == 0);
+    action.sa_handler = SIG_IGN;
+    CHECK(sigaction(SIGSEGV, &action, &oldSegv) == 0);
+    bool ok = !CDump::declareDumpFile(std::string(".\0x", 3)) &&
+        !CDump::declareDumpFile(dir + "/absent") &&
+        RegisterConcurrently(dir, dir) >= 0 && !CDump::declareDumpFile(dir);
+    struct sigaction current = {};
+    ok = ok && sigaction(SIGSEGV, nullptr, &current) == 0 && current.sa_handler == SIG_IGN &&
+        raise(SIGABRT) == 0 && s_receivedAbort && raise(SIGBUS) == 0 && s_receivedBus;
+    sigaction(SIGABRT, &oldAbort, nullptr);
+    sigaction(SIGBUS, &oldBus, nullptr);
+    sigaction(SIGSEGV, &oldSegv, nullptr);
+    unsigned abortLogs = 0, busLogs = 0;
+    DIR* entries = opendir(dir.c_str());
+    if (!entries)
+    {
+        return 1;
+    }
+    while (dirent* entry = readdir(entries))
+    {
+        std::string name = entry->d_name;
+        if (name == "." || name == "..")
+        {
+            continue;
+        }
+        const std::string file = dir + "/" + name;
+        std::ifstream input(file.c_str());
+        if (ReadSignalHeader(input, SIGABRT))
+        {
+            ++abortLogs;
+        }
+        else
+        {
+            input.clear();
+            input.seekg(0);
+            if (ReadSignalHeader(input, SIGBUS))
+            {
+                ++busLogs;
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        input.close();
+        ok = name.compare(0, 10, "core-file_") == 0 && name.size() > 4 &&
+            name.substr(name.size() - 4) == ".log" && ok;
+        if (unlink(file.c_str()) != 0)
+        {
+            ok = false;
+        }
+    }
+    closedir(entries);
+    CHECK(rmdir(dir.c_str()) == 0 && ok && abortLogs == 1 && busLogs == 1);
+    return 0;
+}
+#endif
+
 /** 验证当前进程的一次性注册契约
 @return 成功返回 0
 */
 static int RegisterOnce()
 {
-#if defined(_WIN32) || (defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__))
+#ifdef CDUMP_TEST_POSIX_REPORT
+    return RegisterAndReport();
+#elif defined(_WIN32) || (defined(__linux__) && defined(__GLIBC__) && !defined(__EMSCRIPTEN__))
     CHECK(!CDump::declareDumpFile(std::string(".\0ignored", 9)));
     CHECK(!CDump::declareDumpFile(std::string(512, 'x')));
 #ifdef _WIN32
@@ -39,7 +226,7 @@ static int RegisterOnce()
 #else
     CHECK(!CDump::declareDumpFile("/proc/self/exe"));
 #endif
-    CHECK(CDump::declareDumpFile() && !CDump::declareDumpFile("."));
+    CHECK(RegisterConcurrently("", "") >= 0 && !CDump::declareDumpFile("."));
 #if defined(__linux__)
     struct sigaction installed = {};
     CHECK(sigaction(SIGABRT, nullptr, &installed) == 0 && installed.sa_handler != SIG_DFL && installed.sa_handler != SIG_IGN);
@@ -54,6 +241,64 @@ static int RegisterOnce()
 #ifdef _WIN32
 // 独占子进程用于检查转储身份的应用异常码
 static const DWORD kTestException = 0xe0424242u;
+// 子进程成功生成转储且第二组目录赢得注册时，单独报告给父进程。
+static const int kAlternateDirectoryWon = 23;
+
+// 白盒回调只读当前用例的私有目录，记录调用 DbgHelp 时报告是否已经可读。
+static std::wstring s_probeDirectory;
+static bool s_sawReport = false;
+static BOOL WINAPI FailOptionalDump(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
+    PMINIDUMP_EXCEPTION_INFORMATION, PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION)
+{
+    WIN32_FIND_DATAW item = {};
+    HANDLE found = FindFirstFileW((s_probeDirectory + L"\\*.log").c_str(), &item);
+    if (found != INVALID_HANDLE_VALUE)
+    {
+        FindClose(found);
+        std::ifstream input((s_probeDirectory + L"\\" + item.cFileName).c_str());
+        const std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        s_sawReport = content.find("Code: 0xe0424242\n") != std::string::npos;
+    }
+    return FALSE;
+}
+
+/** 在独立实现副本模拟 dump 写入失败，确认先写报告且只清理失败的 dump。 */
+static int ReportBeforeDump()
+{
+    wchar_t temp[MAX_PATH] = {};
+    const DWORD size = GetTempPathW(MAX_PATH, temp);
+    CHECK(size && size < MAX_PATH);
+    s_probeDirectory = std::wstring(temp) + L"CDumpTest-report-" + std::to_wstring(GetCurrentProcessId()) +
+        L"-" + std::to_wstring(GetTickCount64());
+    CHECK(CreateDirectoryW(s_probeDirectory.c_str(), nullptr));
+    const std::wstring prefix = s_probeDirectory + L"\\probe";
+    CHECK(prefix.size() + 55 < MAX_PATH);
+    std::wmemcpy(s_prefix, prefix.c_str(), prefix.size() + 1);
+    InterlockedExchange(&s_installClaimed, 2);
+    s_writeDump = FailOptionalDump;
+    EXCEPTION_RECORD record = {};
+    CONTEXT context = {};
+    RtlCaptureContext(&context);
+    record.ExceptionCode = kTestException;
+    EXCEPTION_POINTERS fault = {&record, &context};
+    const LONG disposition = WriteDump(&fault);
+    WIN32_FIND_DATAW item = {};
+    HANDLE found = FindFirstFileW((s_probeDirectory + L"\\*.log").c_str(), &item);
+    bool complete = false;
+    if (found != INVALID_HANDLE_VALUE)
+    {
+        FindClose(found);
+        const std::wstring path = s_probeDirectory + L"\\" + item.cFileName;
+        std::ifstream input(path.c_str());
+        const std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        complete = content.find("MiniDumpWriteDump: failed\n") != std::string::npos;
+        input.close();
+        DeleteFileW(path.c_str());
+    }
+    CHECK(RemoveDirectoryW(s_probeDirectory.c_str()) && s_sawReport && complete &&
+        disposition == EXCEPTION_CONTINUE_SEARCH);
+    return 0;
+}
 
 /** 向系统过滤器交付一次受控异常，本地 SEH 帧负责正常收尾
 @return 系统过滤器成功完成转储时返回 0
@@ -134,9 +379,10 @@ static bool CheckDump(const std::wstring& path, DWORD threadId, bool worker, DWO
 @param [in] directory 已存在的独占目录，无末尾分隔符
 @param [in] worker 是否启动工作线程场景
 @param [out] threadId 成功创建的子进程主线程 ID
+@param [out] alternateWon 子进程报告的注册成功目录是否为 alternate
 @return 子进程在规定时间内完成过滤器调用时返回 true
 */
-static bool RunDumpChild(const std::wstring& directory, bool worker, DWORD& threadId)
+static bool RunDumpChild(const std::wstring& directory, bool worker, DWORD& threadId, bool& alternateWon)
 {
     wchar_t executable[MAX_PATH] = {};
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
@@ -164,9 +410,10 @@ static bool RunDumpChild(const std::wstring& directory, bool worker, DWORD& thre
         WaitForSingleObject(child.hProcess, 5000);
     }
     DWORD code = 0;
-    const bool success = completed && GetExitCodeProcess(child.hProcess, &code) && code == 0;
+    const bool reported = completed && GetExitCodeProcess(child.hProcess, &code);
+    alternateWon = reported && worker && code == kAlternateDirectoryWon;
     CloseHandle(child.hProcess);
-    return success;
+    return reported && (code == 0 || alternateWon);
 }
 
 /** 核对指定线程生成的转储、文本和输出目录并回收子进程文件
@@ -181,13 +428,13 @@ static int CheckDumpFiles(bool worker)
     const std::wstring dir = std::wstring(temp) + (worker ? L"CDumpTest \xD83D\xDE80-" : L"CDumpTest-") +
         std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     CHECK(CreateDirectoryW(dir.c_str(), nullptr));
-    const std::wstring output = dir + L"\\output";
+    std::wstring output = dir + L"\\output";
     if (!CreateDirectoryW(output.c_str(), nullptr))
     {
         RemoveDirectoryW(dir.c_str());
         return 1;
     }
-    const std::wstring alternate = dir + L"\\alternate";
+    std::wstring alternate = dir + L"\\alternate";
     if (!CreateDirectoryW(alternate.c_str(), nullptr))
     {
         RemoveDirectoryW(output.c_str());
@@ -195,7 +442,12 @@ static int CheckDumpFiles(bool worker)
         return 1;
     }
     DWORD threadId = 0;
-    const bool completed = RunDumpChild(dir, worker, threadId);
+    bool alternateWon = false;
+    const bool completed = RunDumpChild(dir, worker, threadId, alternateWon);
+    if (alternateWon)
+    {
+        output.swap(alternate);
+    }
     WIN32_FIND_DATAW data = {};
     HANDLE search = FindFirstFileW((output + L"\\*").c_str(), &data);
     unsigned dumps = 0, logs = 0;
@@ -284,8 +536,7 @@ static bool CheckSignalLog(const std::string& file)
 {
     std::ifstream input(file.c_str());
     std::string line;
-    if (!std::getline(input, line) || line != "signalNum = " + std::to_string(SIGABRT) ||
-        !std::getline(input, line))
+    if (!ReadSignalHeader(input, SIGABRT) || !std::getline(input, line))
     {
         return false;
     }
@@ -399,7 +650,7 @@ static int DumpFiles()
         }
         closedir(entries);
     }
-    CHECK(rmdir(dir.c_str()) == 0 && completed && WIFEXITED(status) && WEXITSTATUS(status) == 0 && logs == 1 && valid);
+    CHECK(rmdir(dir.c_str()) == 0 && completed && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT && logs == 1 && valid);
     return 0;
 }
 #endif
@@ -416,7 +667,9 @@ int main(int argc, char** argv)
     {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         const bool workerCase = std::strcmp(argv[1], "--dump-worker") == 0;
-        if (!CDump::declareDumpFile(workerCase ? "output\\" : "output") || !SetCurrentDirectoryW(L"alternate") ||
+        const int winner = workerCase ? RegisterConcurrently("output\\", "alternate\\") :
+            (CDump::declareDumpFile("output") ? 0 : -1);
+        if (winner < 0 || !SetCurrentDirectoryW(winner == 0 ? L"alternate" : L"output") ||
             CDump::declareDumpFile("."))
         {
             return 2;
@@ -429,14 +682,16 @@ int main(int argc, char** argv)
         // 由真实工作线程交付异常，join 后读取该次调用的返回码
         std::thread worker([&result]() { result = ExerciseFilter(); });
         worker.join();
-        return result;
+        return result == 0 && winner == 1 ? kAlternateDirectoryWon : result;
     }
 #elif defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     if (argc == 3 && std::strcmp(argv[1], "--dump-child") == 0)
     {
-        // 只向已安装的非默认处理器投递一次，处理器返回后正常退出
+        // 子进程交付一次信号。父进程核对终止原因，本用例只保留 CDump 报告。
         struct sigaction installed = {};
-        if (!CDump::declareDumpFile(argv[2]) || sigaction(SIGABRT, nullptr, &installed) != 0 ||
+        const struct rlimit noCore = {0, 0};
+        if (setrlimit(RLIMIT_CORE, &noCore) != 0 ||
+            !CDump::declareDumpFile(argv[2]) || sigaction(SIGABRT, nullptr, &installed) != 0 ||
             installed.sa_handler == SIG_DFL || installed.sa_handler == SIG_IGN)
         {
             return 2;
@@ -450,6 +705,7 @@ int main(int argc, char** argv)
 #endif
 #ifdef _WIN32
         , {kWorkerDump, true, WorkerDump}
+        , {kReportFirst, true, ReportBeforeDump}
 #endif
     };
     return LibraryCaseSelection::run(argc, argv, cases);
