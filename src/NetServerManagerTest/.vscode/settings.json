@@ -1,8 +1,10 @@
 {
+    "cmake.buildDirectory": "${workspaceFolder}/../temp/NetServerManagerTest/cmake",
     "cmake.sourceDirectory": "${workspaceFolder}/NetServerManagerTest/",
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=",
-        "-DBIT=32",
-        "-DDEBUGRELEASE=debug"
+        "-DBIT=64",
+        "-DDEBUGRELEASE=release",
+        "-DDLLLIB=lib",
+        "-DNET_SERVER_LIFETIME_FIXTURE=ON"
     ]
 }

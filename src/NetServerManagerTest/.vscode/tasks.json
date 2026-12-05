@@ -1,0 +1,16 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Prepare NetServerManagerTest working directory",
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "-E",
+                "make_directory",
+                "${workspaceFolder}/../temp/NetServerManagerTest/run"
+            ],
+            "problemMatcher": []
+        }
+    ]
+}

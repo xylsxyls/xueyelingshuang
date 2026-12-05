@@ -15,13 +15,50 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="NetGatewayNodeWireTest.h" />
+    <ClInclude Include="NetGatewayNodeTestAccess.h" />
+    <ClInclude Include="NetGatewayNodeTestAccess.inl" />
+    <ClInclude Include="NetServerTestLeaseFiles.h" />
+    <ClInclude Include="NetServerTestLeaseFiles.inl" />
+    <ClInclude Include="NetServerTestOutput.h" />
+    <ClInclude Include="NetServerTestOutput.inl" />
+    <ClInclude Include="NetServerConfigurationTest.h" />
+    <ClInclude Include="NetServerConfigurationTest.inl" />
     <ClInclude Include="NetServerManagerTest.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="NetGatewayNodeWireTest.cpp" />
+    <ClCompile Include="NetServerConfigurationTest.cpp" />
+    <ClCompile Include="NetServerTestHost.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayIdentity.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayLocalServer.cpp" />
+    <ClCompile Include="$(IntDir)NetGatewayNodeObserved.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNodeRecord.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNodeRecordPool.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNodeState.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayPeerHistory.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayNodeConfig.cpp" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetGatewayTask.cpp" />
     <ClCompile Include="NetServerManagerTest.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="NetGatewayNodeWireSource.cmake" />
+    <None Include="NetServerLifetimeHost.cpp" />
+    <None Include="NetServerIdentityCleanupTest.cpp" />
+    <None Include="NetServerLifetimeHost.h" />
+    <None Include="NetServerFixtureIssue.cpp" />
+    <None Include="NetServerFixtureIssue.h" />
+    <None Include="NetServerListenerResourceTest.inl" />
+    <None Include="NetServerListenerResourceTest.h" />
+    <None Include="NetServerListenerResourceTest.cpp" />
+    <None Include="NetServerFixtureAuthority.cmake" />
+    <None Include="NetServerFixtureAuthorityTest.cmake" />
+    <None Include="NetServerFixtureAuthorityTemplate.h" />
+    <None Include="NetPeerServiceFixture.cpp" />
+    <None Include="NetPeerServiceFixture.cmake" />
   </ItemGroup>
 </Project>
