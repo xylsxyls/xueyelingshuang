@@ -174,7 +174,21 @@ class NetInterfaceAPI NetInterfaceRequests
     */
     uint32_t count() const;
 
-    private:
+    public:
+    /** 通过已接入端点收取请求，准备前后的采样属于同一个单调时钟
+    @param [in] source,original 来源端点及原请求号
+    @param [in] target,product,type 目标端点、产品和业务类型
+    @param [in] parent 内部请求的父路由，外部请求为零
+    @param [in] nowMs 本次登记时刻，不能使请求表时钟倒退
+    @param [in] receivedAt 入口开始处理本帧的时刻
+    @param [in] timeoutMs 入站剩余毫秒数
+    @param [out] request 成功时填充，失败清零
+    @return OK、TIMEOUT、CANCELLED 或资源及参数错误
+    */
+    int32_t beginReceived(uint64_t source, uint64_t original, uint64_t target, uint32_t product, uint32_t type,
+        uint64_t parent, uint64_t nowMs, uint64_t receivedAt, uint32_t timeoutMs, NetInterfaceRequest& request);
+
+private:
     /** 校验时钟并记录回退错误
     @param [in] nowMs 本轮单调时间
     @return OK或持续错误

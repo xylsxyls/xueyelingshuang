@@ -116,7 +116,7 @@ typedef struct NetInterfaceFileData
     uint32_t size;
     // 32字节非全零的服务器传输秘密，不能记录到日志或交给其他产品
     uint8_t token[32];
-    // 完整文件的32字节SHA256摘要，结束或完成时用于一致性检查
+    // 32字节SHA256摘要：flags=0时为当前数据块，flags=1时为完整文件
     uint8_t hash[32];
     // 借用的原始文件块，size为0时可空，不得超过本次输入借用期
     const uint8_t* bytes;

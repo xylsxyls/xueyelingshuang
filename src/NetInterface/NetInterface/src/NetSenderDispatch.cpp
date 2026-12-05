@@ -373,6 +373,25 @@ static int32_t DispatchData(void* context, const NetInterfaceFrame& frame)
     return static_cast<NetClientSession*>(context)->sendData(frame);
 }
 
+bool NetSenderDispatch::pollSession()
+{
+    int32_t closeReason = 0;
+    if (m_submission->closeRequested(closeReason))
+    {
+        m_session->close(closeReason);
+    }
+    if (m_submission->synchronousPending())
+    {
+        m_submission->advanceSynchronous(m_session->outputState());
+    }
+    // 截止检查可能刚决定丢弃部分发送的后缀，必须先通知协议再推进运输。
+    if (m_submission->closeRequested(closeReason))
+    {
+        m_session->close(closeReason);
+    }
+    return m_session->poll();
+}
+
 bool NetSenderDispatch::poll()
 {
     if (executing() || m_session == nullptr)
@@ -384,21 +403,7 @@ bool NetSenderDispatch::poll()
     bool active = true;
     try
     {
-        int32_t closeReason = 0;
-        if (m_submission->closeRequested(closeReason))
-        {
-            m_session->close(closeReason);
-        }
-        if (m_submission->synchronousPending())
-        {
-            m_submission->advanceSynchronous(m_session->outputState());
-        }
-        // 截止检查可能刚决定丢弃部分发送的后缀，必须先通知协议再推进运输。
-        if (m_submission->closeRequested(closeReason))
-        {
-            m_session->close(closeReason);
-        }
-        active = m_session->poll();
+        active = pollSession();
         if (m_submission->beginPoll() != NI_OK)
         {
             fail(NI_INVALID_STATE);
@@ -437,7 +442,7 @@ bool NetSenderDispatch::poll()
                 if (!delivered)
                 {
                     // 仅控制屏障、同步票据或背压要求推进；普通post可连续进入业务FIFO。
-                    active = m_session->poll();
+                    active = pollSession();
                     commandsReady = m_session->ready();
                     delivered = advanceOutput();
                     if (delivered)
@@ -456,7 +461,7 @@ bool NetSenderDispatch::poll()
             delivered = !m_outputPending;
         }
         if (step == m_commandBudget || bytes >= m_byteBudget) { NetExecution::progress(); }
-        active = m_session->poll();
+        active = pollSession();
         if (m_submission->synchronousPending())
         {
             m_submission->advanceSynchronous(m_session->outputState());

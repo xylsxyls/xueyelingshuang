@@ -225,6 +225,29 @@ if __name__ != '__main__' or wasm_arguments:
         return path
 
 
+    def sdk_removed_headers(sdk, library, current):
+        """Return deletions of previously owned project headers; retain unrelated SDK files."""
+        if not library.isidentifier():
+            raise ValueError('Invalid SDK library name: ' + library)
+        metadata = sdk / 'include' / library / (library + 'WasmSDK.json')
+        module = sdk / 'include' / library / (library + 'API.js')
+        receipts = []
+        if metadata.is_file():
+            receipts.append(json.loads(metadata.read_text(encoding='utf-8')))
+        if module.is_file():
+            receipts.append(identity(module))
+        removed = {}
+        for receipt in receipts:
+            previous = receipt.get('projectHeaderSha256', {})
+            if receipt.get('library') != library or not isinstance(previous, dict):
+                raise ValueError('Invalid previous SDK header ownership: ' + library)
+            for relative in previous:
+                path = sdk_checked_path(sdk / 'include' / 'wasm' / library, relative)
+                if relative not in current:
+                    removed[path] = None
+        return removed
+
+
     def sdk_header_updates(source, sdk, library, linkage, vendors, data):
         """Return project header writes and record the exact third-party headers prepared by before."""
         public = sdk / 'include' / 'wasm' / library
@@ -237,7 +260,9 @@ if __name__ != '__main__' or wasm_arguments:
                 relative = path.relative_to(include).as_posix()
                 vendor_headers[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
         data['vendorHeaderSha256'] = vendor_headers
-        return {public / relative: payload for relative, payload in contents.items()}
+        updates = sdk_removed_headers(sdk, library, contents)
+        updates.update({public / relative: payload for relative, payload in contents.items()})
+        return updates
 
 
     def sdk_receipt_paths(sdk, data):
@@ -856,8 +881,13 @@ if __name__ != '__main__' or wasm_arguments:
                 raise ValueError('Missing or mismatched prepared Wasm vendor: ' + str(prepared))
             vendor_paths.append(prepared)
         source = ROOT / 'src' / library / library / 'src'
-        for relative, header in sdk_project_headers(source, library, linkage).items():
-            target = private / 'include' / library / relative
+        headers = sdk_project_headers(source, library, linkage)
+        private_headers = private / 'include' / library
+        for previous in sdk_header_files(private_headers):
+            if previous.relative_to(private_headers).as_posix() not in headers:
+                previous.unlink()
+        for relative, header in headers.items():
+            target = private_headers / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(header, target)
         for name in set(names) - {library}:
@@ -970,6 +1000,8 @@ if __name__ != '__main__' or wasm_arguments:
         for file in files:
             updates[destination / file.relative_to(SDK_ROOT)] = file.read_bytes()
         for name in libraries:
+            current = validate(name, bit, mode)
+            updates.update(sdk_removed_headers(destination, name, current['projectHeaderSha256']))
             updates[destination / 'include' / name / (name + 'WasmLICENSE.txt')] = None
             previous_js = destination / 'include' / name / (name + 'API.js')
             if previous_js.is_file():

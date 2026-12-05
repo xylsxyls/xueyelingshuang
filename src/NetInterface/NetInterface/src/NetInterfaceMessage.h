@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "ProtoMessageManager/ProtoMessageManagerAPI.h"
 #include <stdint.h>
+#include <cstring>
 
 // 消息工作句柄在本模块创建及释放，STL存储不跨DLL／Wasm模块释放
 class NetInterfaceMessage
@@ -53,4 +54,14 @@ class NetInterfaceMessage
     int64_t m_budgetLimit;
     // 本句柄写入错误文本的字节上限，已经按线路正文上限裁剪
     uint32_t m_errorLimit;
+
+private:
+    /** 转换本机整数与通用 ProtoMessage 中的小端整数表示；同一转换用于两个方向
+    @param [in] value 32 位有符号或 64 位无符号整数
+    @return 小端机器上保持原值，大端机器上反转字节序
+    */
+    template <typename Integer>
+    static Integer littleEndian(Integer value);
 };
+
+#include "NetInterfaceMessage.inl"

@@ -2,6 +2,7 @@
 #include "NetInterface.h"
 #include "NetInterfaceMacro.h"
 #include "NetInterfaceRequests.h"
+#include "NetInterfaceFactoryHelper.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <cstring>
 #include "NetInterfaceCredit.h"
@@ -700,53 +701,11 @@ const uint8_t* NetInterface::trustAuthority(uint32_t* size)
     return reinterpret_cast<const uint8_t*>(g_networkAuthority);
 }
 
-/** 检查输出槽是否覆盖输入名称的有效字节，包括存在的终止符。
-@param [in] output 输出槽地址，可空
-@param [in] size 输出槽的字节数
-@param [in] name 调用方借用的名称，可空
-@param [in] capacity 协议允许读取的最大字节数，含终止符
-@return 两段存储有交集时为 true
-*/
-static bool OutputOverlapsName(const void* output, size_t size, const char* name, size_t capacity)
+bool NetInterfaceFactoryHelper::outputOverlapsName(const void* output, size_t size, const char* name, size_t capacity)
 {
     if (!NetInterfaceFileGuard::overlap(output, size, name, capacity)) { return false; }
     const size_t length = CStringManager::boundedLength(name, capacity);
     return NetInterfaceFileGuard::overlap(output, size, name, length < capacity ? length + 1 : length);
-}
-
-/** 检查 TLS 工厂的两个输出槽和本次创建借用的输入范围；任何重叠都在写输出之前报告。
-@param [in] handle 句柄输出槽的地址
-@param [in] detail 可空的底层诊断输出槽
-@param [in] options 原始 TLS 配置；服务工厂准备内置配置前可空
-@param [in] pools 连接池配置，可空
-@param [in] limits 密文预算，可空
-@return 输出相互覆盖或覆盖本次调用的配置时为 true
-*/
-template<class Handle>
-static bool TlsFactoryOutputsOverlap(Handle* handle, int32_t* detail, const NetInterfaceTlsOptions* options,
-    const NetConnectionPoolConfig* pools, const CEncodeDecodeTlsQueueLimits* limits)
-{
-    const auto overlapsOutput = [&](const void* data, size_t size) -> bool
-    {
-        return NetInterfaceFileGuard::overlap(handle, sizeof(*handle), data, size) ||
-            NetInterfaceFileGuard::overlap(detail, sizeof(*detail), data, size);
-    };
-    if (NetInterfaceFileGuard::overlap(handle, sizeof(*handle), detail, sizeof(*detail)) ||
-        overlapsOutput(options, sizeof(*options)) || overlapsOutput(pools, sizeof(*pools)) ||
-        overlapsOutput(limits, sizeof(*limits)))
-    {
-        return true;
-    }
-    if (!options) { return false; }
-    if (options->server == 1)
-    {
-        return overlapsOutput(options->certificate, options->certificateSize) ||
-            overlapsOutput(options->privateKey, options->privateKeySize);
-    }
-    // DNS 名最多 253 字节，另有一个结束符。
-    return options->server == 0 && (overlapsOutput(options->authority, options->authoritySize) ||
-        OutputOverlapsName(handle, sizeof(*handle), options->hostname, 254) ||
-        OutputOverlapsName(detail, sizeof(*detail), options->hostname, 254));
 }
 
 int32_t NetInterface::tlsCreateClient(const uint8_t* authority, uint32_t authoritySize, const char* hostname,
@@ -779,7 +738,7 @@ int32_t NetInterface::tlsCreate(const NetInterfaceTlsOptions* options, NetInterf
 int32_t NetInterface::tlsCreate(const NetInterfaceTlsOptions* options, NetInterfaceTlsHandle* handle, int32_t* detail,
     const CEncodeDecodeTlsQueueLimits& limits)
 {
-    if (TlsFactoryOutputsOverlap(handle, detail, options, nullptr, &limits)) { return NET_INTERFACE_TLS_ARGUMENT; }
+    if (NetInterfaceFactoryHelper::tlsFactoryOutputsOverlap(handle, detail, options, nullptr, &limits)) { return NET_INTERFACE_TLS_ARGUMENT; }
     if (detail != nullptr)
     {
         *detail = 0;
@@ -974,31 +933,6 @@ int32_t NetInterface::rpcControl(const uint32_t* fields, uint32_t count, uint32_
     return result;
 }
 
-/** 按容量或独立的各池配置创建请求表，初始化失败时不交出所有权
-@param [in] config 请求表构造参数
-@param [out] handle 已验证且清空的输出地址
-@return NI_OK 或底层初始化错误
-*/
-template<class Config>
-static int32_t CreateRequestTable(const Config& config, NetInterfaceRequestsHandle* handle)
-{
-    try
-    {
-        std::unique_ptr<NetInterfaceRequests> requests(new NetInterfaceRequests(config));
-        const int32_t initialized = requests->status();
-        if (initialized != NI_OK)
-        {
-            return initialized;
-        }
-        *handle = reinterpret_cast<NetInterfaceRequestsHandle>(requests.release());
-        return NI_OK;
-    }
-    catch (...)
-    {
-        return NI_NO_MEMORY;
-    }
-}
-
 int32_t NetInterface::requestsCreate(uint32_t capacity, NetInterfaceRequestsHandle* handle)
 {
     if (handle == nullptr)
@@ -1010,7 +944,7 @@ int32_t NetInterface::requestsCreate(uint32_t capacity, NetInterfaceRequestsHand
     {
         return NI_INVALID_ARGUMENT;
     }
-    return CreateRequestTable(capacity, handle);
+    return NetInterfaceFactoryHelper::createRequestTable(capacity, handle);
 }
 
 int32_t NetInterface::requestsCreate(const NetRequestTablePools& pools, NetInterfaceRequestsHandle* handle)
@@ -1020,7 +954,7 @@ int32_t NetInterface::requestsCreate(const NetRequestTablePools& pools, NetInter
         return NI_INVALID_ARGUMENT;
     }
     *handle = nullptr;
-    return CreateRequestTable(pools, handle);
+    return NetInterfaceFactoryHelper::createRequestTable(pools, handle);
 }
 
 void NetInterface::requestsDestroy(NetInterfaceRequestsHandle handle)
@@ -1382,7 +1316,7 @@ int32_t NetInterface::linkCreate(const NetInterfaceLinkOptions* options, NetInte
         return NI_INVALID_ARGUMENT;
     }
     if (options && (NetInterfaceFileGuard::overlap(handle, sizeof(*handle), options->m_claims, options->m_claimsSize) ||
-        OutputOverlapsName(handle, sizeof(*handle), options->m_name, 97) ||
+        NetInterfaceFactoryHelper::outputOverlapsName(handle, sizeof(*handle), options->m_name, 97) ||
         (options->m_role != NI_LINK_CLIENT &&
             NetInterfaceFileGuard::overlap(handle, sizeof(*handle), options->m_tls.privateKey, options->m_tls.privateKeySize)) ||
         (options->m_role == NI_LINK_NODE &&
@@ -2017,19 +1951,14 @@ int32_t NetInterface::fileControlEncode(const uint32_t* fields, const uint8_t* t
     return NetInterfaceFile::encodeControl(control, output, capacity, *required);
 }
 
-int32_t NetInterface::directoryCreateNodes(const NetInterfaceDirectoryNodeData* nodes, uint32_t count,
-    NetInterfaceDirectoryHandle* handle)
+/** 在本模块转换 v1 节点值记录，并由目录协议校验完整节点表和单帧预算
+@param [in] nodes,count 借用至返回的值记录及项数
+@param [out] points,encoded 调用方提供的空临时对象，成功得到整表及其线路正文
+@return NI_OK 或转换和编码的错误
+*/
+static int32_t EncodeDirectoryNodes(const NetInterfaceDirectoryNodeData* nodes, uint32_t count,
+    std::vector<NetInterfaceDirectoryPoint>& points, std::string& encoded)
 {
-    if (handle == nullptr)
-    {
-        return NI_INVALID_ARGUMENT;
-    }
-    if (count <= UINT32_MAX / sizeof(NetInterfaceDirectoryNodeData) && NetInterfaceFileGuard::overlap(nodes,
-        count * static_cast<uint32_t>(sizeof(NetInterfaceDirectoryNodeData)), handle, sizeof(*handle)))
-    {
-        return NI_INVALID_ARGUMENT;
-    }
-    *handle = nullptr;
     if (nodes == nullptr || count == 0 || count > UINT32_MAX / sizeof(NetInterfaceDirectoryNodeData))
     {
         return NI_INVALID_ARGUMENT;
@@ -2040,7 +1969,6 @@ int32_t NetInterface::directoryCreateNodes(const NetInterfaceDirectoryNodeData* 
     }
     try
     {
-        std::vector<NetInterfaceDirectoryPoint> points;
         points.reserve(count);
         for (uint32_t index = 0; index < count; ++index)
         {
@@ -2059,8 +1987,25 @@ int32_t NetInterface::directoryCreateNodes(const NetInterfaceDirectoryNodeData* 
             point.m_boot = input.m_boot;
             points.push_back(std::move(point));
         }
+        return NetInterfaceDirectory::encode(points, encoded);
+    }
+    catch (...) { return NI_NO_MEMORY; }
+}
+
+int32_t NetInterface::directoryCreateNodes(const NetInterfaceDirectoryNodeData* nodes, uint32_t count,
+    NetInterfaceDirectoryHandle* handle)
+{
+    if (handle == nullptr || (count <= UINT32_MAX / sizeof(*nodes) &&
+        NetInterfaceFileGuard::overlap(nodes, count * static_cast<uint32_t>(sizeof(*nodes)), handle, sizeof(*handle))))
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    *handle = nullptr;
+    try
+    {
+        std::vector<NetInterfaceDirectoryPoint> points;
         std::string encoded;
-        const int32_t result = NetInterfaceDirectory::encode(points, encoded);
+        const int32_t result = EncodeDirectoryNodes(nodes, count, points, encoded);
         if (result != NI_OK)
         {
             return result;
@@ -2072,6 +2017,37 @@ int32_t NetInterface::directoryCreateNodes(const NetInterfaceDirectoryNodeData* 
     {
         return NI_NO_MEMORY;
     }
+}
+
+int32_t NetInterface::directoryEncodeNodes(const NetInterfaceDirectoryNodeData* nodes, uint32_t count,
+    uint8_t* output, uint32_t capacity, uint32_t* required)
+{
+    if (required == nullptr || NetInterfaceFileGuard::overlap(output, capacity, required, sizeof(*required)))
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    if (count <= UINT32_MAX / sizeof(*nodes))
+    {
+        const uint32_t inputBytes = count * static_cast<uint32_t>(sizeof(*nodes));
+        if (NetInterfaceFileGuard::overlap(nodes, inputBytes, output, capacity) ||
+            NetInterfaceFileGuard::overlap(nodes, inputBytes, required, sizeof(*required)))
+        {
+            return NI_INVALID_ARGUMENT;
+        }
+    }
+    *required = 0;
+    try
+    {
+        std::vector<NetInterfaceDirectoryPoint> points;
+        std::string bytes;
+        const int32_t result = EncodeDirectoryNodes(nodes, count, points, bytes);
+        if (result != NI_OK) { return result; }
+        *required = static_cast<uint32_t>(bytes.size());
+        if (output == nullptr || capacity < *required) { return NI_BUFFER_TOO_SMALL; }
+        std::memcpy(output, bytes.data(), *required);
+        return NI_OK;
+    }
+    catch (...) { return NI_NO_MEMORY; }
 }
 
 int32_t NetInterface::directoryCreate(const uint8_t* data, uint32_t size, NetInterfaceDirectoryHandle* handle)
@@ -2355,7 +2331,7 @@ int32_t NetInterface::connectionCreate(const NetInterfaceTlsOptions* options, Ne
 int32_t NetInterface::connectionCreate(const NetInterfaceTlsOptions* options, NetInterfaceConnectionHandle* handle, int32_t* detail,
     const NetConnectionPoolConfig* pools, const CEncodeDecodeTlsQueueLimits* limits)
 {
-    if (TlsFactoryOutputsOverlap(handle, detail, options, pools, limits)) { return NI_INVALID_ARGUMENT; }
+    if (NetInterfaceFactoryHelper::tlsFactoryOutputsOverlap(handle, detail, options, pools, limits)) { return NI_INVALID_ARGUMENT; }
     if (detail != nullptr)
     {
         *detail = 0;
@@ -2407,7 +2383,7 @@ int32_t NetInterface::connectionCreateServiceClient(uint32_t product, NetInterfa
     uint32_t timeoutMs, NetInterfaceConnectionHandle* handle, int32_t* detail,
     const NetConnectionPoolConfig* pools, const CEncodeDecodeTlsQueueLimits* limits)
 {
-    if (handle == nullptr || TlsFactoryOutputsOverlap(handle, detail, nullptr, pools, limits)) { return NI_INVALID_ARGUMENT; }
+    if (handle == nullptr || NetInterfaceFactoryHelper::tlsFactoryOutputsOverlap(handle, detail, nullptr, pools, limits)) { return NI_INVALID_ARGUMENT; }
     *handle = nullptr;
     if (detail != nullptr) { *detail = 0; }
     try

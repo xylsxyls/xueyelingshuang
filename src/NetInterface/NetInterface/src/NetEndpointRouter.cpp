@@ -286,12 +286,17 @@ int32_t NetEndpointRouter::addClient(const NetEndpointOrigin& input, const uint3
 
 int32_t NetEndpointRouter::receiveClient(uint64_t endpoint, const NetInterfaceFrame& frame)
 {
+    return receiveClientAt(endpoint, frame, UINT64_MAX);
+}
+
+int32_t NetEndpointRouter::receiveClientAt(uint64_t endpoint, const NetInterfaceFrame& frame, uint64_t receivedAt)
+{
     const auto found = m_state->m_endpoints.find(endpoint);
     if (found == m_state->m_endpoints.end() || !found->second->m_attached || found->second->m_closing)
     {
         return NI_NOT_FOUND;
     }
-    const int32_t result = dispatch(endpoint, frame);
+    const int32_t result = dispatch(endpoint, frame, receivedAt);
     if (result == NI_LIMIT_EXCEEDED && (frame.m_kind == NI_DATA || frame.m_kind == NI_DATA_ACK || frame.m_kind == NI_EVENT))
     {
         return result;
@@ -306,6 +311,7 @@ int32_t NetEndpointRouter::receiveClient(uint64_t endpoint, const NetInterfaceFr
 
 void NetEndpointRouter::onReady(uint64_t peer)
 {
+    const uint64_t started = NetEndpointRouterState::now();
     const auto existing = m_state->m_peers.find(peer);
     if (existing != m_state->m_peers.end())
     {
@@ -332,8 +338,15 @@ void NetEndpointRouter::onReady(uint64_t peer)
         if (allocated != NI_OK) { closePeer(peer, allocated); return; }
         value->m_id = id;
         value->m_peer = peer;
-        value->m_activity = NetEndpointRouterState::now();
-        value->m_handshake.reset(new NetInterfaceHandshake(options, value->m_activity));
+        value->m_activity = started;
+        value->m_handshake.reset(new NetInterfaceHandshake(options, started));
+        // TLS就绪之后的熵生成和池扩容计入原期限；超时不发布端点。
+        const int32_t status = value->m_handshake->progress(NetEndpointRouterState::now());
+        if (status < 0)
+        {
+            closePeer(peer, status);
+            return;
+        }
         m_state->m_endpoints.insert(std::make_pair(id, std::move(value)));
         m_state->m_peers.insert(std::make_pair(peer, id));
         const int32_t registered = m_state->m_requests.addEndpoint(id, false, 0, options.m_maxRequests);
@@ -372,7 +385,7 @@ bool NetEndpointRouter::onFrame(uint64_t peer, const NetInterfaceFrame& frame)
         closeEndpoint(id, NI_TIMEOUT);
         return true;
     }
-    const int32_t result = accepted == NI_OK ? dispatch(id, frame) : accepted;
+    const int32_t result = accepted == NI_OK ? dispatch(id, frame, UINT64_MAX) : accepted;
     if (result == NI_LIMIT_EXCEEDED && (frame.m_kind == NI_DATA || frame.m_kind == NI_DATA_ACK || frame.m_kind == NI_EVENT))
     {
         return false;
@@ -480,7 +493,7 @@ void NetEndpointRouter::terminate(const NetInterfaceRequest& request, uint32_t s
     }
 }
 
-int32_t NetEndpointRouter::dispatch(uint64_t endpoint, const NetInterfaceFrame& frame)
+int32_t NetEndpointRouter::dispatch(uint64_t endpoint, const NetInterfaceFrame& frame, uint64_t receivedAt)
 {
     if (m_state->m_stopped || m_state->m_stopRequested || m_state->m_dispatching)
     {
@@ -490,7 +503,7 @@ int32_t NetEndpointRouter::dispatch(uint64_t endpoint, const NetInterfaceFrame& 
     int32_t result = NI_NO_MEMORY;
     try
     {
-        result = routeFrame(endpoint, frame);
+        result = routeFrame(endpoint, frame, receivedAt);
     }
     catch (...)
     {
@@ -517,7 +530,7 @@ void NetEndpointRouter::closePeer(uint64_t peer, int32_t reason)
     }
 }
 
-int32_t NetEndpointRouter::routeFrame(uint64_t endpoint, const NetInterfaceFrame& frame)
+int32_t NetEndpointRouter::routeFrame(uint64_t endpoint, const NetInterfaceFrame& frame, uint64_t receivedAt)
 {
     const auto found = m_state->m_endpoints.find(endpoint);
     if (found == m_state->m_endpoints.end() || found->second->m_closing)
@@ -641,8 +654,8 @@ int32_t NetEndpointRouter::routeFrame(uint64_t endpoint, const NetInterfaceFrame
         target = 1;
     }
     NetInterfaceRequest request = {};
-    const int32_t begun = m_state->m_requests.begin(endpoint, frame.m_requestId, target, frame.m_productId, frame.m_messageType,
-                                                    rpc.m_parent, now, rpc.m_value, request);
+    const int32_t begun = m_state->m_requests.beginReceived(endpoint, frame.m_requestId, target, frame.m_productId,
+        frame.m_messageType, rpc.m_parent, now, receivedAt == UINT64_MAX ? now : receivedAt, rpc.m_value, request);
     if (begun != NI_OK)
     {
         if (begun == NI_CANCELLED || begun == NI_LIMIT_EXCEEDED || begun == NI_TIMEOUT || (source->m_service && begun == NI_PROTOCOL_ERROR))
@@ -675,8 +688,28 @@ int32_t NetEndpointRouter::routeFrame(uint64_t endpoint, const NetInterfaceFrame
         return NI_NO_MEMORY;
     }
     uint32_t required = 0;
-    NetInterfaceRpc::encode(NI_REQUEST, static_cast<uint32_t>(request.m_deadline - now), request.m_parent, rpc.m_data, rpc.m_size,
-                            payload.data(), static_cast<uint32_t>(payload.size()), required);
+    const int32_t encoded = NetInterfaceRpc::encode(NI_REQUEST, static_cast<uint32_t>(request.m_deadline - now),
+        request.m_parent, rpc.m_data, rpc.m_size, payload.data(), static_cast<uint32_t>(payload.size()), required);
+    if (encoded != NI_OK)
+    {
+        m_state->m_requests.cancel(endpoint, frame.m_requestId, request);
+        return encoded;
+    }
+    // 请求索引分配及正文复制占用原始预算；投递前复核，只重写固定头，不再复制正文。
+    const uint64_t preparedAt = NetEndpointRouterState::now();
+    if (preparedAt >= request.m_deadline)
+    {
+        m_state->m_requests.cancel(endpoint, frame.m_requestId, request);
+        reject(endpoint, frame, NI_RPC_TIMEOUT, request.m_origin);
+        return NI_OK;
+    }
+    const int32_t refreshed = NetInterfaceRpc::encode(NI_REQUEST,
+        static_cast<uint32_t>(request.m_deadline - preparedAt), request.m_parent, nullptr, 0, payload.data(), 16, required);
+    if (refreshed != NI_OK)
+    {
+        m_state->m_requests.cancel(endpoint, frame.m_requestId, request);
+        return refreshed;
+    }
     NetInterfaceFrame forwarded = frame;
     forwarded.m_requestId = request.m_route;
     forwarded.m_payload = payload.data();
@@ -707,7 +740,7 @@ int32_t NetEndpointRouter::receiveService(uint64_t endpoint, const NetInterfaceF
     {
         return NI_NOT_FOUND;
     }
-    const int32_t result = dispatch(endpoint, frame);
+    const int32_t result = dispatch(endpoint, frame, UINT64_MAX);
     if (result < 0 &&
         !(result == NI_LIMIT_EXCEEDED && (frame.m_kind == NI_DATA || frame.m_kind == NI_DATA_ACK || frame.m_kind == NI_EVENT)))
     {
@@ -809,6 +842,8 @@ void NetEndpointRouter::advance()
         {
             continue;
         }
+        // 每个端点独立采样，前一端点的发送或关闭回调不能延长本端点期限
+        now = NetEndpointRouterState::now();
         int32_t state = endpoint->m_handshake->progress(now);
         if (state < 0)
         {
@@ -819,11 +854,19 @@ void NetEndpointRouter::advance()
         if (endpoint->m_handshake->peekOutput(output) == NI_READY)
         {
             const int32_t sent = deliver(entry.first, output, NetEndpointOrigin());
+            if (m_state->m_stopRequested) { return; }
+            if (endpoint->m_closing) { continue; }
+            now = NetEndpointRouterState::now();
+            state = endpoint->m_handshake->progress(now);
+            if (state < 0)
+            {
+                closeEndpoint(entry.first, state);
+                continue;
+            }
             if (sent == NI_OK)
             {
                 state = endpoint->m_handshake->consumeOutput();
-                // 应答被运输接纳时才开始业务心跳，握手背压由握手期限约束。
-                now = NetEndpointRouterState::now();
+                // 应答被运输接纳且回调返回仍未到期，才开始业务心跳。
                 endpoint->m_activity = now;
                 uint32_t fields[4] = {};
                 uint8_t nonce[16] = {};
@@ -843,7 +886,7 @@ void NetEndpointRouter::advance()
         }
         if (endpoint->m_closing || state != NI_READY) { continue; }
         const NetHeartbeatConfig& heartbeat = m_state->m_heartbeat;
-        const uint64_t idle = now - endpoint->m_activity;
+        uint64_t idle = now - endpoint->m_activity;
         NetExecution::deadline(heartbeat.m_receiveTimeoutMs, idle);
         if (heartbeat.expired(idle, endpoint->m_pingId == 0 ? 0 : now - endpoint->m_pingTime))
         {
@@ -860,8 +903,19 @@ void NetEndpointRouter::advance()
             ping.m_kind = NI_PING;
             ping.m_requestId = ++m_state->m_lastPing;
             if (deliver(entry.first, ping, NetEndpointOrigin(), true) != NI_OK) { continue; }
+            if (m_state->m_stopRequested) { return; }
+            if (endpoint->m_closing) { continue; }
+            now = NetEndpointRouterState::now();
+            idle = now - endpoint->m_activity;
+            if (heartbeat.expired(idle, 0))
+            {
+                closeEndpoint(entry.first, NI_TIMEOUT);
+                continue;
+            }
+            // 只在 PING 已完整交付后启动等待应答的预算
             endpoint->m_pingId = ping.m_requestId;
             endpoint->m_pingTime = now;
+            NetExecution::deadline(heartbeat.m_receiveTimeoutMs, idle);
         }
         if (!endpoint->m_closing)
         {
@@ -1182,21 +1236,34 @@ int32_t NetEndpointRouter::routeFile(uint64_t endpoint, const NetInterfaceFrame&
     return delivered;
 }
 
-void NetEndpointRouter::dropFile(uint64_t id, int32_t reason, uint64_t skip)
+NetEndpointFileRevocation::~NetEndpointFileRevocation()
 {
-    NetObjectReference<NetEndpointFileStream> stream = m_state->takeFile(id);
-    if (!stream)
-    {
-        return;
-    }
+    NetInterface::wipe(m_payload, sizeof(m_payload));
+}
+
+/** 生成两端共用的已认证取消正文
+@param [in] stream 文件授权
+@param [in] reason 取消原因
+@param [out] payload 完整通知
+@return NI_OK 或编码错误
+*/
+static int32_t EncodeFileCancellation(const NetEndpointFileStream& stream, int32_t reason,
+    uint8_t (&payload)[NET_INTERFACE_FILE_NOTICE_SIZE])
+{
     NetInterfaceFileNotice notice = {};
     NetInterfaceFileGuard noticeScope(&notice, sizeof(notice));
     notice.result = reason < 0 ? reason : NI_CANCELLED;
-    std::memcpy(notice.token, stream->m_info.token, 32);
-    std::memcpy(notice.transfer, stream->m_info.transfer, 16);
+    std::memcpy(notice.token, stream.m_info.token, sizeof(notice.token));
+    std::memcpy(notice.transfer, stream.m_info.transfer, sizeof(notice.transfer));
+    return NetInterfaceFile::encodeNotice(notice, payload, sizeof(payload));
+}
+
+void NetEndpointRouter::dropFile(uint64_t id, int32_t reason, uint64_t skip)
+{
+    NetObjectReference<NetEndpointFileStream> stream = m_state->takeFile(id);
     uint8_t payload[NET_INTERFACE_FILE_NOTICE_SIZE] = {};
     NetInterfaceFileGuard payloadScope(payload, sizeof(payload));
-    if (NetInterfaceFile::encodeNotice(notice, payload, sizeof(payload)) != NI_OK)
+    if (!stream || EncodeFileCancellation(*stream, reason, payload) != NI_OK)
     {
         return;
     }
@@ -1250,38 +1317,119 @@ void NetEndpointRouter::collectFiles(uint64_t endpoint)
     }
 }
 
-int32_t NetEndpointRouter::routeEvent(uint64_t endpoint, const NetInterfaceFrame& frame)
+/** 共享校验事件来源并将公开根来源号解析为实际路由端点
+@param [in] state 路由状态
+@param [in] endpoint 已登记的服务
+@param [in] frame 完整事件
+@param [out] event 解析出的借用视图
+@param [out] targetEndpoint 路由端点或零
+@return NI_READY 可路由，NI_OK 忽略迟到的定向通知，负数为协议错误
+*/
+static int32_t ResolveServiceEvent(NetEndpointRouterState& state, uint64_t endpoint, const NetInterfaceFrame& frame,
+    NetInterfaceEventView& event, uint64_t& targetEndpoint)
 {
-    const auto source = m_state->m_endpoints.find(endpoint);
-    if (source == m_state->m_endpoints.end() || !source->second->m_service ||
+    const auto source = state.m_endpoints.find(endpoint);
+    if (source == state.m_endpoints.end() || !source->second->m_service ||
         (source->second->m_product != 0 && frame.m_productId != source->second->m_product))
     {
         return NI_PROTOCOL_ERROR;
     }
-    NetInterfaceEventView event = {};
     if (NetInterfaceEvent::parse(frame, event) != NI_OK)
     {
         return NI_PROTOCOL_ERROR;
     }
-    uint64_t targetEndpoint = event.m_target;
-    const auto publicTarget = m_state->m_origins.find(event.m_target);
-    if (publicTarget != m_state->m_origins.end())
+    targetEndpoint = event.m_target;
+    const auto publicTarget = state.m_origins.find(event.m_target);
+    if (publicTarget != state.m_origins.end())
     {
         targetEndpoint = publicTarget->second;
     }
-    else if (m_state->m_clients != nullptr && event.m_target != 0)
+    else if (state.m_clients != nullptr && event.m_target != 0)
     {
         return NI_OK;
     }
+    return NI_READY;
+}
+
+/** 按来源、处理器与授权分组选择要撤销的流
+@param [in] stream 当前文件流
+@param [in] client 目标客户端，零表示全部
+@param [in] service 目标处理器，零表示全部
+@param [in] scope 16 字节文件分组
+@return 是否匹配
+*/
+static bool MatchesFileScope(const NetEndpointFileStream& stream, uint64_t client, uint64_t service, const uint8_t* scope)
+{
+    return (client == 0 || stream.m_client == client) && (service == 0 || stream.m_service == service) &&
+        NetInterfaceFile::equal(stream.m_info.scope, scope, 16);
+}
+
+int32_t NetEndpointRouter::revokeFileScope(uint64_t endpoint, const NetInterfaceFrame& frame,
+    const std::function<int32_t(const std::vector<NetEndpointFileRevocation>&)>& accept)
+{
+    if (!accept) { return NI_INVALID_ARGUMENT; }
+    if (m_state->m_stopped || m_state->m_stopRequested || m_state->m_dispatching || !m_state->m_clients) { return NI_INVALID_STATE; }
+    const auto source = m_state->m_endpoints.find(endpoint);
+    if (source == m_state->m_endpoints.end() || source->second->m_closing) { return NI_NOT_FOUND; }
+    NetInterfaceEventView event = {};
+    uint64_t target = 0;
+    const int32_t resolved = ResolveServiceEvent(*m_state, endpoint, frame, event, target);
+    if (resolved < 0 || event.m_flags != 1) { return NI_PROTOCOL_ERROR; }
+    const uint64_t service = source->second->m_product == 0 ? 0 : endpoint;
+    int32_t result = NI_OK;
+    m_state->m_dispatching = true;
+    try
+    {
+        std::vector<NetEndpointFileRevocation> batch;
+        if (resolved == NI_READY)
+        {
+            for (const auto& entry : m_state->m_streams)
+            {
+                const NetEndpointFileStream& stream = *entry.second;
+                if (!MatchesFileScope(stream, target, service, event.m_data)) { continue; }
+                batch.emplace_back();
+                NetEndpointFileRevocation& item = batch.back();
+                const auto client = m_state->m_endpoints.find(stream.m_client);
+                item.m_client = client != m_state->m_endpoints.end() && !client->second->m_closing ? stream.m_client : 0;
+                const auto handler = m_state->m_endpoints.find(stream.m_service);
+                item.m_service = handler != m_state->m_endpoints.end() && !handler->second->m_closing ? stream.m_service : 0;
+                item.m_publicStream = stream.m_id;
+                item.m_serviceStream = stream.m_local;
+                item.m_product = stream.m_product;
+                item.m_origin = origin(stream.m_client);
+                result = EncodeFileCancellation(stream, NI_CANCELLED, item.m_payload);
+                if (result != NI_OK) { break; }
+            }
+        }
+        if (result == NI_OK)
+        {
+            result = accept(batch);
+            if (result == NI_OK)
+            {
+                for (const auto& item : batch) { m_state->takeFile(item.m_publicStream); }
+            }
+        }
+    }
+    catch (const std::bad_alloc&) { result = NI_NO_MEMORY; }
+    catch (...) { result = NI_INVALID_STATE; }
+    m_state->m_dispatching = false;
+    return result > NI_OK ? NI_INVALID_STATE : result;
+}
+
+int32_t NetEndpointRouter::routeEvent(uint64_t endpoint, const NetInterfaceFrame& frame)
+{
+    NetInterfaceEventView event = {};
+    uint64_t targetEndpoint = 0;
+    const int32_t resolved = ResolveServiceEvent(*m_state, endpoint, frame, event, targetEndpoint);
+    if (resolved != NI_READY) { return resolved; }
     if (event.m_flags == 1)
     {
+        const uint64_t service = m_state->m_endpoints.find(endpoint)->second->m_product == 0 ? 0 : endpoint;
         for (auto item = m_state->m_streams.begin(); item != m_state->m_streams.end();)
         {
             const uint64_t id = item->first;
             const auto current = item++;
-            if ((event.m_target == 0 || current->second->m_client == targetEndpoint) &&
-                (source->second->m_product == 0 || current->second->m_service == endpoint) &&
-                NetInterfaceFile::equal(current->second->m_info.scope, event.m_data, 16))
+            if (MatchesFileScope(*current->second, targetEndpoint, service, event.m_data))
             {
                 dropFile(id, NI_CANCELLED);
             }

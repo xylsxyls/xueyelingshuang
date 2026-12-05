@@ -19,6 +19,12 @@ m_controlStepBudget(64)
     m_outputRecords.lookupCacheCapacity = 0;
 }
 
+bool NetInterfaceLinkPools::validPools() const
+{
+    return NetObjectPool<NetInterfaceLinkWrite>::validConfig(m_outputRecords) &&
+        m_outputBodies.validPools() && m_controlConnection.validPools();
+}
+
 NetInterfaceLink::NetInterfaceLink(const NetInterfaceLinkOptions& options) :
 NetInterfaceLink(options, NetInterfaceLinkPools())
 {
@@ -116,6 +122,12 @@ int32_t NetInterfaceLink::accept(const NetInterfaceTunnelRecord& record)
         }
         if (m_state->status() != NI_READY)
         {
+            // 同批认证完成密文先被接纳，可能尚未由progress解码。
+            // 保留后续记录给调用者重试，不把尚待推进的认证误判为未授权发送。
+            if (!m_state->m_input.empty() || m_state->m_control->inputNeedsProgress())
+            {
+                return NI_LIMIT_EXCEEDED;
+            }
             return m_state->fail(NI_PROTOCOL_ERROR);
         }
         if (m_state->m_recordReady)
@@ -344,6 +356,12 @@ int32_t NetInterfaceLink::peekControl(NetInterfaceFrame& frame) const
     const bool heartbeat = NetInterfaceLinkState::isHeartbeat(frame);
     frame = NetInterfaceFrame();
     return heartbeat ? NI_NEED_MORE : m_state->fail(NI_PROTOCOL_ERROR);
+}
+
+bool NetInterfaceLink::controlInputNeedsProgress() const
+{
+    return m_state->status() == NI_READY && m_state->m_drainResult >= 0 &&
+        (!m_state->m_input.empty() || m_state->m_control->inputNeedsProgress());
 }
 
 int32_t NetInterfaceLink::consumeControl()

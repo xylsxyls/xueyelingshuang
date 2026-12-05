@@ -46,7 +46,13 @@ static bool DirectoryUnique(const std::vector<NetInterfaceDirectoryPoint>& point
     return true;
 }
 
-bool NetInterfaceDirectoryAddress::parse(const char* value, uint32_t size, uint8_t* bytes)
+/** 将数值地址解析为 16 字节键。仅监听校验可接纳通配地址。
+@param [in] value,size 输入地址及其字节数
+@param [out] bytes 成功时为 IPv6 地址或 IPv4 映射键
+@param [in,out] wildcard 目录调用传空；监听调用传入初值 false，遇到本机 IPv4 或 IPv6 通配地址时置 true
+@return 地址语法和用途均合法时为 true
+*/
+static bool ParseDirectoryAddress(const char* value, uint32_t size, uint8_t* bytes, bool* wildcard)
 {
     if (value == nullptr || bytes == nullptr || size == 0 || size > 39)
     {
@@ -80,6 +86,7 @@ bool NetInterfaceDirectoryAddress::parse(const char* value, uint32_t size, uint8
             ++offset;
         }
         bytes[10] = bytes[11] = 0xff;
+        if (all == 0 && wildcard) { *wildcard = true; return true; }
         return all != 0 && all != UINT32_MAX;
     }
     uint16_t groups[8] = {};
@@ -172,7 +179,13 @@ bool NetInterfaceDirectoryAddress::parse(const char* value, uint32_t size, uint8
             (static_cast<uint32_t>(bytes[14]) << 8) | bytes[15];
         return last != 0 && last != UINT32_MAX;
     }
+    if (!nonzero && wildcard) { *wildcard = true; return true; }
     return nonzero;
+}
+
+bool NetInterfaceDirectoryAddress::parse(const char* value, uint32_t size, uint8_t* bytes)
+{
+    return ParseDirectoryAddress(value, size, bytes, nullptr);
 }
 
 NetInterfaceDirectoryPoint::NetInterfaceDirectoryPoint() :
@@ -187,6 +200,13 @@ bool NetInterfaceDirectory::address(const std::string& value)
 {
     uint8_t bytes[16];
     return value.size() <= 39 && NetInterfaceDirectoryAddress::parse(value.data(), static_cast<uint32_t>(value.size()), bytes);
+}
+
+bool NetInterfaceDirectory::listenAddress(const std::string& value, bool& wildcard)
+{
+    uint8_t bytes[16];
+    wildcard = false;
+    return value.size() <= 39 && ParseDirectoryAddress(value.data(), static_cast<uint32_t>(value.size()), bytes, &wildcard);
 }
 
 bool NetInterfaceDirectory::valid(const NetInterfaceDirectoryPoint& point)
@@ -302,6 +322,28 @@ int32_t NetInterfaceDirectory::encode(const std::vector<NetInterfaceDirectoryPoi
     }
 }
 
+/** 从一个目录组读取候选节点，名称、地址及端点唯一性由调用方按目录类型检查
+@param [in] message,group 完整管理消息和从 1 起算的节点组号
+@param [out] point 由本模块持有的临时节点；失败时丢弃
+@return 所有字段存在、类型正确且能无损存入节点时为 true
+*/
+static bool ReadDirectoryPoint(const ProtoMessage& message, int32_t group, NetInterfaceDirectoryPoint& point)
+{
+    uint64_t port = 0;
+    uint64_t capacity = 0;
+    if (!ReadDirectoryText(message, NI_GATEWAY_NODE_ID, point.m_name, NET_INTERFACE_DIRECTORY_NAME_BYTES, group) ||
+        !ReadDirectoryText(message, NI_GATEWAY_ADDRESS, point.m_address, 39, group) ||
+        !NetInterfaceDirectory::number(message, NI_GATEWAY_PORT, port, group) || port > 65535 ||
+        !NetInterfaceDirectory::number(message, NI_GATEWAY_CAPACITY, capacity, group) || capacity > UINT32_MAX ||
+        !NetInterfaceDirectory::number(message, NI_GATEWAY_BOOT, point.m_boot, group))
+    {
+        return false;
+    }
+    point.m_port = static_cast<uint32_t>(port);
+    point.m_capacity = static_cast<uint32_t>(capacity);
+    return true;
+}
+
 int32_t NetInterfaceDirectory::parse(const uint8_t* data, uint32_t size, std::vector<NetInterfaceDirectoryPoint>& points)
 {
     if (data == nullptr || size == 0 || size > NET_INTERFACE_DIRECTORY_BYTES)
@@ -326,19 +368,11 @@ int32_t NetInterfaceDirectory::parse(const uint8_t* data, uint32_t size, std::ve
         for (int32_t group = 1; group <= static_cast<int32_t>(count); ++group)
         {
             NetInterfaceDirectoryPoint point;
-            uint64_t port = 0;
-            uint64_t capacity = 0;
-            if (!ReadDirectoryText(message, NI_GATEWAY_NODE_ID, point.m_name, NET_INTERFACE_DIRECTORY_NAME_BYTES, group) ||
-                !ReadDirectoryText(message, NI_GATEWAY_ADDRESS, point.m_address, 39, group) ||
-                !number(message, NI_GATEWAY_PORT, port, group) || port > 65535 ||
-                !number(message, NI_GATEWAY_CAPACITY, capacity, group) || capacity > UINT32_MAX ||
-                !number(message, NI_GATEWAY_BOOT, point.m_boot, group))
+            if (!ReadDirectoryPoint(message, group, point))
             {
                 points.clear();
                 return NI_PROTOCOL_ERROR;
             }
-            point.m_port = static_cast<uint32_t>(port);
-            point.m_capacity = static_cast<uint32_t>(capacity);
             parsed.push_back(std::move(point));
             if (!DirectoryUnique(parsed, static_cast<uint32_t>(group - 1), keys))
             {
@@ -352,6 +386,34 @@ int32_t NetInterfaceDirectory::parse(const uint8_t* data, uint32_t size, std::ve
     catch (...)
     {
         points.clear();
+        return NI_NO_MEMORY;
+    }
+}
+
+int32_t NetInterfaceDirectory::readSingleNode(const ProtoMessage& message, NetInterfaceDirectoryNodeData& node)
+{
+    if (node.m_structSize != sizeof(node) || node.m_version != 1)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    try
+    {
+        NetInterfaceDirectoryPoint point;
+        uint64_t count = 0;
+        if (message.getCode() != NI_OK || !number(message, NI_GATEWAY_NODE_COUNT, count) || count != 1 ||
+            !ReadDirectoryPoint(message, 1, point) || !valid(point))
+        {
+            return NI_PROTOCOL_ERROR;
+        }
+        std::memcpy(node.m_name, point.m_name.c_str(), point.m_name.size() + 1);
+        std::memcpy(node.m_address, point.m_address.c_str(), point.m_address.size() + 1);
+        node.m_port = point.m_port;
+        node.m_capacity = point.m_capacity;
+        node.m_boot = point.m_boot;
+        return NI_OK;
+    }
+    catch (...)
+    {
         return NI_NO_MEMORY;
     }
 }

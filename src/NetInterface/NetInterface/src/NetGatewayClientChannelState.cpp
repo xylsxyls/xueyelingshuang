@@ -1,4 +1,5 @@
 ﻿#include "NetGatewayClientChannelState.h"
+#include "NetInterface.h"
 #include "NetInterfaceMacro.h"
 #include "NetInterfaceGatewayTypes.h"
 #include "NetInterfaceMessage.h"
@@ -119,6 +120,10 @@ bool NetGatewayClientChannelState::acceptRecord(const NetInterfaceTunnelRecord& 
 
 void NetGatewayClientChannelState::sendOutput()
 {
+    /** 在本轮发送预算内尝试提交一条 TLS 密文记录
+    @param [in] 轮内序号 本回调不依赖序号，因此形参未命名
+    @return 已提交并消费对应密文时为 true；关闭、背压、无输出或错误时为 false
+    */
     m_timing.writeRecords([&](uint32_t) -> bool {
         if (m_phase >= NET_GATEWAY_CLIENT_CLOSING || m_drainDeadline != 0) { return false; }
         const uint8_t* bytes = nullptr;
@@ -210,11 +215,36 @@ void NetGatewayClientChannelState::advanceInput(uint64_t now)
             m_inputSize = m_inputOffset = 0;
         }
     }
+    if (m_phase == NET_GATEWAY_CLIENT_HANDSHAKING && m_drainDeadline == 0)
+    {
+        // TLS 末步和输入复制的耗时仍属于原总启动/握手预算，先到期者保留原始原因。
+        now = NetInterface::monotonicMilliseconds();
+        const uint32_t budget = m_timing.m_startupMs == 0 ?
+            m_options.handshakeTimeoutMs * 3 : m_timing.m_startupMs;
+        if (m_tlsDeadline != 0 && m_tlsDeadline - m_startedAt < budget)
+        {
+            if (now >= m_tlsDeadline) { fail(NET_INTERFACE_TLS_TIMEOUT); return; }
+        }
+        else if (now - m_startedAt >= budget)
+        {
+            fail(NI_TIMEOUT);
+            return;
+        }
+    }
     if (status == NET_INTERFACE_TLS_READY && m_phase == NET_GATEWAY_CLIENT_HANDSHAKING)
     {
+        if (m_drainDeadline != 0)
+        {
+            now = NetInterface::monotonicMilliseconds();
+            if (now >= m_drainDeadline) { fail(m_blockedDeadline != 0 ? NI_TIMEOUT : NI_TRUNCATED); return; }
+        }
         m_phase = NET_GATEWAY_CLIENT_ACTIVE;
         m_listener->onReady(1);
     }
+    /** 在本轮接收预算内尝试交付一帧，成功后才消费借用帧
+    @param [in] step 从零开始的轮内序号；后续步骤先继续推进 TLS
+    @return 已交付并消费一帧时为 true；非活动状态、无帧、背压或错误时为 false
+    */
     m_timing.readFrames([&](uint32_t step) -> bool {
         if (m_phase != NET_GATEWAY_CLIENT_ACTIVE) { return false; }
         if (step != 0)
@@ -237,7 +267,17 @@ void NetGatewayClientChannelState::advanceInput(uint64_t now)
         {
             return false;
         }
-        const int32_t delivered = m_timing.deliver(*m_listener, frame, now, m_blockedDeadline);
+        // 只在排空或已有背压期限时读取新时钟，不能沿用前一宿主回调前的时间。
+        if (m_drainDeadline != 0 || m_blockedDeadline != 0)
+        {
+            now = NetInterface::monotonicMilliseconds();
+            if (m_drainDeadline != 0 && now >= m_drainDeadline)
+            {
+                fail(m_blockedDeadline != 0 ? NI_TIMEOUT : NI_TRUNCATED);
+                return false;
+            }
+        }
+        const int32_t delivered = m_timing.deliver(*m_listener, frame, now, m_blockedDeadline, NetInterface::monotonicMilliseconds);
         if (delivered != NI_OK)
         {
             if (delivered != NI_LIMIT_EXCEEDED) { fail(delivered); }

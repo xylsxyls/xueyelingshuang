@@ -160,6 +160,10 @@ public:
     NetSenderSubmissionEntry* m_previousRequest;
     // 请求表中的后一项。
     NetSenderSubmissionEntry* m_nextRequest;
+    // owner终态就绪链的前一项；不拥有请求，不由生产者访问
+    NetSenderSubmissionEntry* m_previousReady;
+    // owner终态就绪链的后一项；离开请求表前必须摘除
+    NetSenderSubmissionEntry* m_nextReady;
     // 混合请求／流帧FIFO中的前一项。
     NetSenderSubmissionEntry* m_previousPending;
     // 同一FIFO中的后一项。
@@ -332,6 +336,21 @@ public:
     @param [in] deferData true允许保留纯短DATA前缀，供drainData直接借用
     */
     void pump(bool deferData = false);
+
+    /** 取消发布或最近预留期限到达时刷新终态就绪链，不重复扫描稳定在途请求
+    @param [in] nowMs 与提交时钟同源的当前单调毫秒
+    */
+    void refreshRequests(uint64_t nowMs);
+
+    /** 将确定需要取消或本地超时的请求加入owner就绪链；重复调用无副作用
+    @param [in] entry 尚在请求表且终态未取走的本实例请求
+    */
+    void addReady(NetSenderSubmissionEntry* entry);
+
+    /** 从owner终态就绪链摘除，不归还请求正文或身份
+    @param [in] entry 本实例请求，未登记时无副作用
+    */
+    void removeReady(NetSenderSubmissionEntry* entry);
 
     /** 将未消费的短DATA前缀恢复为通用FIFO；回调借用期间不改变存储
     */
@@ -523,6 +542,8 @@ public:
     std::atomic<bool> m_ready;
     // 高32位非零表示显式关闭，低32位保存首次原因；生产者只更新此原子字段
     std::atomic<uint64_t> m_closeRequest;
+    // 生产者先发布身份取消位再置true；owner以exchange取得一批扫描任务，不丢并发取消
+    std::atomic<bool> m_cancellationPending;
     // 隔离生产者逐条更新的借用计数，owner读取ready/关闭快照不争用同一缓存行
     uint8_t m_admissionBefore[128];
     // 高位关闭、低31位为在途提交者；ready/start只在封闭且归零后修改代次配置
@@ -581,6 +602,12 @@ public:
     NetSenderSubmissionEntry* m_requests;
     // 请求表尾项，仅用于常数时间追加。
     NetSenderSubmissionEntry* m_requestsTail;
+    // 取消/本地超时的owner就绪链，稳定未终态请求不在此链上
+    NetSenderSubmissionEntry* m_readyHead;
+    // 就绪链尾，单项导入和批量刷新均常数时间追加
+    NetSenderSubmissionEntry* m_readyTail;
+    // 尚未进入会话的最早预留期限；登记/完成后允许保留较早值，届时只多刷新一遍
+    uint64_t m_requestDeadline;
     // 所有已接纳正文的统一FIFO，控制只有独立容量而不能越过正文。
     NetSenderSubmissionEntry* m_pending;
     // 统一FIFO尾项。

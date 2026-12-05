@@ -24,3 +24,10 @@ bool NetConnectionPoolConfig::validCodecSettings() const
     return m_decoderRetentionBytes >= -1 && m_compressionLevel >= 0 && m_compressionLevel <= 9 &&
         m_controlBurst != 0 && m_controlPayloadLimit >= -1 && m_progressFrameBudget != 0 && m_progressStepBudget != 0;
 }
+
+bool NetConnectionPoolConfig::validPools() const
+{
+    return NetObjectPool<NetConnectionWrite>::validConfig(m_dataRecords) &&
+        NetObjectPool<NetConnectionWrite>::validConfig(m_controlRecords) &&
+        m_dataBytes.validPools() && m_controlBytes.validPools();
+}

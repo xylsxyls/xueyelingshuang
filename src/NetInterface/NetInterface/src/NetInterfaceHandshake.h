@@ -73,6 +73,11 @@ class NetInterfaceAPI NetInterfaceHandshake
     */
     int32_t peerInfo(uint32_t fields[4], uint8_t peerNonce[16], uint8_t clientDevice[16]) const;
 
+    /** 读取握手创建时确定的单调截止时间，用于发布业务就绪前的准备阶段校验
+    @return 构造成功时为固定毫秒截止时间，构造失败时为 0
+    */
+    uint64_t deadlineMs() const;
+
   private:
     /** 锁定错误并丢弃待发握手
     @param [in] result 负数错误
@@ -105,3 +110,5 @@ class NetInterfaceAPI NetInterfaceHandshake
     // NEED_MORE/READY或持续错误
     int32_t m_status;
 };
+
+#include "NetInterfaceHandshake.inl"

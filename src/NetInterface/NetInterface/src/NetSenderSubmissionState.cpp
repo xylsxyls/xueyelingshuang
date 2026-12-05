@@ -106,6 +106,8 @@ m_size(0),
 m_phase(NET_SUBMISSION_RESERVED),
 m_previousRequest(nullptr),
 m_nextRequest(nullptr),
+m_previousReady(nullptr),
+m_nextReady(nullptr),
 m_previousPending(nullptr),
 m_nextPending(nullptr),
 m_receipt(nullptr),
@@ -226,6 +228,7 @@ m_receiptCount(0),
 m_pendingReceiptCount(0),
 m_ready(false),
 m_closeRequest(0),
+m_cancellationPending(false),
 m_admission(0x80000000U),
 m_initializationResult(NI_OK),
 m_bodies(pools.m_bodies),
@@ -251,6 +254,9 @@ m_closeTaken(false),
 m_reason(0),
 m_requests(nullptr),
 m_requestsTail(nullptr),
+m_readyHead(nullptr),
+m_readyTail(nullptr),
+m_requestDeadline(UINT64_MAX),
 m_pending(nullptr),
 m_pendingTail(nullptr),
 m_taken(nullptr),
@@ -556,6 +562,20 @@ void NetSenderSubmissionState::importOwned(NetSenderSubmissionItem& item)
         }
         m_requestsTail = entry;
         entry->m_front->m_entry = entry;
+        // 只核对新导入项；已被其他线程取消的BEGIN不等待下一次全表刷新。
+        entry->m_cancelled = entry->m_front->m_cancelled.load(std::memory_order_acquire);
+        if (entry->m_cancelled)
+        {
+            addReady(entry);
+        }
+        else
+        {
+            const uint64_t deadline = entry->m_command.m_started + entry->m_command.m_timeout;
+            if (deadline < m_requestDeadline)
+            {
+                m_requestDeadline = deadline;
+            }
+        }
     }
     else
     {
@@ -689,13 +709,6 @@ void NetSenderSubmissionState::pump(bool deferData)
             importOwned(item);
         }
     }
-    for (NetSenderSubmissionEntry* entry = m_requests; entry != nullptr; entry = entry->m_nextRequest)
-    {
-        if (entry->m_front->m_cancelled.load())
-        {
-            entry->m_cancelled = true;
-        }
-    }
     const uint64_t closed = m_closeRequest.load();
     if (closed != 0)
     {
@@ -713,6 +726,84 @@ void NetSenderSubmissionState::pump(bool deferData)
         m_fronts.maintain(m_requestPollBudget);
         m_tickets.maintain(m_receiptPollBudget);
     }
+}
+
+void NetSenderSubmissionState::refreshRequests(uint64_t nowMs)
+{
+    // 稳定发送只读取取消位，不为每个动作执行跨线程RMW。
+    if (!m_cancellationPending.load(std::memory_order_acquire) && nowMs < m_requestDeadline)
+    {
+        return;
+    }
+    // exchange在扫描前领取工作；扫描期间新发布的取消仍留下true供下一动作检查。
+    m_cancellationPending.exchange(false, std::memory_order_acq_rel);
+    m_requestDeadline = UINT64_MAX;
+    for (NetSenderSubmissionEntry* entry = m_requests; entry != nullptr; entry = entry->m_nextRequest)
+    {
+        if (entry->m_front->m_cancelled.load(std::memory_order_acquire))
+        {
+            entry->m_cancelled = true;
+        }
+        if (entry->m_cancelTaken)
+        {
+            continue;
+        }
+        const bool registered = entry->m_phase == NET_SUBMISSION_REGISTERED || entry->m_phase == NET_SUBMISSION_SENT;
+        const uint64_t deadline = entry->m_command.m_started + entry->m_command.m_timeout;
+        if (entry->m_cancelled || (!registered && nowMs >= deadline))
+        {
+            addReady(entry);
+        }
+        else if (!registered && deadline < m_requestDeadline)
+        {
+            m_requestDeadline = deadline;
+        }
+    }
+}
+
+void NetSenderSubmissionState::addReady(NetSenderSubmissionEntry* entry)
+{
+    if (entry->m_cancelTaken || entry == m_readyHead || entry->m_previousReady != nullptr ||
+        entry->m_nextReady != nullptr)
+    {
+        return;
+    }
+    entry->m_previousReady = m_readyTail;
+    if (m_readyTail != nullptr)
+    {
+        m_readyTail->m_nextReady = entry;
+    }
+    else
+    {
+        m_readyHead = entry;
+    }
+    m_readyTail = entry;
+}
+
+void NetSenderSubmissionState::removeReady(NetSenderSubmissionEntry* entry)
+{
+    if (entry != m_readyHead && entry->m_previousReady == nullptr && entry->m_nextReady == nullptr)
+    {
+        return;
+    }
+    if (entry->m_previousReady != nullptr)
+    {
+        entry->m_previousReady->m_nextReady = entry->m_nextReady;
+    }
+    else
+    {
+        m_readyHead = entry->m_nextReady;
+    }
+    if (entry->m_nextReady != nullptr)
+    {
+        entry->m_nextReady->m_previousReady = entry->m_previousReady;
+    }
+    else
+    {
+        m_readyTail = entry->m_previousReady;
+    }
+    entry->m_previousReady = nullptr;
+    entry->m_nextReady = nullptr;
 }
 
 int32_t NetSenderSubmissionState::lookupFront(uint64_t id, NetObjectReference<NetSenderSubmissionFront>& front) const
@@ -842,6 +933,7 @@ void NetSenderSubmissionState::retire(NetSenderSubmissionEntry* entry)
 void NetSenderSubmissionState::take(NetSenderSubmissionEntry* entry, NetSenderSubmissionCommand& command)
 {
     command = entry->m_command;
+    removeReady(entry);
     entry->m_front->m_entry = nullptr;
     entry->m_front->m_retired.store(true);
     const int32_t result = indexResult(m_fronts.tryErase(entry->m_command.m_id, true, false));
@@ -867,6 +959,10 @@ void NetSenderSubmissionState::take(NetSenderSubmissionEntry* entry, NetSenderSu
     }
     entry->m_previousRequest = nullptr;
     entry->m_nextRequest = nullptr;
+    if (m_requests == nullptr)
+    {
+        m_requestDeadline = UINT64_MAX;
+    }
     --m_requestCount;
     retire(entry);
 }

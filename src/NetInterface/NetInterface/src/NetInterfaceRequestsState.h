@@ -105,7 +105,8 @@ public:
     @param [in] source 已验证来源
     @param [in] target 已验证目标
     @param [in] origin 已验证根端点
-    @return OK或NO_MEMORY；失败不保留半条请求
+    @return NI_OK 表示成功；物理池错误原样返回，索引容量耗尽返回 NI_LIMIT_EXCEEDED，
+    分配异常返回 NI_NO_MEMORY，重复路由或来源原始请求号返回 NI_INVALID_STATE；失败不保留半条请求
     */
     int32_t insert(const NetInterfaceRequest& request, NetInterfaceRequestEndpoint* source,
         NetInterfaceRequestEndpoint* target, NetInterfaceRequestEndpoint* origin);

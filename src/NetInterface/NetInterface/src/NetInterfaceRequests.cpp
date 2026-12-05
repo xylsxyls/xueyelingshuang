@@ -105,12 +105,19 @@ int32_t NetInterfaceRequests::advance(uint64_t nowMs)
 int32_t NetInterfaceRequests::begin(uint64_t source, uint64_t original, uint64_t target, uint32_t product, uint32_t type, uint64_t parent,
     uint64_t nowMs, uint32_t timeoutMs, NetInterfaceRequest& request)
 {
+    return beginReceived(source, original, target, product, type, parent, nowMs, nowMs, timeoutMs, request);
+}
+
+int32_t NetInterfaceRequests::beginReceived(uint64_t source, uint64_t original, uint64_t target, uint32_t product,
+    uint32_t type, uint64_t parent, uint64_t nowMs, uint64_t receivedAt, uint32_t timeoutMs, NetInterfaceRequest& request)
+{
     std::memset(&request, 0, sizeof(request));
     if (advance(nowMs) < 0)
     {
         return m_state->m_status;
     }
-    if (source == target || original == 0 || product == 0 || timeoutMs == 0 || timeoutMs > 60000 || nowMs > UINT64_MAX - timeoutMs)
+    if (source == target || original == 0 || product == 0 || timeoutMs == 0 || timeoutMs > 60000 || receivedAt > nowMs ||
+        receivedAt > UINT64_MAX - timeoutMs)
     {
         return NI_INVALID_ARGUMENT;
     }
@@ -128,7 +135,7 @@ int32_t NetInterfaceRequests::begin(uint64_t source, uint64_t original, uint64_t
     value.m_target = target;
     value.m_origin = source;
     value.m_parent = parent;
-    value.m_deadline = nowMs + timeoutMs;
+    value.m_deadline = receivedAt + timeoutMs;
     value.m_product = product;
     value.m_type = type;
     if (parent != 0)
@@ -156,6 +163,7 @@ int32_t NetInterfaceRequests::begin(uint64_t source, uint64_t original, uint64_t
     {
         return NI_CANCELLED;
     }
+    if (nowMs >= value.m_deadline) { return NI_TIMEOUT; }
     if (m_state->m_lastRoute == UINT64_MAX)
     {
         return NI_LIMIT_EXCEEDED;

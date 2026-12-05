@@ -4,6 +4,7 @@
 #include <vector>
 
 class ProtoMessage;
+struct NetInterfaceDirectoryNodeData;
 
 #define NET_INTERFACE_DIRECTORY_BYTES 16384U
 // node. 加32个十六进制字符，每个节点在未压缩的目录正文中至少占这些字节。
@@ -54,6 +55,13 @@ public:
     */
     static bool address(const std::string& address);
 
+    /** 校验数值监听地址。支持目录地址及 IPv4、IPv6 自身的通配地址。
+    @param [in] address 独立数值 IP，IPv6 不带方括号
+    @param [out] wildcard 0.0.0.0 或任一合法拼写的 IPv6 全零地址返回 true，其他输入返回 false
+    @return 可用于监听时为 true；IPv4 广播、映射的 IPv4 通配和广播地址均无效
+    */
+    static bool listenAddress(const std::string& address, bool& wildcard);
+
     /** 校验库生成的节点名、地址、端口、容量和非零启动代次
     @param [in] point 候选节点，不包含秘密
     @return 是否满足发现表契约
@@ -74,6 +82,13 @@ public:
     @return NI_OK或错误；已解包后创建节点表或复制节点文本失败时返回 NI_NO_MEMORY。调用者仍须验证来源及后续节点身份
     */
     static int32_t parse(const uint8_t* data, uint32_t size, std::vector<NetInterfaceDirectoryPoint>& points);
+
+    /** 读取已解包的单节点发现目录，供同帧附带服务字段的接收方使用
+    @param [in] message 已从不超过 16 KiB 的完整正文解析，仅读取状态、节点数和第一组目录字段
+    @param [in,out] node 调用者填写结构大小和版本 1；成功复制节点值，失败保留原值
+    @return NI_OK、NI_INVALID_ARGUMENT、NI_PROTOCOL_ERROR 或 NI_NO_MEMORY
+    */
+    static int32_t readSingleNode(const ProtoMessage& message, NetInterfaceDirectoryNodeData& node);
 
     /** 编码公开候选缓存，NGC3包含UTC毫秒、长度及SHA256完整性摘要；不是身份签名
     @param [in] points 已校验的完整候选表

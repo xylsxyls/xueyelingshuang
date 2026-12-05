@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NetExecution.h"
+#include "NetInterface.h"
 #include "NetInterfaceTransport.h"
 
 // 逻辑会话和每次新建通道共用的期限策略，各通道独自保存正在拒收的帧期限。
@@ -47,11 +48,13 @@ public:
     /** 对一个已解密的完整帧尝试一次交付，在首次拒收时登记固定期限
     @param [in,out] listener 当前业务观察者，回调只借用本帧
     @param [in] frame 本条逻辑通道的应用帧
-    @param [in] now 单调毫秒
+    @param [in] now 重试交付前采样的单调毫秒
     @param [in,out] deadline 本通道当前帧的绝对期限，0表示首次尝试
+    @param [in] clock 单调时钟函数，仅在首次拒收返回后采样，默认使用本库时钟
     @return NI_OK已接纳、NI_LIMIT_EXCEEDED等待重试、NI_TIMEOUT已到期
     */
-    int32_t deliver(NetTransportListener& listener, const NetInterfaceFrame& frame, uint64_t now, uint64_t& deadline) const;
+    int32_t deliver(NetTransportListener& listener, const NetInterfaceFrame& frame, uint64_t now, uint64_t& deadline,
+        uint64_t (&clock)() = NetInterface::monotonicMilliseconds) const;
 };
 
 #include "NetGatewayClientTiming.inl"

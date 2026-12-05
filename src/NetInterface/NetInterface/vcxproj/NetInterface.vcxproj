@@ -19,6 +19,11 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\src\NetInterfaceFactoryHelper.h" />
+    <ClInclude Include="..\src\NetInterfaceFactoryHelper.inl" />
+    <ClInclude Include="..\src\NetInterfaceMessage.inl" />
+    <ClInclude Include="..\src\NetInterfaceHandshake.inl" />
+    <ClInclude Include="..\src\NetSession.inl" />
     <ClInclude Include="..\src\NetInterfaceCompact.h" />
     <ClCompile Include="..\src\NetInterfaceCompact.cpp" />
     <ClInclude Include="..\src\NetInterfaceClientTypes.h" />

@@ -137,6 +137,12 @@ m_status(convert(m_storage.initialize(config)))
 }
 
 template <class T>
+bool NetObjectPool<T>::validConfig(const LockFreeHashMapPoolConfig& config, size_t required)
+{
+    return LockFreeHashMapPool<NetObjectPoolItem<T>>::validConfig(config, required);
+}
+
+template <class T>
 int32_t NetObjectPool<T>::status() const
 {
     return m_status;

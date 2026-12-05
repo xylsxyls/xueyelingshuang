@@ -42,3 +42,13 @@ int32_t NetBufferPoolConfig::status() const
 {
     return m_status;
 }
+
+bool NetBufferPoolConfig::validPools() const
+{
+    return m_status == NI_OK &&
+        NetObjectPool<NetBufferPoolBlock<64>>::validConfig(m_classes[0]) &&
+        NetObjectPool<NetBufferPoolBlock<1024>>::validConfig(m_classes[1]) &&
+        NetObjectPool<NetBufferPoolBlock<16448>>::validConfig(m_classes[2]) &&
+        NetObjectPool<NetBufferPoolBlock<131072>>::validConfig(m_classes[3]) &&
+        NetObjectPool<NetBufferPoolBlock<1048704>>::validConfig(m_classes[4]);
+}

@@ -180,7 +180,7 @@ bool NetGatewayClientChannel::onLinkControl(uint64_t peer, const NetInterfaceFra
             return true;
         }
         if (m_state->m_phase != NET_GATEWAY_CLIENT_OPEN_WAIT || frame.m_kind != NI_RESPONSE ||
-            frame.m_requestId != 1 || frame.m_messageType != NI_GATEWAY_OPEN)
+            frame.m_requestId != 1 || frame.m_messageType != NI_GATEWAY_OPEN || !message.hasResponseStatus())
         {
             m_state->fail(NI_PROTOCOL_ERROR);
             return true;

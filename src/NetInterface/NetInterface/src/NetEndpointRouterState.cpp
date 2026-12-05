@@ -221,7 +221,14 @@ void NetEndpointRouterState::clearPayload()
     }
     if (m_payloadRetentionBytes >= 0 && m_payload.capacity() > static_cast<uint64_t>(m_payloadRetentionBytes))
     {
-        std::vector<uint8_t>().swap(m_payload);
+        try
+        {
+            m_payload.shrink_to_fit();
+        }
+        catch (...)
+        {
+            // 正文已经擦除；容量回收失败保留空缓存，不能让清理向外抛出异常。
+        }
     }
 }
 

@@ -155,6 +155,11 @@ private:
     */
     bool advanceOutput();
 
+    /** 每次推进协议前先结算同步期限，并将丢弃后缀的关闭请求传给下游
+    @return 协议仍拥有资源
+    */
+    bool pollSession();
+
     /** 关闭并保留内部错误
     @param [in] reason 失败原因
     */

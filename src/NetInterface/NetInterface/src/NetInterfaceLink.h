@@ -31,6 +31,11 @@ public:
     /** 使用各组件的默认配置，业务记录初始128槽
     */
     NetInterfaceLinkPools();
+
+    /** 核对业务输出及管理 TLS 使用的物理池参数，不创建连接
+    @return 所有输出池参数有效时返回 true
+    */
+    bool validPools() const;
 };
 
 // 管理TLS和NTW3组合，无socket/IPC/线程；业务TLS在各逻辑通道端点单独持有。
@@ -62,7 +67,7 @@ public:
 
     /** 接纳一条完整外层记录，成功交接提示当前执行者继续处理；无空间时无副作用拒绝
     @param [in] record 调用期间借用，接纳后由本实例持有副本
-    @return NI_OK接纳、NI_LIMIT_EXCEEDED背压、其他负数持续错误
+    @return NI_OK接纳；NI_LIMIT_EXCEEDED表示容量背压或前置认证输入待progress，记录未消费可重试；其他负数持续错误
     */
     int32_t accept(const NetInterfaceTunnelRecord& record);
 
@@ -112,6 +117,11 @@ public:
     @return NI_READY、NI_NEED_MORE或错误
     */
     int32_t peekControl(NetInterfaceFrame& frame) const;
+
+    /** 查看先前接纳的管理输入是否仍需本地解码或消费，用于与随后到达的业务记录保持顺序
+    @return true 时由执行者继续按原预算推进或处理管理帧；半帧等待新密文时返回 false
+    */
+    bool controlInputNeedsProgress() const;
 
     /** 消费当前管理消息
     @return NI_OK或错误

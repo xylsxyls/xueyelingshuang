@@ -6,6 +6,7 @@
 #include "NetInterfaceFile.h"
 #include "NetInterfaceEvent.h"
 #include "NetEndpointPools.h"
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -13,6 +14,30 @@ class NetEndpointRouterState;
 
 // 由网关从真实根连接附加；业务进程不能通过内部B请求替换它。
 typedef NetInterfaceOrigin NetEndpointOrigin;
+
+/** 同一文件授权的两端取消通知。整个批次及其正文只借用到接纳回调返回
+*/
+struct NetInterfaceAPI NetEndpointFileRevocation
+{
+    // 客户端通知目标；已关闭时为零，公开流号仍用于撤销对应授权
+    uint64_t m_client;
+    // 业务服务通知目标；已关闭时为零
+    uint64_t m_service;
+    // 发送给客户端的公开流号
+    uint64_t m_publicStream;
+    // 发送给业务处理器的内部流号
+    uint64_t m_serviceStream;
+    // 本条授权所属产品
+    uint32_t m_product;
+    // 本条授权绑定的可信根客户端来源
+    NetEndpointOrigin m_origin;
+    // 两端共用的完整 NI_FILE_CANCEL 正文，含文件令牌
+    uint8_t m_payload[NET_INTERFACE_FILE_NOTICE_SIZE];
+
+    /** 擦除临时通知中的令牌
+    */
+    ~NetEndpointFileRevocation();
+};
 
 // 本地认证服务的投递适配；仅网关执行者调用，不可同步重入收帧或销毁网关；可请求关闭。
 class NetInterfaceAPI NetEndpointServiceSink
@@ -123,12 +148,30 @@ public:
     */
     int32_t receiveClient(uint64_t endpoint, const NetInterfaceFrame& frame);
 
+    /** 接收已挂接客户端的一帧，沿用入口开始准备时的协议单调时钟
+    @param [in] endpoint 已经登记的客户端代次
+    @param [in] frame 本次同步借用的完整帧
+    @param [in] receivedAt 本帧开始处理时的单调毫秒，同一执行者依序交付，UINT64_MAX 表示就地采样
+    @return 与 receiveClient 相同；请求的复制及路由登记均计入原始时限
+    */
+    int32_t receiveClientAt(uint64_t endpoint, const NetInterfaceFrame& frame, uint64_t receivedAt);
+
     /** 已认证本地适配交付一帧，身份取自登记端点；成功转发内部请求、建立或更新文件租约时登记到期时间
     @param [in] endpoint 先前登记的服务代次
     @param [in] frame 完整借用帧，普通服务只能在合法父请求内查询通用内部服务
     @return NI_OK 接纳或忽略迟到记录，非文件 DATA/ACK 返回 NI_NOT_SUPPORTED 并关闭该服务端点
     */
     int32_t receiveService(uint64_t endpoint, const NetInterfaceFrame& frame);
+
+    /** 由挂接端点的单执行者整批接纳分组撤销；两端通知按公开流号递增，不经过普通发送回调
+    @param [in] endpoint 已认证服务端点，保留服务产品及目标根的作用域校验
+    @param [in] frame 已编码的 NI_FILE_REVOKE_SCOPE 事件
+    @param [in] accept 一次接纳所有通知，空批也调用；回调可追加相关输出，失败须撤回全部暂存。
+    回调不得修改、轮询或销毁路由器，不得保存视图。返回 NI_OK 后路由器才移除匹配的授权。
+    @return NI_OK 已撤销，负数保留原文件表，NI_LIMIT_EXCEEDED 可在容量恢复后重试
+    */
+    int32_t revokeFileScope(uint64_t endpoint, const NetInterfaceFrame& frame,
+        const std::function<int32_t(const std::vector<NetEndpointFileRevocation>&)>& accept);
 
     /** 无分配地关闭一代服务或外部连接；轮询外首次关闭提示当前执行者立即推进，每轮按关闭预算回收，默认64步，未收完的端点排尾
     @param [in] endpoint 既有代次
@@ -160,7 +203,7 @@ private:
     @param [in] product 产品号
     @param [in] internal 内部依赖，必须产品0
     @param [in] generic 通用自身处理器，必须产品0
-    @param [in] limit 在途额度
+    @param [in] limit 非零握手能力元数据，不作为本地等待数量上限
     @param [out] endpoint 新代次
     @return NI_OK或错误
     */
@@ -198,16 +241,18 @@ private:
     /** 已在dispatch保护内处理完整帧，不把控制元数据当作来源身份
     @param [in] endpoint 真实来源代次
     @param [in] frame 借用至当前dispatch返回
+    @param [in] receivedAt 请求准备开始时的单调毫秒，UINT64_MAX 表示就地采样
     @return 接纳/背压/协议错误
     */
-    int32_t routeFrame(uint64_t endpoint, const NetInterfaceFrame& frame);
+    int32_t routeFrame(uint64_t endpoint, const NetInterfaceFrame& frame, uint64_t receivedAt);
 
     /** 分派经过入口鉴别的请求/响应/取消
     @param [in] endpoint 来源代次
     @param [in] frame 完整帧
+    @param [in] receivedAt 请求准备开始时的单调毫秒，UINT64_MAX 表示就地采样
     @return OK或负数错误
     */
-    int32_t dispatch(uint64_t endpoint, const NetInterfaceFrame& frame);
+    int32_t dispatch(uint64_t endpoint, const NetInterfaceFrame& frame, uint64_t receivedAt);
 
     /** 向可信端点投递一次并隔离宿主异常；调用方根据结果决定背压或关闭
     @param [in] endpoint 目标代次

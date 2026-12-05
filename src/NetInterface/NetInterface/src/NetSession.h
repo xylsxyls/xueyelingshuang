@@ -98,7 +98,9 @@ public:
     */
     int32_t bindChannel(NetClientChannel* channel);
 
-    /** 异步发起新连接；通道接纳后分配新代次，同步拒绝时可沿用绑定重试
+    /** 异步发起新连接；仅通道接纳后分配新代次
+    参数、握手或前置池配置拒绝不停止通道；调用通道 connect 后失败会调用其 shutdown。
+    只有支持停止后复用的通道才能沿用绑定重试；一次性通道须新建并重新 bindChannel。
     @param [in] address 数值IPv4/IPv6
     @param [in] port 1至65535
     @param [in] tls 客户端配置，根/域名及强随机回调必需，调用时复制
@@ -134,6 +136,16 @@ public:
     @return OK预留，其余负数拒绝且无终态回调
     */
     int32_t beginRequest(uint32_t product, uint32_t type, uint32_t timeoutMs, uint64_t& requestId);
+
+    /** 转发已入站的请求，分配本会话的业务号，预留和发送共用原始截止时间
+    @param [in] product 非零产品号
+    @param [in] type 命令号
+    @param [in] startedMs 接收入站请求时的单调毫秒数
+    @param [in] timeoutMs 入站请求声明的总期限，1 至 60000 毫秒
+    @param [out] requestId 成功时为新业务号，失败时为 0
+    @return NI_OK 已预留，NI_TIMEOUT 已到期，其他负数表示预留失败
+    */
+    int32_t beginForwardedRequest(uint32_t product, uint32_t type, uint64_t startedMs, uint32_t timeoutMs, uint64_t& requestId);
 
     /** 接收统一提交层的业务原号与原始期限，仅协议执行者调用；按顺序发送时沿用原号上网
     @param [in] requestId 本来源严格递增的非零原号
@@ -179,6 +191,11 @@ public:
     @return 握手通过且未开始关闭
     */
     bool ready() const;
+
+    /** 查询当前应用握手已确认的双方能力交集，须在会话所属执行者调用
+    @return 已就绪时返回协商的能力位，握手前或关闭后返回 0
+    */
+    uint32_t negotiatedCapabilities() const;
 
     /** 最近获得通道接纳的连接代次
     @return 首次接纳前为0，每次接纳后递增；同步错误保留原代次
@@ -298,3 +315,5 @@ public:
     */
     int32_t configureCompression(const uint32_t* types, uint32_t count);
 };
+
+#include "NetSession.inl"

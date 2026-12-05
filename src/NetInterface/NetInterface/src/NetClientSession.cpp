@@ -662,7 +662,8 @@ void NetClientSession::onSessionClosed(uint64_t generation, int32_t reason, int3
         detail = 0;
     }
     const uint64_t now = ClientSessionNow();
-    if (retry && reason != NI_INVALID_ARGUMENT && reason != NI_NOT_SUPPORTED && reason != NI_NO_MEMORY)
+    // 本地业务许可撤销是该逻辑连接的终态，不能用恢复循环重新登记。
+    if (retry && reason != NI_CANCELLED && reason != NI_INVALID_ARGUMENT && reason != NI_NOT_SUPPORTED && reason != NI_NO_MEMORY)
     {
         if (m_state->m_recoveryDeadline == 0)
         {

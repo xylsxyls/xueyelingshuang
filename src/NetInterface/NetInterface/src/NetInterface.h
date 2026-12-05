@@ -692,6 +692,16 @@ public:
     static int32_t directoryCreateNodes(const NetInterfaceDirectoryNodeData* nodes, uint32_t count,
         NetInterfaceDirectoryHandle* handle);
 
+    /** 将 v1 节点值数组编码为可直接发送的完整发现正文，与 directoryCreateNodes 使用相同的校验
+    @param [in] nodes,count 借用至返回的非空值数组及项数
+    @param [out] output 调用方缓冲，传空查询所需字节数；容量不足不写入
+    @param [in] capacity 输出容量，单位为字节
+    @param [out] required 完整正文长度；一般失败为零，输入、输出或计数重叠时保留原值
+    @return NI_OK、NI_BUFFER_TOO_SMALL、NI_INVALID_ARGUMENT、NI_LIMIT_EXCEEDED 或编码错误
+    */
+    static int32_t directoryEncodeNodes(const NetInterfaceDirectoryNodeData* nodes, uint32_t count,
+        uint8_t* output, uint32_t capacity, uint32_t* required);
+
     /** 解析完整发现表，创建只读候选句柄；失败清空，不授予身份
     @param [in] data 非空protobuf
     @param [in] size 最大16384字节

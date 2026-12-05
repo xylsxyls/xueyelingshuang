@@ -19,6 +19,11 @@ public:
     */
     int32_t status() const;
 
+    /** 用各大小级的实际正文槽核对静态配置，不构造运行中的池
+    @return 五级配置及默认策略状态均有效时返回 true
+    */
+    bool validPools() const;
+
 private:
     // 构造期间分配失败以状态交给实际池，不从配置构造向外抛出
     int32_t m_status;

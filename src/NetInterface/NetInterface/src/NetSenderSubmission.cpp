@@ -350,6 +350,7 @@ int32_t NetSenderSubmission::cancel(uint64_t id)
     {
         return NI_NOT_FOUND;
     }
+    m_state->m_cancellationPending.store(true, std::memory_order_release);
     m_state->wake();
     return NI_OK;
 }
@@ -736,35 +737,31 @@ int32_t NetSenderSubmission::next(NetSenderSubmissionCommand& command, bool data
     }
     const uint64_t current = m_state->m_requests != nullptr || m_state->m_receipts != nullptr ? now() : 0;
     m_state->expireFrames(current);
-    uint64_t nearestDeadline = UINT64_MAX;
+    m_state->refreshRequests(current);
     bool controlBlocked = false;
-    for (NetSenderSubmissionEntry* entry = m_state->m_requests; entry != nullptr; entry = entry->m_nextRequest)
+    for (NetSenderSubmissionEntry* entry = m_state->m_readyHead; entry != nullptr; entry = entry->m_nextReady)
     {
         const bool registered = entry->m_phase == NET_SUBMISSION_REGISTERED || entry->m_phase == NET_SUBMISSION_SENT;
-        const uint64_t deadline = entry->m_command.m_started + entry->m_command.m_timeout;
-        if (!registered && !entry->m_cancelTaken && deadline < nearestDeadline)
+        if (dataOnly && registered)
         {
-            nearestDeadline = deadline;
+            // 控制仍等待旧前缀交付，但不能挡住其他本地预留的到期终态。
+            controlBlocked = true;
+            continue;
         }
-        if (!entry->m_cancelTaken && (entry->m_cancelled || (!registered && current >= deadline)))
-        {
-            if (dataOnly && registered)
-            {
-                // 阻止发送新的控制命令，同时继续核对其他本地预留的到期时间。
-                controlBlocked = true;
-                continue;
-            }
-            entry->m_cancelTaken = true;
-            command = entry->m_command;
-            command.m_kind = registered ? NET_SUBMIT_CANCEL : NET_SUBMIT_TERMINAL;
-            command.m_status = entry->m_cancelled ? NI_RPC_CANCELLED : NI_RPC_TIMEOUT;
-            m_state->m_taken = entry;
-            m_state->m_takenKind = command.m_kind;
-            return NI_READY;
-        }
+        m_state->removeReady(entry);
+        entry->m_cancelTaken = true;
+        command = entry->m_command;
+        command.m_kind = registered ? NET_SUBMIT_CANCEL : NET_SUBMIT_TERMINAL;
+        command.m_status = entry->m_cancelled ? NI_RPC_CANCELLED : NI_RPC_TIMEOUT;
+        m_state->m_taken = entry;
+        m_state->m_takenKind = command.m_kind;
+        return NI_READY;
     }
-    // 尚未交给会话的预留由本层唤醒；一轮扫描只登记一个最近期限。
-    if (nearestDeadline != UINT64_MAX) { NetExecution::deadline(nearestDeadline, current); }
+    // 缓存只可能早于实际最近期限；不会因登记/完成或同轮导入而延长原始截止。
+    if (m_state->m_requestDeadline != UINT64_MAX)
+    {
+        NetExecution::deadline(m_state->m_requestDeadline, current);
+    }
     NetSenderSubmissionEntry* entry = m_state->m_pending;
     if (controlBlocked || m_state->m_draining != nullptr || entry == nullptr || entry->m_cancelTaken)
     {

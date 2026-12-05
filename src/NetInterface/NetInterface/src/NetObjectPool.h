@@ -118,6 +118,13 @@ public:
     */
     explicit NetObjectPool(const LockFreeHashMapPoolConfig& config);
 
+    /** 核对实际对象槽及其引用计数所用底层池的参数，不创建池
+    @param [in] config 候选对象池配置
+    @param [in] required 启动时须同时持有的对象数，默认 0；不执行增长回调
+    @return 配置及所需容量在可达到的物理界限内时返回 true
+    */
+    static bool validConfig(const LockFreeHashMapPoolConfig& config, size_t required = 0);
+
     /** 查询初始化结果
     @return NI_OK或内存/配置/平台错误
     */

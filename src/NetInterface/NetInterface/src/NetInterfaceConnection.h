@@ -93,6 +93,11 @@ public:
     */
     int32_t decodeBuffered();
 
+    /** 查看就绪连接是否还有完整帧、剩余明文或尚待尝试的 TLS 读取；由所属执行者串行查询
+    @return true 应先消费已就绪帧或再次推进，false 表示本地输入已停在 I/O 等待或连接未就绪
+    */
+    bool inputNeedsProgress() const;
+
     /** 查看连续待发密文，宿主复制给网络后才能consumeOutput
     @param [out] data 借用字节
     @param [out] size 字节数

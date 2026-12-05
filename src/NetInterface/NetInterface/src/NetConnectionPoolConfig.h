@@ -37,4 +37,9 @@ public:
     @return 参数在编解码器支持范围内时为true
     */
     bool validCodecSettings() const;
+
+    /** 核对普通和控制输出的实际记录、正文池参数，不分配资源
+    @return 四个模板均有效时返回 true
+    */
+    bool validPools() const;
 };

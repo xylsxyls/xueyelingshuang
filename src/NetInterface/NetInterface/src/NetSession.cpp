@@ -131,6 +131,8 @@ int32_t NetSession::connectWithPools(const char* address, uint32_t port, const N
     {
         return NI_NOT_SUPPORTED;
     }
+    // 默认记录池分配失败不能接纳新代次，调用方仍可在连接前重新配置恢复。
+    if (m_state->m_records->status() != NI_OK) { return m_state->m_records->status(); }
     NetSessionCallbackScope callback(m_state->m_callback);
     NetInterfaceHandshakeOptions options = {};
     const int32_t validated = NetSessionState::prepareHandshake(handshake, tls, options);
@@ -286,21 +288,42 @@ bool NetSession::onFrame(uint64_t peer, const NetInterfaceFrame& frame)
             close(NI_PROTOCOL_ERROR);
             return true;
         }
+        const uint64_t deadline = m_state->m_handshake->deadlineMs();
+        const uint64_t generation = m_state->m_generation;
         if ((fields[1] & 8) != 0)
         {
             const int32_t configured = m_state->m_channel->configureCompression(m_state->m_peer,
                 m_state->m_compressionTypes.empty() ? nullptr : m_state->m_compressionTypes.data(),
                 static_cast<uint32_t>(m_state->m_compressionTypes.size()), true);
+            if (!m_state->m_active || m_state->m_localClose || m_state->m_generation != generation)
+            {
+                return true;
+            }
             if (configured != NI_OK)
             {
                 close(configured);
                 return true;
             }
         }
+        if (SessionNow() >= deadline)
+        {
+            close(NI_TIMEOUT);
+            return true;
+        }
         const int32_t compact = m_state->m_channel->configureCompact(m_state->m_peer, (fields[1] & 16) != 0);
+        if (!m_state->m_active || m_state->m_localClose || m_state->m_generation != generation)
+        {
+            return true;
+        }
         if (compact != NI_OK)
         {
             close(compact);
+            return true;
+        }
+        // 格式准备仍属于原握手预算；不因状态机已接受回复而发布迟到的就绪。
+        if (SessionNow() >= deadline)
+        {
+            close(NI_TIMEOUT);
             return true;
         }
         m_state->m_maxRequests = fields[2];
@@ -489,7 +512,20 @@ int32_t NetSession::sendRequest(uint64_t requestId, const uint8_t* body, uint32_
                 if (!m_state->m_remapped) { m_state->m_remapped.reset(new std::unordered_map<uint64_t, uint64_t>()); }
                 m_state->m_remapped->emplace(frame.m_requestId, requestId);
             }
-            result = sendFrame(frame);
+            // 正文复制及乱序索引分配占用预留预算；到期仍由原请求统一结算终态。
+            const uint64_t preparedAt = SessionNow();
+            if (preparedAt >= found->second->m_request.m_deadline)
+            {
+                result = NI_TIMEOUT;
+            }
+            else
+            {
+                // 只刷新固定RPC头，正文仍沿用上面的一次复制。
+                result = NetInterfaceRpc::encode(NI_REQUEST,
+                    static_cast<uint32_t>(found->second->m_request.m_deadline - preparedAt), 0,
+                    nullptr, 0, m_state->m_payload.data(), 16, required);
+                if (result == NI_OK) { result = sendFrame(frame); }
+            }
             if (result == NI_OK)
             {
                 found->second->m_request.m_route = frame.m_requestId;
@@ -631,7 +667,7 @@ bool NetSession::poll()
         }
         if (ready())
         {
-            const uint64_t now = SessionNow();
+            uint64_t now = SessionNow();
             const NetHeartbeatConfig& heartbeat = m_state->m_heartbeat;
             const uint64_t idle = now - m_state->m_lastReceive;
             if (heartbeat.expired(idle, m_state->m_pingSent == 0 ? 0 : now - m_state->m_pingSent))
@@ -652,6 +688,8 @@ bool NetSession::poll()
                     const int32_t result = sendFrame(frame);
                     if (result == NI_OK)
                     {
+                        // PONG预算从PING交付返回时起算；发送耗时仍计入固定接收截止。
+                        now = SessionNow();
                         m_state->m_pingSent = now;
                     }
                     else
@@ -662,7 +700,7 @@ bool NetSession::poll()
             }
             if (ready())
             {
-                NetExecution::deadline(heartbeat.m_receiveTimeoutMs, idle);
+                NetExecution::deadline(heartbeat.m_receiveTimeoutMs, now - m_state->m_lastReceive);
                 if (m_state->m_pingSent == 0)
                 {
                     NetExecution::deadline(heartbeat.m_pingIntervalMs, idle);
@@ -789,7 +827,15 @@ void NetSession::shutdown()
     }
     m_state->m_handshake.reset();
     m_state->resetRequests(0);
-    std::vector<uint8_t>().swap(m_state->m_payload);
+    // resetRequests已擦除并清空正文；空vector直接收缩，不构造Debug下仍分配的临时容器。
+    try
+    {
+        m_state->m_payload.shrink_to_fit();
+    }
+    catch (...)
+    {
+        // 收缩只是容量回收请求；失败也不能打断关闭，已擦除缓冲由成员析构最终释放。
+    }
     m_state->m_external = nullptr;
     m_state->m_listener = nullptr;
 }
@@ -797,6 +843,11 @@ void NetSession::shutdown()
 bool NetSession::ready() const
 {
     return m_state->m_active && m_state->m_ready;
+}
+
+uint32_t NetSession::negotiatedCapabilities() const
+{
+    return ready() ? m_state->m_capabilities : 0;
 }
 
 uint64_t NetSession::generation() const

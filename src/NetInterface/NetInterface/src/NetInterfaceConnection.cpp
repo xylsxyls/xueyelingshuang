@@ -423,6 +423,12 @@ int32_t NetInterfaceConnection::decodeBuffered()
     return decodePending(consumed);
 }
 
+bool NetInterfaceConnection::inputNeedsProgress() const
+{
+    return status() == NET_INTERFACE_TLS_READY &&
+        (m_decoder.status() == NI_READY || m_plainOffset < m_plainSize || !m_readBlocked);
+}
+
 int32_t NetInterfaceConnection::peekOutput(const uint8_t*& data, uint32_t& size) const
 {
     return m_tls.peekOutput(data, size);

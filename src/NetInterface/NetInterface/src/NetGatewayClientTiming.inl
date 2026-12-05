@@ -43,7 +43,8 @@ inline int32_t NetGatewayClientTiming::configure(uint32_t startupMs, uint32_t ba
     return NI_OK;
 }
 
-inline int32_t NetGatewayClientTiming::deliver(NetTransportListener& listener, const NetInterfaceFrame& frame, uint64_t now, uint64_t& deadline) const
+inline int32_t NetGatewayClientTiming::deliver(NetTransportListener& listener, const NetInterfaceFrame& frame, uint64_t now, uint64_t& deadline,
+    uint64_t (&clock)()) const
 {
     if (deadline != 0 && now >= deadline)
     {
@@ -56,6 +57,8 @@ inline int32_t NetGatewayClientTiming::deliver(NetTransportListener& listener, c
     }
     if (deadline == 0)
     {
+        // 首次拒收发生在回调返回时；前序帧和本次回调耗时不侵占后续重试预算
+        now = clock();
         deadline = UINT64_MAX - now < m_backpressureMs ? UINT64_MAX : now + m_backpressureMs;
     }
     NetExecution::deadline(deadline, now);

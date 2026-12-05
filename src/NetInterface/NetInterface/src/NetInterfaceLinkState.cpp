@@ -547,7 +547,10 @@ int32_t NetInterfaceLinkState::progress(uint64_t now)
     {
         return fail(NI_TIMEOUT);
     }
-    // 把暂存后缀交给 TLS，返回接纳字节数及底层状态。
+    /** 把暂存后缀交给 TLS，成功时推进输入游标并释放已消费暂存
+    @param [out] consumed 本次底层实际接纳的字节数
+    @return 底层 feed 状态；负数由外层统一转为链路失败
+    */
     const auto feedInput = [this](uint32_t& consumed) -> int32_t
     {
         const int32_t fed = m_control->feed(m_input.data() + m_inputOffset,

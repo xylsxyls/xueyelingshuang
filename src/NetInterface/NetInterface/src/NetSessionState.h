@@ -142,7 +142,7 @@ public:
     uint64_t m_highestOriginal;
     // 本代运输已接纳的最后一个请求号，背压不推进它。
     uint64_t m_highestWire;
-    // 握手协商后的请求上限。
+    // 握手协商后的请求能力元数据；实际在途容量由请求记录池配置限制。
     uint32_t m_maxRequests;
     // 本会话独立的心跳及总无输入期限
     NetHeartbeatConfig m_heartbeat;
