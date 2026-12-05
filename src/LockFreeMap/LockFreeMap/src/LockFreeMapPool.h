@@ -165,6 +165,12 @@ public:
     */
     static bool valid(const LockFreeMapPoolConfig& config);
 
+    /** 启动前观察开放槽和可增长的块目录，不申请容量或执行策略。
+    @param [in] required 需要同时容纳的条目总数
+    @return 当前硬限允许达到该数量时返回 true；并发使用和增长策略仍可能使申请失败
+    */
+    bool canReachCapacity(size_t required) const;
+
     /** 发布初始容量，不计入累计成功扩容次数
     @return 返回 OK 或申请失败状态
     */

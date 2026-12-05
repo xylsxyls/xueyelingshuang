@@ -191,6 +191,25 @@ uint64_t LockFreeMapPool<T>::now()
 }
 
 template <typename T>
+bool LockFreeMapPool<T>::canReachCapacity(size_t required) const
+{
+    if (required <= m_openCapacity.load()) { return true; }
+    const size_t physical = (std::numeric_limits<size_t>::max)() /
+        (sizeof(LockFreeMapPoolSlot<T>) + sizeof(LockFreeMapPoolBlock<T>) + LockFreeMapPoolBlock<T>::kAlignmentPadding);
+    if (!m_config.grow || required > physical ||
+        (m_config.maximumCapacity >= 0 && required > static_cast<uint64_t>(m_config.maximumCapacity)))
+    {
+        return false;
+    }
+    if (m_span.load() < m_config.blockRecordLimit) { return true; }
+    for (size_t index = 0; index < m_config.blockRecordLimit; ++index)
+    {
+        if (m_records[index].m_state.load() == 0) { return true; }
+    }
+    return false;
+}
+
+template <typename T>
 LockFreeMapStatus LockFreeMapPool<T>::initialize()
 {
     if (m_records == nullptr)

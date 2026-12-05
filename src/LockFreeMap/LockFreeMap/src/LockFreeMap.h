@@ -108,6 +108,18 @@ public:
     */
     LockFreeMapStatus tryExtractLast(const LockFreeMapToken& token, KeyType& key, ValueType& value, bool retryContention = false, bool retryCapacity = false);
 
+    /** 按本表的键值类型检查双池、索引与维护参数，不分配存储或调用策略。
+    @param [in] config 拟用于本类型索引的参数
+    @return 参数及容量均可表示时返回 true
+    */
+    static bool lockFreeMapValidConfig(const LockFreeMapConfig& config);
+
+    /** 在业务启动前观察现有条目及双池的硬容量与增长空间。与重新配置串行。
+    @param [in] additional 需要额外同时保留的独立键值对数量
+    @return 双池允许达到所需总数时返回 true；不预留、不执行增长策略
+    */
+    bool lockFreeMapCanAdd(size_t additional) const;
+
     /** 在外部静止且容器为空时替换双池配置
     @param [in] config 独立池预算及有界保护记录配置；已有非空表或活动记录时返回INVALID
     @return 成功返回 OK；失败不提交配置，保留原配置及数据

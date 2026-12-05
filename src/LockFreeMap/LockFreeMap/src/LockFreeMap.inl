@@ -51,19 +51,34 @@ bool LockFreeMap<K, V, Less, Levels>::lockFreeMapAtomicsSupported() const
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
+bool LockFreeMap<K, V, Less, Levels>::lockFreeMapCanAdd(size_t additional) const
+{
+    const size_t current = size();
+    if (!m_store || additional > (std::numeric_limits<size_t>::max)() - current) { return false; }
+    const size_t required = current + additional;
+    return m_store->m_nodes.canReachCapacity(required) && m_store->m_values.canReachCapacity(required);
+}
+
+template <typename K, typename V, typename Less, size_t Levels>
+bool LockFreeMap<K, V, Less, Levels>::lockFreeMapValidConfig(const LockFreeMapConfig& config)
+{
+    const size_t limit = (std::numeric_limits<size_t>::max)();
+    return LockFreeMapPool<LockFreeMapKey<K, V>>::valid(config.nodes) && LockFreeMapPool<V>::valid(config.values) &&
+        config.operationRecordLimit != 0 && config.maintenanceBudget != 0 && config.maintenanceInterval != 0 &&
+        config.capacitySleepMilliseconds > 0 &&
+        config.operationRecordLimit <= (limit / sizeof(LockFreeMapIndex<K, V>) - 4) / 4 &&
+        config.operationRecordLimit <= limit / sizeof(LockFreeMapHazardRecord) &&
+        config.operationRecordLimit <= limit / 16;
+}
+
+template <typename K, typename V, typename Less, size_t Levels>
 LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapConfigure(const LockFreeMapConfig& config)
 {
     if (!lockFreeMapAtomicsSupported())
     {
         return LOCK_FREE_MAP_UNSUPPORTED;
     }
-    const size_t limit = (std::numeric_limits<size_t>::max)();
-    if (!LockFreeMapPool<LockFreeMapKey<K, V>>::valid(config.nodes) || !LockFreeMapPool<V>::valid(config.values) ||
-        config.operationRecordLimit == 0 || config.maintenanceBudget == 0 || config.maintenanceInterval == 0 ||
-        config.capacitySleepMilliseconds <= 0 ||
-        config.operationRecordLimit > (limit / sizeof(LockFreeMapIndex<K, V>) - 4) / 4 ||
-        config.operationRecordLimit > limit / sizeof(LockFreeMapHazardRecord) ||
-        config.operationRecordLimit > limit / 16)
+    if (!lockFreeMapValidConfig(config))
     {
         return LOCK_FREE_MAP_INVALID;
     }
