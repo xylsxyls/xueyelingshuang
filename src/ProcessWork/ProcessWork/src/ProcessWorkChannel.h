@@ -113,6 +113,11 @@ public:
     */
     int32_t payloadCapacity() const;
 
+    /** 查询本通道所连接收代次的单条正文接纳上限，包含活动块、积压额度和批次池的限制
+    @return 正数为最多字节数，0 仅可接纳空包，-1 表示尚未就绪或额度连空包也容纳不了；不预留空闲块
+    */
+    int32_t payloadLimit() const;
+
     /** 验证名称发现记录与已打开通道属于同一进程代次
     @param [in] identity 名称记录的完整创建标识
     @return true身份一致且本接收器代次仍就绪

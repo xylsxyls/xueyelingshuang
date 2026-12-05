@@ -1,5 +1,6 @@
 ﻿#include "ProcessWorkMemory.h"
 #include "ProcessWorkReceiveQueue.h"
+#include "ProcessWorkProtocol.h"
 #include "CSystem/CSystemAPI.h"
 #include <algorithm>
 #include <limits>
@@ -104,6 +105,23 @@ static bool ValidReceiveBatchPool(uint32_t bytes, int64_t maximum, int64_t cache
     return limit / (static_cast<uint64_t>(bytes) + sizeof(ProcessWorkReceiveBatch)) >= (std::max)(uint32_t(1), reserve);
 }
 
+int32_t ProcessWorkMemoryConfig::receivePayloadLimit(int32_t blockBytes) const
+{
+    if (blockBytes < 12 || blockBytes == INT32_MAX || m_localQueueBytes < -1 || m_receiveBatchMaximumBytes < -1)
+    {
+        return -1;
+    }
+    int64_t limit = blockBytes - 12;
+    // 本机积压计入 12 字节包头、终止字节和每条记录的 264 字节记账。
+    if (m_localQueueBytes != -1) { limit = (std::min)(limit, m_localQueueBytes - 277); }
+    if (m_receiveBatchMaximumBytes != -1)
+    {
+        // 完整批次另存 4 字节长度，并计入批次对象本身的空间。
+        limit = (std::min)(limit, m_receiveBatchMaximumBytes - static_cast<int64_t>(sizeof(ProcessWorkReceiveBatch)) - 17);
+    }
+    return static_cast<int32_t>((std::max)(int64_t(-1), limit));
+}
+
 bool ProcessWorkMemoryConfig::setReceiveBatchPool(uint32_t batchBytes, int64_t maximumBytes, int64_t cacheLimit)
 {
     if (!ValidReceiveBatchPool(batchBytes, maximumBytes, cacheLimit, m_receiveBatchReserve))
@@ -151,7 +169,25 @@ bool ProcessWorkMemory::queueConfig(const ProcessWorkMemoryConfig& config, bool 
     }
 }
 
+uint64_t ProcessWorkMemory::initialReceiveBytes(int32_t bytes, int32_t initial)
+{
+    if (bytes < 12 || bytes == INT32_MAX || initial < 1 || initial > 0xffffff)
+    {
+        return 0;
+    }
+    // 完全内联的小包不创建逐正文映射，只计元数据及管理余量。
+    const uint64_t bodyBytes = static_cast<size_t>(bytes) <= sizeof(static_cast<ProcessWorkSharedBlock*>(nullptr)->m_inlineData) ?
+        0 : (static_cast<uint64_t>(bytes) + 65536) * initial;
+    return bodyBytes + 2 * 65536 +
+        (static_cast<uint64_t>(initial) / 256 + 1) * (sizeof(ProcessWorkSharedMetadata) + 65536);
+}
+
 bool ProcessWorkMemory::allows(const ProcessWorkMemoryConfig& config, uint64_t bytes)
+{
+    return allows(config, bytes, false);
+}
+
+bool ProcessWorkMemory::allows(const ProcessWorkMemoryConfig& config, uint64_t bytes, bool totalOnly)
 {
     if (!valid(config))
     {
@@ -166,10 +202,11 @@ bool ProcessWorkMemory::allows(const ProcessWorkMemoryConfig& config, uint64_t b
     }
     // Windows 单独给进程虚拟地址空间留出余量；其他原生平台未提供这项限制。
     const uint64_t virtualReserve = 16ULL * 1024 * 1024;
-    if (virtualBytes != UINT64_MAX && (virtualBytes <= virtualReserve || bytes > virtualBytes - virtualReserve))
+    if (!totalOnly && virtualBytes != UINT64_MAX && (virtualBytes <= virtualReserve || bytes > virtualBytes - virtualReserve))
     {
         return false;
     }
     const uint64_t reserve = (std::max)(config.m_reserveBytes, total / 100 * config.m_reservePercent);
-    return reserve < available && bytes <= available - reserve;
+    const uint64_t capacity = totalOnly ? total : available;
+    return reserve < capacity && bytes <= capacity - reserve;
 }

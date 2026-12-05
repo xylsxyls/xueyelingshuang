@@ -6,6 +6,7 @@
 #include "ReadTask.h"
 #include "ReceiveTask.h"
 #include "SendTask.h"
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <limits.h>
@@ -91,6 +92,11 @@ bool ProcessWork::configure(const ProcessWorkConfig& config)
     {
         return false;
     }
+}
+
+bool ProcessWork::canStartExclusiveReceive() const
+{
+    return m_callback.empty() && !m_channel && m_readThreadId == 0 && m_receiveThreadId == 0;
 }
 
 bool ProcessWork::addProcessReceiveCallback(ProcessReceiveCallback* callback)
@@ -280,7 +286,26 @@ void ProcessWork::uninitReceive()
     releaseReceive(true);
 }
 
-void ProcessWork::releaseReceive(bool clearProcessState)
+bool ProcessWork::uninitReceiveCallback(ProcessReceiveCallback* callback)
+{
+    if (!callback)
+    {
+        return false;
+    }
+    const auto first = std::find(m_callback.begin(), m_callback.end(), callback);
+    if (first == m_callback.end())
+    {
+        return true;
+    }
+    if (!releaseReceive(false))
+    {
+        return false;
+    }
+    m_callback.erase(std::remove(first, m_callback.end(), callback), m_callback.end());
+    return true;
+}
+
+bool ProcessWork::releaseReceive(bool clearProcessState)
 {
     if (m_channel)
     {
@@ -302,7 +327,7 @@ void ProcessWork::releaseReceive(bool clearProcessState)
         uninitPostThread();
         if (m_postThreadId != 0)
         {
-            return;
+            return false;
         }
     }
     if (m_readThreadId != 0)
@@ -310,7 +335,7 @@ void ProcessWork::releaseReceive(bool clearProcessState)
         const CTaskThreadResult result = CTaskThreadManager::instance().uninit(m_readThreadId);
         if (result.m_status != CTaskThreadOk && result.m_status != CTaskThreadNotFound)
         {
-            return;
+            return false;
         }
         m_readThreadId = 0;
     }
@@ -319,7 +344,7 @@ void ProcessWork::releaseReceive(bool clearProcessState)
         const CTaskThreadResult result = CTaskThreadManager::instance().uninit(m_receiveThreadId);
         if (result.m_status != CTaskThreadOk && result.m_status != CTaskThreadNotFound)
         {
-            return;
+            return false;
         }
         m_receiveThreadId = 0;
     }
@@ -333,6 +358,7 @@ void ProcessWork::releaseReceive(bool clearProcessState)
         m_callback.clear();
         clear();
     }
+    return true;
 }
 
 std::shared_ptr<ProcessWorkChannel> ProcessWork::sender(int32_t pid)
@@ -979,6 +1005,34 @@ int32_t ProcessWork::receivePayloadCapacity() const
     return m_channel ? m_channel->payloadCapacity() : 0;
 }
 
+int32_t ProcessWork::configuredReceivePayloadLimit(int32_t blockBytes) const
+{
+    return configuredReceivePayloadLimit(blockBytes, 0);
+}
+
+int32_t ProcessWork::configuredReceivePayloadLimit(int32_t blockBytes, int32_t initialBlocks) const
+{
+    const uint64_t initialBytes = ProcessWorkMemory::initialReceiveBytes(blockBytes, initialBlocks);
+    if (initialBlocks != 0 && initialBytes == 0) { return -1; }
+    // 输入模板在 configure 和本查询间保持静止；只校验显式的池，不建立系统通知。
+    for (const SemaphoreConfig* semaphore : { &m_components.m_receiveMemory.m_notification,
+        &m_components.m_receiveDataReady, &m_components.m_receiveSpaceReady })
+    {
+        for (const SemaphorePoolConfig* pool : { semaphore->eventPool(), semaphore->countPool() })
+        {
+            if (pool && !pool->valid()) { return -1; }
+        }
+    }
+    return m_components.m_readThread.acceptsStartupTask() && m_components.m_receiveThread.acceptsStartupTask() &&
+        ProcessWorkReceiveQueue::canDeliver(m_components.m_receiveMemory, initialBytes) ?
+        m_components.m_receiveMemory.receivePayloadLimit(blockBytes) : -1;
+}
+
+int32_t ProcessWork::receivePayloadLimit() const
+{
+    return m_channel ? m_channel->payloadLimit() : -1;
+}
+
 /* PROCESS_WORK_USAGE_DEMO_BEGIN
 // 将本块复制到应用的独立main源文件编译；库本身保持本块注释。
 // 自发自收便于直接运行。跨进程时接收端保留初始化/回调，发送端使用对方PID或逻辑名称。
@@ -1101,7 +1155,8 @@ int main()
         {
             return 5;
         }
-        std::printf("blocks=%d, max payload=%d\n", ipc.receiveBufferCount(), ipc.receivePayloadCapacity());
+        std::printf("blocks=%d, block payload=%d, message limit=%d\n", ipc.receiveBufferCount(),
+            ipc.receivePayloadCapacity(), ipc.receivePayloadLimit());
         // 可选：提前打开当前目标的全部初始映射。这里只准备，不发送任何消息。
         if (!ipc.prepareSend(pid, -1, true))
         {

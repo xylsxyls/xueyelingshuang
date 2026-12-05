@@ -55,6 +55,19 @@ public:
     */
     ~ProcessWorkReceiveQueue();
 
+    /** 检查接收用的两个队列是否能初始化，且就绪队列能交付至少一批。只检查配置。
+    @param [in] config 接收内存配置
+    @return 配置具有可用队列容量时返回 true
+    */
+    static bool canDeliver(const ProcessWorkMemoryConfig& config);
+
+    /** 同时核算接收队列和初始共享块各自的启动预算。
+    @param [in] config 接收内存配置
+    @param [in] initialBytes 初始共享区所需预算；0 表示仅检查队列形状
+    @return 队列可交付且物理总量容纳各项预算时返回 true
+    */
+    static bool canDeliver(const ProcessWorkMemoryConfig& config, uint64_t initialBytes);
+
     /** 静止且无在途正文时设置预算
     @param [in] config 系统内存保护和正文预算
     @return true设置成功；false参数无效、存在正文、通知不可用或资源准备失败，修正后可静止重试

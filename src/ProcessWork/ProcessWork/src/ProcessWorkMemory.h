@@ -194,6 +194,12 @@ public:
     */
     bool setLocalQueueLimitMB(int64_t megabytes);
 
+    /** 按共享块、积压记账和批次池硬上限计算可接纳的单包正文，无分配。
+    @param [in] blockBytes 单个共享块的字节数，含 12 字节包头
+    @return 正文上限；0 仅容纳空包，-1 表示块或额度连空包也装不下
+    */
+    int32_t receivePayloadLimit(int32_t blockBytes) const;
+
     /** 一次设置接收批次的实际存储策略，初始化前调用
     @param [in] batchBytes 标准记录区字节数，17至INT32_MAX，较大的单条记录可用一次性批次
     @param [in] maximumBytes 批次对象和记录区总字节数，-1不限；有限时须能容纳一个标准批次和初始预留
@@ -214,12 +220,27 @@ public:
     */
     static bool valid(const ProcessWorkMemoryConfig& config);
 
+    /** 计算 openReceiver 对初始共享块、元数据及管理区使用的系统预算，不创建映射。
+    @param [in] bytes 单块总字节数
+    @param [in] initial 初始共享块数
+    @return 与实际打开接收区相同的估算字节数，形状无效返回 0
+    */
+    static uint64_t initialReceiveBytes(int32_t bytes, int32_t initial);
+
     /** 检查本次新增字节是否仍留有系统余量；不是跨进程资源预留
     @param [in] config 内存保护参数
     @param [in] bytes 本次最坏新增量，包含映射及元数据
     @return true允许尝试，false查询失败或压力过高
     */
     static bool allows(const ProcessWorkMemoryConfig& config, uint64_t bytes);
+
+    /** 启动预检或实际申请时检查同一系统保留量，不分配资源。
+    @param [in] config 内存保护参数
+    @param [in] bytes 单次系统预算检查所需的字节数
+    @param [in] totalOnly true 仅检查物理总量；false 还需满足当前可用内存及地址空间
+    @return 预算在所选范围内可容纳时返回 true
+    */
+    static bool allows(const ProcessWorkMemoryConfig& config, uint64_t bytes, bool totalOnly);
 
     /** 合并旧初始容量参数与新的完整队列配置，检查冲突
     @param [in] config 初始化配置

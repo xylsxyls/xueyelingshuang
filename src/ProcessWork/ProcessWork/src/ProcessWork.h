@@ -88,7 +88,12 @@ public:
     bool configure(const ProcessWorkConfig& config);
 
 public:
-    /** 增加接收回调类，按先入先执行回调顺序；须在接收器启动前登记，回调借用至uninitReceive完成
+    /** 在串行生命周期操作中检查能否独占启动接收器；调用方须将检查、登记与启动串行化
+    @return 没有任何回调登记、接收通道或读/接收线程时为true；允许已有Post线程、待发项及发送缓存
+    */
+    bool canStartExclusiveReceive() const;
+
+    /** 增加接收回调类，按登记顺序执行；须在接收器启动前登记，回调借用至该登记成功撤销
     @param [in] callback 接收回调类；空指针在分派时忽略
     @return true已登记；false接收已启动或资源不足，原回调列表保持不变
     */
@@ -130,6 +135,13 @@ public:
     生命周期操作须串行；在接收回调内调用不能完成自身线程回收，须由外部owner再次关闭后才释放回调
     */
     void uninitReceive();
+
+    /** 由本代接收器的所有者在回调外串行关闭接收器，再撤销指定指针的全部登记
+    保留其他回调登记、Post线程、待发项和发送缓存。指针标识登记，所有者须自行区分接收器代次
+    @param [in] callback 本代所有者登记的非空指针，须保持有效直至撤销成功
+    @return true表示已撤销或原无匹配登记（不触碰当前接收器）；nullptr或接收线程未退出返回false，保留登记以供重试
+    */
+    bool uninitReceiveCallback(ProcessReceiveCallback* callback);
 
     /** 移除指定PID的通道缓存并使快缓存失效；已取得通道借用的发送仍可完成，不清除名称索引
     @param [in] destPid 目标PID；后续发送可重新建立通道，本函数不关闭对端或取消已接纳Post
@@ -349,11 +361,30 @@ public:
     */
     int32_t receivePayloadCapacity() const;
 
+    /** 初始化前核算沿用进程接收模板时的单包容量；与 configure 串行调用，不创建接收器。
+    @param [in] blockBytes 将传给 initReceive 的单块总字节数
+    @return 最大正文长度，0 仅容纳空包，-1 表示块、额度、通知、队列或本机读/接收线程的启动配置不可用
+    */
+    int32_t configuredReceivePayloadLimit(int32_t blockBytes) const;
+
+    /** 预检给定接收区形状是否有可能启动，同时返回同一模板的单包容量。应与 configure 串行调用。
+    @param [in] blockBytes 将传给 initReceive 的单块总字节数
+    @param [in] initialBlocks 初始共享块数；传 0 沿用仅检查配置的单参数行为
+    @return 容量或 -1；指定块数时按机器物理总量和系统保留量检查，不计当前可回收的占用
+    */
+    int32_t configuredReceivePayloadLimit(int32_t blockBytes, int32_t initialBlocks) const;
+
+    /** 查询本进程当前接收器实际公布的单条正文接纳上限，与初始化、关闭串行
+    @return 正数为最多字节数，0 仅可接纳空包，-1 表示尚未就绪或额度连空包也容纳不了；不预留容量
+    */
+    int32_t receivePayloadLimit() const;
+
 private:
     /** 释放本次接收资源
-    @param [in] clearProcessState true额外关闭Post并清理发送缓存及回调；false只回滚初始化
+    @param [in] clearProcessState true额外关闭Post并清理发送缓存及回调；false只释放接收资源
+    @return true表示相关线程均已退出且资源释放完成，false保留尚在借用的资源以供重试
     */
-    void releaseReceive(bool clearProcessState);
+    bool releaseReceive(bool clearProcessState);
 
     /** 准备名称发现记录；发布PID须等待接收任务全部就绪
     @return true名称记录可用，false由初始化作用域统一回滚

@@ -159,19 +159,9 @@ bool ProcessWorkChannel::openReceiver(int32_t bytes, int32_t initial, int32_t th
     int32_t increment, int32_t idleSeconds, int32_t rounds, const ProcessWorkMemoryConfig& memory)
 {
     const int64_t limit = rounds == -1 ? -1 : static_cast<int64_t>(initial) + static_cast<int64_t>(increment) * rounds;
-    if (m_control != nullptr || bytes < 12 || bytes == INT32_MAX || initial < 1 || initial > 0xffffff ||
-        threshold < 0 || increment < 0 || idleSeconds < 0 || rounds < -1 || limit > 0xffffff ||
-        ((increment == 0) != (rounds == 0)) || !ProcessWorkMemory::valid(memory))
-    {
-        return false;
-    }
-    // 同时估算地址空间占用，不能先申请海量初始块再发现系统已承受不了。
-    // 完全内联的小包不创建逐正文映射；仅计元数据及管理余量，不能按不存在的映射重复预扣。
-    const uint64_t bodyBytes = static_cast<size_t>(bytes) <= sizeof(static_cast<ProcessWorkSharedBlock*>(nullptr)->m_inlineData) ?
-        0 : (static_cast<uint64_t>(bytes) + 65536) * initial;
-    const uint64_t initialBytes = bodyBytes + 2 * 65536 +
-        (static_cast<uint64_t>(initial) / 256 + 1) * (sizeof(ProcessWorkSharedMetadata) + 65536);
-    if (!ProcessWorkMemory::allows(memory, initialBytes))
+    const uint64_t initialBytes = ProcessWorkMemory::initialReceiveBytes(bytes, initial);
+    if (m_control != nullptr || initialBytes == 0 || threshold < 0 || increment < 0 || idleSeconds < 0 ||
+        rounds < -1 || limit > 0xffffff || ((increment == 0) != (rounds == 0)) || !ProcessWorkMemory::allows(memory, initialBytes))
     {
         return false;
     }
@@ -242,15 +232,7 @@ bool ProcessWorkChannel::openReceiver(int32_t bytes, int32_t initial, int32_t th
         m_control->m_bytes = sizeof(ProcessWorkSharedControl);
         m_control->m_blockBytes = bytes;
         // 积压额度小于最大包长仍允许初始化，单条永远放不下的消息在发送端接纳前拒绝。
-        m_control->m_maxPayloadBytes = memory.m_localQueueBytes == -1 ? bytes - 12 :
-            static_cast<int32_t>((std::min)(static_cast<int64_t>(bytes - 12),
-                (std::max)(int64_t(-1), memory.m_localQueueBytes - 277)));
-        if (memory.m_receiveBatchMaximumBytes != -1)
-        {
-            // 一条完整记录包括12字节包头、4字节长度、NUL和批次对象。超过整池的包永远不可搬运。
-            const int64_t maximumBody = memory.m_receiveBatchMaximumBytes - static_cast<int64_t>(sizeof(ProcessWorkReceiveBatch)) - 17;
-            m_control->m_maxPayloadBytes = static_cast<int32_t>((std::min)(static_cast<int64_t>(m_control->m_maxPayloadBytes), maximumBody));
-        }
+        m_control->m_maxPayloadBytes = memory.receivePayloadLimit(bytes);
         m_control->m_initial = initial;
         m_control->m_limit = static_cast<int32_t>(limit);
         m_control->m_threshold = threshold;
@@ -500,6 +482,11 @@ int32_t ProcessWorkChannel::payloadCapacity() const
 {
     const int32_t bytes = ready() ? m_control->m_blockBytes : 0;
     return bytes >= 12 && bytes < INT32_MAX ? bytes - 12 : 0;
+}
+
+int32_t ProcessWorkChannel::payloadLimit() const
+{
+    return ready() ? m_control->m_maxPayloadBytes : -1;
 }
 
 bool ProcessWorkChannel::matchesIdentity(uint64_t identity) const

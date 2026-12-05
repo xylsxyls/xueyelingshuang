@@ -58,12 +58,59 @@ ProcessWorkReceiveQueue::~ProcessWorkReceiveQueue()
     clear();
 }
 
+/** 按实际批次预留求两个队列的启动配置及需要检查的系统预算。
+@param [in] config 接收内存配置
+@param [out] pool,freePool 实际就绪及空闲队列池配置
+@param [out] budget 需要查询系统余量的字节数；小型惰性默认配置为 0
+@return 各参数相容且预算可表示时返回 true
+*/
+static bool ReceiveQueuePools(const ProcessWorkMemoryConfig& config, LockFreeQueuePoolConfig& pool,
+    LockFreeQueuePoolConfig& freePool, uint64_t& budget)
+{
+    if (!ProcessWorkMemory::valid(config) || !config.m_queueOptions.valid() || !config.m_freeQueueOptions.valid() ||
+        !ProcessWorkMemory::queueConfig(config, false, pool) || !ProcessWorkMemory::queueConfig(config, true, freePool))
+    {
+        return false;
+    }
+    if (config.m_receiveBatchReserve != 0)
+    {
+        const size_t needed = static_cast<size_t>(config.m_receiveBatchReserve) + 32;
+        pool.initialCapacity = (std::max)(pool.initialCapacity, needed);
+        freePool.initialCapacity = (std::max)(freePool.initialCapacity, needed);
+    }
+    const uint64_t initial = (std::max)(pool.initialCapacity, freePool.initialCapacity);
+    const uint64_t table = uint64_t(2) * 1024 * 1024 + static_cast<uint64_t>(config.m_receiveBatchReserve) * sizeof(ProcessWorkReceiveBatch*);
+    const uint64_t reserve = (static_cast<uint64_t>(config.m_receiveBatchBytes) + sizeof(ProcessWorkReceiveBatch)) * config.m_receiveBatchReserve;
+    if (initial > (UINT64_MAX - table - reserve) / 512) { return false; }
+    budget = reserve != 0 || initial > 64 ? reserve + table + initial * 512 : 0;
+    return true;
+}
+
+bool ProcessWorkReceiveQueue::canDeliver(const ProcessWorkMemoryConfig& config)
+{
+    return canDeliver(config, 0);
+}
+
+bool ProcessWorkReceiveQueue::canDeliver(const ProcessWorkMemoryConfig& config, uint64_t initialBytes)
+{
+    LockFreeQueuePoolConfig ready, idle;
+    uint64_t budget = 0;
+    if (!ReceiveQueuePools(config, ready, idle, budget) || ready.maximumCapacity == 1) { return false; }
+    // 队列准备与共享块打开各有一次系统预算检查。替换前只按物理总量判定各自是否可能满足。
+    if (initialBytes && !ProcessWorkMemory::allows(config, (std::max)(budget, initialBytes), true)) { return false; }
+    // 一个就绪节点用作哨兵，空闲队列装不下时可直接释放批次。
+    LockFreeQueue<ProcessWorkReceiveBatch*> probe(false);
+    return probe.configurePool(ready) == LockFreeQueueSuccess && probe.configurePool(idle) == LockFreeQueueSuccess;
+}
+
 bool ProcessWorkReceiveQueue::configure(const ProcessWorkMemoryConfig& config)
 {
     try
     {
-        if (hasPending() || !config.m_queueOptions.valid() || !config.m_freeQueueOptions.valid() ||
-            !ProcessWorkMemory::valid(config))
+        LockFreeQueuePoolConfig pool, freePool;
+        uint64_t budget = 0;
+        if (hasPending() || !ReceiveQueuePools(config, pool, freePool, budget) ||
+            (budget != 0 && !ProcessWorkMemory::allows(config, budget)))
         {
             return false;
         }
@@ -74,32 +121,6 @@ bool ProcessWorkReceiveQueue::configure(const ProcessWorkMemoryConfig& config)
         }
         clear();
         m_config = config;
-        const uint64_t allocation = static_cast<uint64_t>(m_config.m_receiveBatchBytes) + sizeof(ProcessWorkReceiveBatch);
-        const uint64_t reserve = allocation * config.m_receiveBatchReserve;
-        LockFreeQueuePoolConfig pool;
-        LockFreeQueuePoolConfig freePool;
-        if (!ProcessWorkMemory::queueConfig(config, false, pool) || !ProcessWorkMemory::queueConfig(config, true, freePool))
-        {
-            return false;
-        }
-        if (config.m_receiveBatchReserve != 0)
-        {
-            pool.initialCapacity = (std::max)(pool.initialCapacity, static_cast<size_t>(config.m_receiveBatchReserve) + 32);
-            freePool.initialCapacity = (std::max)(freePool.initialCapacity, static_cast<size_t>(config.m_receiveBatchReserve) + 32);
-        }
-        const uint64_t initial = (std::max)(static_cast<uint64_t>(pool.initialCapacity), static_cast<uint64_t>(freePool.initialCapacity));
-        if (initial > (UINT64_MAX - 2 * 1024 * 1024 - static_cast<uint64_t>(config.m_receiveBatchReserve) * sizeof(ProcessWorkReceiveBatch*)) / 512)
-        {
-            return false;
-        }
-        // 两个指针队列及备用指针表也计入初始化前的系统压力检查，避免大预留绕过保护。
-        const uint64_t queueReserve = static_cast<uint64_t>(initial) * 512 + 2 * 1024 * 1024 +
-            static_cast<uint64_t>(config.m_receiveBatchReserve) * sizeof(ProcessWorkReceiveBatch*);
-        if (reserve > UINT64_MAX - queueReserve ||
-            ((reserve != 0 || initial > 64) && !ProcessWorkMemory::allows(config, reserve + queueReserve)))
-        {
-            return false;
-        }
         m_ready.destroy();
         m_free.destroy();
         if (!config.m_queueOptions.apply(m_ready, false) || !config.m_freeQueueOptions.apply(m_free, false) ||
@@ -135,7 +156,7 @@ bool ProcessWorkReceiveQueue::configure(const ProcessWorkMemoryConfig& config)
             }
             // 初始化期间触及预留正文页；性能计时不包含首次触页。
             std::memset(batch->m_data, 0, m_config.m_receiveBatchBytes);
-            m_allocatedBytes.fetch_add(allocation, std::memory_order_relaxed);
+            m_allocatedBytes.fetch_add(static_cast<uint64_t>(m_config.m_receiveBatchBytes) + sizeof(ProcessWorkReceiveBatch), std::memory_order_relaxed);
             // 只在没有已归还热块时启用备用块，避免低积压也循环触及全部预分配内存。
             m_unused.push_back(batch);
         }
