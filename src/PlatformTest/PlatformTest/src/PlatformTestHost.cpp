@@ -21,7 +21,11 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
 extern char** environ;
+#endif
 #endif
 
 /** 将参数写作 CMake 字面量，避免引号、分号、美元符号或方括号改变参数边界
@@ -74,7 +78,12 @@ static bool ExecuteScript(const std::string& script)
 #else
     char* const arguments[] = {const_cast<char*>(cmake), const_cast<char*>("-P"), const_cast<char*>(script.c_str()), nullptr};
     pid_t child = 0;
-    if (posix_spawnp(&child, arguments[0], nullptr, nullptr, arguments, environ) != 0)
+#ifdef __APPLE__
+    char** environment = *_NSGetEnviron();
+#else
+    char** environment = environ;
+#endif
+    if (posix_spawnp(&child, arguments[0], nullptr, nullptr, arguments, environment) != 0)
     {
         return false;
     }
