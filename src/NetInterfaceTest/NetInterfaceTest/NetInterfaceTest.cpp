@@ -1369,6 +1369,21 @@ static int DirectoryWireNumbers()
     uint32_t nodes = 0;
     CHECK_TEST(NetInterface::directoryCopyNodes(in, &received, 1, &nodes) == NI_OK && nodes == 1 &&
         received.m_port == 0x1234 && received.m_capacity == 0x89abcdefU && received.m_boot == UINT64_C(0xf1e2d3c4b5a69788));
+    NetInterfaceDirectoryNodeData single = DirectoryNode(3);
+    CHECK_TEST(NetInterfaceDirectory::readSingleNode(incoming, single) == NI_OK &&
+        std::strcmp(single.m_name, node.m_name) == 0 && std::strcmp(single.m_address, node.m_address) == 0 &&
+        single.m_port == node.m_port && single.m_capacity == node.m_capacity && single.m_boot == node.m_boot);
+    single = DirectoryNode(3);
+    single.m_version = 2;
+    CHECK_TEST(NetInterfaceDirectory::readSingleNode(incoming, single) == NI_INVALID_ARGUMENT);
+    single.m_version = 1;
+    uint8_t previous[sizeof(single)];
+    std::memcpy(previous, &single, sizeof(single));
+    const uint8_t two[] = {2, 0, 0, 0};
+    CHECK_TEST(incoming.setBytes(NI_GATEWAY_NODE_COUNT, two, sizeof(two), Variant::INT32) &&
+        NetInterfaceDirectory::readSingleNode(incoming, single) == NI_PROTOCOL_ERROR &&
+        std::memcmp(previous, &single, sizeof(single)) == 0);
+    CHECK_TEST(incoming.setBytes(NI_GATEWAY_NODE_COUNT, count, sizeof(count), Variant::INT32));
     std::string value("old");
     const uint32_t maximum = NET_INTERFACE_DIRECTORY_NAME_BYTES;
     CHECK_TEST(NetInterfaceDirectory::text(incoming, NI_GATEWAY_NODE_ID, value, maximum, 1) && value == node.m_name);
@@ -1396,6 +1411,8 @@ static int DirectoryWireNumbers()
     CHECK_TEST(incoming.setBytes(NI_GATEWAY_CAPACITY, negative, sizeof(negative), Variant::INT32, 1) && incoming.toString(body) &&
         NetInterface::directoryCreate(reinterpret_cast<const uint8_t*>(body.data()), static_cast<uint32_t>(body.size()), &in) ==
         NI_PROTOCOL_ERROR && !in);
+    CHECK_TEST(NetInterfaceDirectory::readSingleNode(incoming, single) == NI_PROTOCOL_ERROR &&
+        std::memcmp(previous, &single, sizeof(single)) == 0);
     return 0;
 }
 
@@ -1417,6 +1434,22 @@ static int DirectoryNodes()
     CHECK_TEST(NetInterface::directoryCache(raw, 1000, 0, nullptr, 0, &size) == NI_BUFFER_TOO_SMALL && size > 48);
     std::vector<uint8_t> wire(size);
     CHECK_TEST(NetInterface::directoryCache(raw, 1000, 0, wire.data(), size, &size) == NI_OK && size == wire.size());
+    uint32_t required = 0;
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 65, nullptr, 0, &required) == NI_BUFFER_TOO_SMALL &&
+        required == size - 48);
+    std::vector<uint8_t> plain(required, 0xa5);
+    const uint32_t expected = required;
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 65, plain.data(), expected - 1, &required) ==
+        NI_BUFFER_TOO_SMALL && required == expected && plain == std::vector<uint8_t>(expected, 0xa5));
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 65, plain.data(), expected, &required) == NI_OK &&
+        required == expected && std::memcmp(wire.data() + 16, plain.data(), expected) == 0);
+    required = 123;
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 65, reinterpret_cast<uint8_t*>(&required),
+        sizeof(required), &required) == NI_INVALID_ARGUMENT && required == 123);
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 65, plain.data(), expected, &nodes[0].m_version) ==
+        NI_INVALID_ARGUMENT && nodes[0].m_version == 1);
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 65, reinterpret_cast<uint8_t*>(nodes.data()),
+        1, &required) == NI_INVALID_ARGUMENT && required == 123);
     NetInterfaceDirectoryHandle restored = nullptr;
     CHECK_TEST(NetInterface::directoryCreateCache(wire.data(), size, 1001, 0, &restored) == NI_OK && restored);
     std::unique_ptr<NetInterfaceDirectoryOpaque, void (*)(NetInterfaceDirectoryHandle)> received(restored, NetInterface::directoryDestroy);
@@ -1440,6 +1473,8 @@ static int DirectoryNodes()
     const char sameAddress[] = "0:0:0:0:0:0:0:1";
     std::memcpy(nodes[1].m_address, sameAddress, sizeof(sameAddress));
     CHECK_TEST(NetInterface::directoryCreateNodes(nodes.data(), 2, &raw) == NI_INVALID_ARGUMENT && !raw);
+    CHECK_TEST(NetInterface::directoryEncodeNodes(nodes.data(), 2, plain.data(), expected, &required) == NI_INVALID_ARGUMENT &&
+        required == 0 && std::memcmp(wire.data() + 16, plain.data(), expected) == 0);
     nodes[1] = DirectoryNode(1);
     for (uint32_t i = 65; i < 443; ++i)
     {
@@ -2891,7 +2926,8 @@ int32_t CiphertextProbeTransport::connect(const char* address, uint32_t port, co
     {
         throw std::bad_alloc();
     }
-    if (m_host.m_refuseConnect) { return NI_PROTOCOL_ERROR; }
+    ++m_host.m_connectAttempts;
+    if (m_host.m_refuseConnect) { return m_host.m_connectFailure; }
     if (!listener || options.m_tls.handshakeTimeoutMs != m_host.m_expectedHandshakeMs)
     {
         return NI_INVALID_ARGUMENT;
@@ -3041,6 +3077,7 @@ int32_t CiphertextProbeTransport::sendControl(uint64_t peer, const NetInterfaceF
     if (index == 3) { return NI_PROTOCOL_ERROR; }
     m_host.m_offered = windows[index];
     ProtoMessage answer;
+    answer.setCode(NI_OK);
     const uint8_t targetZero[8] = {};
     const uint8_t targetSeven[8] = {7};
     const uint8_t targetWide[8] = {4, 3, 2, 1, 0, 0, 0, 0};
@@ -3102,6 +3139,8 @@ m_offered(0),
 m_openTarget(UINT32_MAX),
 m_reply(0),
 m_refuseConnect(false),
+m_connectFailure(NI_PROTOCOL_ERROR),
+m_connectAttempts(0),
 m_fault(0),
 m_throwFrame(false),
 m_frames(0),
@@ -5191,6 +5230,10 @@ void FrameDeliveryProbe::onClosed(uint64_t, int32_t reason, int32_t)
 */
 static int FrameBackpressure(const uint32_t& waited)
 {
+    // 使用与本用例显式now相同的时钟域，避免首次拒收混入真实系统时间
+    uint64_t (*const zeroClock)() = []() -> uint64_t { return 0; };
+    uint64_t (*const tenClock)() = []() -> uint64_t { return 10; };
+    uint64_t (*const nearLimitClock)() = []() -> uint64_t { return UINT64_MAX - 3; };
     NetGatewayClientTiming timing;
     FrameDeliveryProbe listener;
     const uint8_t body[] = {0, 98};
@@ -5239,7 +5282,7 @@ static int FrameBackpressure(const uint32_t& waited)
         const uint32_t count = listener.m_calls;
         owner.begin();
         const auto start = TimerProbeNow();
-        CHECK_TEST(timing.deliver(listener, frame, 0, deadline) == NI_LIMIT_EXCEEDED && deadline == expected &&
+        CHECK_TEST(timing.deliver(listener, frame, 0, deadline, *zeroClock) == NI_LIMIT_EXCEEDED && deadline == expected &&
             owner.wait(60000) == NI_OK);
         const uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             TimerProbeNow() - start).count());
@@ -5249,7 +5292,7 @@ static int FrameBackpressure(const uint32_t& waited)
         CHECK_TEST(timing.deliver(listener, frame, expected, deadline) == NI_TIMEOUT && listener.m_calls == count + 2);
         deadline = 0;
         listener.m_accept = false;
-        CHECK_TEST(timing.deliver(listener, frame, 10, deadline) == NI_LIMIT_EXCEEDED && deadline == 10 + expected);
+        CHECK_TEST(timing.deliver(listener, frame, 10, deadline, *tenClock) == NI_LIMIT_EXCEEDED && deadline == 10 + expected);
         listener.m_accept = true;
         CHECK_TEST(timing.deliver(listener, frame, 11, deadline) == NI_OK && deadline == 0 && listener.m_valid);
     }
@@ -5257,7 +5300,7 @@ static int FrameBackpressure(const uint32_t& waited)
     uint64_t deadline = 0;
     const uint32_t calls = listener.m_calls;
     listener.m_accept = false;
-    CHECK_TEST(timing.deliver(listener, frame, UINT64_MAX - 3, deadline) == NI_LIMIT_EXCEEDED && deadline == UINT64_MAX);
+    CHECK_TEST(timing.deliver(listener, frame, UINT64_MAX - 3, deadline, *nearLimitClock) == NI_LIMIT_EXCEEDED && deadline == UINT64_MAX);
     listener.m_accept = true;
     CHECK_TEST(timing.deliver(listener, frame, UINT64_MAX, deadline) == NI_TIMEOUT && listener.m_calls == calls + 1);
     return 0;
@@ -5324,6 +5367,35 @@ static int RecoveryBackoff(const uint32_t& waited)
         CHECK_TEST(host.m_closes == step);
     }
     session.shutdown();
+    return 0;
+}
+
+/** 本地业务许可撤销不是暂时网络失败，不应创建新的运输尝试
+@return 取消唯一交付且后续poll不重试时0
+*/
+static int RecoveryCancelled()
+{
+    CiphertextProbeHost host;
+    host.m_refuseConnect = true;
+    host.m_connectFailure = NI_CANCELLED;
+    NetClientSession session;
+    uint32_t seed = 17;
+    NetInterfaceTlsOptions tls = {};
+    tls.entropy = BackoffEntropy;
+    tls.entropyContext = &seed;
+    NetInterfaceHandshakeOptions hello = {};
+    hello.m_platform = hello.m_capabilities = hello.m_maxRequests = 1;
+    hello.m_maxChunk = 1024;
+    hello.m_timeoutMs = 1000;
+    hello.m_device[0] = 2;
+    CHECK_TEST(session.configureRecovery(10000, 1, 2) == NI_OK &&
+        session.connectService(7, "127.0.0.1", 8000, tls, hello, &host, &host) == NI_OK);
+    const uint64_t generation = session.generation();
+    for (unsigned step = 0; step != 16; ++step) { session.poll(); }
+    CHECK_TEST(session.quiescent() && host.m_closes == 1 && host.m_closed == NI_CANCELLED &&
+        host.m_connectAttempts == 1 && session.generation() == generation);
+    session.shutdown();
+    CHECK_TEST(host.m_closes == 1 && host.m_connectAttempts == 1);
     return 0;
 }
 
@@ -5520,7 +5592,7 @@ static int RecoveryWait()
 {
     return WithWaitProbe([](const uint32_t& waited) -> int {
         CHECK_TEST(DiscoverySettings() == 0 && FrameBackpressure(waited) == 0 && RecoveryBackoff(waited) == 0);
-        CHECK_TEST(DispatchRecovery(false) == 0 && DispatchRecovery(true) == 0);
+        CHECK_TEST(DispatchRecovery(false) == 0 && DispatchRecovery(true) == 0 && RecoveryCancelled() == 0);
         const uint32_t expected[] = {250, 1400, 700};
         for (unsigned i = 0; i < 3; ++i)
         {
@@ -7465,8 +7537,21 @@ static int DirectoryHandles()
     std::vector<uint8_t> cache(cacheSize);
     CHECK_TEST(NetInterface::directoryCache(original, 1, 0, cache.data(), cacheSize, &cacheSize) == NI_OK);
     point.m_port = 65536;
-    CHECK_TEST(!NetInterfaceDirectory::valid(point) && NetInterfaceDirectory::address("::1") &&
-        !NetInterfaceDirectory::address("::") && !NetInterfaceDirectory::address("127.0.0.256"));
+    CHECK_TEST(!NetInterfaceDirectory::valid(point));
+    bool wildcard = false;
+    for (const char* address : {"0.0.0.0", "::", "0000::0", "0:0:0:0:0:0:0:0"})
+    {
+        CHECK_TEST(!NetInterfaceDirectory::address(address) && NetInterfaceDirectory::listenAddress(address, wildcard) && wildcard);
+    }
+    for (const char* address : {"127.0.0.1", "::1", "2001:db8::1", "::ffff:7f00:1"})
+    {
+        CHECK_TEST(NetInterfaceDirectory::address(address) && NetInterfaceDirectory::listenAddress(address, wildcard) && !wildcard);
+    }
+    for (const char* address : {"0::0::0", "00000::", "127.0.0.256", "255.255.255.255", "::ffff:0:0", "::ffff:ffff:ffff"})
+    {
+        wildcard = true;
+        CHECK_TEST(!NetInterfaceDirectory::address(address) && !NetInterfaceDirectory::listenAddress(address, wildcard) && !wildcard);
+    }
     std::string privateText("key"), requestText("request");
     CHECK_TEST(NetInterfaceCertificate::createRequest(privateText, nullptr, nullptr, privateText, requestText) ==
         NI_INVALID_ARGUMENT && privateText == "key" && requestText == "request");
