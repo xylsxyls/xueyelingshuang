@@ -1,0 +1,18 @@
+# Build the deadline fixture from the production member; the test supplies only its clock and sleep.
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../../CSystem/CSystem/src/CSystem.cpp" source)
+string(FIND "${source}" "int32_t CSystem::acquireNamedProcessLease(" start)
+if(start LESS 0)
+    message(FATAL_ERROR "Cannot find the CSystem lease implementation")
+endif()
+string(SUBSTRING "${source}" ${start} -1 body)
+string(FIND "${body}" "\n}\n" end)
+if(end LESS 0)
+    message(FATAL_ERROR "Cannot find the end of the CSystem lease implementation")
+endif()
+math(EXPR length "${end} + 2")
+string(SUBSTRING "${body}" 0 ${length} body)
+get_filename_component(directory "${OUTPUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${directory}")
+# MSVC v120 uses the system code page unless the UTF-8 source has a BOM.
+string(ASCII 239 187 191 utf8_bom)
+file(WRITE "${OUTPUT}" "${utf8_bom}${body}\n")

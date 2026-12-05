@@ -26,6 +26,9 @@
 #ifndef _WIN32
 #include <sys/time.h>
 #include <fcntl.h>
+#if CSYSTEM_HAS_DESKTOP_API
+#include <sys/file.h>
+#endif
 #endif
 #endif
 
@@ -507,7 +510,16 @@ int RunSystemInterfaceTests()
     std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
     const auto wallStart = std::chrono::steady_clock::now();
     const uint32_t tick = CSystem::GetTickCount();
+#ifdef _WIN32
+    LARGE_INTEGER frequency = {}, beforeSleep = {}, afterSleep = {};
+    const bool measured = QueryPerformanceFrequency(&frequency) && QueryPerformanceCounter(&beforeSleep);
+#endif
     CSystem::Sleep(40);
+#ifdef _WIN32
+    check(measured && QueryPerformanceCounter(&afterSleep) &&
+        (afterSleep.QuadPart - beforeSleep.QuadPart) * 1000 >= 40 * frequency.QuadPart,
+        "ordinary Sleep reaches 40 monotonic milliseconds");
+#endif
     const uint32_t elapsedTicks = CSystem::GetTickCount() - tick;
     const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - wallStart).count();
@@ -1138,6 +1150,108 @@ static int32_t CheckSnapshotAllocations(const std::function<void()>& query, uint
 }
 #endif
 
+// 单线程用例。每次等待先观察真实旧主的停止请求，再按计划释放它并推进模拟时间。
+static uint32_t s_leaseTimeMs = 0;
+static uint32_t s_leaseClaimDelayMs = 0;
+static std::function<void(uint32_t)> s_leaseSleep;
+
+/** 读取一次测试时钟。有调度延迟时，在本次采样后推进时间，模拟从醒来到取得系统锁期间被挂起。
+@return 此次采样得到的单调毫秒数
+*/
+static uint32_t ReadLeaseTestClock()
+{
+    const uint32_t sampled = s_leaseTimeMs;
+    s_leaseTimeMs += s_leaseClaimDelayMs;
+    s_leaseClaimDelayMs = 0;
+    return sampled;
+}
+
+void CSystemLeaseDeadlineTest::Sleep(uint32_t milliseconds)
+{
+    s_leaseSleep(milliseconds);
+}
+
+#ifdef _WIN32
+double CSystemLeaseDeadlineTest::windowsWaitElapsed(const LARGE_INTEGER&, const LARGE_INTEGER&)
+{
+    return ReadLeaseTestClock();
+}
+#else
+std::chrono::steady_clock::time_point CSystemLeaseDeadlineTest::now()
+{
+    return std::chrono::steady_clock::time_point(std::chrono::milliseconds(ReadLeaseTestClock()));
+}
+#endif
+
+#define CSystem CSystemLeaseDeadlineTest
+#define ProcessLeaseClock CSystemLeaseDeadlineTest
+#include "CSystemLeaseTestSource.inl"
+#undef ProcessLeaseClock
+#undef CSystem
+
+bool CSystemLeaseDeadlineTest::run(const std::string& role)
+{
+    const auto check = [&](uint32_t timeout, uint32_t releaseOnWait, uint32_t oversleep, uint32_t claimDelay,
+        const std::vector<uint32_t>& expectedWaits, int32_t expectedResult) -> bool
+    {
+        std::vector<uint64_t> owner, replacement;
+        if (CSystem::acquireProcessLease(role, false, 0, owner) != 1)
+        {
+            return false;
+        }
+        bool notified = true;
+        std::vector<uint32_t> waits;
+        s_leaseTimeMs = 0;
+        s_leaseClaimDelayMs = 0;
+        s_leaseSleep = [&](uint32_t milliseconds)
+        {
+            waits.push_back(milliseconds);
+            notified = notified && !owner.empty() && CSystem::processLeaseStopState(owner) == 1;
+            s_leaseTimeMs += milliseconds + oversleep;
+            if (waits.size() == releaseOnWait)
+            {
+                CSystem::releaseProcessLease(owner);
+                s_leaseClaimDelayMs = claimDelay;
+            }
+        };
+        const int32_t result = acquireNamedProcessLease(role, role, true, timeout, replacement);
+        s_leaseSleep = nullptr;
+        const bool acquired = result == 1 && replacement.size() == 3 &&
+            CSystem::processLeaseStopState(replacement) == 0;
+        const bool passed = notified && owner.empty() && result == expectedResult && waits == expectedWaits &&
+            (expectedResult == 1 ? acquired : replacement.empty());
+        CSystem::releaseProcessLease(replacement);
+        CSystem::releaseProcessLease(owner);
+        if (!passed)
+        {
+            std::fprintf(stderr, "lease deadline timeout=%u elapsed=%u waits=%u result=%d expected=%d\n",
+                timeout, s_leaseTimeMs, static_cast<unsigned>(waits.size()), result, expectedResult);
+        }
+        return passed;
+    };
+    // 20 ms 可取得 21 ms 的租约，20+5 恰好到期，20+6 的实际唤醒超过 25 ms。
+    const bool early = check(21, 1, 0, 0, {20}, 1);
+    const bool exact = check(25, 2, 0, 0, {20, 5}, -1);
+    const bool late = check(25, 1, 6, 0, {20}, -1);
+    const bool shortWait = check(1, 1, 0, 0, {1}, -1);
+    const bool delayedClaim = check(25, 1, 0, 5, {20}, -1);
+    // 截止时争得的系统锁已归还；空闲租约的首次尝试即使零等待也能成功。
+    std::vector<uint64_t> immediate;
+    const bool available = acquireNamedProcessLease(role, role, true, 0, immediate) == 1 &&
+        immediate.size() == 3 && CSystem::processLeaseStopState(immediate) == 0;
+    CSystem::releaseProcessLease(immediate);
+#ifndef _WIN32
+    const bool ownerRemoved = CSystem::deleteFile(("/tmp/xyls." + role + ".lease").c_str());
+    const bool readyRemoved = CSystem::deleteFile(("/tmp/xyls." + role + ".ready." +
+        std::to_string(CSystem::currentProcessPid())).c_str());
+    if (!ownerRemoved || !readyRemoved)
+    {
+        return false;
+    }
+#endif
+    return early && exact && late && shortWait && delayedClaim && available;
+}
+
 /** 使用测试专属名称验证租约取得失败回滚、就绪及释放，不操作正式网关租约
 @return 所有检查通过为true
 */
@@ -1179,6 +1293,7 @@ bool SystemLeaseAudit()
     const bool removed = ::unlink(marker.c_str()) == 0;
     LEASE_CHECK(!ready && removed);
 #endif
+    LEASE_CHECK(CSystemLeaseDeadlineTest::run(prefix + ".deadline"));
     for (uint32_t position = 0; position < 32; ++position)
     {
         const std::string name = prefix + "." + std::to_string(position);
@@ -1286,6 +1401,16 @@ bool SystemLeaseAudit()
         CSystem::isProcessLeaseReady(contest, ownerPid) && CSystem::processLeaseStopState(owner) == 1 &&
         CSystem::processLeaseStopRequested(owner);
     CSystem::releaseProcessLease(duplicate);
+#ifdef _WIN32
+    // 原持有者仍保有本轮隔离租约。正的超时至少跨过一个 20 毫秒检查周期，再检查较短的余量。
+    LARGE_INTEGER frequency = {}, begin = {}, end = {};
+    const bool measured = QueryPerformanceFrequency(&frequency) && QueryPerformanceCounter(&begin);
+    const int32_t timedOut = CSystem::acquireProcessLease(contest, true, 45, duplicate);
+    const bool waited = measured && QueryPerformanceCounter(&end) &&
+        (end.QuadPart - begin.QuadPart) * 1000 >= 45 * frequency.QuadPart;
+    const bool keptOwner = timedOut == -1 && duplicate.empty() && CSystem::processLeaseStopState(owner) == 1;
+    CSystem::releaseProcessLease(duplicate);
+#endif
     if (!kept || !stopped)
     {
         std::fprintf(stderr, "lease reentry: acquire=%d replace=%d kept=%d stop=%d\n", repeated, replaced, kept, stopped);
@@ -1344,6 +1469,9 @@ bool SystemLeaseAudit()
     LEASE_CHECK(CSystem::deleteFile(("/tmp/xyls." + contest + ".test.other.lease").c_str()));
 #endif
     LEASE_CHECK(oneReadyOwner && kept && stopped && competing && renewed && transferred && owner.empty());
+#ifdef _WIN32
+    LEASE_CHECK(waited && keptOwner);
+#endif
     std::printf("System lease positions=32 failed=%u acquired=%u checks=%u PASS\n", failures, successes, checks);
     return true;
 #undef LEASE_CHECK
