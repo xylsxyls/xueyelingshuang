@@ -429,6 +429,20 @@ public:
     */
     static int32_t configureHost(const NetHostFunctions& functions);
 
+    /** 登记字节宿主和配套的独占拨号连接写完成查询，时序与单参数入口相同
+    @param [in] functions,pending 完整 v1 表及其原始 create 实例的待写查询，空表示未提供
+    @return NI_OK或宿主、文件后端的登记错误
+    */
+    static int32_t configureHost(const NetHostFunctions& functions, NetHostDialOutputPending pending);
+
+    /** 登记能够在一次回调中提供更大连续读块的原始字节宿主；同连接输入按流顺序提交
+    超过16384字节的读块在桥内顺序分段，协议回调和暂停仍以最多16384字节为单位。每段使用本实例已配置的记录和正文池。
+    @param [in] functions,pending 含原始读取回调的宿主表及其可选的拨号待写查询，登记时序同双参数入口
+    @param [in] maxReadBytes 提供方一次能够交付的最大字节数，须大于0；超过此值报告连接输入错误
+    @return NI_OK或参数、登记、文件后端错误；单、双参数入口的原始回调上限均为16384字节
+    */
+    static int32_t configureHost(const NetHostFunctions& functions, NetHostDialOutputPending pending, uint32_t maxReadBytes);
+
     /** 配置原生跨线程宿主桥的实际存储池；生命周期owner在创建任何宿主实例前串行调用
     @param [in] pools 正文、连接、记录、索引及跨线程队列的底层池配置
     @return NI_OK或明确错误；失败不替换已有配置
@@ -451,6 +465,16 @@ public:
     @return 原生NI_OK或错误；Wasm为NI_NOT_SUPPORTED，文件能力须另配宿主。不能与执行者启动并发
     */
     static int32_t configureNativeFileIo();
+
+    /** 在文件后端登记完成后查询实际选择，生命周期线程在静止期调用
+    @return 本模块已成功登记原生文件后端时为 true；宿主自选工厂、尚未登记和 Wasm 返回 false
+    */
+    static bool nativeFileIoConfigured();
+
+    /** 在原生文件后端启动前读取实际选用的不可变线程配置，与 configureFilePools 串行。
+    @return 原生文件线程配置；空表示继承线程管理器默认配置，Wasm 也返回空
+    */
+    static std::shared_ptr<const CTaskThreadConfig> nativeFileThreadConfig();
 
     /** 创建任何原生文件后端前配置其实际存储池；生命周期owner串行调用
     @param [in] pools 输入、结果、记录、句柄及交接队列配置

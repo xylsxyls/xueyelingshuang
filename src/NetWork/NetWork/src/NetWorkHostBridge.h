@@ -133,15 +133,28 @@ public:
 
     /** 注册完整原生宿主；只能在任何实例／执行者启动之前调用
     @param [in] functions 完整 v1 表。字节宿主只登记一次，最后一个套接字释放后仍可能调用 entropy 或创建新实例；context 及其引用须保持有效至所有宿主调用结束
+    @param [in] pending 与提供方 create 配套的查询；空表示未提供
+    @param [in] maxReadBytes 允许的原始回调长度上限；向观察者派发的各段仍最多16384字节
     @return OK或明确参数／配置错误
     */
-    static int32_t configure(const NetHostFunctions* functions);
+    static int32_t configure(const NetHostFunctions* functions, NetHostDialOutputPending pending = nullptr, uint32_t maxReadBytes = 16384U);
+
+    /** 在实际提供方实例上查询拨号连接的写完成状态
+    @param [in] instance,peer 本桥及对应的拨号连接
+    @return 0全部写完，1仍有在途，负数失效
+    */
+    static int32_t dialPending(void* instance, uint64_t peer);
 
     /** 设置后续宿主实例的实际存储池；生命周期owner串行调用，存在实例时拒绝
     @param [in] pools 各底层组件池配置，失败保持原配置
     @return NI_OK或配置/内存/生命周期错误
     */
     static int32_t configurePools(const NetWorkHostPools& pools);
+    /** 用实际桥接组件验证模板，不创建或调用系统网络宿主
+    @param [in] pools 仅在本次构造验证期间借用的配置
+    @return NI_OK 或参数、资源错误
+    */
+    static int32_t validatePools(const NetWorkHostPools& pools);
 
     /** 复制宿主表并创建桥接器；部分创建失败时先停用回调再回收宿主
     @param [in] provider 完整NetHostFunctions表
@@ -184,7 +197,7 @@ public:
     @param [in] peer 连接号
     @param [in] bytes 字节首地址
     @param [in] size 字节数
-    @return 原始宿主结果；异常为-1
+    @return 原始宿主结果；EOF尾部待交付时为1（背压），未发布EOF的异常为-1
     */
     static int32_t write(void* instance, uint64_t peer, const uint8_t* bytes, uint32_t size);
 
@@ -192,7 +205,7 @@ public:
     @param [in] instance 有效桥接器
     @param [in] peer 连接号
     @param [in] paused 非零暂停，0恢复
-    @return 原始宿主结果；异常为-1
+    @return 原始宿主结果；已终止时仅更新本地暂停并返回0，其余异常为-1
     */
     static int32_t pauseRead(void* instance, uint64_t peer, int32_t paused);
 
@@ -272,6 +285,13 @@ private:
     */
     void enqueue(uint32_t kind, uint64_t peer, int32_t reason, const uint8_t* bytes, uint32_t size);
 
+    /** 复制并发布一个协议输入段；调用者持有整次原始回调的入口借用
+    @param [in] mail 该连接的活动入口
+    @param [in] bytes,size 本次复制的连续字节，长度1至16384
+    @return NI_OK或底层记录池、正文池、队列错误；失败归还本段预约
+    */
+    int32_t publishInput(const NetObjectReference<NetWorkHostMail>& mail, const uint8_t* bytes, uint32_t size);
+
     /** 查找或有界创建不可变连接入口，回调/owner均可调用
     @param [in] peer 非零身份
     @param [in] create 是否允许创建，迟到数据/可写禁止创建
@@ -328,6 +348,10 @@ private:
 private:
     // 启动时只读配置；只允许一次成功注册
     static NetHostFunctions m_provider;
+    // 提供方原始实例的可选查询，同 v1 表只在启动期登记
+    static NetHostDialOutputPending m_dialPending;
+    // 唯一初始化执行者登记的原始读块上限，登记后只读
+    static uint32_t m_maxReadBytes;
     // 启动配置不和实例创建并发
     static bool m_configured;
     // 已验证的后续实例配置，启动前串行替换

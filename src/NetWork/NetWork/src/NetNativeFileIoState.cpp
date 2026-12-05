@@ -103,6 +103,10 @@ void NetFileIoState::execute(NetFileIoEntry& entry)
         // 先完成表节点分配。唯一文件执行者尚未发布新编号，异常或打开失败均可直接撤销登记。
         const uint64_t id = m_lastFile + 1;
         const auto slot = m_files.insert(std::make_pair(id, std::move(file))).first;
+        /** 打开失败或异常时撤销捕获的文件表槽，由槽内租约回收句柄对象
+        @param [in] 未命名指针 作用域拥有者传入的借用地址；回收按捕获槽定位，不使用此值
+        @return 无返回值，不单独 delete 借用地址
+        */
         const auto eraseSlot = [&](NetFileIoHandle*) { m_files.erase(slot); };
         std::unique_ptr<NetFileIoHandle, decltype(eraseSlot)> opened(slot->second.get(), eraseSlot);
         if (request.operation == NET_FILE_IO_DUPLICATE_READ)

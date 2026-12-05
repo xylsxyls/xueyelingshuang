@@ -36,6 +36,11 @@ int32_t NetNativeFileIo::configurePools(const NetWorkFilePools& pools)
     }
 }
 
+std::shared_ptr<const CTaskThreadConfig> NetNativeFileIo::threadConfig()
+{
+    return m_pools ? m_pools->m_thread : std::shared_ptr<const CTaskThreadConfig>();
+}
+
 NetNativeFileIo::NetNativeFileIo()
 {
 
@@ -68,7 +73,7 @@ int32_t NetNativeFileIo::init()
             return result;
         }
         m_thread.reset(new NetWorkThreadRegistration());
-        const int32_t created = m_thread->start(m_pools ? m_pools->m_thread : std::shared_ptr<const CTaskThreadConfig>());
+        const int32_t created = m_thread->start(threadConfig());
         if (created != NI_OK)
         {
             m_state->m_done.store(true);

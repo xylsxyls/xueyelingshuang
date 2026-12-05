@@ -18,7 +18,7 @@ NetPeer_dlllib=$2
 NetPeer_debugRelease=$3
 NetPeer_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" NetPeer "$NetPeer_bit" "$NetPeer_dlllib" "$NetPeer_debugRelease" "$NetPeer_allSame"
+    "$CLOUD_REBUILD" NetPeer "$NetPeer_bit" "$NetPeer_dlllib" "$NetPeer_debugRelease" "$NetPeer_allSame" || exit $?
 fi
 librariesrely+=($'project\tNetPeer\t'"$NetPeer_dlllib")
 
@@ -28,7 +28,7 @@ CTaskThreadManager_dlllib=$2
 CTaskThreadManager_debugRelease=$3
 CTaskThreadManager_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" CTaskThreadManager "$CTaskThreadManager_bit" "$CTaskThreadManager_dlllib" "$CTaskThreadManager_debugRelease" "$CTaskThreadManager_allSame"
+    "$CLOUD_REBUILD" CTaskThreadManager "$CTaskThreadManager_bit" "$CTaskThreadManager_dlllib" "$CTaskThreadManager_debugRelease" "$CTaskThreadManager_allSame" || exit $?
 fi
 librariesrely+=($'project\tCTaskThreadManager\t'"$CTaskThreadManager_dlllib")
 
@@ -38,7 +38,7 @@ CSystem_dlllib=$2
 CSystem_debugRelease=$3
 CSystem_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" CSystem "$CSystem_bit" "$CSystem_dlllib" "$CSystem_debugRelease" "$CSystem_allSame"
+    "$CLOUD_REBUILD" CSystem "$CSystem_bit" "$CSystem_dlllib" "$CSystem_debugRelease" "$CSystem_allSame" || exit $?
 fi
 librariesrely+=($'project\tCSystem\t'"$CSystem_dlllib")
 
@@ -48,7 +48,7 @@ CStringManager_dlllib=$2
 CStringManager_debugRelease=$3
 CStringManager_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" CStringManager "$CStringManager_bit" "$CStringManager_dlllib" "$CStringManager_debugRelease" "$CStringManager_allSame"
+    "$CLOUD_REBUILD" CStringManager "$CStringManager_bit" "$CStringManager_dlllib" "$CStringManager_debugRelease" "$CStringManager_allSame" || exit $?
 fi
 librariesrely+=($'project\tCStringManager\t'"$CStringManager_dlllib")
 
@@ -58,7 +58,7 @@ Semaphore_dlllib=$2
 Semaphore_debugRelease=$3
 Semaphore_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" Semaphore "$Semaphore_bit" "$Semaphore_dlllib" "$Semaphore_debugRelease" "$Semaphore_allSame"
+    "$CLOUD_REBUILD" Semaphore "$Semaphore_bit" "$Semaphore_dlllib" "$Semaphore_debugRelease" "$Semaphore_allSame" || exit $?
 fi
 librariesrely+=($'project\tSemaphore\t'"$Semaphore_dlllib")
 
@@ -68,7 +68,7 @@ LockFreeQueue_dlllib=$2
 LockFreeQueue_debugRelease=$3
 LockFreeQueue_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" LockFreeQueue "$LockFreeQueue_bit" "$LockFreeQueue_dlllib" "$LockFreeQueue_debugRelease" "$LockFreeQueue_allSame"
+    "$CLOUD_REBUILD" LockFreeQueue "$LockFreeQueue_bit" "$LockFreeQueue_dlllib" "$LockFreeQueue_debugRelease" "$LockFreeQueue_allSame" || exit $?
 fi
 librariesrely+=($'project\tLockFreeQueue\t'"$LockFreeQueue_dlllib")
 
@@ -78,7 +78,7 @@ LockFreeHashMap_dlllib=$2
 LockFreeHashMap_debugRelease=$3
 LockFreeHashMap_allSame=$4
 if [[ $4 != only ]]; then
-    "$CLOUD_REBUILD" LockFreeHashMap "$LockFreeHashMap_bit" "$LockFreeHashMap_dlllib" "$LockFreeHashMap_debugRelease" "$LockFreeHashMap_allSame"
+    "$CLOUD_REBUILD" LockFreeHashMap "$LockFreeHashMap_bit" "$LockFreeHashMap_dlllib" "$LockFreeHashMap_debugRelease" "$LockFreeHashMap_allSame" || exit $?
 fi
 librariesrely+=($'project\tLockFreeHashMap\t'"$LockFreeHashMap_dlllib")
 

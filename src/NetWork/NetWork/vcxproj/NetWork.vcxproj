@@ -175,6 +175,8 @@
     <ClCompile Include="..\src\NetWorkBackend.cpp" />
     <ClCompile Include="..\src\NetWorkSenderState.cpp" />
     <ClCompile Include="..\src\NetSenderC.cpp" />
+    <ClInclude Include="..\src\NetWorkTicket.h" />
+    <ClInclude Include="..\src\NetWorkTicket.inl" />
     <ClInclude Include="..\src\NetClientSession.h" />
     <ClInclude Include="..\src\NetSenderCState.h" />
     <ClInclude Include="..\src\NetDirectorySnapshot.h" />

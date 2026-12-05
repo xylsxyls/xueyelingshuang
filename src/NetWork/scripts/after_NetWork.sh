@@ -30,6 +30,8 @@ rm -f -- "$sdk_root/include/NetWork/NetWorkMacroDll.h"
 rm -f -- "$sdk_root/include/NetWork/NetWorkMacroLib.h"
 rm -f -- "$sdk_root/include/NetWork/NetWorkSenderState.h"
 rm -f -- "$sdk_root/include/NetWork/NetWorkWorker.h"
+rm -f -- "$sdk_root/include/NetWork/NetWorkTicket.h"
+rm -f -- "$sdk_root/include/NetWork/NetWorkTicket.inl"
 [[ ! -d "$sender_directory/NetSenderAPI.h" ]] || exit 1
 mkdir -p -- "$sender_directory" || exit 1
 staged_header=$(mktemp "$sender_directory/.NetSenderAPI.XXXXXX") || exit 1

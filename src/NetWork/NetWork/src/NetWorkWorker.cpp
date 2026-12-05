@@ -211,6 +211,10 @@ std::shared_ptr<NetWorkWorker> NetWorkWorker::acquire(bool parallel, int32_t& st
         }
         worker->m_slot = index;
         // 客户端持有一份独立的共享租约。任务另持 worker 的强引用，最后一个客户端负责合作停止。
+        /** 最后一个客户端租约释放时合作停止捕获的执行者并撤销槽位
+        @param [in] 未命名指针 租约传入的借用地址；使用捕获的强引用定位实际执行者
+        @return 无返回值，未完成的线程登记转交延迟回收
+        */
         std::shared_ptr<NetWorkWorker> lease(worker.get(), [worker](NetWorkWorker*) {
             worker->stopTask();
             if (worker->m_thread->finish() != NI_OK)

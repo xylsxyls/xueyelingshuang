@@ -4,6 +4,8 @@
 #include <cstring>
 
 NetHostFunctions NetWorkHostBridge::m_provider = {};
+NetHostDialOutputPending NetWorkHostBridge::m_dialPending = nullptr;
+uint32_t NetWorkHostBridge::m_maxReadBytes = 16384U;
 bool NetWorkHostBridge::m_configured = false;
 std::unique_ptr<NetWorkHostPools> NetWorkHostBridge::m_pools;
 std::atomic<size_t> NetWorkHostBridge::m_instances(0);
@@ -125,12 +127,10 @@ int32_t NetWorkHostBridge::configurePools(const NetWorkHostPools& pools)
     try
     {
         std::unique_ptr<NetWorkHostPools> prepared(new NetWorkHostPools(pools));
-        NetHostFunctions empty = {};
-        // 使用真实组件验证整组配置；失败不能部分替换后续实例的池。
-        NetWorkHostBridge probe(empty, nullptr, nullptr, nullptr, nullptr, nullptr, *prepared);
-        if (probe.m_poolStatus != NI_OK)
+        const int32_t status = prepared->validate();
+        if (status != NI_OK)
         {
-            return probe.m_poolStatus;
+            return status;
         }
         m_pools.swap(prepared);
         return NI_OK;
@@ -141,9 +141,9 @@ int32_t NetWorkHostBridge::configurePools(const NetWorkHostPools& pools)
     }
 }
 
-int32_t NetWorkHostBridge::configure(const NetHostFunctions* functions)
+int32_t NetWorkHostBridge::configure(const NetHostFunctions* functions, NetHostDialOutputPending pending, uint32_t maxReadBytes)
 {
-    if (functions == nullptr || functions->structSize != sizeof(*functions) || functions->version != 1 || functions->create == nullptr ||
+    if (maxReadBytes == 0 || functions == nullptr || functions->structSize != sizeof(*functions) || functions->version != 1 || functions->create == nullptr ||
         (functions->listen == nullptr && functions->connect == nullptr) || functions->poll == nullptr || functions->write == nullptr ||
         functions->pauseRead == nullptr || functions->close == nullptr || functions->shutdown == nullptr || functions->destroy == nullptr ||
         functions->localPort == nullptr || functions->peerCount == nullptr)
@@ -172,9 +172,11 @@ int32_t NetWorkHostBridge::configure(const NetHostFunctions* functions)
     wrapper.entropy = functions->entropy == nullptr ? nullptr : entropy;
     wrapper.execution = functions->execution;
     m_provider = *functions;
-    const int32_t result = NetPeer::configureHost(wrapper);
+    const int32_t result = NetHostSocket::configureDefault(wrapper, pending ? dialPending : nullptr);
     if (result == NI_OK)
     {
+        m_dialPending = pending;
+        m_maxReadBytes = maxReadBytes;
         m_configured = true;
     }
     return result;
@@ -201,7 +203,9 @@ int32_t NetWorkHostBridge::create(void* provider, void* observer, NetHostConnect
             return -1;
         }
         NetWorkHostPools defaults;
-        const NetWorkHostPools& pools = m_pools ? *m_pools : defaults;
+        const NetWorkHostPools* selected = NetWorkHostPoolScope::take();
+        if (!selected) { selected = m_pools.get(); }
+        const NetWorkHostPools& pools = selected ? *selected : defaults;
         std::unique_ptr<NetWorkHostBridge> bridge(new NetWorkHostBridge(functions, observer, connected, data, writable, closed, pools));
         if (bridge->m_poolStatus != NI_OK)
         {
@@ -418,34 +422,19 @@ void NetWorkHostBridge::enqueue(uint32_t kind, uint64_t peer, int32_t reason, co
         return;
     }
     int32_t failure = NI_OK;
-    if (!mail->m_connected.load() || size == 0 || size > 16384 || bytes == nullptr)
+    if (!mail->m_connected.load() || size == 0 || size > m_maxReadBytes || bytes == nullptr)
     {
         failure = NI_INVALID_ARGUMENT;
     }
     else
     {
-        NetObjectReference<NetWorkHostEvent> input;
-        failure = m_records.create(input);
-        if (failure == NI_OK)
+        // 整次读取共享入口借用，使同时到达的远端关闭等待最后一段发布。
+        while (size != 0 && failure == NI_OK)
         {
-            failure = m_bodies.allocate(size, input->m_bytes);
-        }
-        if (failure == NI_OK)
-        {
-            input->m_mail = mail;
-            input->m_size = size;
-            input->m_storage = input.storage();
-            std::memcpy(input->m_bytes.data(), bytes, size);
-            mail->m_pending.fetch_add(1);
-            // 先移出唯一引用。发布成功后，消费线程可以立即析构并复用这个槽。
-            NetWorkHostEvent* event = input.release();
-            const LockFreeQueueResult queued = m_incoming.tryPush(event, true, false);
-            if (queued != LockFreeQueueSuccess)
-            {
-                input.adopt(m_records, event->m_storage);
-                mail->m_pending.fetch_sub(1);
-                failure = NetResourceStatus::queue(queued);
-            }
+            const uint32_t take = size > 16384U ? 16384U : size;
+            failure = publishInput(mail, bytes, take);
+            bytes += take;
+            size -= take;
         }
     }
     if (failure != NI_OK)
@@ -454,6 +443,34 @@ void NetWorkHostBridge::enqueue(uint32_t kind, uint64_t peer, int32_t reason, co
         mail->m_failure.compare_exchange_strong(expected, failure);
     }
     mail->leave();
+}
+
+int32_t NetWorkHostBridge::publishInput(const NetObjectReference<NetWorkHostMail>& mail, const uint8_t* bytes, uint32_t size)
+{
+    NetObjectReference<NetWorkHostEvent> input;
+    int32_t failure = m_records.create(input);
+    if (failure == NI_OK)
+    {
+        failure = m_bodies.allocate(size, input->m_bytes);
+    }
+    if (failure == NI_OK)
+    {
+        input->m_mail = mail;
+        input->m_size = size;
+        input->m_storage = input.storage();
+        std::memcpy(input->m_bytes.data(), bytes, size);
+        mail->m_pending.fetch_add(1);
+        // 先移出唯一引用。发布成功后，消费线程可以立即析构并复用这个槽。
+        NetWorkHostEvent* event = input.release();
+        const LockFreeQueueResult queued = m_incoming.tryPush(event, true, false);
+        if (queued != LockFreeQueueSuccess)
+        {
+            input.adopt(m_records, event->m_storage);
+            mail->m_pending.fetch_sub(1);
+            failure = NetResourceStatus::queue(queued);
+        }
+    }
+    return failure;
 }
 
 void NetWorkHostBridge::retireMail(uint64_t peer)
@@ -516,6 +533,11 @@ void NetWorkHostBridge::pumpMail()
     if (published != 0)
     {
         // 弱遍历可能看到交换后才登记的连接；较大号留到下一轮，避免跳过尚未扫描的较小号。
+        /** 将当前发布水位内尚未退役的连接导入执行者连接表
+        @param [in] id 本次弱遍历取得的连接编号
+        @param [in] mail 扫描期间保持存活的邮箱租约
+        @return 无返回值；索引遍历状态由外层 forEachResult 返回
+        */
         const LockFreeHashMapResult scanned = m_mailboxes.forEachResult([this, published](const uint64_t& id, const NetObjectReference<NetWorkHostMail>& mail)
         {
             if (id <= published && !mail->m_retired.load())
@@ -838,27 +860,54 @@ int32_t NetWorkHostBridge::poll(void* instance)
 
 int32_t NetWorkHostBridge::write(void* instance, uint64_t peer, const uint8_t* bytes, uint32_t size)
 {
+    NetWorkHostBridge* bridge = static_cast<NetWorkHostBridge*>(instance);
+    NetWorkHostPeer* state = nullptr;
+    int32_t result = -1;
     try
     {
-        NetWorkHostBridge* bridge = static_cast<NetWorkHostBridge*>(instance);
         if (bridge->m_fault.load() != NI_OK || bridge->m_stopping)
         {
             return -1;
         }
-        return bridge->m_functions.write(bridge->m_instance, peer, bytes, size);
+        state = bridge->find(peer);
+        // 原始 EOF 已到，但先前的输入仍待交付。暂缓反向写，让下层通过有序 CLOSED 收敛。
+        if (state && !state->m_closing && state->m_mail->m_closed.load() != 0)
+        {
+            return 1;
+        }
+        result = bridge->m_functions.write(bridge->m_instance, peer, bytes, size);
     }
     catch (...)
     {
+        // 原始宿主可能先发布尾部与 EOF 再抛异常，仍由下面的有序终态判断决定是否暂缓。
+    }
+    if (result < 0 && state && !state->m_closing && state->m_mail->m_closed.load() != 0)
+    {
+        return 1;
+    }
+    return result;
+}
+
+int32_t NetWorkHostBridge::dialPending(void* instance, uint64_t peer)
+{
+    NetWorkHostBridge* bridge = static_cast<NetWorkHostBridge*>(instance);
+    NetWorkHostPeer* state = bridge->find(peer);
+    if (bridge->m_fault.load() != NI_OK || bridge->m_stopping || !state || state->m_closing ||
+        state->m_closed || state->m_failed || state->m_mail->m_closed.load() != 0)
+    {
         return -1;
     }
+    return m_dialPending(bridge->m_instance, peer);
 }
 
 int32_t NetWorkHostBridge::pauseRead(void* instance, uint64_t peer, int32_t paused)
 {
+    NetWorkHostBridge* bridge = static_cast<NetWorkHostBridge*>(instance);
+    NetWorkHostPeer* state = nullptr;
+    int32_t result = -1;
     try
     {
-        NetWorkHostBridge* bridge = static_cast<NetWorkHostBridge*>(instance);
-        NetWorkHostPeer* state = bridge->find(peer);
+        state = bridge->find(peer);
         if (state != nullptr)
         {
             if (state->m_closed || state->m_failed || state->m_mail->m_closed.load() != 0)
@@ -867,18 +916,18 @@ int32_t NetWorkHostBridge::pauseRead(void* instance, uint64_t peer, int32_t paus
                 return 0;
             }
         }
-        const int32_t result = bridge->m_functions.pauseRead(bridge->m_instance, peer, paused);
-        if (state != nullptr && (result == 0 || state->m_closed || state->m_failed || state->m_mail->m_closed.load() != 0))
-        {
-            state->m_paused = paused != 0;
-            return 0;
-        }
-        return result;
+        result = bridge->m_functions.pauseRead(bridge->m_instance, peer, paused);
     }
     catch (...)
     {
-        return -1;
+        // 宿主异常不覆盖本次调用内已发布的 EOF，保留尾部并只更新本地读取状态。
     }
+    if (state != nullptr && (result == 0 || state->m_closed || state->m_failed || state->m_mail->m_closed.load() != 0))
+    {
+        state->m_paused = paused != 0;
+        return 0;
+    }
+    return result;
 }
 
 int32_t NetWorkHostBridge::close(void* instance, uint64_t peer, int32_t reason)
@@ -1019,4 +1068,16 @@ int32_t NetWorkHostBridge::entropy(void* provider, uint8_t* bytes, uint32_t size
     {
         return -1;
     }
+}
+
+int32_t NetWorkHostBridge::validatePools(const NetWorkHostPools& pools)
+try
+{
+    NetHostFunctions empty = {};
+    NetWorkHostBridge probe(empty, nullptr, nullptr, nullptr, nullptr, nullptr, pools);
+    return probe.m_poolStatus;
+}
+catch (...)
+{
+    return NI_NO_MEMORY;
 }

@@ -31,6 +31,11 @@ class NetNativeFileIo : public NetFileIoBackend
     */
     static int32_t configurePools(const NetWorkFilePools& pools);
 
+    /** 取得下次 init 实际选用的不可变文件线程配置。
+    @return 独立配置，空表示继承线程管理器默认配置
+    */
+    static std::shared_ptr<const CTaskThreadConfig> threadConfig();
+
     /** 创建CTask执行者
     @return NI_OK或负数，可在uninit后重新初始化
     */

@@ -2,6 +2,40 @@
 #include "NetWorkHostPools.h"
 #include "NetWorkHostBridge.h"
 
+#ifdef _MSC_VER
+static __declspec(thread) NetWorkHostPoolScope* g_hostPoolScope = nullptr;
+#else
+static thread_local NetWorkHostPoolScope* g_hostPoolScope = nullptr;
+#endif
+
+NetWorkHostPoolScope::NetWorkHostPoolScope(const NetWorkHostPools* pools) :
+m_pools(pools), m_previous(g_hostPoolScope), m_used(false)
+{
+    g_hostPoolScope = this;
+}
+
+NetWorkHostPoolScope::~NetWorkHostPoolScope()
+{
+    g_hostPoolScope = m_previous;
+}
+
+bool NetWorkHostPoolScope::applied() const
+{
+    return !m_pools || m_used;
+}
+
+const NetWorkHostPools* NetWorkHostPoolScope::take()
+{
+    if (!g_hostPoolScope || g_hostPoolScope->m_used) { return nullptr; }
+    g_hostPoolScope->m_used = true;
+    return g_hostPoolScope->m_pools;
+}
+
+int32_t NetWorkHostPools::validate() const
+{
+    return NetWorkHostBridge::validatePools(*this);
+}
+
 NetWorkHostPools::NetWorkHostPools() :
 m_indexBuckets(256),
 m_inputBudget(4096),

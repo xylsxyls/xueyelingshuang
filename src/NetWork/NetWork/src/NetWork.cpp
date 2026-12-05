@@ -3,6 +3,7 @@
 #include "NetWorkWorker.h"
 #include "NetWork.h"
 #include "NetWorkSenderState.h"
+#include "NetWorkTicket.h"
 #include "NetWorkHostBridge.h"
 #ifndef __EMSCRIPTEN__
 #include "NetNativeFileIo.h"
@@ -11,6 +12,9 @@
 #include "NetHostSocket.h"
 #include <memory>
 #include <new>
+
+// 文件工厂在静止期登记一次，成功安装本模块原生工厂后保留到进程退出。
+static bool g_nativeFileIoConfigured = false;
 
 NetWork::NetWork()
 {
@@ -106,6 +110,9 @@ int32_t NetWork::clientDestroy(NetWorkClientHandle handle)
         }
         if (handle->m_peer)
         {
+            /** 在所属执行者内销毁捕获的客户端，无显式参数
+            @return 底层 clientDestroy 的实际结果，失败由外层保留句柄
+            */
             const int32_t destroyed = handle->m_worker ?
                 handle->m_worker->invoke([&]() { return NetPeer::instance().clientDestroy(handle->m_peer); }) :
                 NetPeer::instance().clientDestroy(handle->m_peer);
@@ -265,6 +272,9 @@ static int32_t NetWorkConnect(NetWorkClientHandle handle, uint32_t product, cons
     }
     try
     {
+        /** 在捕获的执行者内准备并启动客户端，无显式参数
+        @return 准备失败原样返回；其余返回实际建连结果，并登记仍需推进的客户端
+        */
         status = handle->m_worker->invoke([&]() {
             const int32_t prepared = handle->m_worker->prepareClient();
             if (prepared != NI_OK)
@@ -813,7 +823,25 @@ int32_t NetWork::configureNativeFileIo()
 #else
     // 注册已经完成表示宿主自选后端；不能用原生默认实现覆盖它。
     const int32_t result = NetFileIo::configureBackend(NetNativeFileIo::create);
+    if (result == NI_OK)
+    {
+        g_nativeFileIoConfigured = true;
+    }
     return result == NI_INVALID_STATE ? NI_OK : result;
+#endif
+}
+
+bool NetWork::nativeFileIoConfigured()
+{
+    return g_nativeFileIoConfigured;
+}
+
+std::shared_ptr<const CTaskThreadConfig> NetWork::nativeFileThreadConfig()
+{
+#ifdef __EMSCRIPTEN__
+    return std::shared_ptr<const CTaskThreadConfig>();
+#else
+    return NetNativeFileIo::threadConfig();
 #endif
 }
 
@@ -834,7 +862,17 @@ int32_t NetWork::configureHostPools(const NetWorkHostPools& pools)
 
 int32_t NetWork::configureHost(const NetHostFunctions& functions)
 {
-    const int32_t result = NetWorkHostBridge::configure(&functions);
+    return configureHost(functions, nullptr);
+}
+
+int32_t NetWork::configureHost(const NetHostFunctions& functions, NetHostDialOutputPending pending)
+{
+    return configureHost(functions, pending, 16384U);
+}
+
+int32_t NetWork::configureHost(const NetHostFunctions& functions, NetHostDialOutputPending pending, uint32_t maxReadBytes)
+{
+    const int32_t result = NetWorkHostBridge::configure(&functions, pending, maxReadBytes);
     if (result != NI_OK)
     {
         return result;
@@ -937,45 +975,12 @@ static bool NetWorkTicketOverlaps(const uint64_t& ticket, const void* input, siz
     return out >= in ? out - in < size : in - out < sizeof(ticket);
 }
 
-/** 接纳带交付票据的操作，在有效门面上登记同一次调用的诊断结果
-@param [in] client 发送门面，可空
-@param [in] overlaps 票据是否与借用输入重叠，重叠时保留输入
-@param [out] ticket 独立存储时先清零，成功接纳后由提交器写入
-@param [in] submit 当前调用内交给提交器的操作
-@return 接纳结果或参数、状态、分配错误
-*/
-template<class Submit>
-static int32_t NetWorkBeginTicket(NetWorkSenderState* client, bool overlaps, uint64_t& ticket, const Submit& submit)
-{
-    int32_t result = NI_INVALID_ARGUMENT;
-    if (!overlaps)
-    {
-        ticket = 0;
-        if (client && client->m_client && !client->m_client->onOwner())
-        {
-            try
-            {
-                result = submit(client->m_client->m_submission);
-            }
-            catch (...)
-            {
-                result = NI_NO_MEMORY;
-            }
-        }
-        else if (client)
-        {
-            result = NI_INVALID_STATE;
-        }
-    }
-    if (client)
-    {
-        client->m_lastError.store(result, std::memory_order_relaxed);
-    }
-    return result;
-}
-
 int32_t NetWork::beginSendRequest(NetWorkSenderState* client, uint64_t requestId, const uint8_t* bytes, uint32_t size, uint64_t& ticket)
 {
+    /** 在受保护的提交实例上接纳捕获的同步请求，回执写入捕获的 ticket
+    @param [in,out] submission 当前客户端的有效提交实例
+    @return sendSynchronous 的实际接纳结果
+    */
     return NetWorkBeginTicket(client, NetWorkTicketOverlaps(ticket, bytes, size), ticket,
         [&](NetSenderSubmission& submission) { return submission.sendSynchronous(requestId, bytes, size, ticket); });
 }
@@ -984,6 +989,10 @@ int32_t NetWork::beginSendData(NetWorkSenderState* client, const NetInterfaceFra
 {
     const bool overlaps = NetWorkTicketOverlaps(ticket, &frame, sizeof(frame)) ||
         NetWorkTicketOverlaps(ticket, frame.m_payload, frame.m_payloadSize);
+    /** 在受保护的提交实例上接纳捕获的数据帧，回执写入捕获的 ticket
+    @param [in,out] submission 当前客户端的有效提交实例
+    @return dataSynchronous 的实际接纳结果
+    */
     return NetWorkBeginTicket(client, overlaps, ticket,
         [&](NetSenderSubmission& submission) { return submission.dataSynchronous(frame, ticket); });
 }

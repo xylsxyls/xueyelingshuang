@@ -18,6 +18,30 @@ NetWorkNetSender& NetWorkNetSender::instance()
     return s_instance;
 }
 
+int32_t NetWorkNetSender::pollGatewayControl()
+{
+    return NI_OK;
+}
+
+int32_t NetWorkNetSender::controlGateway(NetSenderGatewayControl action)
+{
+    switch (action)
+    {
+    case NET_SENDER_GATEWAY_START:
+    case NET_SENDER_GATEWAY_REPLACE:
+    case NET_SENDER_GATEWAY_STOP:
+    case NET_SENDER_GATEWAY_DETACH:
+    case NET_SENDER_GATEWAY_DESTROY:
+    {
+        return NI_OK;
+    }
+    default:
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    }
+}
+
 int32_t NetWorkNetSender::createClient(NetWorkSenderState*& client)
 {
     return NetWork::instance().createClient(client);
