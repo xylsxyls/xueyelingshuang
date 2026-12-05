@@ -56,8 +56,8 @@ public:
     ~NetGatewayPerformanceTest();
 
     /** 执行有界跨进程收发对比；正文完整校验，统计不包含连接准备
-    @param [in] argc RPC共6项，单向共7项，均包含程序名
-    @param [in] argv port、正文长度、总数、生产线程数(1/4)、send/post或data-send/data-post；单向追加停止文件
+    @param [in] argc RPC共6项，单向共7项或8项，均包含程序名
+    @param [in] argv port、正文长度、总数、生产线程数(1/4)、send/post或data-send/data-post；单向追加停止文件，可再传 compact 声明紧凑能力或 fixed 选择固定头兼容链路
     @return 0全部校验及清理成功，非零本轮不可用于性能结论
     */
     static int run(int argc, char** argv);

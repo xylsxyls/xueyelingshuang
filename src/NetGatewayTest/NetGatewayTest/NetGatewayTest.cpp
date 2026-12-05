@@ -756,7 +756,7 @@ int main(int argc, char** argv)
     {
         return NetHostExecutionTest::run();
     }
-    if ((argc == 7 || argc == 8) && std::strcmp(argv[1], "--gateway-performance") == 0)
+    if (argc >= 2 && std::strcmp(argv[1], "--gateway-performance") == 0)
     {
         return NetGatewayPerformanceTest::run(argc - 1, argv + 1);
     }

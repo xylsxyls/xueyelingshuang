@@ -44,7 +44,7 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
         source.m_payloadSize = sizeof(payload);
         uint8_t wire[1056];
         uint32_t required = 0;
-        NET_INTERFACE_CHECK(NetInterface::encode(source, wire, sizeof(wire), required) == NI_OK && required == sizeof(wire));
+        NET_INTERFACE_CHECK(NetInterface::fixedEncode(source, wire, sizeof(wire), required) == NI_OK && required == sizeof(wire));
         NetInterface decoder;
         // 每次操作覆盖真实解码、取帧、完整正文核对和消费，预热不进入九轮样本。
         // count 为本批实际解码次数；返回已核对的有效正文字节总数，任一帧不符时抛出失败。
@@ -81,7 +81,7 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     fixed.m_payload = golden + 32;
     fixed.m_payloadSize = 3;
     uint32_t wanted = 0;
-    NET_INTERFACE_CHECK(NetInterface::encode(fixed, target, sizeof(target), wanted) == NI_OK && wanted == sizeof(golden));
+    NET_INTERFACE_CHECK(NetInterface::fixedEncode(fixed, target, sizeof(target), wanted) == NI_OK && wanted == sizeof(golden));
     NET_INTERFACE_CHECK(std::memcmp(target, golden, wanted) == 0);
     for (uint32_t split = 0; split <= sizeof(golden); ++split)
     {
@@ -107,7 +107,7 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     }
     std::memset(target, 0x5a, sizeof(target));
     fixed.m_payload = target + 4;
-    NET_INTERFACE_CHECK(NetInterface::encode(fixed, target, sizeof(target), wanted) == NI_INVALID_ARGUMENT && wanted == 0);
+    NET_INTERFACE_CHECK(NetInterface::fixedEncode(fixed, target, sizeof(target), wanted) == NI_INVALID_ARGUMENT && wanted == 0);
     for (uint32_t index = 0; index < sizeof(target); ++index)
     {
         NET_INTERFACE_CHECK(target[index] == 0x5a);
@@ -115,7 +115,7 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     fixed.m_payload = golden + 32;
     std::vector<NetInterfaceFrame> alias(3);
     alias[0] = fixed;
-    NET_INTERFACE_CHECK(NetInterface::encode(alias[0], reinterpret_cast<uint8_t*>(alias.data()),
+    NET_INTERFACE_CHECK(NetInterface::fixedEncode(alias[0], reinterpret_cast<uint8_t*>(alias.data()),
         static_cast<uint32_t>(alias.size() * sizeof(NetInterfaceFrame)), wanted) == NI_OK);
     NET_INTERFACE_CHECK(std::memcmp(alias.data(), golden, sizeof(golden)) == 0);
     uint32_t usedAddress = 99;
@@ -197,7 +197,22 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     std::vector<uint8_t> packed(NET_INTERFACE_HEADER_SIZE + plain.size());
     uint32_t packedSize = 0;
     NET_INTERFACE_CHECK(NetInterfaceCompression::encode(outgoing, packed.data(), static_cast<uint32_t>(packed.size()), packedSize, 1024, 1) == NI_OK);
-    NET_INTERFACE_CHECK(packedSize < 2048 && packed[31] == 1);
+    NET_INTERFACE_CHECK(packedSize < 2048 && packed[0] == 0xe5);
+    std::vector<uint8_t> fixedPacked(packed.size());
+    uint32_t fixedSize = 0;
+    NET_INTERFACE_CHECK(NetInterfaceCompression::fixedEncode(outgoing, fixedPacked.data(),
+        static_cast<uint32_t>(fixedPacked.size()), fixedSize, 1024, 1) == NI_OK &&
+        fixedSize < 2048 && std::memcmp(fixedPacked.data(), "NIF2", 4) == 0 && fixedPacked[31] == 1 &&
+        std::memcmp(fixedPacked.data() + NET_INTERFACE_HEADER_SIZE, "NZC2", 4) == 0);
+    NetInterface fixedReader;
+    fixedReader.allowCompact(false);
+    fixedReader.allowCompression(true);
+    uint32_t fixedUsed = 0;
+    NetInterfaceFrame fixedFrame = {};
+    NET_INTERFACE_CHECK(fixedReader.feed(fixedPacked.data(), fixedSize, fixedUsed) == NI_READY && fixedUsed == fixedSize &&
+        fixedReader.peek(fixedFrame) == NI_READY && fixedFrame.m_payloadSize == plain.size() &&
+        std::memcmp(fixedFrame.m_payload, plain.data(), plain.size()) == 0 && fixedReader.consume() == NI_OK);
+    NET_INTERFACE_CHECK(fixedReader.feed(packed.data(), packedSize, fixedUsed) == NI_PROTOCOL_ERROR);
     NetInterface denied;
     uint32_t used = 0;
     NET_INTERFACE_CHECK(denied.feed(packed.data(), packedSize, used) == NI_PROTOCOL_ERROR);
@@ -210,12 +225,13 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
     NetInterfaceFrame incoming = {};
     NET_INTERFACE_CHECK(accepted.peek(incoming) == NI_READY && incoming.m_payloadSize == plain.size() &&
         std::memcmp(incoming.m_payload, plain.data(), plain.size()) == 0);
-    NET_INTERFACE_CHECK(std::memcmp(packed.data() + NET_INTERFACE_HEADER_SIZE, "NZC2", 4) == 0);
-    packed[NET_INTERFACE_HEADER_SIZE + 3] = '1';
+    const uint32_t envelope = (packed[4] & 128) != 0 ? 14 : 13;
+    NET_INTERFACE_CHECK(std::memcmp(packed.data() + envelope, "NZC2", 4) == 0);
+    packed[envelope + 3] = '1';
     NetInterface oldFormat;
     oldFormat.allowCompression(true);
     NET_INTERFACE_CHECK(oldFormat.feed(packed.data(), packedSize, used) == NI_PROTOCOL_ERROR);
-    packed[NET_INTERFACE_HEADER_SIZE + 3] = '2';
+    packed[envelope + 3] = '2';
     NetInterface bounded(65536);
     bounded.allowCompression(true);
     NET_INTERFACE_CHECK(bounded.feed(packed.data(), packedSize, used) == NI_LIMIT_EXCEEDED);
@@ -230,7 +246,11 @@ int NetInterfaceCombinedTest::check(int argc, const char* argv[])
         plain[index] = static_cast<uint8_t>(noise);
     }
     NET_INTERFACE_CHECK(NetInterfaceCompression::encode(outgoing, packed.data(), static_cast<uint32_t>(packed.size()), packedSize, 1024, 1) == NI_OK &&
-        packedSize == packed.size() && packed[31] == 0);
+        packedSize == plain.size() + 15 && packed[0] == 0xe3);
+    NET_INTERFACE_CHECK(NetInterfaceCompression::fixedEncode(outgoing, fixedPacked.data(),
+        static_cast<uint32_t>(fixedPacked.size()), fixedSize, 1024, 1) == NI_OK &&
+        fixedSize == NET_INTERFACE_HEADER_SIZE + plain.size() && fixedPacked[31] == 0 &&
+        std::memcmp(fixedPacked.data() + NET_INTERFACE_HEADER_SIZE, plain.data(), plain.size()) == 0);
     NetInterfaceFileInfo info = {};
     info.direction = 2; info.state = NI_FILE_TRANSFERRING; info.chunk = 1024; info.window = 4;
     info.total = 4233; info.stream = 123; info.expiresUtc = 1792000060;

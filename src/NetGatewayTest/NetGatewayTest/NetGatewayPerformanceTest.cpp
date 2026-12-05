@@ -1,6 +1,7 @@
 ﻿#include "NetGatewayPerformanceTest.h"
 #include "LibuvTcp/LibuvTcpAPI.h"
 #include "NetGatewayOneWayTest.h"
+#include "NetInterface/NetConnectionPoolConfig.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include <algorithm>
@@ -521,7 +522,7 @@ bool NetGatewayPerformanceTest::oneWay(uint32_t count, uint32_t producers, bool 
     m_producersPrepared.store(producers);
     const uint64_t wireSent = m_wireSent.load();
     const uint64_t wireReceived = m_wireReceived.load();
-    const uint64_t deadline = PerformanceNow() + 120000000;
+    const uint64_t deadline = PerformanceNow() + (count > 1000000 ? UINT64_C(3570000000) : UINT64_C(120000000));
     if (NetGatewayOneWayTest::now() == 0)
     {
         return false;
@@ -580,9 +581,11 @@ int NetGatewayPerformanceTest::run(int argc, char** argv)
     uint32_t size = 0;
     uint32_t count = 0;
     uint32_t producers = 0;
-    const bool oneWay = argc == 7 && (std::strcmp(argv[5], "data-send") == 0 || std::strcmp(argv[5], "data-post") == 0);
+    const bool fixed = argc == 8 && std::strcmp(argv[7], "fixed") == 0;
+    const bool compact = argc == 8 && std::strcmp(argv[7], "compact") == 0;
+    const bool oneWay = (argc == 7 || compact || fixed) && (std::strcmp(argv[5], "data-send") == 0 || std::strcmp(argv[5], "data-post") == 0);
     if ((!oneWay && argc != 6) || !PerformanceNumber(argv[1], port) || port == 0 || port > 65535 ||
-        !PerformanceNumber(argv[2], size) || size > 1048560 || !PerformanceNumber(argv[3], count) || count < 8 || count > (oneWay ? 10000000U : 100000U) ||
+        !PerformanceNumber(argv[2], size) || size > 1048560 || !PerformanceNumber(argv[3], count) || count < 8 || count > (oneWay ? 20000000U : 100000U) ||
         !PerformanceNumber(argv[4], producers) || (producers != 1 && producers != 4) ||
         (!oneWay && std::strcmp(argv[5], "send") != 0 && std::strcmp(argv[5], "post") != 0) || (oneWay && size > 65536))
     {
@@ -601,12 +604,18 @@ int NetGatewayPerformanceTest::run(int argc, char** argv)
     if ((requestedSessions != nullptr && (!PerformanceNumber(requestedSessions, sessions) ||
         (sessions != 1 && sessions != 4) || sessions > producers)) ||
         (requestedWorkers != nullptr && (!PerformanceNumber(requestedWorkers, workers) || workers == 0 || workers > 16))) { return 2; }
-    if (requestedQueue != nullptr && (!PerformanceNumber(requestedQueue, queueInitial) || queueInitial < 128 || queueInitial > 65536))
+    if (requestedQueue != nullptr && (!PerformanceNumber(requestedQueue, queueInitial) || queueInitial < 128 || queueInitial > 20000001U))
     {
         return 2;
     }
+    NetConnectionPoolConfig connectionPools;
+    if (fixed) { connectionPools.fixedUseFrameHeaders(); }
     NetSenderSubmissionPools submissionPools;
     submissionPools.m_queue.initialCapacity = queueInitial;
+    if (queueInitial > submissionPools.m_queue.maximumCapacity)
+    {
+        submissionPools.m_queue.maximumCapacity = queueInitial;
+    }
     std::vector<std::unique_ptr<NetGatewayPerformanceTest>> extra;
     try
     {
@@ -649,7 +658,8 @@ int NetGatewayPerformanceTest::run(int argc, char** argv)
         options.m_network.address = "127.0.0.1";
         options.m_network.port = port;
         options.m_network.platform = 1;
-        options.m_network.capabilities = 7;
+        // 只在显式请求时增加紧凑 DATA 帧能力，正文压缩继续关闭。
+        options.m_network.capabilities = compact ? (7U | 16U) : 7U;
         options.m_network.maxRequests = test.m_window;
         options.m_network.maxChunk = 65536;
         options.m_network.handshakeTimeoutMs = 10000;
@@ -658,6 +668,7 @@ int NetGatewayPerformanceTest::run(int argc, char** argv)
         if (setup == NI_OK) { setup = CSystem::secureRandomBytesCallback(nullptr, options.m_network.device, sizeof(options.m_network.device)); }
         if (setup == NI_OK) { setup = sender.createClient(test.m_client); }
         if (setup == NI_OK) { setup = sender.prepareGateway(test.m_client); }
+        if (setup == NI_OK && fixed) { setup = sender.configureConnectionPools(test.m_client, connectionPools); }
         if (setup == NI_OK && requestedQueue != nullptr && queueInitial != 128) { setup = sender.configureSubmissionPools(test.m_client, submissionPools); }
         if (setup == NI_OK) { setup = NetWork::configureWorkers(workers); }
         if (setup == NI_OK) { setup = sender.configureDispatch(test.m_client, std::strstr(argv[5], "send") != nullptr); }
@@ -683,6 +694,7 @@ int NetGatewayPerformanceTest::run(int argc, char** argv)
                 child.m_slots.reset(new NetGatewayPerformanceSlot[child.m_window]);
                 setup = sender.createClient(child.m_client);
                 if (setup == NI_OK) { setup = sender.prepareGateway(child.m_client); }
+                if (setup == NI_OK && fixed) { setup = sender.configureConnectionPools(child.m_client, connectionPools); }
                 if (setup == NI_OK && requestedQueue != nullptr && queueInitial != 128) { setup = sender.configureSubmissionPools(child.m_client, submissionPools); }
                 if (setup == NI_OK) { setup = sender.configureDispatch(child.m_client, std::strstr(argv[5], "send") != nullptr); }
                 if (setup == NI_OK) { setup = CSystem::secureRandomBytesCallback(nullptr, options.m_network.device, sizeof(options.m_network.device)); }

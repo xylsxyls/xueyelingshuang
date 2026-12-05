@@ -11,7 +11,7 @@ public:
     NetGatewayOneWayTest();
 
     /** 配置一次独立批次；无效参数不改变状态
-    @param [in] count 总帧数，1至10000000
+    @param [in] count 总帧数，1至20000000
     @param [in] size 正文字节数，0至65536
     @param [in] producers 生产者数，1或4
     @return 是否配置成功

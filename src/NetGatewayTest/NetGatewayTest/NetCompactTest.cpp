@@ -178,7 +178,7 @@ void NetCompactTest::run()
         // 固定头和紧凑头可同流交错；不得把预读到缓存的正文或下一条吞掉。
         uint8_t fixed[64];
         uint32_t fixedSize = 0;
-        CompactCheck(NetInterface::encode(frame, fixed, sizeof(fixed), fixedSize) == NI_OK, "legacy encode");
+        CompactCheck(NetInterface::fixedEncode(frame, fixed, sizeof(fixed), fixedSize) == NI_OK, "legacy encode");
         std::vector<uint8_t> joined(wire, wire + required);
         joined.insert(joined.end(), fixed, fixed + fixedSize);
         decoder.consume();
@@ -194,6 +194,7 @@ void NetCompactTest::run()
         "compact insufficient output modified");
     uint32_t consumed = 0;
     NetInterface unnegotiated;
+    unnegotiated.allowCompact(false);
     CompactCheck(unnegotiated.feed(expected, sizeof(expected), consumed) == NI_PROTOCOL_ERROR,
         "compact accepted without negotiation");
     for (uint32_t kind = 0; kind < 3; ++kind)

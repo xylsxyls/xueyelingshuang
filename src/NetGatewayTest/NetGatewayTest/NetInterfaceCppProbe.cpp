@@ -46,7 +46,7 @@ extern "C" int netInterfaceCppProbe(void)
     else if (NetInterface::peekFields(handle, fields, &payload) != NI_READY ||
         fields[0] != NI_PING || fields[1] != 1 || fields[2] != 5 || fields[3] != 0 ||
         fields[4] != 0 || fields[5] != 0 || payload != 0 ||
-        NetInterface::encodeFields(fields, payload, encoded, 32, &required) != NI_OK ||
+        NetInterface::fixedEncodeFields(fields, payload, encoded, 32, &required) != NI_OK ||
         required != 32 || memcmp(input, encoded, 32) != 0)
     {
         result = 4;
@@ -57,7 +57,7 @@ extern "C" int netInterfaceCppProbe(void)
     }
     NetInterface::destroy(handle);
     fields[0] = 0x10007;
-    if (NetInterface::encodeFields(fields, 0, encoded, 32, &required) != NI_INVALID_ARGUMENT ||
+    if (NetInterface::fixedEncodeFields(fields, 0, encoded, 32, &required) != NI_INVALID_ARGUMENT ||
         required != 0)
     {
         result = 6;

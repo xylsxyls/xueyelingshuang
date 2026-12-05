@@ -16,7 +16,7 @@ async function main() {
         const split = argument.indexOf('=');
         assert.ok(split > 0);
         const key = argument.slice(0, split);
-        assert.ok(['--server', '--client', '--output', '--sizes', '--count', '--large-count', '--repeats', '--producers', '--methods', '--sessions', '--workers', '--queue-initial', '--producer-cpu', '--owner-cpu'].includes(key) && !Object.prototype.hasOwnProperty.call(options, key));
+        assert.ok(['--server', '--client', '--output', '--sizes', '--count', '--large-count', '--repeats', '--producers', '--methods', '--sessions', '--workers', '--queue-initial', '--compact', '--producer-cpu', '--owner-cpu'].includes(key) && !Object.prototype.hasOwnProperty.call(options, key));
         assert.ok(argument.length > split + 1, 'Empty option: ' + key);
         options[key] = argument.slice(split + 1);
     }
@@ -32,7 +32,10 @@ async function main() {
     const workers = Number(options['--workers'] || 4);
     assert.ok(Number.isInteger(workers) && workers >= 1 && workers <= 16);
     const queueInitial = Number(options['--queue-initial'] || 128);
-    assert.ok(Number.isInteger(queueInitial) && queueInitial >= 128 && queueInitial <= 65536);
+    assert.ok(Number.isInteger(queueInitial) && queueInitial >= 128 && queueInitial <= 20000001);
+    const compactOption = options['--compact'] || '1';
+    assert.ok(compactOption === '0' || compactOption === '1');
+    const compactRequested = compactOption === '1';
     const pinned = options['--producer-cpu'] !== undefined || options['--owner-cpu'] !== undefined;
     const producerCpu = pinned ? Number(options['--producer-cpu']) : null;
     const ownerCpu = pinned ? Number(options['--owner-cpu']) : null;
@@ -45,7 +48,7 @@ async function main() {
     const count = Number(options['--count'] || 65536);
     const repeats = Number(options['--repeats'] || 3);
     const largeCount = Number(options['--large-count'] || 256);
-    assert.ok(Number.isInteger(count) && count >= 8 && count <= 10000000);
+    assert.ok(Number.isInteger(count) && count >= 8 && count <= 20000000);
     assert.ok(Number.isInteger(largeCount) && largeCount >= 8 && largeCount <= 100000);
     assert.ok(Number.isInteger(repeats) && repeats >= 1 && repeats <= 9);
     const combinations = producers.reduce((total, threads) =>
@@ -64,22 +67,27 @@ async function main() {
             const directory = path.join(output, `${repeat}-${size}-${threads}-${method}-${sessions}`);
             fs.mkdirSync(directory);
             const children = [];
-            const round = new Deadline(160000, 'One-way round');
+            const lifetimeMs = measuredCount > 1000000 ? 3600000 : 150000;
+            const round = new Deadline(lifetimeMs + 10000, 'One-way round');
             try {
                 await (async () => {
                     const server = start(options['--server'], ['--protocol=3', '--listen=127.0.0.1', '--port=0',
                         '--identity-directory=' + path.join(directory, 'identity'), '--stop-file=' + path.join(directory, 'server.stop'),
-                        '--run-for-ms=150000'], 'server', directory, /GATEWAY_READY port=(\d+) pid=(\d+)/);
+                        '--run-for-ms=' + lifetimeMs], 'server', directory, /GATEWAY_READY port=(\d+) pid=(\d+)/);
                     children.push(server);
                     const ready = await round.wait(server.ready);
                     const previous = process.env.NET_GATEWAY_ONEWAY;
+                    const previousFixed = process.env.NET_GATEWAY_TEST_FIXED_HEADERS;
                     let service;
                     try {
+                        process.env.NET_GATEWAY_TEST_FIXED_HEADERS = compactRequested ? '0' : '1';
                         process.env.NET_GATEWAY_ONEWAY = `${measuredCount},${size},${threads}`;
                         service = start(options['--server'], ['--self-test-service=' + ready[2],
-                            '--stop-file=' + path.join(directory, 'service.stop'), '--run-for-ms=150000'],
+                            '--stop-file=' + path.join(directory, 'service.stop'), '--run-for-ms=' + lifetimeMs],
                             'service', directory, /SERVICE_PROBE_READY pid=/);
                     } finally {
+                        if (previousFixed === undefined) delete process.env.NET_GATEWAY_TEST_FIXED_HEADERS;
+                        else process.env.NET_GATEWAY_TEST_FIXED_HEADERS = previousFixed;
                         if (previous === undefined) delete process.env.NET_GATEWAY_ONEWAY;
                         else process.env.NET_GATEWAY_ONEWAY = previous;
                     }
@@ -106,6 +114,7 @@ async function main() {
                         }
                         const parameters = [ready[1], String(size), String(measuredCount), String(threads),
                             'data-' + method, path.join(directory, 'client.stop')];
+                        if (options['--compact'] !== undefined) parameters.push(compactRequested ? 'compact' : 'fixed');
                         if (/^NetGatewayTest(?:[0-9]+(?:[.][0-9]+)*)?(?:[.]exe)?$/i.test(path.basename(options['--client']))) {
                             parameters.unshift('--gateway-performance');
                         }
@@ -155,7 +164,7 @@ async function main() {
                     assert.equal((stoppedClient.stdout.match(/^ONEWAY_WIRE /gm) || []).length, 1);
                     fs.writeFileSync(path.join(directory, 'server.stop'), 'stop');
                     assert.equal((await round.wait(server.completed)).code, 0);
-                    results.push({ repeat, bodyBytes: size, count: measuredCount, producers: threads, sessions, workers, queueInitial, producerCpu, ownerCpu, method, elapsedUs,
+                    results.push({ repeat, bodyBytes: size, count: measuredCount, producers: threads, sessions, workers, queueInitial, compactRequested, producerCpu, ownerCpu, method, elapsedUs,
                         messagesPerSecond: measuredCount * 1000000 / elapsedUs, activeWorkers: configuration.activeWorkers, sender: tx, receiver: rx,
                         ...wire, clientSentBodyBytes: measuredCount * size, serverReceivedBodyBytes: measuredCount * size,
                         serverSentBodyBytes: 0, businessResponses: 0, rpcWindow: null, compression: false, warmupRequests: (size >= 65536 ? 8 : 64) * sessions,
@@ -163,7 +172,7 @@ async function main() {
                     console.log(`${repeat} body=${size} producers=${threads} sessions=${sessions} ${method}: ${results[results.length - 1].messagesPerSecond.toFixed(3)} validated one-way/s`);
                 })();
             } catch (error) {
-                failures.push({ repeat, bodyBytes: size, count: measuredCount, producers: threads, sessions, workers, queueInitial, producerCpu, ownerCpu, method, error: String(error.stack || error) });
+                failures.push({ repeat, bodyBytes: size, count: measuredCount, producers: threads, sessions, workers, queueInitial, compactRequested, producerCpu, ownerCpu, method, error: String(error.stack || error) });
                 console.error(`FAILED body=${size} producers=${threads} sessions=${sessions} ${method}: ${error.message || error}`);
             } finally {
                 round.close();
@@ -174,7 +183,7 @@ async function main() {
         }
     }
     assert.equal(results.length + failures.length, expectedRounds, 'Every planned round must have a terminal result');
-    const summaries = validate.summarize(results, ['bodyBytes', 'producers', 'method', 'count', 'sessions', 'workers', 'queueInitial', 'producerCpu', 'ownerCpu'], 'messagesPerSecond');
+    const summaries = validate.summarize(results, ['bodyBytes', 'producers', 'method', 'count', 'sessions', 'workers', 'queueInitial', 'compactRequested', 'producerCpu', 'ownerCpu'], 'messagesPerSecond');
     fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify({ complete: true, passed: failures.length === 0 && results.length === expectedRounds, expectedRounds,
         measurementScope: "Validated end-to-end work including scheduling; no stability claim", summaries, results, failures }, null, 2));
     if (failures.length) process.exitCode = 1;

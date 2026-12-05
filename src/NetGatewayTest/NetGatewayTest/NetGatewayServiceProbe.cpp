@@ -1,5 +1,6 @@
 ﻿#include "NetGatewayServiceProbe.h"
 #include "NetServiceTestAccess.h"
+#include "NetInterface/NetConnectionPoolConfig.h"
 #include "../../NetServerManager/NetServerManager/NetServerEnrollment.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
@@ -289,6 +290,13 @@ int NetGatewayServiceProbe::run(int32_t pid, const std::string& stopFile, uint32
         }
     }
     NetSenderServiceGateway service(inbox);
+    const char* fixed = std::getenv("NET_GATEWAY_TEST_FIXED_HEADERS");
+    if (fixed != nullptr && std::strcmp(fixed, "1") == 0)
+    {
+        NetConnectionPoolConfig pools;
+        pools.fixedUseFrameHeaders();
+        if (service.configureConnectionPools(pools) != NI_OK) { return 2; }
+    }
     uint32_t channels = 128;
     const char* channelSetting = std::getenv("NET_GATEWAY_TEST_CHANNELS");
     const char* windowSetting = std::getenv("NET_GATEWAY_TEST_WINDOW_BYTES");

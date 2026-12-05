@@ -19,7 +19,7 @@ m_finished(0)
 
 bool NetGatewayOneWayTest::configure(uint32_t count, uint32_t size, uint32_t producers)
 {
-    if (count == 0 || count > 10000000 || size > 65536 || (producers != 1 && producers != 4) || count < producers)
+    if (count == 0 || count > 20000000 || size > 65536 || (producers != 1 && producers != 4) || count < producers)
     {
         return false;
     }
@@ -110,7 +110,7 @@ void NetGatewayOneWayTest::run()
     frame.m_payload = reinterpret_cast<const uint8_t*>("123456");
     frame.m_payloadSize = 6;
     if (test.enabled() || test.complete() || test.receive(frame) || test.configure(0, 6, 1) ||
-        test.configure(10000001, 6, 1) || test.configure(8, 65537, 1) || test.configure(8, 6, 2) ||
+        !test.configure(20000000, 6, 1) || test.configure(20000001, 6, 1) || test.configure(8, 65537, 1) || test.configure(8, 6, 2) ||
         test.configure(3, 6, 4) || !test.configure(13, 6, 4))
     {
         throw std::runtime_error("One-way configuration boundary");

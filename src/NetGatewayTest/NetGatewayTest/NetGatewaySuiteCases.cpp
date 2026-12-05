@@ -59,7 +59,7 @@ void NetGatewaySuiteCases::wireVector()
     source.m_payload = reinterpret_cast<const uint8_t*>("A\0Z");
     uint8_t output[sizeof(g_wire)] = {};
     uint32_t required = 0;
-    NET_CHECK(NetInterface::encode(&source, output, sizeof(output), &required) == NI_OK);
+    NET_CHECK(NetInterface::fixedEncode(&source, output, sizeof(output), &required) == NI_OK);
     NET_CHECK(required == sizeof(g_wire));
     NET_CHECK(std::memcmp(output, g_wire, sizeof(g_wire)) == 0);
     NetInterface decoder;
@@ -71,7 +71,7 @@ void NetGatewaySuiteCases::wireVector()
     {
         uint8_t storage[sizeof(g_wire) + 16];
         std::memset(storage, 0xa5, sizeof(storage));
-        NET_CHECK(NetInterface::encode(source, storage + offset + 1, sizeof(g_wire), required) == NI_OK &&
+        NET_CHECK(NetInterface::fixedEncode(source, storage + offset + 1, sizeof(g_wire), required) == NI_OK &&
             required == sizeof(g_wire) && std::memcmp(storage + offset + 1, g_wire, sizeof(g_wire)) == 0);
         for (size_t index = 0; index < sizeof(storage); ++index)
         {
@@ -217,23 +217,23 @@ void NetGatewaySuiteCases::arguments()
     uint8_t output[32];
     std::memset(output, 0xab, sizeof(output));
     uint32_t required = 999;
-    NET_CHECK(NetInterface::encode(&frame, output, 31, &required) == NI_BUFFER_TOO_SMALL);
+    NET_CHECK(NetInterface::fixedEncode(&frame, output, 31, &required) == NI_BUFFER_TOO_SMALL);
     NET_CHECK(required == 32);
     for (uint32_t index = 0; index < sizeof(output); ++index)
     {
         NET_CHECK(output[index] == 0xab);
     }
-    NET_CHECK(NetInterface::encode(&frame, nullptr, 0, &required) == NI_BUFFER_TOO_SMALL);
+    NET_CHECK(NetInterface::fixedEncode(&frame, nullptr, 0, &required) == NI_BUFFER_TOO_SMALL);
     NET_CHECK(required == 32);
-    NET_CHECK(NetInterface::encode(&frame, nullptr, 32, &required) == NI_INVALID_ARGUMENT);
-    NET_CHECK(NetInterface::encode(nullptr, output, 32, &required) == NI_INVALID_ARGUMENT);
+    NET_CHECK(NetInterface::fixedEncode(&frame, nullptr, 32, &required) == NI_INVALID_ARGUMENT);
+    NET_CHECK(NetInterface::fixedEncode(nullptr, output, 32, &required) == NI_INVALID_ARGUMENT);
     NET_CHECK(required == 0);
-    NET_CHECK(NetInterface::encode(&frame, output, 32, nullptr) == NI_INVALID_ARGUMENT);
+    NET_CHECK(NetInterface::fixedEncode(&frame, output, 32, nullptr) == NI_INVALID_ARGUMENT);
     frame.m_payloadSize = 1;
-    NET_CHECK(NetInterface::encode(&frame, output, 32, &required) == NI_INVALID_ARGUMENT);
+    NET_CHECK(NetInterface::fixedEncode(&frame, output, 32, &required) == NI_INVALID_ARGUMENT);
     frame.m_payloadSize = 0;
     frame.m_kind = 0;
-    NET_CHECK(NetInterface::encode(&frame, output, 32, &required) == NI_INVALID_ARGUMENT);
+    NET_CHECK(NetInterface::fixedEncode(&frame, output, 32, &required) == NI_INVALID_ARGUMENT);
     uint32_t used = 99;
     NET_CHECK(NetInterface::feed(nullptr, g_wire, sizeof(g_wire), &used) == NI_INVALID_ARGUMENT);
     NET_CHECK(used == 0);
@@ -275,7 +275,7 @@ static void checkSeries(uint32_t count)
         source.m_payload = body.empty() ? nullptr : &body[0];
         std::vector<uint8_t> wire(32 + bodySize);
         uint32_t required = 0;
-        NET_CHECK(NetInterface::encode(&source, &wire[0], static_cast<uint32_t>(wire.size()), &required) == NI_OK);
+        NET_CHECK(NetInterface::fixedEncode(&source, &wire[0], static_cast<uint32_t>(wire.size()), &required) == NI_OK);
         uint32_t offset = 0;
         while (offset < wire.size())
         {
@@ -646,7 +646,7 @@ void NetGatewaySuiteCases::encodingAliases()
     frame.m_payload = output + 4;
     frame.m_payloadSize = 3;
     uint32_t required = 99;
-    NET_CHECK(NetInterface::encode(&frame, output, sizeof(output), &required) == NI_INVALID_ARGUMENT && required == 0);
+    NET_CHECK(NetInterface::fixedEncode(&frame, output, sizeof(output), &required) == NI_INVALID_ARGUMENT && required == 0);
     for (uint32_t index = 0; index < sizeof(output); ++index)
     {
         NET_CHECK(output[index] == 0xa7);
@@ -654,13 +654,13 @@ void NetGatewaySuiteCases::encodingAliases()
     // capacity包括后方源数据，但实际35字节输出未覆盖它，不能误判为重叠。
     std::memcpy(output + sizeof(g_wire), g_wire + 32, 3);
     frame.m_payload = output + sizeof(g_wire);
-    NET_CHECK(NetInterface::encode(&frame, output, sizeof(output), &required) == NI_OK && required == sizeof(g_wire));
+    NET_CHECK(NetInterface::fixedEncode(&frame, output, sizeof(output), &required) == NI_OK && required == sizeof(g_wire));
     NET_CHECK(std::memcmp(output, g_wire, sizeof(g_wire)) == 0);
     NET_CHECK(std::memcmp(output + sizeof(g_wire), g_wire + 32, 3) == 0);
     frame.m_payload = g_wire + 32;
     std::vector<NetInterfaceFrame> aliased(3);
     aliased[0] = frame;
-    NET_CHECK(NetInterface::encode(&aliased[0], reinterpret_cast<uint8_t*>(aliased.data()),
+    NET_CHECK(NetInterface::fixedEncode(&aliased[0], reinterpret_cast<uint8_t*>(aliased.data()),
         static_cast<uint32_t>(aliased.size() * sizeof(NetInterfaceFrame)), &required) == NI_OK);
     NET_CHECK(required == sizeof(g_wire) && std::memcmp(aliased.data(), g_wire, sizeof(g_wire)) == 0);
 }
