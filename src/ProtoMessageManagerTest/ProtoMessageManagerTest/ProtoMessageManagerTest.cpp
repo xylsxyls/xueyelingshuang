@@ -658,6 +658,22 @@ static int RunSuite(int argc, char* argv[])
             std::printf("ProtoMessageManager checks=%u failures=%u\n", checks, failures);
             return failures == 0 ? 0 : 1;
         }
+        {
+            ProtoMessage decoded;
+            pt::ProtoMessage source;
+            std::string bytes;
+            Check(!decoded.hasResponseStatus() && decoded.getCode() == 0, "empty message has no response status");
+            decoded.setCode(0);
+            Check(decoded.hasResponseStatus() && decoded.toString(bytes) && source.ParseFromString(bytes) &&
+                source.has_rspcode() && !source.rspcode().has_code() && decoded.from(bytes) &&
+                decoded.hasResponseStatus() && decoded.getCode() == 0, "empty status block explicitly signals zero");
+            source.clear_rspcode();
+            Check(source.SerializeToString(&bytes) && decoded.from(bytes) && !decoded.hasResponseStatus(),
+                "absent response status clears previous explicit zero");
+            source.mutable_rspcode()->set_code(-4);
+            Check(source.SerializeToString(&bytes) && decoded.from(bytes) && decoded.hasResponseStatus() && decoded.getCode() == -4,
+                "explicit nonzero status preserved");
+        }
         std::printf("phase: values\n");
         std::fflush(stdout);
         std::vector<Variant> values;
