@@ -432,7 +432,7 @@ bool NetClientGatewayConfiguration::parseArguments(std::vector<std::string> &arg
     const bool transparent = configuration.m_protocol == 3;
     if (transparent)
     {
-        configuration.m_cachePath = options.count("--cache-file") ? options["--cache-file"] : CSystem::joinPath(CSystem::parentDirectoryUtf8(CSystem::currentExecutablePathUtf8()), "gateway/nodes.cache");
+        configuration.m_cachePath = options.count("--cache-file") ? options["--cache-file"] : CSystem::joinPath(CSystem::parentDirectoryUtf8(CSystem::currentExecutablePathUtf8()), "gatewaycache/nodes.cache");
         if (configuration.m_cachePath.size() > kNetGatewayCacheWritablePathBytes)
         {
             return false;
