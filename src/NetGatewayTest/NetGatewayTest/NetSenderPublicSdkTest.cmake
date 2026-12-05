@@ -78,8 +78,6 @@ if(NOT MODE STREQUAL "COMPILE")
 endif()
 # A preload file preserves a semicolon-separated library list as one CMake value.
 file(WRITE "${OUTPUT_DIR}/libraries.cmake" "set(LIBRARIESRELY [==[${LIBRARIESRELY}]==] CACHE STRING \"Prepared SDK libraries\")")
-configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../common/linux/LinuxArmAtomics.cmake"
-    "${OUTPUT_DIR}/source/LinuxArmAtomics.cmake" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/NetSenderPublicSdkConsumer.cmake"
     "${OUTPUT_DIR}/source/CMakeLists.txt" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/NetSenderPublicSdkConsumer.cpp"

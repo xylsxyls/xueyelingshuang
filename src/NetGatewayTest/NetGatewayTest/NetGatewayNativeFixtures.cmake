@@ -43,7 +43,7 @@ function(add_gateway_fixture role output_name)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(${target} PRIVATE "-Wl,--start-group" ${native_prepared_libraries}
             "${SDK_ROOT}/lib/libmbedtls.a" "-Wl,--end-group" Threads::Threads ${CMAKE_DL_LIBS} rt)
-        target_linux_arm_atomics(${target} PRIVATE)
+        platform_test_link_linux_atomics(${target} PRIVATE)
         set_target_properties(${target} PROPERTIES BUILD_RPATH "$ORIGIN;${SDK_ROOT}/lib")
     else()
         target_link_libraries(${target} PRIVATE ${native_prepared_libraries} "${SDK_ROOT}/lib/libmbedtls.a"

@@ -87,12 +87,6 @@ if(is_wasm)
     unset(ENV{CLOUD_WASM_PARENT})
     unset(ENV{CLOUD_WASM_PRIVATE_INCLUDE})
 endif()
-# A copied ARM build still uses the repository's atomic-link capability probe.
-set(atomics "${REPOSITORY}/common/linux/LinuxArmAtomics.cmake")
-if(EXISTS "${atomics}")
-    file(MAKE_DIRECTORY "${OUTPUT_DIR}/repository/common/linux")
-    file(COPY "${atomics}" DESTINATION "${OUTPUT_DIR}/repository/common/linux")
-endif()
 file(COPY "${SDK_ROOT}/include" DESTINATION "${sdk}")
 file(COPY "${SDK_ROOT}/lib/" DESTINATION "${sdk}/lib")
 # The same build must republish the dependency alias into a destination where it is absent.
