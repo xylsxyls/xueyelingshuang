@@ -370,3 +370,40 @@ function(build_sdk_test target)
         endif()
     endif()
 endfunction()
+
+# 仅在 Linux ARM 目标的标准库确实需要时链接 libatomic。交叉配置只链接探针，不执行目标程序。
+# target 为调用方创建的目标；scope 为 PUBLIC 或 PRIVATE。
+function(platform_test_link_linux_atomics target scope)
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" processor)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+       (NOT processor MATCHES "^(arm|aarch64)" AND NOT BIT MATCHES "^arm(32|64)$"))
+        return()
+    endif()
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(probe [=[
+        #include <atomic>
+        #include <stdint.h>
+        std::atomic<uint32_t> word(0);
+        std::atomic<uint64_t> counter(0);
+        std::atomic<void*> pointer(nullptr);
+        int main(int argc, char** argv) {
+            uint64_t expected = 0;
+            counter.compare_exchange_strong(expected, static_cast<uint64_t>(argc));
+            word.fetch_add(1);
+            pointer.exchange(argv);
+            return word.is_lock_free() && counter.is_lock_free() && pointer.is_lock_free() ? 0 : 1;
+        }
+    ]=])
+    check_cxx_source_compiles("${probe}" LINUX_ARM_CXX_ATOMICS_LINK)
+    if(NOT LINUX_ARM_CXX_ATOMICS_LINK)
+        set(CMAKE_REQUIRED_LIBRARIES atomic)
+        check_cxx_source_compiles("${probe}" LINUX_ARM_CXX_ATOMICS_LINK_WITH_LIBATOMIC)
+        if(NOT LINUX_ARM_CXX_ATOMICS_LINK_WITH_LIBATOMIC)
+            message(FATAL_ERROR "Cannot link target 32-bit, 64-bit and pointer atomics with this Linux ARM toolchain")
+        endif()
+        target_link_libraries(${target} ${scope} atomic)
+    endif()
+endfunction()
