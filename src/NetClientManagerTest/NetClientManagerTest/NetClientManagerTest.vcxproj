@@ -96,13 +96,13 @@
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <MinimalRebuild>false</MinimalRebuild>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>CSystemd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSenderd.lib;ProcessWorkd.lib;SharedMemoryd.lib;CorrespondParamd.lib;CStringManagerd.lib;CTaskThreadManagerd.lib;Semaphored.lib;NetInterfaced.lib;NetChanneld.lib;Compressd.lib;ProtoMessageManagerd.lib;Variantd.lib;CEncodeDecoded.lib;CSystemd.lib;zstdd.lib;libprotobuf-lited.lib;mbedtlsd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(TestSdkRoot)\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -113,13 +113,13 @@
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <MinimalRebuild>false</MinimalRebuild>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>CSystemd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSenderd.lib;ProcessWorkd.lib;SharedMemoryd.lib;CorrespondParamd.lib;CStringManagerd.lib;CTaskThreadManagerd.lib;Semaphored.lib;NetInterfaced.lib;NetChanneld.lib;Compressd.lib;ProtoMessageManagerd.lib;Variantd.lib;CEncodeDecoded.lib;CSystemd.lib;zstdd.lib;libprotobuf-lited.lib;mbedtlsd.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(TestSdkRoot)\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -132,13 +132,13 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>CSystem.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSender.lib;ProcessWork.lib;SharedMemory.lib;CorrespondParam.lib;CStringManager.lib;CTaskThreadManager.lib;Semaphore.lib;NetInterface.lib;NetChannel.lib;Compress.lib;ProtoMessageManager.lib;Variant.lib;CEncodeDecode.lib;CSystem.lib;zstd.lib;libprotobuf-lite.lib;mbedtls.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -153,13 +153,13 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>$(TestSdkRoot)\include\;$(TestSdkRoot)\include\protobuf;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>CSystem.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>NetSender.lib;ProcessWork.lib;SharedMemory.lib;CorrespondParam.lib;CStringManager.lib;CTaskThreadManager.lib;Semaphore.lib;NetInterface.lib;NetChannel.lib;Compress.lib;ProtoMessageManager.lib;Variant.lib;CEncodeDecode.lib;CSystem.lib;zstd.lib;libprotobuf-lite.lib;mbedtls.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;bcrypt.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;gdi32.lib;user32.lib;dbghelp.lib;advapi32.lib;crypt32.lib;secur32.lib;normaliz.lib;wldap32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -168,11 +168,73 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="NetClientManagerTest.h" />
+    <ClInclude Include="NetClientStopTest.h" />
+    <ClInclude Include="NetClientGuardOwnedTest.h" />
+    <ClInclude Include="NetClientControlAtomicTest.h" />
+    <ClInclude Include="NetClientControlAtomicTest.inl" />
+    <ClInclude Include="NetClientGuardUseTest.h" />
+    <ClInclude Include="NetClientSenderLaunchTest.h" />
+    <ClInclude Include="NetClientFixtureSupervisor.h" />
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.h" />
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.inl" />
+    <ClInclude Include="NetClientTaskShutdownTest.h" />
+    <ClInclude Include="NetClientTestHost.h" />
+    <ClInclude Include="NetClientSessionDrainTest.h" />
+    <ClInclude Include="NetClientSessionDrainCertificates.inl" />
+    <ClInclude Include="NetClientBridgeTest.h" />
+    <ClInclude Include="NetClientBridgeTest.inl" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="NetClientManagerTest.cpp" />
+    <ClCompile Include="NetClientStopTest.cpp" />
+    <ClCompile Include="NetClientGuardOwnedTest.cpp" />
+    <ClCompile Include="NetClientControlAtomicTest.cpp" />
+    <ClCompile Include="NetClientSnapshotTest.cpp" />
+    <ClCompile Include="NetClientRegistryTest.cpp" />
+    <ClCompile Include="NetClientSupervisorTest.cpp" />
+    <ClInclude Include="NetClientSupervisorTest.h" />
+    <ClCompile Include="..\..\NetSender\NetSender\src\NetSenderGatewayRegistry.cpp" />
+    <ClCompile Include="NetClientGuardUseTest.cpp" />
+    <ClCompile Include="NetClientSenderLaunchTest.cpp" />
+    <ClCompile Include="NetClientTaskShutdownTest.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetTestProcess.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetGatewayProcessSystem.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetGatewayFixtureServerLease.cpp" />
+    <ClCompile Include="NetClientTestHost.cpp" />
+    <ClCompile Include="NetClientResourceTest.cpp" />
+    <ClCompile Include="NetClientConfigureTest.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientResourceConfig.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGateway.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGatewayLifetime.cpp" />
+    <ClCompile Include="NetClientTaskWaitTest.cpp" />
+    <!-- Isolate its compiler batch so VS2013 tracks included gateway .cpp files even when it also builds their standalone objects. -->
+    <ClCompile Include="NetClientBudgetTest.cpp">
+      <ObjectFileName>$(IntDir)NetClientBudgetTest.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="NetClientWatchdogClockTest.cpp" />
+    <ClCompile Include="NetClientSessionDrainTest.cpp">
+      <ObjectFileName>$(IntDir)NetClientSessionDrainTest.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientOpaqueGateway.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientOpaqueGatewayPeer.cpp" />
+    <ClCompile Include="NetClientBridgeTest.cpp" />
   </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <ForcedIncludeFiles>$(ProjectDir)NetClientFixtureSupervisor.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClInclude Include="NetClientBudgetTest.h" />
+    <ClInclude Include="NetClientWatchdogClockTest.h" />
+    <ClInclude Include="NetClientTaskWaitTest.h" />
+    <ClInclude Include="NetClientResourceTest.h" />
+    <ClInclude Include="NetClientResourceTest.inl" />
+    <ClInclude Include="NetClientConfigureTest.h" />
+    <ClInclude Include="NetClientConfigureTest.inl" />
+    <ClInclude Include="NetClientTestHost.inl" />
+  </ItemGroup>
 </Project>

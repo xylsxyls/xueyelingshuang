@@ -1,0 +1,29 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Prepare NetClientManagerTest working directory",
+            "type": "process",
+            "command": "mkdir",
+            "args": [
+                "-p",
+                "${workspaceFolder}/../temp/NetClientManagerTest/run"
+            ],
+            "windows": {
+                "command": "powershell.exe",
+                "args": [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[void][IO.Directory]::CreateDirectory($env:NET_CLIENT_TEST_DIR)"
+                ]
+            },
+            "options": {
+                "env": {
+                    "NET_CLIENT_TEST_DIR": "${workspaceFolder}/../temp/NetClientManagerTest/run"
+                }
+            },
+            "problemMatcher": []
+        }
+    ]
+}

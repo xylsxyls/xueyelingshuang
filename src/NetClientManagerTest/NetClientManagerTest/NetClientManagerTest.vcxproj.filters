@@ -15,13 +15,64 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="NetClientGuardOwnedTest.h" />
+    <ClInclude Include="NetClientControlAtomicTest.h" />
+    <ClInclude Include="NetClientControlAtomicTest.inl" />
+    <ClInclude Include="NetClientGuardUseTest.h" />
+    <ClInclude Include="NetClientSenderLaunchTest.h" />
+    <ClInclude Include="NetClientFixtureSupervisor.h" />
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.h" />
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.inl" />
+    <ClInclude Include="NetClientTaskShutdownTest.h" />
+    <ClInclude Include="NetClientTestHost.h" />
+    <ClInclude Include="NetClientSessionDrainTest.h" />
+    <ClInclude Include="NetClientSessionDrainCertificates.inl" />
+    <ClInclude Include="NetClientBridgeTest.inl"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientBridgeTest.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="NetClientManagerTest.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="NetClientGuardOwnedTest.cpp" />
+    <ClCompile Include="NetClientControlAtomicTest.cpp" />
+    <ClCompile Include="NetClientGuardUseTest.cpp" />
+    <ClCompile Include="NetClientSenderLaunchTest.cpp" />
+    <ClCompile Include="NetClientTaskShutdownTest.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetTestProcess.cpp" />
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetGatewayProcessSystem.cpp" />
+    <ClCompile Include="NetClientTestHost.cpp" />
+    <ClCompile Include="NetClientResourceTest.cpp" />
+    <ClCompile Include="NetClientConfigureTest.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientResourceConfig.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGateway.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientGatewayLifetime.cpp" />
+    <ClCompile Include="NetClientTaskWaitTest.cpp" />
+    <ClCompile Include="NetClientBudgetTest.cpp" />
+    <ClCompile Include="NetClientWatchdogClockTest.cpp" />
+    <ClCompile Include="NetClientSessionDrainTest.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientOpaqueGateway.cpp" />
+    <ClCompile Include="..\..\NetClientManager\NetClientManager\NetClientOpaqueGatewayPeer.cpp" />
+    <ClCompile Include="NetClientBridgeTest.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="NetClientManagerTest.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="NetClientBudgetTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientWatchdogClockTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientTaskWaitTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientResourceTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientResourceTest.inl"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientConfigureTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientConfigureTest.inl"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientTestHost.inl"><Filter>头文件</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\NetGatewayTest\NetGatewayTest\NetGatewayFixtureServerLease.cpp" />
   </ItemGroup>
 </Project>
