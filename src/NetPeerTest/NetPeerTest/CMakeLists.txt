@@ -25,11 +25,8 @@ build_sdk_test(NetPeerTest PROJECTS NetPeer NetInterface NetChannel CStringManag
 target_sources(NetPeerTest PRIVATE NetPeerSenderCEntry.c)
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" net_peer_processor)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (net_peer_processor MATCHES "^(arm|aarch64)" OR BIT MATCHES "^arm(32|64)$"))
-    set(NET_PEER_LINUX_ARM_ATOMICS_MODULE "${CMAKE_CURRENT_LIST_DIR}/../../../common/linux/LinuxArmAtomics.cmake"
-        CACHE FILEPATH "Repository atomic link probe for an independently copied Linux ARM source tree")
-    include("${NET_PEER_LINUX_ARM_ATOMICS_MODULE}")
     # 素材工具随后复制这个最终链接列表，归档组和按需使用的运行库顺序一致。
-    target_linux_arm_atomics(NetPeerTest PRIVATE)
+    platform_test_link_linux_atomics(NetPeerTest PRIVATE)
 endif()
 option(NET_PEER_SERVICE_FIXTURE "Build the native isolated service identity generator" OFF)
 if(NET_PEER_SERVICE_FIXTURE)
