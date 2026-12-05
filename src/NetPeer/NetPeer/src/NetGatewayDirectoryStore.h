@@ -4,6 +4,16 @@
 
 class NetGatewayDirectoryStoreState;
 
+// 文件后端接收的 UTF-8 路径最大字节数，不含终止零。
+static const uint32_t kNetGatewayCachePathBytes = 4096;
+// 同目录写入使用的固定后缀标记，sizeof 包含字符串终止零。
+static const char kNetGatewayCacheTemporaryMarker[] = ".tmp.";
+// 临时文件名包含 128 位随机数的十六进制编码。
+static const uint32_t kNetGatewayCacheRandomBytes = 16;
+// 缓存写入时须同时容纳目标路径和完整的临时文件名后缀。
+static const uint32_t kNetGatewayCacheWritablePathBytes = kNetGatewayCachePathBytes -
+    (sizeof(kNetGatewayCacheTemporaryMarker) - 1) - 2 * kNetGatewayCacheRandomBytes;
+
 // 公开候选缓存的异步协调；全部操作由同一执行者串行调用，仅通过文件后端工作
 class NetPeerAPI NetGatewayDirectoryStore
 {
@@ -21,13 +31,6 @@ public:
     */
     ~NetGatewayDirectoryStore();
 
-    /** 旧同步读取明确不支持，迁移为open/poll/takeLoaded
-    @param [in] path 不读取
-    @param [out] points 保持调用者原值，不跨模块清理调用者容器
-    @return NOT_SUPPORTED
-    */
-    static int32_t load(const std::string& path, std::vector<NetInterfaceDirectoryPoint>& points);
-
     /** 接纳异步加载，路径只作为宿主文件参数，父目录由临时创建工作准备
     @param [in] path 非空UTF8路径，最多4096字节，不接受远端提供的文件名
     @param [in] entropy 临时名强随机，可空采用已配置字节宿主熵；上下文借用至shutdown
@@ -44,7 +47,7 @@ public:
     */
     int32_t takeLoaded(NetInterfaceDirectoryNodeData* points, uint32_t capacity, uint32_t& count);
 
-    /** 从调用者v1值数组合并最新快照，不转交或跨模块释放容器。
+    /** 从调用者v1值数组合并最新快照，不转交或跨模块释放容器
     @param [in] points 借用至返回，统一由NI校验
     @param [in] count 非零节点数，所有节点编码后的目录正文合计最多16 KiB
     @return OK接纳最新快照。目标路径超过4059字节返回INVALID_ARGUMENT，仍可继续读取

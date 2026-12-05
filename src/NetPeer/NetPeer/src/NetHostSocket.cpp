@@ -32,6 +32,11 @@ NetHostSocket::~NetHostSocket()
 
 int32_t NetHostSocket::configureDefault(const NetHostFunctions& functions)
 {
+    return configureDefault(functions, nullptr);
+}
+
+int32_t NetHostSocket::configureDefault(const NetHostFunctions& functions, NetHostDialOutputPending pending)
+{
     if (!NetHostSocketState::valid(functions))
     {
         return NI_INVALID_ARGUMENT;
@@ -43,6 +48,7 @@ int32_t NetHostSocket::configureDefault(const NetHostFunctions& functions)
     const int32_t execution = NetExecution::configure(functions.execution);
     if (execution != NI_OK) { return execution; }
     NetHostSocketState::m_default = functions;
+    NetHostSocketState::m_dialPending = pending;
     NetHostSocketState::m_configured = true;
     return NI_OK;
 }
@@ -345,4 +351,32 @@ int32_t NetHostSocket::randomBytes(uint8_t* output, uint32_t size)
     }
     NetInterface::wipe(output, size);
     return NI_INVALID_STATE;
+}
+bool NetHostSocket::pendingInput(uint64_t peer) const
+{
+    const auto found = m_state->m_peers.find(peer);
+    return found != m_state->m_peers.end() && found->second->m_events[NET_HOST_DATA].m_queued;
+}
+
+bool NetHostSocket::pendingClose(uint64_t peer) const
+{
+    const auto found = m_state->m_peers.find(peer);
+    return found != m_state->m_peers.end() && found->second->m_events[NET_HOST_CLOSED].m_queued;
+}
+
+int32_t NetHostSocket::dialOutputState(uint64_t peer) const
+{
+    if (NetHostSocketState::m_dialPending == nullptr || m_state->m_functions.create != NetHostSocketState::m_default.create)
+    {
+        return NI_NOT_SUPPORTED;
+    }
+    try
+    {
+        const int32_t result = NetHostSocketState::m_dialPending(m_state->m_instance, peer);
+        return result == 0 ? NI_OK : result == 1 ? NI_READY : NI_INVALID_STATE;
+    }
+    catch (...)
+    {
+        return NI_INVALID_STATE;
+    }
 }

@@ -61,7 +61,7 @@ public:
     uint64_t m_file;
     // 校验过的初始缓存长度
     uint64_t m_length;
-    // 最近启动一次写尝试的单调时刻
+    // 最近启动一次写尝试的单调时刻；m_writeAttempted 为真时有效，零时刻合法
     uint64_t m_lastWrite;
     // 两次尝试的最小毫秒间隔
     uint32_t m_writeIntervalMs;
@@ -71,4 +71,6 @@ public:
     int32_t m_result;
     // 初始缓存是否有一份完整有效结果未取走
     bool m_loadedReady;
+    // 本轮 open 后是否开始过写尝试，成功和熵失败都计入合并间隔。
+    bool m_writeAttempted;
 };

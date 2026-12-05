@@ -11,7 +11,8 @@ m_lastWrite(0),
 m_writeIntervalMs(writeIntervalMs),
 m_operation(0),
 m_result(NI_OK),
-m_loadedReady(false)
+m_loadedReady(false),
+m_writeAttempted(false)
 {
 
 }

@@ -112,7 +112,9 @@ public:
     uint32_t m_inputOffset;
     // 连接开始时间，不因重复事件延期
     uint64_t m_started;
-    // 上层拒绝接收同一记录的起点，0表示未背压
+    // 上层关闭排空的绝对输出截止毫秒，0 表示未限制；首次设置后只允许缩短
+    uint64_t m_outputDeadline;
+    // 上层拒绝接收同一记录的起点，UINT64_MAX表示未背压；0为合法单调时刻
     uint64_t m_blockedSince;
     // 单一上层交付阶段
     NetRelayPeerPhase m_phase;
@@ -144,6 +146,13 @@ public:
     @param [in,out] peer 独占连接
     */
     void pump(uint64_t id, NetRelayTransportPeer& peer);
+
+    /** 仅在已设置输出期限时读钟，到期提交唯一超时关闭
+    @param [in] id 当前代次
+    @param [in,out] peer 本执行者拥有的连接
+    @return true 已到期，本轮不得再开始宿主写
+    */
+    bool expireOutput(uint64_t id, NetRelayTransportPeer& peer);
 
     /** 标记并关闭，一次原因保持不变
     @param [in] id 代次

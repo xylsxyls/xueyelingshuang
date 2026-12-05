@@ -77,12 +77,14 @@ int32_t NetRelayTransport::connect(const char* address, uint32_t port, NetRelayT
     }
     m_state->m_listener = listener;
     m_state->m_phase = NET_RELAY_STARTING;
+    // 原始拨号及随后的记录准备共用一次起点；宿主同步耗时不能重开启动期限。
+    const uint64_t started = NetRelayTransportState::now();
     int32_t result = m_state->m_channel.connect(address, port, m_state, peer);
     if (result == NI_OK)
     {
         try
         {
-            std::unique_ptr<NetRelayTransportPeer> entry(new NetRelayTransportPeer(NetRelayTransportState::now(), *m_state->m_pools));
+            std::unique_ptr<NetRelayTransportPeer> entry(new NetRelayTransportPeer(started, *m_state->m_pools));
             result = entry->status();
             if (result == NI_OK)
             {
@@ -169,7 +171,7 @@ int32_t NetRelayTransport::send(uint64_t peer, const NetInterfaceTunnelRecord& r
     auto found = m_state->m_peers.find(peer);
     if (m_state->m_phase != NET_RELAY_ACTIVE || found == m_state->m_peers.end() ||
         found->second->m_phase == NET_RELAY_CONNECTING || found->second->m_phase == NET_RELAY_CLOSING || found->second->m_closed ||
-        NetHostSocketState::pending(m_state->m_channel, peer, NET_HOST_CLOSED))
+        m_state->m_channel.pendingClose(peer))
     {
         return NI_INVALID_STATE;
     }
@@ -223,13 +225,39 @@ uint32_t NetRelayTransport::localPort() const
     return m_state->m_channel.localPort();
 }
 
+int32_t NetRelayTransport::limitOutput(uint64_t peer, uint64_t deadline)
+{
+    if (deadline == 0) { return NI_INVALID_ARGUMENT; }
+    const auto found = m_state->m_peers.find(peer);
+    if (m_state->m_phase != NET_RELAY_ACTIVE || found == m_state->m_peers.end() ||
+        found->second->m_closed || found->second->m_phase == NET_RELAY_CLOSING ||
+        m_state->m_channel.pendingClose(peer))
+    {
+        return NI_INVALID_STATE;
+    }
+    uint64_t& previous = found->second->m_outputDeadline;
+    if (previous == 0 || deadline < previous) { previous = deadline; }
+    NetExecution::deadline(previous, NetRelayTransportState::now());
+    return NI_OK;
+}
+
 int32_t NetRelayTransport::outputState(uint64_t peer) const
 {
     const auto found = m_state->m_peers.find(peer);
     if (m_state->m_phase != NET_RELAY_ACTIVE || found == m_state->m_peers.end() ||
-        found->second->m_closed || found->second->m_phase == NET_RELAY_CLOSING || NetHostSocketState::pending(m_state->m_channel, peer, NET_HOST_CLOSED))
+        found->second->m_closed || found->second->m_phase == NET_RELAY_CLOSING || m_state->m_channel.pendingClose(peer))
     {
         return NI_INVALID_STATE;
     }
     return found->second->m_outputHead == nullptr ? NI_OK : NI_READY;
+}
+
+int32_t NetRelayTransport::dialOutputState(uint64_t peer) const
+{
+    if (m_state->m_server)
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    const int32_t state = outputState(peer);
+    return state == NI_OK ? m_state->m_channel.dialOutputState(peer) : state;
 }

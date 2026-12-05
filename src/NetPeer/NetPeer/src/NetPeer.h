@@ -29,7 +29,7 @@ class NetPeerAPI NetPeer
 public:
     /** 统一初始化接口；本提供方由调用者驱动，不创建工作线程
     @param [in] count 单执行者取 1
-    @return 1为NI_OK，0为参数错误，其他为NI_NOT_SUPPORTED
+    @return count为1时返回NI_OK，为0时返回NI_INVALID_ARGUMENT，其余返回NI_NOT_SUPPORTED
     */
     static int32_t configureWorkers(uint32_t count);
 

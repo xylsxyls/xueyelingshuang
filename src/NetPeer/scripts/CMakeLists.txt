@@ -1,5 +1,53 @@
 #设置CMAKE最低版本
 cmake_minimum_required(VERSION 3.15)
+
+# 同一入口的脚本模式只发布头文件，不探测编译器或配置构建目标。
+if(CMAKE_SCRIPT_MODE_FILE)
+    # 成功归档或链接后发布本目标头文件。
+    # 只删除本发布入口先前登记的旧头文件，保留 SDK 内其他文件。
+    foreach(required SOURCE_DIR DESTINATION_DIR MACRO_HEADER)
+        if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+            message(FATAL_ERROR "Missing header publication parameter: ${required}")
+        endif()
+    endforeach()
+    file(GLOB headers "${SOURCE_DIR}/*.h" "${SOURCE_DIR}/*.hpp" "${SOURCE_DIR}/*.inl")
+    if(NOT headers OR NOT EXISTS "${MACRO_HEADER}")
+        message(FATAL_ERROR "Missing NetPeer source headers")
+    endif()
+    file(MAKE_DIRECTORY "${DESTINATION_DIR}")
+    set(manifest "${DESTINATION_DIR}/.NetPeerSdkHeaders.txt")
+    set(names)
+    foreach(header IN LISTS headers)
+        get_filename_component(name "${header}" NAME)
+        list(APPEND names "${name}")
+    endforeach()
+    if(EXISTS "${manifest}")
+        file(STRINGS "${manifest}" previous)
+        foreach(name IN LISTS previous)
+            if(NOT name MATCHES "^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.(h|hpp|inl)$")
+                message(FATAL_ERROR "Invalid owned SDK header name: ${name}")
+            endif()
+            if(NOT name IN_LIST names)
+                file(REMOVE "${DESTINATION_DIR}/${name}")
+            endif()
+        endforeach()
+    endif()
+    foreach(header IN LISTS headers)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${header}" "${DESTINATION_DIR}"
+            RESULT_VARIABLE result)
+        if(NOT result EQUAL 0)
+            message(FATAL_ERROR "Cannot publish NetPeer header: ${header}")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${MACRO_HEADER}"
+        "${DESTINATION_DIR}/NetPeerMacro.h" RESULT_VARIABLE result)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Cannot publish NetPeer macro header")
+    endif()
+    string(REPLACE ";" "\n" names "${names}")
+    file(WRITE "${manifest}" "${names}\n")
+    return()
+endif()
 SET(CMAKE_CXX_STANDARD 11)
 
 # Wasm: prepare dependencies, compile, then publish. Native CMake follows below.
@@ -113,7 +161,8 @@ sys.dont_write_bytecode = True
 
 def StopBuildProcess(process):
     """Reap this build and its descendants; POSIX callers start a private process group."""
-    if process.poll() is not None:
+    # A reaped POSIX leader can leave its private group holding the output pipe.
+    if os.name == 'nt' and process.poll() is not None:
         return
     try:
         if os.name == 'nt':
@@ -302,6 +351,29 @@ def sdk_static_header_alias(library):
     return aliases[0]
 
 
+def sdk_removed_headers(sdk, library, current):
+    """Return deletions of previously owned project headers; retain unrelated SDK files."""
+    if not library.isidentifier():
+        raise ValueError('Invalid SDK library name: ' + library)
+    metadata = sdk / 'include' / library / (library + 'WasmSDK.json')
+    module = sdk / 'include' / library / (library + 'API.js')
+    receipts = []
+    if metadata.is_file():
+        receipts.append(json.loads(metadata.read_text(encoding='utf-8')))
+    if module.is_file():
+        receipts.append(identity(module))
+    removed = {}
+    for receipt in receipts:
+        previous = receipt.get('projectHeaderSha256', {})
+        if receipt.get('library') != library or not isinstance(previous, dict):
+            raise ValueError('Invalid previous SDK header ownership: ' + library)
+        for relative in previous:
+            path = sdk_checked_path(sdk / 'include' / 'wasm' / library, relative)
+            if relative not in current:
+                removed[path] = None
+    return removed
+
+
 def sdk_header_updates(source, sdk, library, linkage, vendors, data):
     """Return project header writes and record the exact third-party headers prepared by before."""
     public = sdk / 'include' / 'wasm' / library
@@ -314,7 +386,8 @@ def sdk_header_updates(source, sdk, library, linkage, vendors, data):
             relative = path.relative_to(include).as_posix()
             vendor_headers[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     data['vendorHeaderSha256'] = vendor_headers
-    updates = {public / relative: payload for relative, payload in contents.items()}
+    updates = sdk_removed_headers(sdk, library, contents)
+    updates.update({public / relative: payload for relative, payload in contents.items()})
     alias = sdk_static_header_alias(library) if linkage == 'lib' else None
     if alias:
         header = alias + 'API.h'
@@ -951,8 +1024,13 @@ def build_inputs(library, bit, mode, linkage, scope, private):
             raise ValueError('Missing or mismatched prepared Wasm vendor: ' + str(prepared))
         vendor_paths.append(prepared)
     source = ROOT / 'src' / library / library / 'src'
-    for relative, header in sdk_project_headers(source, library, linkage).items():
-        target = private / 'include' / library / relative
+    headers = sdk_project_headers(source, library, linkage)
+    private_headers = private / 'include' / library
+    for previous in sdk_header_files(private_headers):
+        if previous.relative_to(private_headers).as_posix() not in headers:
+            previous.unlink()
+    for relative, header in headers.items():
+        target = private_headers / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(header, target)
     for name in set(names) - {library}:
@@ -1065,6 +1143,8 @@ def publish_tree(destination, libraries, bit, mode):
     for file in files:
         updates[destination / file.relative_to(SDK_ROOT)] = file.read_bytes()
     for name in libraries:
+        current = validate(name, bit, mode)
+        updates.update(sdk_removed_headers(destination, name, current['projectHeaderSha256']))
         updates[destination / 'include' / name / (name + 'WasmLICENSE.txt')] = None
         previous_js = destination / 'include' / name / (name + 'API.js')
         if previous_js.is_file():
@@ -1228,6 +1308,14 @@ if __name__ == '__main__':
         string(REPLACE ";" "\\;" wasm_librariesrely "${LIBRARIESRELY}")
         list(APPEND wasm_prepare "--librariesrely=${wasm_librariesrely}")
     endif()
+    # Refresh private headers when any owned header changes, including SDK-only entries.
+    file(GLOB_RECURSE wasm_input_files CONFIGURE_DEPENDS "${wasm_root}/src/NetPeer/NetPeer/src/*")
+    set(wasm_header_inputs ${wasm_input_files})
+    list(FILTER wasm_header_inputs INCLUDE REGEX "\\.([hH]|[hH][pP][pP]|[hH][hH]|[iI][nN][lL]|[iI][nN][cC])$")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${wasm_header_inputs})
+    set(wasm_header_inventory "${CMAKE_CURRENT_BINARY_DIR}/NetPeerSdkHeaders.txt")
+    string(REPLACE ";" "\n" wasm_header_names "${wasm_header_inputs}")
+    file(GENERATE OUTPUT "${wasm_header_inventory}" CONTENT "${wasm_header_names}\n")
     execute_process(COMMAND ${wasm_prepare} --output-root "${WASM_SDK_ROOT}"
         --prepare-only "${CMAKE_CURRENT_BINARY_DIR}" RESULT_VARIABLE wasm_status)
     if(NOT wasm_status EQUAL 0)
@@ -1242,6 +1330,13 @@ if __name__ == '__main__':
         add_executable(NetPeer ${wasm_sources})
         set_target_properties(NetPeer PROPERTIES SUFFIX ".js")
     endif()
+    # A successful archive/link is required even when only an unused public header changed.
+    set(wasm_publish_dependency "${CMAKE_CURRENT_BINARY_DIR}/NetPeerSdkHeaders.cpp")
+    add_custom_command(OUTPUT "${wasm_publish_dependency}"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${wasm_publish_dependency}"
+        DEPENDS ${wasm_header_inputs} "${wasm_header_inventory}" "${CMAKE_CURRENT_LIST_FILE}"
+        VERBATIM)
+    target_sources(NetPeer PRIVATE "${wasm_publish_dependency}")
     set_target_properties(NetPeer PROPERTIES DEBUG_POSTFIX "" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     foreach(wasm_config DEBUG RELEASE)
@@ -1530,10 +1625,22 @@ endif()
 if(NOT EXISTS "${native_macro}")
     set(native_macro "${native_source}/NetPeerMacro.h")
 endif()
+# SDK-only public headers must trigger a successful archive/link before publication.
+# The inventory also changes when a header is added or removed.
+set(native_header_inventory "${CMAKE_CURRENT_BINARY_DIR}/NetPeerSdkHeaders.txt")
+string(REPLACE ";" "\n" native_header_names "${native_headers}")
+file(GENERATE OUTPUT "${native_header_inventory}" CONTENT "${native_header_names}\n")
+set(native_publish_dependency "${CMAKE_CURRENT_BINARY_DIR}/NetPeerSdkHeaders.cpp")
+add_custom_command(OUTPUT "${native_publish_dependency}"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${native_publish_dependency}"
+    DEPENDS ${native_headers} "${native_header_inventory}" "${CMAKE_CURRENT_LIST_FILE}"
+        "${CMAKE_CURRENT_LIST_DIR}/after_NetPeer.sh"
+    VERBATIM)
+target_sources(NetPeer PRIVATE "${native_publish_dependency}")
 add_custom_command(TARGET NetPeer POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SDK_ROOT}/include/NetPeer"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_headers} "${SDK_ROOT}/include/NetPeer"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/NetPeer/NetPeerMacro.h"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${native_source}"
+        "-DDESTINATION_DIR=${SDK_ROOT}/include/NetPeer" "-DMACRO_HEADER=${native_macro}"
+        -P "${CMAKE_CURRENT_LIST_FILE}"
     VERBATIM)
 
 # Give consumers of this target a provider-specific header before the shared SDK path.

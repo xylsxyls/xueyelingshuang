@@ -10,7 +10,7 @@ static uint64_t LinkTransportNow()
     return NetInterface::monotonicMilliseconds();
 }
 
-NetLinkTransportPeer::NetLinkTransportPeer(const NetInterfaceLinkOptions& options, const NetInterfaceLinkPools& pools) : m_link(options, pools), m_connected(false),
+NetLinkTransportPeer::NetLinkTransportPeer(const NetInterfaceLinkOptions& options, const NetInterfaceLinkPools& pools) : m_link(options, pools), m_handshakeDeadline(0), m_connected(false),
     m_announced(false), m_closing(false), m_closed(false), m_controlBlockedSince(UINT64_MAX),
     m_recordBlockedSince(UINT64_MAX), m_reason(0)
 {
@@ -36,6 +36,8 @@ NetLinkTransportState::~NetLinkTransportState()
 int32_t NetLinkTransportState::configure(const NetInterfaceLinkOptions& options, NetLinkTransportListener* listener)
 {
     if (m_stepBudget == 0 || m_backpressureMs == 0 || m_started || m_stopping || listener == nullptr) { return NI_INVALID_ARGUMENT; }
+    // 构造期池参数或分配失败必须在启动宿主前返回，不能发布不可接入的监听。
+    if (m_peerPool->status() != NI_OK) { return m_peerPool->status(); }
     m_options = options;
     if (m_options.m_tls.entropy == nullptr)
     {
@@ -61,21 +63,31 @@ int32_t NetLinkTransportState::configure(const NetInterfaceLinkOptions& options,
             m_options.m_tls.certificate = nullptr;
             m_options.m_tls.certificateSize = 0;
         }
-        if (options.m_tls.privateKeySize != 0 && options.m_role != NI_LINK_CLIENT)
-        {
-            m_privateKey.assign(options.m_tls.privateKey, options.m_tls.privateKey + options.m_tls.privateKeySize);
-            m_options.m_tls.privateKey = m_privateKey.data();
-        }
         if (options.m_claimsSize != 0)
         {
             m_claims.assign(options.m_claims, options.m_claims + options.m_claimsSize);
             m_options.m_claims = m_claims.data();
         }
+        // 私钥最后复制，之后只提交无分配字段；后续配置分配失败不会遗留密钥副本。
+        if (options.m_tls.privateKeySize != 0 && options.m_role != NI_LINK_CLIENT)
+        {
+            m_privateKey.assign(options.m_tls.privateKey, options.m_tls.privateKey + options.m_tls.privateKeySize);
+            m_options.m_tls.privateKey = m_privateKey.data();
+        }
         m_started = true;
         m_listener = listener;
         return NI_OK;
     }
-    catch (...) { return NI_NO_MEMORY; }
+    catch (...)
+    {
+        if (!m_privateKey.empty())
+        {
+            NetInterface::wipe(m_privateKey.data(), static_cast<uint32_t>(m_privateKey.size()));
+            m_privateKey.clear();
+        }
+        m_options = NetInterfaceLinkOptions();
+        return NI_NO_MEMORY;
+    }
 }
 
 void NetLinkTransportState::close(uint64_t id, int32_t reason)
@@ -156,6 +168,16 @@ void NetLinkTransportState::collectClosed()
     }
 }
 
+bool NetLinkTransportState::advanceDrain(uint64_t id, NetLinkTransportPeer& peer)
+{
+    if (!peer.m_closed) { return true; }
+    // 使用Link原有固定排空期限；正常连接不增加时钟读取或协议推进。
+    const int32_t result = peer.m_link.drainInput(LinkTransportNow());
+    if (result >= 0) { return true; }
+    close(id, result);
+    return false;
+}
+
 void NetLinkTransportState::pump(uint64_t id, NetLinkTransportPeer& peer)
 {
     // 拨号失败时宿主可以只报告关闭。让协议处理 EOF，再由 collectClosed 交付终态。
@@ -164,10 +186,22 @@ void NetLinkTransportState::pump(uint64_t id, NetLinkTransportPeer& peer)
         return;
     }
     const uint64_t now = LinkTransportNow();
+    if (!peer.m_announced && peer.m_handshakeDeadline == 0)
+    {
+        const uint64_t timeout = m_options.m_tls.effectiveHandshakeTimeout();
+        peer.m_handshakeDeadline = now > UINT64_MAX - timeout ? UINT64_MAX : now + timeout;
+    }
     const int32_t progressed = peer.m_closed ? peer.m_link.drainInput(now) : peer.m_link.progress(now);
     if (progressed < 0) { close(id, progressed); return; }
+    // 认证末步的验签/签发耗时仍属于首次推进确定的总预算。
+    if (!peer.m_announced && LinkTransportNow() >= peer.m_handshakeDeadline)
+    {
+        close(id, NI_TIMEOUT);
+        return;
+    }
     if (progressed == NI_READY && !peer.m_announced)
     {
+        if (!advanceDrain(id, peer)) { return; }
         NetInterfaceLinkPeer identity = {};
         if (peer.m_link.peerInfo(identity) != NI_READY) { close(id, NI_INVALID_STATE); return; }
         peer.m_announced = true;
@@ -175,18 +209,26 @@ void NetLinkTransportState::pump(uint64_t id, NetLinkTransportPeer& peer)
     }
     for (uint32_t step = 0; step < m_stepBudget && !peer.m_closing && !m_stopping; ++step)
     {
+        if (!advanceDrain(id, peer)) { return; }
         NetInterfaceFrame frame = {};
         const int32_t ready = peer.m_link.peekControl(frame);
         if (ready < 0) { close(id, ready); return; }
         if (ready != NI_READY) { break; }
+        // 首次拒绝才启动计时；后续重试在调用监听者前结算同一队首期限。
+        if (peer.m_controlBlockedSince != UINT64_MAX &&
+            backpressureExpired(LinkTransportNow(), peer.m_controlBlockedSince))
+        {
+            close(id, NI_TIMEOUT);
+            return;
+        }
         if (!m_listener->onLinkControl(id, frame))
         {
-            if (backpressureExpired(now, peer.m_controlBlockedSince)) { close(id, NI_TIMEOUT); return; }
+            if (backpressureExpired(LinkTransportNow(), peer.m_controlBlockedSince)) { close(id, NI_TIMEOUT); return; }
             break;
         }
         if (peer.m_link.consumeControl() != NI_OK) { close(id, NI_INVALID_STATE); return; }
         peer.m_controlBlockedSince = UINT64_MAX;
-        const int32_t advanced = peer.m_closed ? peer.m_link.drainInput(now) : peer.m_link.progress(now);
+        const int32_t advanced = peer.m_closed ? peer.m_link.drainInput(LinkTransportNow()) : peer.m_link.progress(now);
         if (advanced < 0) { close(id, advanced); return; }
     }
     NetInterfaceFrame deferred = {};
@@ -196,13 +238,21 @@ void NetLinkTransportState::pump(uint64_t id, NetLinkTransportPeer& peer)
     // when the control loop stopped because its per-poll budget was exhausted.
     for (uint32_t step = 0; step < m_stepBudget && controlPending != NI_READY && !peer.m_closing && !m_stopping; ++step)
     {
+        if (!advanceDrain(id, peer)) { return; }
         NetInterfaceTunnelRecord record = {};
         const int32_t ready = peer.m_link.peekRecord(record);
         if (ready < 0) { close(id, ready); return; }
         if (ready != NI_READY) { break; }
+        // 首次拒绝才启动计时；后续重试在调用监听者前结算同一队首期限。
+        if (peer.m_recordBlockedSince != UINT64_MAX &&
+            backpressureExpired(LinkTransportNow(), peer.m_recordBlockedSince))
+        {
+            close(id, NI_TIMEOUT);
+            return;
+        }
         if (!m_listener->onLinkRecord(id, record))
         {
-            if (backpressureExpired(now, peer.m_recordBlockedSince)) { close(id, NI_TIMEOUT); return; }
+            if (backpressureExpired(LinkTransportNow(), peer.m_recordBlockedSince)) { close(id, NI_TIMEOUT); return; }
             break;
         }
         if (peer.m_link.consumeRecord() != NI_OK) { close(id, NI_INVALID_STATE); return; }

@@ -7,9 +7,6 @@
 #include <chrono>
 #include <cstring>
 
-// 同目录临时名称在目标路径后追加标记和十六进制随机数。
-static const char DirectoryTemporaryMarker[] = ".tmp.";
-static const uint32_t DirectoryRandomBytes = 16;
 // 文件后端没有执行循环通知接口，等待完成或容量时采用有限补查。
 static const uint32_t kDirectoryFilePollMs = 100;
 
@@ -44,20 +41,13 @@ uint64_t NetGatewayDirectoryStore::utc()
         std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
-int32_t NetGatewayDirectoryStore::load(const std::string& path, std::vector<NetInterfaceDirectoryPoint>& points)
-{
-    (void)path;
-    (void)points;
-    return NI_NOT_SUPPORTED;
-}
-
 int32_t NetGatewayDirectoryStore::open(const std::string& path, NetInterfaceEntropyFunction entropy, void* context)
 {
     if (!stopped())
     {
         return NI_INVALID_STATE;
     }
-    if (path.empty() || path.size() > 4096 || CStringManager::boundedLength(path.c_str(), path.size()) != path.size())
+    if (path.empty() || path.size() > kNetGatewayCachePathBytes || CStringManager::boundedLength(path.c_str(), path.size()) != path.size())
     {
         return NI_INVALID_ARGUMENT;
     }
@@ -82,6 +72,7 @@ int32_t NetGatewayDirectoryStore::open(const std::string& path, NetInterfaceEntr
         m_state->m_file = 0;
         m_state->m_length = 0;
         m_state->m_lastWrite = 0;
+        m_state->m_writeAttempted = false;
         m_state->m_result = NI_OK;
         m_state->m_loadedReady = false;
         NetExecution::progress();
@@ -154,7 +145,7 @@ int32_t NetGatewayDirectoryStore::queue(const NetInterfaceDirectoryNodeData* poi
     }
     try
     {
-        if (m_state->m_path.size() > 4096 - (sizeof(DirectoryTemporaryMarker) - 1) - 2 * DirectoryRandomBytes)
+        if (m_state->m_path.size() > kNetGatewayCacheWritablePathBytes)
         {
             return NI_INVALID_ARGUMENT;
         }
@@ -172,7 +163,7 @@ int32_t NetGatewayDirectoryStore::queue(const NetInterfaceDirectoryNodeData* poi
             if (m_state->m_phase == NET_CACHE_IDLE)
             {
                 // 同轮空闲 poll 之后仍可接纳新快照；覆盖只更换正文，不延长原写入期限。
-                const uint64_t elapsed = m_state->m_lastWrite == 0 ? m_state->m_writeIntervalMs :
+                const uint64_t elapsed = !m_state->m_writeAttempted ? m_state->m_writeIntervalMs :
                     DirectoryStoreNow() - m_state->m_lastWrite;
                 NetExecution::deadline(m_state->m_writeIntervalMs, elapsed);
             }
@@ -362,13 +353,14 @@ int32_t NetGatewayDirectoryStore::poll()
         const uint64_t now = DirectoryStoreNow();
         if (m_state->m_phase == NET_CACHE_IDLE && !m_state->m_pending.empty())
         {
-            if (m_state->m_lastWrite != 0 && now - m_state->m_lastWrite < m_state->m_writeIntervalMs)
+            if (m_state->m_writeAttempted && now - m_state->m_lastWrite < m_state->m_writeIntervalMs)
             {
                 NetExecution::deadline(m_state->m_writeIntervalMs, now - m_state->m_lastWrite);
                 return m_state->m_result;
             }
             m_state->m_lastWrite = now;
-            uint8_t random[DirectoryRandomBytes] = {};
+            m_state->m_writeAttempted = true;
+            uint8_t random[kNetGatewayCacheRandomBytes] = {};
             const int32_t entropy = m_state->m_entropy == nullptr ? NetHostSocket::randomBytes(random, sizeof(random)) :
                 NetInterface::entropyBytes(m_state->m_entropy, m_state->m_context, random, sizeof(random));
             if (entropy != NI_OK)
@@ -378,7 +370,7 @@ int32_t NetGatewayDirectoryStore::poll()
                 return entropy;
             }
             const char* hex = "0123456789abcdef";
-            m_state->m_temporary = m_state->m_path + DirectoryTemporaryMarker;
+            m_state->m_temporary = m_state->m_path + kNetGatewayCacheTemporaryMarker;
             for (uint32_t index = 0; index < sizeof(random); ++index)
             {
                 m_state->m_temporary.push_back(hex[random[index] >> 4]);

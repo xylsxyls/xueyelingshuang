@@ -18,6 +18,30 @@ NetPeerNetSender& NetPeerNetSender::instance()
     return s_instance;
 }
 
+int32_t NetPeerNetSender::pollGatewayControl()
+{
+    return NI_OK;
+}
+
+int32_t NetPeerNetSender::controlGateway(NetSenderGatewayControl action)
+{
+    switch (action)
+    {
+    case NET_SENDER_GATEWAY_START:
+    case NET_SENDER_GATEWAY_REPLACE:
+    case NET_SENDER_GATEWAY_STOP:
+    case NET_SENDER_GATEWAY_DETACH:
+    case NET_SENDER_GATEWAY_DESTROY:
+    {
+        return NI_OK;
+    }
+    default:
+    {
+        return NI_INVALID_ARGUMENT;
+    }
+    }
+}
+
 int32_t NetPeerNetSender::createClient(NetPeerSenderState*& client)
 {
     return NetPeer::instance().createClient(client);

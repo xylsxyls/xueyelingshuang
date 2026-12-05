@@ -6,6 +6,16 @@
 #include <cstddef>
 #include <emscripten/emscripten.h>
 
+extern "C" EMSCRIPTEN_KEEPALIVE int32_t netPeerWasmControlGateway(int32_t action)
+{
+    return NetSender::instance().controlGateway(static_cast<NetSenderGatewayControl>(action));
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int32_t netPeerWasmPollGatewayControl(void)
+{
+    return NetSender::instance().pollGatewayControl();
+}
+
 /** 为JS运行环境配置客户端备用入口；属于NetPeer宿主配置，不实现业务协议
 @param [in] handle 本模块C门面创建的客户端
 @param [in] seeds 可空的网关列表，调用期间借用
@@ -621,7 +631,12 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         // 线程：仅所属JS执行者提交，可在回调中调用；禁止跨Worker共享实例或句柄。
         closeGateway(reason = 0) {
             const state = senderStates.get(this);
-            // 关闭只推进生命周期，保留此前的准备、配置或业务提交诊断。
+            // ABI只接收有符号32位关闭原因；拒绝隐式转换并保留调用方对连接的所有权。
+            if (!integer(reason, -2147483648, 2147483647)) {
+                this._record(-1);
+                return;
+            }
+            // 有效关闭只推进生命周期，保留此前的准备、配置或业务提交诊断。
             if (state.handle) module._netPeerSenderClientClose(state.handle, reason);
         }
         // 线程：仅所属JS执行者提交，可在回调中调用；禁止跨Worker共享实例或句柄。
@@ -829,10 +844,7 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
                 } catch (error) { recordFault(host, -5); }
             };
             const discardInput = host => {
-                if (host.drainTimer !== null) {
-                    clearTimeout(host.drainTimer);
-                    host.drainTimer = null;
-                }
+                host.drainDeadline = null;
                 for (let at = host.eventHead; at < host.events.length; ++at) {
                     if (host.events[at].kind === 'data') this.inputPool.release(host.events[at].bytes);
                 }
@@ -851,7 +863,7 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
                     if (this.nextHost >= 0x7fffffff) return -1;
                     const host = { id: ++this.nextHost, observer: Number(observer), connected, data, writable, closed, socket: null,
                         scratch: 0, events: [], eventHead: 0, connectedQueued: false, writablePending: false, writableQueued: false,
-                        drainTimer: null, drainExpired: false,
+                        drainDeadline: null,
                         started: false, ready: false, paused: false, ended: false, closeReported: false, dead: false, stopping: false, polling: false, fault: 0 };
                     try {
                         host.scratch = allocate(16384);
@@ -878,17 +890,16 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
                         if (host.fault) { fail(host, host.fault); return 0; }
                         for (let step = 0; !host.fault && step < this.hostEventBudget && host.eventHead < host.events.length; ++step) {
                             const event = host.events[host.eventHead];
-                            if (event.kind === 'data' && host.paused && !host.stopping) {
-                                // EOF 已是最后一个事件。期限内保持顺序，超时才丢弃无法交付的尾部。
-                                if (host.ended) {
-                                    if (host.drainExpired) {
-                                        const eof = host.events[host.events.length - 1];
-                                        fail(host, eof.reason || -6);
-                                        break;
-                                    } else if (host.drainTimer === null) {
-                                        host.drainTimer = setTimeout(() => { host.drainExpired = true; }, this.hostDrainTimeoutMs);
-                                    }
+                            if (event.kind === 'data' && host.ended && !host.stopping) {
+                                // 第一次暂停尾部时固定截止；恢复读取或上一条回调耗时都不能延长期限。
+                                if (host.drainDeadline === null && host.paused) host.drainDeadline = performance.now() + this.hostDrainTimeoutMs;
+                                if (host.drainDeadline !== null && performance.now() >= host.drainDeadline) {
+                                    const eof = host.events[host.events.length - 1];
+                                    fail(host, eof.reason || -6);
+                                    break;
                                 }
+                            }
+                            if (event.kind === 'data' && host.paused && !host.stopping) {
                                 if (host.writablePending) {
                                     host.writablePending = false;
                                     notify(host, host.writable, 1n);
@@ -1160,6 +1171,12 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
             return [now >>> 0, Math.floor(now / 4294967296)];
         }
 
+        // 异步返回和网络输入均先采样；不能依赖可能被宿主推迟的空闲定时器。
+        checkProgress() {
+            const now = this.time();
+            return this.check(this.module._netPeerFileFlowProgress(this.handle, now[0], now[1]));
+        }
+
         // 将文件偏移的低高位重组为宿主可精确表示的整数。
         safeOffset(low, high) {
             const value = low + high * 4294967296;
@@ -1176,6 +1193,8 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
             if (!bytes || bytes.length > 65624) throw new Error('File frame exceeds budget');
             this.module.HEAPU32.set([frame.kind, frame.product, frame.requestLow, frame.requestHigh, frame.type, bytes.length], this.memory / 4);
             this.module.HEAPU8.set(bytes, this.memory + 320);
+            try { this.checkProgress(); }
+            catch (error) { this.cancel(this.ioFailure(error)); return true; }
             const result = this.module._netPeerWasmFileFlowAccept(this.handle, this.memory, this.memory + 320);
             // 原生协议已成功，但宿主可能仍在等待最终 ACK 可写或文件关闭。消费同流迟到帧。
             // 这里的 NOT_FOUND 也可能是失败原因；仅成功终态可忽略，终态查询不推进时钟。
@@ -1208,12 +1227,20 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
             if (!this.closed && this.timer === null) this.timer = setTimeout(() => { this.timer = null; this.poll(); }, this.pollIntervalMs);
         }
 
-        // 串行发起宿主异步工作，成功时把结果交给完成函数。
-        job(work, completed) {
+        // 串行发起宿主异步工作；release在借用结束或尚未启动就取消时统一释放准备好的副本。
+        job(work, completed, release) {
             this.busy = true;
-            Promise.resolve().then(work).then(value => {
-                if (!this.closed) completed(value);
+            Promise.resolve().then(() => {
+                if (this.closed) return;
+                this.checkProgress();
+                return work();
+            }).then(value => {
+                if (!this.closed) {
+                    this.checkProgress();
+                    completed(value);
+                }
             }).catch(error => { this.cancel(this.ioFailure(error)); }).finally(() => {
+                if (release) release();
                 this.busy = false;
                 if (this.closed) { this.closeFinished(); return; }
                 try { this.client.schedulePump(); }
@@ -1279,22 +1306,24 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
                         const bytes = this.module.HEAPU8.slice(pointer, pointer + fields[2]);
                         const offset = this.safeOffset(fields[0], fields[1]);
                         this.job(async () => {
-                            try {
-                                for (let at = 0; at < bytes.length && !this.closed; at += this.maxWriteBytes) {
-                                    await this.io.write(offset + at, bytes.subarray(at, at + this.maxWriteBytes));
-                                }
-                                if (!this.closed) await this.io.flush();
-                            } finally { bytes.fill(0); }
+                            for (let at = 0; at < bytes.length && !this.closed; at += this.maxWriteBytes) {
+                                await this.io.write(offset + at, bytes.subarray(at, at + this.maxWriteBytes));
+                                if (!this.closed) this.checkProgress();
+                            }
+                            if (!this.closed) await this.io.flush();
                         }, () => {
                             this.check(this.module._netPeerFileFlowWritten(this.handle, fields[0], fields[1], fields[2], 0));
-                        });
+                        }, () => { bytes.fill(0); });
                     } else if (this.module._netPeerFileFlowTakeCommit(this.handle) === 2) {
                         this.job(async () => {
                             await this.io.flush();
                             if (this.closed) return;
+                            this.checkProgress();
                             this.closeStarted = true;
                             await this.io.close();
                             if (this.closed) return;
+                            this.checkProgress();
+                            // 已完成重命名的文件不回滚；迟到完成只改变本流的终态。
                             await this.io.commit();
                         }, () => {
                             this.check(this.module._netPeerFileFlowCommitted(this.handle, 0));
@@ -1410,6 +1439,12 @@ EM_JS(void, NetPeerInstallJsBindings, (const uint32_t* layout, const uintptr_t* 
         }
         // 取得当前模块的统一发送入口。
         static instance() { return senderEntry; }
+        // 接受网关控制命令，保留原生提供方的参数检查及返回值。
+        controlGateway(action) {
+            return integer(action, -2147483648, 2147483647) ? module._netPeerWasmControlGateway(action) : -1;
+        }
+        // 推进提供方级别的网关控制，无需客户端句柄。
+        pollGatewayControl() { return module._netPeerWasmPollGatewayControl(); }
         // 唯一JS执行者创建工作对象；不创建线程、不启动连接，随后prepareGateway
         createClient(runtime, listener) { return new NetSenderClient(runtime, listener); }
         // 成功后调用方丢弃client；失败保留，等待异步发送和回调收敛后重试

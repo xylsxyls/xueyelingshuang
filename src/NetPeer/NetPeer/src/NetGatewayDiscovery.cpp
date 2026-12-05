@@ -186,6 +186,12 @@ bool NetGatewayDiscovery::onLinkControl(uint64_t peer, const NetInterfaceFrame& 
     if (m_state->m_closed || peer != m_state->m_peer) { return true; }
     if (frame.m_kind != NI_RESPONSE || frame.m_productId != 0 || frame.m_messageType != NI_GATEWAY_DISCOVER ||
         frame.m_requestId != m_state->m_waiting || m_state->m_waiting == 0) { m_state->m_link->close(peer, NI_PROTOCOL_ERROR); return true; }
+    // 链路先派发已接纳输入；迟到的合法应答也必须在解析、替换目录及缓存排队前拒绝。
+    if (DiscoveryNow() - m_state->m_sentAt >= m_state->m_config.m_responseMs)
+    {
+        m_state->m_link->close(peer, NI_TIMEOUT);
+        return true;
+    }
     NetDirectorySnapshot snapshot;
     std::vector<NetInterfaceDirectoryNodeData> points;
     const int32_t parsed = snapshot.parse(frame.m_payload, frame.m_payloadSize);

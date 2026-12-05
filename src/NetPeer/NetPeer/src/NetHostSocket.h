@@ -6,6 +6,9 @@
 
 class NetHostSocketState;
 
+// 所属执行者查询独占拨号宿主的在途写，返回0写完、1待写、负数失效。
+typedef int32_t (*NetHostDialOutputPending)(void* instance, uint64_t peer);
+
 // 单执行者的原始字节观察者，所有事件只由poll/shutdown交付
 class NetPeerAPI NetHostSocketListener
 {
@@ -63,6 +66,12 @@ public:
     @return OK或INVALID_ARGUMENT/INVALID_STATE；成功后不能更换，不存放会话状态
     */
     static int32_t configureDefault(const NetHostFunctions& functions);
+
+    /** 在同一次启动登记中绑定默认字节宿主及其可选写完成查询
+    @param [in] functions,pending 完整 v1 表及与该表 create 实例配套的拨号待写查询；空查询表示未提供
+    @return NI_OK或配置/生命周期错误
+    */
+    static int32_t configureDefault(const NetHostFunctions& functions, NetHostDialOutputPending pending);
 
     /** 查询启动前已选择的默认传输能力，不创建实例
     @param [in] server true查询监听，false查询主动连接
@@ -164,6 +173,25 @@ public:
     */
     static int32_t randomBytes(uint8_t* output, uint32_t size);
 
+
+    /** 查询已接纳但尚未派发的输入，供同执行者运输层维护输入与 EOF 顺序
+    @param [in] peer 当前连接号；未知连接返回 false
+    @return 输入事件仍在派发队列时为 true，不消费事件
+    */
+    bool pendingInput(uint64_t peer) const;
+
+    /** 查询尚未派发的关闭事件，供同执行者运输层保留宿主终态
+    @param [in] peer 当前连接号；未知连接返回 false
+    @return 关闭事件仍在派发队列时为 true，不消费事件
+    */
+    bool pendingClose(uint64_t peer) const;
+
+    /** 使用与当前字节宿主配套的查询确认拨号输出是否完成
+    @param [in] peer 当前实例的独占拨号连接号；所属执行者串行调用
+    @return NI_OK 已写完、NI_READY 在途、NI_INVALID_STATE 失效、NI_NOT_SUPPORTED 无配套查询
+    */
+    int32_t dialOutputState(uint64_t peer) const;
+
 private:
     /** 禁止复制宿主所有权
     @param [in] other 原实例
@@ -179,5 +207,4 @@ private:
 private:
     // 独占事件队列和宿主，跨边界不暴露STL
     NetHostSocketState* m_state;
-    friend class NetHostSocketState;
 };

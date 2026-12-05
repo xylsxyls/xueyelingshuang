@@ -47,7 +47,7 @@ extern "C"
     */
     NET_PEER_C_EXPORT NetPeerAPI int32_t netSenderClientCreate(const NetInterfaceClientCallbacks* callbacks, NetSenderClientHandle* handle);
 
-    /** 连接前配置公开RPC类型白名单；动态存储，0清空，默认不压缩。
+    /** 连接前配置公开RPC类型白名单；动态存储，0清空，默认不压缩
     线程：由唯一生命周期owner串行调用，不与本对象其他接口并发；禁止在协议回调中调用
     @param [in] handle 有效发送器句柄
     @param [in] types 公开RPC类型数组，调用时复制；count为0可为空

@@ -6,6 +6,7 @@
 #include "NetInterface/NetInterfaceAPI.h"
 
 NetHostFunctions NetHostSocketState::m_default = {};
+NetHostDialOutputPending NetHostSocketState::m_dialPending = nullptr;
 bool NetHostSocketState::m_configured = false;
 
 NetHostSocketPeer::NetHostSocketPeer() :
@@ -71,12 +72,6 @@ bool NetHostSocketState::validListen(const char* address, uint32_t port, uint32_
 bool NetHostSocketState::validConnect(const char* address, uint32_t port)
 {
     return address != nullptr && address[0] != 0 && port > 0 && port <= 65535;
-}
-
-bool NetHostSocketState::pending(const NetHostSocket& socket, uint64_t peer, NetHostEventKind kind)
-{
-    const auto found = socket.m_state->m_peers.find(peer);
-    return found != socket.m_state->m_peers.end() && found->second->m_events[kind].m_queued;
 }
 
 int32_t NetHostSocketState::start(NetHostSocketListener* listener, bool server)

@@ -44,8 +44,8 @@ public:
     */
     NetRelayPoolConfig();
 
-    /** 校验每轮记录数、启动和背压时限
-    @return 三个预算均为正数时返回true；物理池按实例创建时检查
+    /** 校验每轮记录数、启动/背压时限及四个物理池的配置，不分配池内存
+    @return 三个预算为正且数据/控制记录池与字节池配置有效返回true；实际分配仍可能失败
     */
     bool valid() const;
 };
@@ -75,6 +75,11 @@ public:
     /** 使用直连运输的默认连接池
     */
     NetDirectTransportConfig();
+
+    /** 核对本运输的宿主、连接及每会话输出池参数，不打开宿主
+    @return 各物理池模板均有效时返回 true
+    */
+    bool validPools() const;
 };
 
 // 管理运输的一次配置，服务连接和目录发现各自复制一份
@@ -98,6 +103,11 @@ public:
     /** 使用管理运输的默认连接池
     */
     NetLinkTransportConfig();
+
+    /** 核对宿主、中继、管理连接及其内部 TLS 池参数，不创建会话
+    @return 各物理池模板均有效时返回 true
+    */
+    bool validPools() const;
 };
 
 // 一条发现链路的轮询和缓存策略
@@ -121,7 +131,7 @@ public:
     uint32_t m_cacheWriteMs = 2000;
 
 public:
-    /** 核对发现调度期限和本实例管理运输的数值预算
+    /** 核对发现调度期限及管理运输数值预算
     @return 所有数值预算有效返回true，物理池在创建时验证
     */
     bool valid() const;
@@ -144,7 +154,7 @@ public:
     int32_t (*m_configure)(void*, NetClientSession&, NetSenderDispatch&) = nullptr;
 
 public:
-    /** 核对三条路径的数值预算，物理池在各自实际创建时验证
+    /** 核对三条路径的数值预算，物理池在所选运输的实际创建/validPools入口验证
     @return 所有数值预算有效返回true
     */
     bool valid() const;

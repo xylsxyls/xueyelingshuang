@@ -19,6 +19,8 @@ public:
 public:
     // 本代管理认证、控制帧与透明数据状态；只由所属poll执行者访问
     NetInterfaceLink m_link;
+    // 首次管理协议推进确定的总认证截止；零表示尚未推进，ready 后不再检查。
+    uint64_t m_handshakeDeadline;
     // 下层已报告连接就绪，允许推进管理握手
     bool m_connected;
     // 已向监听者报告本代认证就绪，防止重复通知
@@ -54,6 +56,13 @@ public:
     @return NI_OK或错误
     */
     int32_t configure(const NetInterfaceLinkOptions& options, NetLinkTransportListener* listener);
+
+    /** EOF后在监听者回调前结算Link固定排空期限
+    @param [in] id 当前连接号
+    @param [in,out] peer 当前Link，已结束则保持首次终态
+    @return true可以继续；false已标记关闭
+    */
+    bool advanceDrain(uint64_t id, NetLinkTransportPeer& peer);
 
     /** 推进单个代次，各阶段最多推进 m_stepBudget 步
     @param [in] id 代次

@@ -121,12 +121,6 @@ public:
     */
     static bool validConnect(const char* address, uint32_t port);
 
-    /** 检查宿主已接纳但因本轮预算尚未向运输交付的事件
-    @param [in] socket,peer,kind 本执行者的字节宿主、连接号和事件种类
-    @return 该事件仍在派发队列时为 true
-    */
-    static bool pending(const NetHostSocket& socket, uint64_t peer, NetHostEventKind kind);
-
     /** 接纳一次启动并建立宿主，失败不保留上层监听者
     @param [in] listener 借用至停止完成
     @param [in] server 是否监听
@@ -163,7 +157,7 @@ public:
     */
     bool queue(NetHostEventKind kind, uint64_t peer, int32_t reason, int32_t detail = 0);
 
-    /** 擦除活动回调输入，保留最多16KiB供下次交换
+    /** 擦除活动回调输入并归还缓冲池租约，重置借用状态
     */
     void clearInput();
 
@@ -207,6 +201,8 @@ public:
 public:
     // 进程启动时唯一写入，创建工作执行者后只读
     static NetHostFunctions m_default;
+    // 与默认字节宿主同批登记，成功后不可更换
+    static NetHostDialOutputPending m_dialPending;
     // 默认宿主成功配置后不允许更换
     static bool m_configured;
     // 完整复制的宿主表；context借用

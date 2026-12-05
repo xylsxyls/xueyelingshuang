@@ -111,6 +111,20 @@ public:
     */
     int32_t outputState(uint64_t peer) const;
 
+    /** 独占拨号运输停止生产后检查中继队列及实际宿主写完成状态，只在所属执行者调用
+    @param [in] peer 活动的拨号代次
+    @return NI_OK两层写完，NI_READY仍有待写，未登记宿主查询返回 NI_NOT_SUPPORTED，其他负数表示失效
+    */
+    int32_t dialOutputState(uint64_t peer) const;
+
+    /** 限制本代后续宿主写入的绝对期限，只允许保持或缩短
+    上层先停止接纳新业务；每次提交及合包回退前重验时钟，已交给宿主的字节不撤回。
+    @param [in] peer 当前可写代次，须由运输执行者串行调用
+    @param [in] deadline 与 NetInterface 单调时钟同基准的非零绝对毫秒，默认不设此限制
+    @return NI_OK 已保存，零期限为 NI_INVALID_ARGUMENT，代次非活动为 NI_INVALID_STATE
+    */
+    int32_t limitOutput(uint64_t peer, uint64_t deadline);
+
 private:
     /** 禁止复制独占运输状态
     @param [in] other 原实例

@@ -52,7 +52,26 @@ m_backpressureMs(5000)
 
 bool NetRelayPoolConfig::valid() const
 {
-    return m_stepBudget != 0 && m_startupMs != 0 && m_backpressureMs != 0;
+    // 构造和后续设置共用纯配置校验；非法物理池不能发布一个无法接入的监听。
+    return m_stepBudget != 0 && m_startupMs != 0 && m_backpressureMs != 0 &&
+        NetObjectPool<NetRelayTransportWrite>::validConfig(m_dataRecords) &&
+        NetObjectPool<NetRelayTransportWrite>::validConfig(m_controlRecords) &&
+        m_dataBytes.validPools() && m_controlBytes.validPools();
+}
+
+bool NetDirectTransportConfig::validPools() const
+{
+    return NetObjectPool<NetHostSocketPeer>::validConfig(m_host.m_peers) && m_host.m_input.validPools() &&
+        NetObjectPool<NetTransportPeer>::validConfig(m_peers) && m_connection.validPools();
+}
+
+bool NetLinkTransportConfig::validPools() const
+{
+    return NetObjectPool<NetHostSocketPeer>::validConfig(m_host.m_peers) && m_host.m_input.validPools() &&
+        NetObjectPool<NetLinkTransportPeer>::validConfig(m_peers) && m_link.validPools() &&
+        NetObjectPool<NetRelayTransportWrite>::validConfig(m_relay.m_controlRecords) &&
+        NetObjectPool<NetRelayTransportWrite>::validConfig(m_relay.m_dataRecords) &&
+        m_relay.m_controlBytes.validPools() && m_relay.m_dataBytes.validPools();
 }
 
 /** 核对链路及其中继、控制TLS的独立预算
@@ -61,7 +80,9 @@ bool NetRelayPoolConfig::valid() const
 */
 static bool ValidLinkConfig(const NetLinkTransportConfig& config)
 {
-    return config.m_host.m_eventBudget && config.m_stepBudget && config.m_backpressureMs && config.m_relay.valid() &&
+    // 聚合配置在选定运输之前只校验数值；各实例的物理池在对应创建/validPools入口校验。
+    return config.m_host.m_eventBudget && config.m_stepBudget && config.m_backpressureMs &&
+        config.m_relay.m_stepBudget && config.m_relay.m_startupMs && config.m_relay.m_backpressureMs &&
         config.m_link.m_pingIntervalMs &&
         config.m_link.m_pongTimeoutMs && config.m_link.m_drainTimeoutMs && config.m_link.m_controlStepBudget &&
         config.m_link.m_controlConnection.validCodecSettings();

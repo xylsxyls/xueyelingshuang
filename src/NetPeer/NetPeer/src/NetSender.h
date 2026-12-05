@@ -34,6 +34,20 @@ public:
     */
     static NetPeerNetSender& instance();
 
+    /** 控制进程外客户端网关；进程内提供方没有该进程，合法动作为空操作
+    本方法不创建线程、不改变任何现有会话、就绪状态或重连策略；关闭会话仍调用closeGateway。
+    保留统一业务调用形式，无需按手机、Wasm或桌面提供方编写条件分支。
+    @param [in] action 外部网关启动、覆盖、停止、解绑或销毁动作
+    @return 合法动作返回NI_OK；不在枚举范围内返回NI_INVALID_ARGUMENT
+    */
+    int32_t controlGateway(NetSenderGatewayControl action);
+
+    /** 唯一生命周期owner推进本模块创建的启动辅助进程，关闭client后仍可单独调用
+    @return NI_READY仍待移交/回收，NI_OK本模块无待处理启动，负数实际错误；进程内提供方恒NI_OK
+    @note 不代表业务ready或全机停止；卸载模块前须取得NI_OK。禁止与该模块其他生命周期调用并发
+    */
+    int32_t pollGatewayControl();
+
     /** 创建独立的静止客户端，不启动网络或线程
     线程：唯一生命周期owner创建；首次取得管理入口在启动生产者前完成
     @param [in,out] client 必须为空，成功转交对象；失败不覆盖非空输入

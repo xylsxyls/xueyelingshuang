@@ -23,6 +23,8 @@ public:
     uint32_t m_pendingOffset;
     // 初次TCP连接或EOF排空的开始时间
     uint64_t m_started;
+    // 首次 TLS 推进的绝对握手截止；零表示尚未推进，业务就绪后不再检查。
+    uint64_t m_tlsDeadline;
     // TCP已经建立
     bool m_connected;
     // onReady已经回报
@@ -63,6 +65,13 @@ public:
     @return 借用至执行者下一次推进，连接未创建或已进入关闭流程时返回空
     */
     NetInterfaceConnection* writableConnection(uint64_t id) const;
+
+    /** 在EOF排空期间用新鲜单调时间判断固定期限，到期立即标记关闭
+    @param [in] id 连接号
+    @param [in] peer 当前连接，只读取排空标志与起点
+    @return true已到期，false尚可继续或没有EOF
+    */
+    bool drainExpired(uint64_t id, const NetTransportPeer& peer);
 
     /** 推进一个连接，每轮最多推进 m_frameBudget 步；异常只关闭本连接
     @param [in] id 连接号
@@ -149,7 +158,7 @@ public:
     bool m_stopping;
     // 唯一执行者的poll重入守卫，不提供跨线程同步
     bool m_polling;
-    // 本轮 poll 采样的单调毫秒，用于连接握手和关闭期限
+    // 本轮单调毫秒；等待连接或EOF排空时重新采样，避免跨回调沿用旧时间
     uint64_t m_now;
     // 每条连接每轮最多推进的步数，每步最多交付一帧
     uint32_t m_frameBudget;

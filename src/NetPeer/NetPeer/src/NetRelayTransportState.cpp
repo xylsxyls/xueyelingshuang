@@ -27,7 +27,8 @@ m_outputHead(nullptr),
 m_outputTail(nullptr),
 m_inputOffset(0),
 m_started(now),
-m_blockedSince(0),
+m_outputDeadline(0),
+m_blockedSince(UINT64_MAX),
 m_phase(NET_RELAY_CONNECTING),
 m_paused(false),
 m_closed(false),
@@ -153,7 +154,11 @@ void NetRelayTransportState::close(uint64_t id, int32_t reason)
         return;
     }
     found->second->m_phase = NET_RELAY_CLOSING;
-    found->second->m_reason = reason;
+    // 已收到的宿主失败属于本代首次终态；后续排空超时或尾部错误不能改写它
+    if (!found->second->m_closed || found->second->m_reason == NI_OK)
+    {
+        found->second->m_reason = reason;
+    }
     m_channel.close(id, reason);
 }
 
@@ -180,6 +185,12 @@ void NetRelayTransportState::onConnected(uint64_t id)
         NetRelayTransportPeer& peer = *found->second;
         if (peer.m_phase != NET_RELAY_CONNECTING)
         {
+            return;
+        }
+        // 监听接纳没有主动拨号的等待期，只有既有拨号代次检查启动截止。
+        if (!m_server && now() - peer.m_started >= m_pools->m_startupMs)
+        {
+            close(id, NI_TIMEOUT);
             return;
         }
         peer.m_phase = NET_RELAY_CONNECTED;
@@ -258,10 +269,24 @@ void NetRelayTransportState::onClosed(uint64_t id, int32_t reason, int32_t detai
     }
 }
 
+bool NetRelayTransportState::expireOutput(uint64_t id, NetRelayTransportPeer& peer)
+{
+    if (peer.m_outputDeadline == 0) { return false; }
+    const uint64_t current = now();
+    if (current >= peer.m_outputDeadline)
+    {
+        close(id, NI_TIMEOUT);
+        return true;
+    }
+    NetExecution::deadline(peer.m_outputDeadline, current);
+    return false;
+}
+
 void NetRelayTransportState::pump(uint64_t id, NetRelayTransportPeer& peer)
 {
+    if (peer.m_phase != NET_RELAY_CLOSING && expireOutput(id, peer)) { return; }
     if (peer.m_phase == NET_RELAY_CLOSING || m_phase != NET_RELAY_ACTIVE ||
-        NetHostSocketState::pending(m_channel, id, NET_HOST_CLOSED))
+        m_channel.pendingClose(id))
     {
         return;
     }
@@ -287,6 +312,12 @@ void NetRelayTransportState::pump(uint64_t id, NetRelayTransportPeer& peer)
         int32_t result = peer.m_decoder.peek(record);
         if (result == NI_READY)
         {
+            // 已拒绝的队首必须先结算期限，再允许上层重新接纳。
+            if (peer.m_blockedSince != UINT64_MAX && now() - peer.m_blockedSince >= m_pools->m_backpressureMs)
+            {
+                close(id, NI_TIMEOUT);
+                break;
+            }
             const bool accepted = m_listener->onRelayRecord(id, record);
             if (peer.m_phase == NET_RELAY_CLOSING || m_phase != NET_RELAY_ACTIVE)
             {
@@ -295,7 +326,7 @@ void NetRelayTransportState::pump(uint64_t id, NetRelayTransportPeer& peer)
             if (!accepted)
             {
                 const uint64_t current = now();
-                if (peer.m_blockedSince == 0)
+                if (peer.m_blockedSince == UINT64_MAX)
                 {
                     peer.m_blockedSince = current;
                 }
@@ -316,7 +347,7 @@ void NetRelayTransportState::pump(uint64_t id, NetRelayTransportPeer& peer)
                 }
                 break;
             }
-            peer.m_blockedSince = 0;
+            peer.m_blockedSince = UINT64_MAX;
             peer.m_decoder.consume();
         }
         else if (result < 0)
@@ -404,6 +435,11 @@ void NetRelayTransportState::pump(uint64_t id, NetRelayTransportPeer& peer)
             count = 1;
             size = write.m_size;
         }
+        if (expireOutput(id, peer))
+        {
+            if (count > 1) { std::memset(m_batch.get(), 0, size); }
+            break;
+        }
         int32_t result = m_channel.write(id, data, size);
         if (count > 1)
         {
@@ -413,10 +449,11 @@ void NetRelayTransportState::pump(uint64_t id, NetRelayTransportPeer& peer)
             {
                 // 剩余容量可能容得下队首；不能因合并包过大使本可前进的连接停住。
                 count = 1;
+                if (expireOutput(id, peer)) { break; }
                 result = m_channel.write(id, write.m_bytes.data(), write.m_size);
             }
         }
-        if (NetHostSocket::isBackpressure(result) || (result < 0 && NetHostSocketState::pending(m_channel, id, NET_HOST_CLOSED)))
+        if (NetHostSocket::isBackpressure(result) || (result < 0 && m_channel.pendingClose(id)))
         {
             break;
         }
