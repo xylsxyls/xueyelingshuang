@@ -302,7 +302,7 @@ void NetSenderServiceGatewayState::pump(uint64_t id, NetSenderServiceGatewayClie
                 close(id, configured);
                 return;
             }
-            client.m_connection.configureCompact((fields[1] & 16) != 0);
+            if ((fields[1] & 16) != 0) { client.m_connection.configureCompact(true); }
             const uint64_t prepared = deliveryTime();
             if (prepared >= client.m_handshake->deadlineMs() || idleExpired(prepared))
             {

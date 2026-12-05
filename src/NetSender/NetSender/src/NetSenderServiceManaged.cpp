@@ -388,7 +388,7 @@ bool NetSenderServiceManaged::onFrame(uint64_t peer, const NetInterfaceFrame& fr
         if (result == NI_OK && NetInterface::monotonicMilliseconds() >= deadline) { result = NI_TIMEOUT; }
         if (result == NI_OK)
         {
-            result = m_internalChannel->configureCompact(1, (fields[1] & 16) != 0);
+            if ((fields[1] & 16) != 0) { result = m_internalChannel->configureCompact(1, true); }
         }
         if (m_internalClosing || m_stopping || m_closed) { return true; }
         if (result == NI_OK && NetInterface::monotonicMilliseconds() >= deadline) { result = NI_TIMEOUT; }
