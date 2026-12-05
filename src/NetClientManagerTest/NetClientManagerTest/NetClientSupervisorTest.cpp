@@ -209,7 +209,7 @@ std::string NetClientSupervisorTestSystem::sharedApplicationDataDirectory()
 
 std::string NetClientSupervisorTestSystem::joinPath(const std::string& base, const std::string& name)
 {
-    if (name == "NetClientManager1.1.exe" || name == "NetClientManager1.1")
+    if (name == "NetClientManager1.2.exe" || name == "NetClientManager1.2")
     {
         return CSystem::currentExecutablePathUtf8();
     }
@@ -217,9 +217,12 @@ std::string NetClientSupervisorTestSystem::joinPath(const std::string& base, con
 }
 
 #ifdef _WIN32
+// 仅手工启动子夹具模拟资源管理器启动后仍在 Windows 作业中的现场。
+static bool g_manualGuardInJob = false;
+
 int32_t NetClientSupervisorTestSystem::windowsProcessJobState()
 {
-    return 0;
+    return g_manualGuardInJob ? 1 : 0;
 }
 #endif
 
@@ -732,6 +735,9 @@ int NetClientControlAtomicTest::supervisorProcessEntry(bool guard, const std::ve
             options.push_back("--run-for-ms=30000");
         }
         if (arguments.size() == 3) { options.push_back("--replace"); }
+#ifdef _WIN32
+        g_manualGuardInJob = true;
+#endif
         const int result = command.run(options, signal);
         // POSIX的这一后续代码在bootstrap与fork后的Guard各执行一次；按完整身份区分回执。
         const uint32_t exitedPid = CSystem::currentProcessPid();

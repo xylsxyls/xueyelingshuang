@@ -107,7 +107,7 @@ static int TaskShutdown(bool loop)
 static int GuardCommands()
 {
     std::string output;
-    CHECK_TEST(Run("NetClientManagerGuard1.1", {"--help"}, output) == 0 &&
+    CHECK_TEST(Run("NetClientManagerGuard1.2", {"--help"}, output) == 0 &&
         output.find("NetClientManagerGuard") != std::string::npos &&
         output.find("--replace") != std::string::npos &&
         output.find("--stop") != std::string::npos &&
@@ -128,7 +128,7 @@ static int GuardCommands()
     for (const std::vector<std::string>& arguments : invalid)
     {
         output.clear();
-        CHECK_TEST(Run("NetClientManagerGuard1.1", arguments, output) == 2 &&
+        CHECK_TEST(Run("NetClientManagerGuard1.2", arguments, output) == 2 &&
             output.find("CLIENT_GATEWAY_READY") == std::string::npos &&
             output.find("CLIENT_GATEWAY_STOPPED") == std::string::npos);
     }
@@ -141,10 +141,10 @@ static int GuardCommands()
 static int Help()
 {
     std::string output;
-    CHECK_TEST(Run("NetClientManager1.1", {"--help"}, output) == 0 && output.find("NetClientManager") != std::string::npos &&
+    CHECK_TEST(Run("NetClientManager1.2", {"--help"}, output) == 0 && output.find("NetClientManager") != std::string::npos &&
         output.find("Guard-owned") != std::string::npos && output.find("--guard-birth") != std::string::npos &&
         output.find("--launch") != std::string::npos);
-    CHECK_TEST(Run("NetClientManagerGuard1.1", {"--help"}, output) == 0 &&
+    CHECK_TEST(Run("NetClientManagerGuard1.2", {"--help"}, output) == 0 &&
         output.find("--protocol=3") != std::string::npos && output.find("--cache-file") != std::string::npos);
     return 0;
 }
@@ -159,7 +159,7 @@ static int Reject()
         {"--legacy"}, {"--protocol=3", "--port=0"}, {"--protocol=3", "--authority=unused"},
         {"--guard-pid=0", "--guard-birth=1", "--launch=1"}})
     {
-        CHECK_TEST(Run("NetClientManager1.1", arguments, text) == 2 &&
+        CHECK_TEST(Run("NetClientManager1.2", arguments, text) == 2 &&
             text.find("Missing or invalid Guard launch identity") != std::string::npos &&
             text.find("CLIENT_GATEWAY_STARTED") == std::string::npos);
     }
@@ -167,11 +167,11 @@ static int Reject()
         {"--legacy"}, {"--protocol=3", "--port=0"}, {"--protocol=3", "--authority=unused"},
         {"--protocol=9"}, {"--protocol=3", "--port=65536"}})
     {
-        CHECK_TEST(Run("NetClientManagerGuard1.1", arguments, text) == 2 &&
+        CHECK_TEST(Run("NetClientManagerGuard1.2", arguments, text) == 2 &&
             text.find("CLIENT_GATEWAY_BOUND") == std::string::npos);
     }
 #ifndef _WIN32
-    CHECK_TEST(Run("NetClientManagerGuard1.1", {"--install-autostart"}, text) == 2);
+    CHECK_TEST(Run("NetClientManagerGuard1.2", {"--install-autostart"}, text) == 2);
 #endif
     return 0;
 }
@@ -621,25 +621,25 @@ bool ClientTestGuiImage(const std::string& executable)
 static int GuardExecutable()
 {
     const std::string manager = CSystem::joinPath(CSystem::GetName(CSystem::currentExecutablePathUtf8(), 4),
-        "NetClientManager1.1.exe");
+        "NetClientManager1.2.exe");
     CHECK_TEST(CSystem::fileExists(CStringManager::Utf8ToUnicode(manager)));
-    const std::string guard = CSystem::joinPath(CSystem::GetName(manager, 4), "NetClientManagerGuard1.1.exe");
+    const std::string guard = CSystem::joinPath(CSystem::GetName(manager, 4), "NetClientManagerGuard1.2.exe");
     CHECK_TEST(ClientTestGuiImage(manager) && ClientTestGuiImage(guard) && !ClientTestGuiImage(CSystem::currentExecutablePathUtf8()));
     std::string output;
-    CHECK_TEST(Run("NetClientManager1.1", {"--watch-parent=1"}, output) == 2 &&
+    CHECK_TEST(Run("NetClientManager1.2", {"--watch-parent=1"}, output) == 2 &&
         output.find("Missing or invalid Guard launch identity") != std::string::npos);
-    CHECK_TEST(Run("NetClientManagerGuard1.1", {"--help"}, output) == 0 &&
+    CHECK_TEST(Run("NetClientManagerGuard1.2", {"--help"}, output) == 0 &&
         output.find("--replace") != std::string::npos && output.find("--registration") != std::string::npos);
     for (const std::string& value : {"", "0", "-1", "12x", "2147483648", "42949672960"})
     {
-        CHECK_TEST(Run("NetClientManagerGuard1.1", {"--watch-parent=" + value}, output) == 2);
+        CHECK_TEST(Run("NetClientManagerGuard1.2", {"--watch-parent=" + value}, output) == 2);
     }
     for (const std::vector<std::string>& options : std::vector<std::vector<std::string>>{
         {"--background"}, {"--daemon"}, {"--daemon", "--destroy"}, {"--replace", "--supervised"},
         {"--stop"}, {"--stop", "--replace"}, {"--business-pid=4294967296"},
         {"--business-pid=2147483647", "--business-identity=0", "--request-id=dead"}})
     {
-        CHECK_TEST(Run("NetClientManagerGuard1.1", options, output) == 2 &&
+        CHECK_TEST(Run("NetClientManagerGuard1.2", options, output) == 2 &&
             output.find("CLIENT_GATEWAY_BOUND") == std::string::npos);
     }
     // Guard必须拥有伴随Manager产物；缺件在打开控制页或创建进程前失败。
@@ -648,7 +648,7 @@ static int GuardExecutable()
     const std::string owned = CSystem::joinPath(CSystem::GetName(manager, 4), "guard-layout-" + token);
     const std::wstring directory = CStringManager::Utf8ToUnicode(owned);
     CHECK_TEST(CreateDirectoryW(directory.c_str(), nullptr));
-    const std::string host = CSystem::joinPath(owned, "NetClientManagerGuard1.1.exe");
+    const std::string host = CSystem::joinPath(owned, "NetClientManagerGuard1.2.exe");
     const std::wstring hostPath = CStringManager::Utf8ToUnicode(host);
     const bool copied = CopyFileW(CStringManager::Utf8ToUnicode(guard).c_str(), hostPath.c_str(), TRUE) != FALSE;
     const int layout = copied ? PlatformTest::runDesktopProcess({host, "--protocol=3", "--address=127.0.0.1", "--port=1",

@@ -64,8 +64,8 @@ public:
     static std::string joinPath(const std::string& base, const std::string& name);
 
 #ifdef _WIN32
-    /** 仅隔离Guard入口测试允许保留父测试Job，独立性API由真实Job边界用例单独验证
-    @return 测试策略0；生产入口不使用此替换
+    /** 模拟手工 Guard 子进程仍属于桌面作业；实际系统作业隔离由独立边界用例验证
+    @return 手工 Guard 子夹具返回1，其他隔离夹具返回0
     */
     static int32_t windowsProcessJobState();
 #endif

@@ -192,7 +192,7 @@ bool NetClientGuardUseTest::prepare(bool sender, bool actors)
     {
         return false;
     }
-    m_guard = CSystem::joinPath(absoluteBin, "NetClientManagerGuard1.1");
+    m_guard = CSystem::joinPath(absoluteBin, "NetClientManagerGuard1.2");
 #ifdef _WIN32
     m_guard += ".exe";
 #endif
@@ -339,7 +339,7 @@ static pid_t GuardUseImageGroup(uint32_t pid, uint64_t birth, const std::string&
 bool NetClientGuardUseTest::ownsRuntime()
 {
 #ifdef _WIN32
-    std::string manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_guard), "NetClientManager1.1.exe");
+    std::string manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_guard), "NetClientManager1.2.exe");
     uint32_t guards = 0, managers = 0;
     for (size_t index = 0; index < m_commands.size() + m_businesses.size(); ++index)
     {
@@ -367,7 +367,7 @@ bool NetClientGuardUseTest::ownsRuntime()
     }
     return guards == 1 && managers == 1;
 #else
-    const std::string manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_guard), "NetClientManager1.1");
+    const std::string manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_guard), "NetClientManager1.2");
     const pid_t guardGroup = GuardUseImageGroup(m_guardPid, m_guardIdentity, m_guard);
     const pid_t managerGroup = GuardUseImageGroup(m_managerPid, m_managerIdentity, manager);
     if (guardGroup <= 0 || managerGroup != guardGroup) { return false; }
@@ -853,7 +853,7 @@ bool NetClientGuardUseTest::observeSenderRuntime()
     NetSenderGatewaySupervisor control;
     if (control.open(false) != NI_OK) { return false; }
 #ifdef _WIN32
-    const std::string manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_guard), "NetClientManager1.1.exe");
+    const std::string manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_guard), "NetClientManager1.2.exe");
 #endif
     const uint64_t begin = CSystem::monotonicMilliseconds();
     while (CSystem::monotonicMilliseconds() - begin < 10000)
@@ -1509,7 +1509,7 @@ int NetClientGuardUseTest::runColdService(bool performance, bool waitCpu, bool c
             NetTestProcess* owned = fixture.m_commands.back().get();
             return owned->start(path, arguments, log) ? owned : nullptr;
         };
-        NetTestProcess* proof = launch("cold-server-proof", "NetServerManager1.1", {"--fixture-selfcheck"});
+        NetTestProcess* proof = launch("cold-server-proof", "NetServerManager1.2", {"--fixture-selfcheck"});
         int32_t code = -1;
         std::string output;
         passed = proof != nullptr && proof->wait(5000, code) == 1 && code == 0 && proof->output(output) &&
@@ -1520,7 +1520,7 @@ int NetClientGuardUseTest::runColdService(bool performance, bool waitCpu, bool c
         fixture.m_files.insert(fixture.m_files.end(), {serverStop, serviceStop, barrier});
         if (passed)
         {
-            server = launch("cold-server", "NetServerManager1.1", {"--listen=127.0.0.1", "--advertise=127.0.0.1",
+            server = launch("cold-server", "NetServerManager1.2", {"--listen=127.0.0.1", "--advertise=127.0.0.1",
                 "--port=0", "--identity-directory=" + fixture.m_directory, "--seeds=127.0.0.1:1",
                 "--stop-file=" + serverStop, performance ? "--run-for-ms=180000" : "--run-for-ms=60000"});
             std::string line;
