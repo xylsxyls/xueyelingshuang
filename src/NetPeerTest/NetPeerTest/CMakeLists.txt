@@ -19,7 +19,8 @@ else()
         list(APPEND system_libraries "-framework Security")
     endif()
 endif()
-build_sdk_test(NetPeerTest PROJECTS NetPeer NetInterface NetChannel CStringManager Compress ProtoMessageManager Variant CEncodeDecode LockFreeQueue LockFreeHashMap
+build_sdk_test(NetPeerTest PROJECTS NetPeer NetInterface NetChannel CStringManager Compress ProtoMessageManager Variant CEncodeDecode
+    HEADER_PROJECTS LockFreeQueue LockFreeHashMap
     ARCHIVES ${vendors} SYSTEM_LIBRARIES ${system_libraries})
 target_sources(NetPeerTest PRIVATE NetPeerSenderCEntry.c)
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" net_peer_processor)
@@ -32,8 +33,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (net_peer_processor MATCHES "^(arm|aar
 endif()
 option(NET_PEER_SERVICE_FIXTURE "Build the native isolated service identity generator" OFF)
 if(NET_PEER_SERVICE_FIXTURE)
-    include("${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/service_fixture/NetPeerServiceFixture.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManagerTest/service_fixture/NetPeerServiceFixture.cmake")
     target_compile_features(NetPeerServiceFixture PRIVATE cxx_std_11)
+    if(MINGW)
+        target_link_options(NetPeerServiceFixture PRIVATE -municode)
+    endif()
     set_property(TARGET NetPeerServiceFixture PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:DebugDLL>")
     get_target_property(fixture_includes NetPeerTest INCLUDE_DIRECTORIES)
     get_target_property(fixture_directories NetPeerTest LINK_DIRECTORIES)
@@ -43,7 +47,8 @@ if(NET_PEER_SERVICE_FIXTURE)
     target_link_libraries(NetPeerServiceFixture PRIVATE ${fixture_libraries})
     if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME NetPeerServiceFixtureOutputs COMMAND "${CMAKE_COMMAND}"
-            "-DFIXTURE=$<TARGET_FILE:NetPeerServiceFixture>" -P "${CMAKE_CURRENT_SOURCE_DIR}/NetPeerServiceFixtureOutputs.cmake")
+            "-DFIXTURE=$<TARGET_FILE:NetPeerServiceFixture>" "-DTEST_CA=${fixture_dir}/ca.pem"
+            "-DOPENSSL=${NET_PEER_FIXTURE_OPENSSL}" -P "${CMAKE_CURRENT_SOURCE_DIR}/NetPeerServiceFixtureOutputs.cmake")
     endif()
 endif()
 

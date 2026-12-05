@@ -176,6 +176,8 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.h" />
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.inl" />
     <ClInclude Include="NetPeerTest.h" />
     <UpToDateCheckInput Include="$(NetPeerFixtureSource)" />
   </ItemGroup>

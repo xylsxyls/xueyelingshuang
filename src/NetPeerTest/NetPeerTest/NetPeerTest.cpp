@@ -1,5 +1,6 @@
 ﻿#include "NetPeerTest.h"
 #include "NetSender/NetSenderAPI.h"
+#include "../../NetGatewayTest/NetGatewayTest/NetSenderControlTest.h"
 #include "NetPeer/NetPeerClientState.h"
 #include <algorithm>
 #include <memory>
@@ -797,9 +798,10 @@ static int LinkBudgets()
     ObservePool(cfg.m_service.m_host.m_peers, serviceRaw);
     ObservePool(cfg.m_discovery.m_transport.m_peers, discovery);
     ObservePool(cfg.m_discovery.m_transport.m_host.m_peers, discoveryRaw);
+    // 运输析构会报告关闭；失败早退时监听者仍须存活。
+    PeerTestListener listener;
     NetGatewayHostTransportFactory factory(cfg.m_service);
     std::unique_ptr<NetGatewayTransport> gateway(factory.create());
-    PeerTestListener listener;
     NetInterfaceLinkOptions options = {};
     options.m_version = 3;
     options.m_role = NI_LINK_CLIENT;
@@ -1754,7 +1756,9 @@ int32_t PeerServiceTransport::sendControl(uint64_t peer, const NetInterfaceFrame
         m_probe.m_window |= static_cast<uint32_t>(static_cast<uint8_t>(window->data()[i])) << (8 * i);
     }
     ProtoMessage response;
+    response.setCode(NI_OK);
     return response.setBytes(NI_GATEWAY_CHANNEL, channelOne, sizeof(channelOne), Variant::UINT64) &&
+        response.setBytes(NI_GATEWAY_WINDOW, window->data(), window->size(), Variant::INT32) &&
         SerializeTestReply(response, m_response) ? NI_OK : NI_NO_MEMORY;
 }
 
@@ -1980,7 +1984,7 @@ static int CheckInitializedHeartbeat(bool receiveFirst)
     }
     const uint64_t closed = PeerOptionNow();
     CHECK_TEST(channel.m_pings == 1 && channel.m_firstPingMs + 2 >= started + 20 &&
-        client.m_closed == 1 && client.m_closeReason == NI_TIMEOUT && client.m_valid);
+        client.m_closed == 1 && client.m_closeReason == NI_TIMEOUT && client.m_valid && closed < guard);
     CHECK_TEST(receiveFirst ? closed + 2 >= started + 120 : closed + 2 >= channel.m_firstPingMs + 80);
     CHECK_TEST(client.release() == NI_OK && client.m_closed == 1);
     return 0;
@@ -2087,6 +2091,12 @@ static int CheckInitializedService(bool shortDeadline)
     {
         CHECK_TEST(api.clientPoll(client.m_handle) >= 0);
     }
+    if (probe.m_created != 1 || probe.m_window != window || probe.m_firstCiphertext != ciphertext || client.m_ready)
+    {
+        std::fprintf(stderr, "SERVICE_OPTIONS_SETUP short=%u created=%u window=%u expectedWindow=%u first=%u expectedFirst=%u ready=%u closed=%u reason=%d\n",
+            shortDeadline ? 1U : 0U, probe.m_created, probe.m_window, window, probe.m_firstCiphertext, ciphertext,
+            client.m_ready, client.m_closed, client.m_closeReason);
+    }
     CHECK_TEST(probe.m_created == 1 && probe.m_window == window && probe.m_firstCiphertext == ciphertext && !client.m_ready);
     CHECK_TEST(probe.m_inputSent && probe.m_tailAccepted == !shortDeadline && probe.m_creditBytes == (shortDeadline ? 258U : 259U));
     const uint64_t guard = started + (shortDeadline ? 3000 : 120);
@@ -2094,7 +2104,7 @@ static int CheckInitializedService(bool shortDeadline)
     {
         CHECK_TEST(api.clientPoll(client.m_handle) >= 0);
     }
-    CHECK_TEST(shortDeadline ? client.m_closed == 1 && client.m_closeReason == NI_TIMEOUT && PeerOptionNow() + 2 >= started + 80 :
+    CHECK_TEST(shortDeadline ? PeerOptionNow() < guard && client.m_closed == 1 && client.m_closeReason == NI_TIMEOUT && PeerOptionNow() + 2 >= started + 80 :
         client.m_closed == 0);
     CHECK_TEST(client.m_valid && client.release() == NI_OK && probe.m_stopped == 1);
     return 0;
@@ -2157,7 +2167,7 @@ static int CheckInitializedRecovery(bool timeoutFirst, NetExecution& execution, 
                 CHECK_TEST(api.clientPoll(client.m_handle) >= 0);
             }
             if (client.m_closed != 1 || client.m_closeReason != NI_TIMEOUT || discovery.m_choices != 1 ||
-                elapsed + 2 < 80 || !discovery.stopped())
+                elapsed + 2 < 80 || !discovery.stopped() || PeerOptionNow() >= guard)
             {
                 std::fprintf(stderr, "Recovery timeout: closed=%u reason=%d choices=%u elapsed=%u stopped=%d\n",
                     static_cast<unsigned>(client.m_closed), static_cast<int>(client.m_closeReason),
@@ -2167,7 +2177,7 @@ static int CheckInitializedRecovery(bool timeoutFirst, NetExecution& execution, 
         }
         else
         {
-            CHECK_TEST(!client.m_closed && (mode ? discovery.m_choices == 1 : discovery.m_choices >= 3));
+            CHECK_TEST(!client.m_closed && (mode ? discovery.m_choices == 1 : (PeerOptionNow() < guard && discovery.m_choices >= 3)));
         }
         CHECK_TEST(client.release() == NI_OK && discovery.stopped());
     }
@@ -2818,7 +2828,7 @@ static int CheckInitializedBackoff()
                 failedPollStarted = PeerOptionNow();
                 CHECK_TEST(api.clientPoll(client.m_handle) >= 0);
             }
-            CHECK_TEST(client.m_closed == attempt && factory.m_created == attempt && client.m_closeReason == NI_PROTOCOL_ERROR);
+            CHECK_TEST(PeerOptionNow() < guard && client.m_closed == attempt && factory.m_created == attempt && client.m_closeReason == NI_PROTOCOL_ERROR);
             s_waited = UINT32_MAX;
             execution.begin();
             CHECK_TEST(api.clientPoll(client.m_handle) >= 0 && client.m_closed == attempt && execution.wait(120000) == NI_OK);
@@ -3040,6 +3050,7 @@ int32_t PeerServiceFlowTransport::sendControl(uint64_t peer, const NetInterfaceF
         return NI_PROTOCOL_ERROR;
     }
     ProtoMessage response;
+    response.setCode(NI_OK);
     return response.setBytes(NI_GATEWAY_CHANNEL, one, sizeof(one), Variant::UINT64) &&
         response.setBytes(NI_GATEWAY_WINDOW, window, sizeof(window), Variant::INT32) &&
         SerializeTestReply(response, m_openReply) ? NI_OK : NI_NO_MEMORY;
@@ -3100,7 +3111,7 @@ static int ReadyServiceOptions(PeerConfiguredClient& client, PeerServiceFlow& fl
         CHECK_TEST(api.clientPoll(client.m_handle) >= 0 && flow.m_valid);
     }
     CHECK_TEST(client.m_ready == 1 && !client.m_closed && client.m_valid && flow.m_created == 1 &&
-        flow.m_helloSent && flow.m_server->status() == NET_INTERFACE_TLS_READY);
+        flow.m_helloSent && flow.m_server->status() == NET_INTERFACE_TLS_READY && PeerOptionNow() < guard);
     CHECK_TEST(api.clientPoll(client.m_handle) >= 0 && api.clientPoll(client.m_handle) >= 0);
     return 0;
 }
@@ -3191,11 +3202,8 @@ static int CheckServiceBackpressure(const NetInterfaceTlsOptions& tls, bool shor
     const NetInterfaceFrame frame = {7, 101, 17, NI_EVENT, sizeof(body), body};
     CHECK_TEST(flow.m_server->send(frame) == NI_OK);
     NetPeer& api = NetPeer::instance();
-    uint64_t firstRefusalPoll = 0;
     for (unsigned step = 0; step < 256 && !flow.m_frameCalls && !client.m_closed; ++step)
     {
-        // 内部按本轮取时启动期限；用公开 poll 前的时间作下界，不把回调调度耗时误算成早到。
-        firstRefusalPoll = PeerOptionNow();
         CHECK_TEST(api.clientPoll(client.m_handle) >= 0 && flow.m_valid);
     }
     CHECK_TEST(flow.m_frameCalls && flow.m_firstRefusalMs && flow.m_events.empty() && !client.m_closed);
@@ -3207,8 +3215,8 @@ static int CheckServiceBackpressure(const NetInterfaceTlsOptions& tls, bool shor
     CHECK_TEST(flow.m_events.empty());
     if (shortDeadline)
     {
-        CHECK_TEST(client.m_closed == 1 && client.m_closeReason == NI_TIMEOUT &&
-            client.m_closedAt + 2 >= firstRefusalPoll + 80);
+        CHECK_TEST(PeerOptionNow() < until && client.m_closed == 1 && client.m_closeReason == NI_TIMEOUT &&
+            client.m_closedAt + 2 >= flow.m_firstRefusalMs + 80);
     }
     else
     {
@@ -3736,6 +3744,7 @@ static int CheckTlsFrames(uint32_t drainMs, bool largeWrite = false, bool single
     {
         client.poll();
     }
+    CHECK_TEST(drainMs != 2 || PeerOptionNow() < until);
     if (drainMs != 2)
     {
         CHECK_TEST(!listener.closeCount && listener.frames.size() == 5);
@@ -3821,7 +3830,7 @@ static int CheckRelayDeadline(bool blocked, bool remoteEof = false)
         shortRelay.poll();
         CHECK_TEST(longRelay.poll());
     }
-    CHECK_TEST(shortListener.closeCount == 1 && shortListener.closeReason == NI_TIMEOUT && longListener.closeCount == 0);
+    CHECK_TEST(PeerOptionNow() < guard && shortListener.closeCount == 1 && shortListener.closeReason == NI_TIMEOUT && longListener.closeCount == 0);
     if (blocked)
     {
         CHECK_TEST(shortListener.m_relayOffers > 0 && longListener.m_relayOffers > 0 && longListener.m_relayBody.empty());
@@ -4466,6 +4475,7 @@ static int CheckDiscoveryTimer(const NetInterfaceLinkOptions& node, bool reply, 
     {
         CHECK_TEST(advance());
     }
+    CHECK_TEST(PeerOptionNow() < handshakeEnd);
     if (holdRequest)
     {
         CHECK_TEST(listener.readyCount == 1 && listener.frames.empty() && listener.m_refusedControl > 0);
@@ -4473,7 +4483,7 @@ static int CheckDiscoveryTimer(const NetInterfaceLinkOptions& node, bool reply, 
         while (!listener.closeCount && PeerOptionNow() < until) { CHECK_TEST(advance()); }
         if (shortDeadline)
         {
-            CHECK_TEST(listener.closeCount == 1 && listener.closeReason == NI_TIMEOUT && listener.frames.empty());
+            CHECK_TEST(PeerOptionNow() < until && listener.closeCount == 1 && listener.closeReason == NI_TIMEOUT && listener.frames.empty());
         }
         else
         {
@@ -4531,14 +4541,15 @@ static int CheckDiscoveryTimer(const NetInterfaceLinkOptions& node, bool reply, 
             responsePollStart = PeerOptionNow();
             CHECK_TEST(advance() && activeWire && closeReason == NI_READY && listener.frames.size() == 1);
         }
-        CHECK_TEST(probe.discovered() == 1);
+        CHECK_TEST(PeerOptionNow() < deliveryLimit && probe.discovered() == 1);
         const uint64_t earliestRefresh = responsePollStart + config.m_refreshMs;
         while (listener.frames.size() == 1 && PeerOptionNow() < earliestRefresh + 3000)
         {
             CHECK_TEST(advance() && activeWire && closeReason == NI_READY);
         }
         const uint64_t secondReceived = PeerOptionNow();
-        CHECK_TEST(listener.frames.size() == 2 && listener.frames[1] == 2 && secondReceived + 2 >= earliestRefresh);
+        CHECK_TEST(listener.frames.size() == 2 && listener.frames[1] == 2 && secondReceived + 2 >= earliestRefresh &&
+            secondReceived < earliestRefresh + 3000);
         // 不应答第二条查询。跨过刷新间隔时应仍活动，随后只能收到该查询的应答超时。
         while (PeerOptionNow() < secondReceived + 120)
         {
@@ -4549,7 +4560,7 @@ static int CheckDiscoveryTimer(const NetInterfaceLinkOptions& node, bool reply, 
         {
             CHECK_TEST(advance());
         }
-        CHECK_TEST(!activeWire && closeReason == NI_TIMEOUT && listener.frames.size() == 2 && probe.discovered() == 1 &&
+        CHECK_TEST(PeerOptionNow() < closeLimit && !activeWire && closeReason == NI_TIMEOUT && listener.frames.size() == 2 && probe.discovered() == 1 &&
             PeerOptionNow() + 2 >= earliestRefresh + config.m_responseMs);
         return 0;
     }
@@ -4558,6 +4569,7 @@ static int CheckDiscoveryTimer(const NetInterfaceLinkOptions& node, bool reply, 
     {
         CHECK_TEST(advance());
     }
+    CHECK_TEST(!shortDeadline || PeerOptionNow() < until);
     CHECK_TEST(probe.discovered() == (reply ? 1U : 0U));
     CHECK_TEST((activeWire == nullptr) == (!reply && shortDeadline));
     CHECK_TEST(closeReason == (!reply && shortDeadline ? NI_TIMEOUT : NI_READY));
@@ -4572,7 +4584,7 @@ static int CheckDiscoveryTimer(const NetInterfaceLinkOptions& node, bool reply, 
         CHECK_TEST(server.sendControl(1, emptyDirectory) == NI_OK);
         const uint64_t closeLimit = PeerOptionNow() + 3000;
         while (activeWire && PeerOptionNow() < closeLimit) { CHECK_TEST(advance()); }
-        CHECK_TEST(!activeWire && closeReason == NI_PROTOCOL_ERROR && probe.discovered() == 1);
+        CHECK_TEST(PeerOptionNow() < closeLimit && !activeWire && closeReason == NI_PROTOCOL_ERROR && probe.discovered() == 1);
     }
     else
     {
@@ -4619,7 +4631,7 @@ static int CheckLinkBackpressureTurnover(const NetInterfaceLinkOptions& node)
     };
     const uint64_t handshakeEnd = PeerOptionNow() + 5000;
     while ((!receiving.readyCount || !sending.readyCount) && PeerOptionNow() < handshakeEnd) { CHECK_TEST(advance()); }
-    CHECK_TEST(receiving.readyCount == 1 && sending.readyCount == 1);
+    CHECK_TEST(PeerOptionNow() < handshakeEnd && receiving.readyCount == 1 && sending.readyCount == 1);
     NetInterfaceFrame frame = {};
     frame.m_kind = NI_REQUEST;
     frame.m_messageType = NI_GATEWAY_DISCOVER;
@@ -4628,14 +4640,15 @@ static int CheckLinkBackpressureTurnover(const NetInterfaceLinkOptions& node)
     CHECK_TEST(client.sendControl(peer, frame) == NI_OK);
     for (unsigned i = 0; i < 256 && !receiving.m_refusedControl; ++i) { CHECK_TEST(advance()); }
     CHECK_TEST(receiving.m_refusedControl == 1 && receiving.frames.empty());
-    // 只驱动发送端，令上一项的等待时间越过期限。把下一项的字节留给接收端的同一次 poll。
+    // 只等发送端生成下一项字节；不得越过旧队首期限后再要求接纳旧项。
+    // 精确的到期/后继独立期限边界由Gateway运输期限用例252覆盖。
     const auto stageNext = [&]() -> bool {
-        const uint64_t until = PeerOptionNow() + config.m_backpressureMs + 1;
+        const uint64_t until = PeerOptionNow() + config.m_backpressureMs;
         do
         {
             if (!client.poll()) { return false; }
-        } while (PeerOptionNow() < until);
-        if (clientWire.output.empty() || clientWire.output.size() > 1024 || serverWire.paused) { return false; }
+        } while (clientWire.output.empty() && PeerOptionNow() < until);
+        if (PeerOptionNow() >= until || clientWire.output.empty() || clientWire.output.size() > 1024 || serverWire.paused) { return false; }
         TransferDiscoveryBytes(clientWire, serverWire);
         return clientWire.output.empty();
     };
@@ -4762,8 +4775,8 @@ static int DiscoveryBackoff()
     retry.failed(point);
     // 配置允许的最长抖动仅1毫秒；一秒是真故障的退出保护。
     const auto deadline = PeerOptionNow() + UINT64_C(1000);
-    while (!retry.choose(point) && PeerOptionNow() < deadline) {}
-    CHECK_TEST(point.m_port == 7010);
+    while (PeerOptionNow() < deadline && !retry.choose(point)) {}
+    CHECK_TEST(PeerOptionNow() < deadline && point.m_port == 7010);
     CHECK_TEST(InstallFileBackend() == 0 && InstallWire() == NI_OK);
     unsigned releases = 0;
     for (uint32_t retryMs : {2U, 60000U})
@@ -4782,7 +4795,7 @@ static int DiscoveryBackoff()
         {
             CHECK_TEST(reconnect.poll());
         } while (attempts == 1 && PeerOptionNow() < until);
-        CHECK_TEST(attempts == (retryMs == 2 ? 2U : 1U));
+        CHECK_TEST(attempts == (retryMs == 2 ? 2U : 1U) && (retryMs != 2 || PeerOptionNow() < until));
         reconnect.shutdown();
         CHECK_TEST(reconnect.stopped());
     }
@@ -4921,9 +4934,10 @@ static int SenderFacade()
 }
 
 /** 通过C入口完成真实TLS和业务握手，核对回调、背压、请求完成和关闭
+@param [in] controls 是否在真实握手后调用统一进程级控制
 @return 全部符合预期时返回0
 */
-static int SenderC()
+static int RunSenderC(bool controls)
 {
     CHECK_TEST(InstallWire() == NI_OK && netPeerPointerBytes() == sizeof(void*) &&
         netSenderConfigureWorkers(1) == NI_OK && netSenderClientDestroy(nullptr) == NI_OK);
@@ -5082,6 +5096,21 @@ static int SenderC()
         return true;
     };
     for (unsigned i = 0; i < 1024 && !events.ready; ++i) { CHECK_TEST(advance()); }
+    if (controls)
+    {
+        NetSender& sender = NetSender::instance();
+        CHECK_TEST(events.ready == 1 && events.generation != 0 &&
+            NetSenderControlTest::invoke(sender, -1, 0) == NI_INVALID_ARGUMENT &&
+            NetSenderControlTest::invoke(sender, 5, 0) == NI_INVALID_ARGUMENT);
+        for (int32_t action = 0; action != 5; ++action)
+        {
+            CHECK_TEST(NetSenderControlTest::progress(sender, 0) == NI_OK &&
+                NetSenderControlTest::invoke(sender, action, 0) == NI_OK && advance() &&
+                netSenderClientState(events.handle, &generation, &ready) == NI_OK &&
+                ready == 1 && generation == events.generation && events.ready == 1 &&
+                events.closed == 0 && activeWire && activeWire->live);
+        }
+    }
     CHECK_TEST(netPeerConfigureHost(nullptr) == NI_INVALID_ARGUMENT && netPeerRandomBytes(nullptr, 1) == NI_INVALID_ARGUMENT);
     CHECK_TEST(netSenderClientSendBegin(nullptr, 1, body, sizeof(body), &ticket) == NI_INVALID_ARGUMENT && !ticket &&
         netSenderClientSendResult(nullptr, 0) == NI_INVALID_ARGUMENT && netSenderClientPostData(nullptr, nullptr) == NI_INVALID_ARGUMENT &&
@@ -5106,6 +5135,22 @@ static int SenderC()
     CHECK_TEST(events.closed == 1 && events.valid && netSenderClientDestroy(events.handle) == NI_OK);
     owner.release();
     return 0;
+}
+
+/** 执行原有纯C门面的完整会话用例
+@return 真实握手、收发及清理均通过时0
+*/
+static int SenderC()
+{
+    return RunSenderC(false);
+}
+
+/** NetPeer提供方的统一控制不改变已握手业务，后续继续真实TLS收发
+@return 合法控制不干扰会话、非法控制拒绝且正常关闭时0
+*/
+static int GatewayControl()
+{
+    return RunSenderC(true);
 }
 
 /** 检查默认与独立运输适配器、宿主异常、端点计数与提交端口借用
@@ -5139,9 +5184,13 @@ static int TransportAdapters()
     const NetInterfaceTlsOptions tls = {};
     CHECK_TEST(first.listen(nullptr, 0, tls) == NI_INVALID_ARGUMENT && second.listen("127.0.0.1", 65536, tls) == NI_INVALID_ARGUMENT &&
         !first.localPort() && !second.localPort());
-    std::vector<NetInterfaceDirectoryPoint> candidates(1);
-    candidates[0].m_port = 91;
-    CHECK_TEST(NetGatewayDirectoryStore::load("", candidates) == NI_NOT_SUPPORTED && candidates.size() == 1 && candidates[0].m_port == 91);
+    NetGatewayDirectoryStore directory(0);
+    NetInterfaceDirectoryNodeData candidate = {};
+    candidate.m_structSize = sizeof(candidate); candidate.m_version = 1; candidate.m_port = 91;
+    uint32_t candidateCount = 7;
+    CHECK_TEST(directory.stopped() && directory.open("") == NI_INVALID_ARGUMENT && directory.stopped());
+    CHECK_TEST(directory.poll() == NI_OK && directory.takeLoaded(&candidate, 1, candidateCount) == NI_NEED_MORE &&
+        candidateCount == 0 && candidate.m_port == 91);
     NetPeerClientSession session;
     CHECK_TEST(!session.ready() && !session.generation() && session.bindChannel(nullptr) == NI_OK);
     NetPeerClientCallbacks callbacks = {};
@@ -5367,7 +5416,8 @@ try
         {NetPeerTestSenderFacade, false, SenderFacade},
         {NetPeerTestSenderC, false, SenderC},
         {NetPeerTestTransportAdapters, false, TransportAdapters},
-        {NetPeerTestFileC, false, FileC}
+        {NetPeerTestFileC, false, FileC},
+        {NetPeerTestGatewayControl, false, GatewayControl}
     };
     return LibraryCaseSelection::run(argc, argv, cases);
 }
