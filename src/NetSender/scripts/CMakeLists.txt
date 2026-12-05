@@ -118,6 +118,42 @@ typedef char CheckPointerWidth[sizeof(void*) == ${width} ? 1 : -1];" NETSENDER_L
 endfunction()
 
 # 管理器及测试只导入 ABI 检查定义，不进入 NetSender 构建流程。
+# NetSender 和使用其 ABI 规则的原生宿主在目标工具链上只链接探针，无需运行 ARM 程序。
+function(netsender_link_arm_atomics target scope)
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" processor)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+       (NOT processor MATCHES "^(arm|aarch64)" AND NOT BIT MATCHES "^arm(32|64)$"))
+        return()
+    endif()
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(probe [=[
+        #include <atomic>
+        #include <stdint.h>
+        std::atomic<uint32_t> word(0);
+        std::atomic<uint64_t> counter(0);
+        std::atomic<void*> pointer(nullptr);
+        int main(int argc, char** argv) {
+            uint64_t expected = 0;
+            counter.compare_exchange_strong(expected, static_cast<uint64_t>(argc));
+            word.fetch_add(1);
+            pointer.exchange(argv);
+            return word.is_lock_free() && counter.is_lock_free() && pointer.is_lock_free() ? 0 : 1;
+        }
+    ]=])
+    check_cxx_source_compiles("${probe}" LINUX_ARM_CXX_ATOMICS_LINK)
+    if(NOT LINUX_ARM_CXX_ATOMICS_LINK)
+        set(CMAKE_REQUIRED_LIBRARIES atomic)
+        check_cxx_source_compiles("${probe}" LINUX_ARM_CXX_ATOMICS_LINK_WITH_LIBATOMIC)
+        if(NOT LINUX_ARM_CXX_ATOMICS_LINK_WITH_LIBATOMIC)
+            message(FATAL_ERROR "Cannot link target 32-bit, 64-bit and pointer atomics with this Linux ARM toolchain")
+        endif()
+        target_link_libraries(${target} ${scope} atomic)
+    endif()
+endfunction()
+
 if(NETSENDER_ABI_DEFINITIONS_ONLY)
     return()
 endif()
@@ -1586,9 +1622,9 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(NetSender PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include("${CMAKE_CURRENT_LIST_DIR}/../../../common/linux/LinuxArmAtomics.cmake")
-    target_linux_arm_atomics(NetSender PUBLIC)
+    netsender_link_arm_atomics(NetSender PUBLIC)
     target_link_libraries(NetSender PUBLIC rt)
 endif()
 
