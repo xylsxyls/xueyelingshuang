@@ -20,6 +20,13 @@ m_maintenanceBudget(64)
 
 }
 
+bool SemaphorePoolConfig::valid() const
+{
+    const size_t addressLimit = ((std::numeric_limits<size_t>::max)() - sizeof(SemaphoreEventPool)) / sizeof(SemaphoreEventRecord);
+    return m_maintenanceBudget > 0 && m_maintenanceBudget <= 64 && maxCapacity >= -1 && initialCapacity <= addressLimit &&
+        (maxCapacity == -1 || static_cast<uint64_t>(maxCapacity) >= initialCapacity);
+}
+
 SemaphoreEventRecord::SemaphoreEventRecord() :
 m_next(0),
 m_state(3),
@@ -58,9 +65,7 @@ m_lastGrowStatus(SEMAPHORE_OK),
 m_grows(0),
 m_lastGrow(0)
 {
-    const size_t addressLimit = ((std::numeric_limits<size_t>::max)() - sizeof(*this)) / sizeof(SemaphoreEventRecord);
-    if (config.m_maintenanceBudget == 0 || config.m_maintenanceBudget > 64 || config.maxCapacity < -1 || config.initialCapacity > addressLimit ||
-        (config.maxCapacity != -1 && static_cast<uint64_t>(config.maxCapacity) < config.initialCapacity))
+    if (!config.valid())
     {
         m_initialization = SemaphoreResult(SEMAPHORE_INVALID);
         return;
