@@ -32,7 +32,11 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
-    <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
+    <NetClientSdkRoot Condition="'$(CLOUD_REBUILD_SDK_ROOT)'!=''">$(CLOUD_REBUILD_SDK_ROOT)</NetClientSdkRoot>
+    <NetClientSdkRoot Condition="'$(NetClientSdkRoot)'==''">$(ProjectDir)..\..\..</NetClientSdkRoot>
+  </PropertyGroup>
+  <PropertyGroup>
+    <OutDir>$(NetClientSdkRoot)\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <TargetName>$(ProjectName)1.1</TargetName>
     <LinkIncremental>false</LinkIncremental>
@@ -47,26 +51,34 @@
       <Optimization Condition="'$(Configuration)'=='Debug'">Disabled</Optimization>
       <Optimization Condition="'$(Configuration)'=='Release'">MaxSpeed</Optimization>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(NetClientSdkRoot)\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(NetClientSdkRoot)\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="NetClientGatewayConfiguration.cpp" />
+    <ClCompile Include="NetClientResourceConfig.cpp" />
+    <ClInclude Include="NetClientResourceConfig.h" />
+    <ClInclude Include="NetClientGatewayConfiguration.h" />
+  </ItemGroup>
+  <ItemGroup>
     <ClCompile Include="NetClientGuardEntry.cpp" />
-    <ClCompile Include="NetClientGatewayWatchdog.cpp" />
+    <ClCompile Include="NetClientGuardCommand.cpp" />
+    <ClCompile Include="NetClientGatewaySupervisorProcess.cpp" />
     <ClCompile Include="NetClientGatewayLifetime.cpp" />
-    <ClInclude Include="NetClientGatewayWatchdog.h" />
+    <ClInclude Include="NetClientGuardCommand.h" />
+    <ClInclude Include="NetClientGatewaySupervisorProcess.h" />
     <ClInclude Include="NetClientGatewayLifetime.h" />
   </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <PreprocessorDefinitions>STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\include\protobuf;$(ProjectDir)..\..\..\include\mbedtls;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(NetClientSdkRoot)\include\protobuf;$(NetClientSdkRoot)\include\mbedtls;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>
@@ -75,7 +87,7 @@
     </Link>
   </ItemDefinitionGroup>
   <Target Name="CheckPreparedGatewaySdk" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(ProjectDir)..\..\..\include\NetSender\NetSenderAPI.h') or !Exists('$(ProjectDir)..\..\..\include\NetWork\NetWorkAPI.h')" Text="请先运行version脚本准备对应位数和配置的SDK，再构建当前工程。" />
+    <Error Condition="!Exists('$(NetClientSdkRoot)\include\NetSender\NetSenderAPI.h') or !Exists('$(NetClientSdkRoot)\include\NetWork\NetWorkAPI.h')" Text="请先运行version脚本准备对应位数和配置的SDK，再构建当前工程。" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

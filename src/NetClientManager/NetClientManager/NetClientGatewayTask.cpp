@@ -1,28 +1,30 @@
 ﻿#include "NetClientGatewayTask.h"
 #include "NetClientOpaqueGateway.h"
+#include "NetClientOpaqueGatewayPeer.h"
 #include "CSystem/CSystemAPI.h"
-#include <chrono>
 #include <cstring>
 
-NetClientGatewayTask::NetClientGatewayTask(const NetClientGatewayConfiguration& configuration) :
+NetClientGatewayTask::NetClientGatewayTask(const NetClientGatewayConfiguration& configuration, bool useHostPools) :
 m_configuration(configuration),
+m_useHostPools(useHostPools),
 m_stop(false),
 m_done(false),
+m_started(false),
 m_ready(false),
 m_error(NI_OK)
 {
 
 }
 
-NetClientGatewayTask::~NetClientGatewayTask()
-{
-    NetInterface::wipe(m_configuration.m_privateKey.empty() ? nullptr : reinterpret_cast<uint8_t*>(&m_configuration.m_privateKey[0]),
-                     static_cast<uint32_t>(m_configuration.m_privateKey.size()));
-}
-
 void NetClientGatewayTask::doTask()
 {
+    if (m_stop.load())
+    {
+        m_done.store(true);
+        return;
+    }
     NetExecutionScope execution(m_execution);
+    NetSenderExecutionScope localExecution(m_execution);
     if (m_execution.status() != NI_OK)
     {
         m_error.store(m_execution.status());
@@ -31,9 +33,10 @@ void NetClientGatewayTask::doTask()
     }
     try
     {
+        const NetWorkHostPools* common = m_useHostPools ? &m_configuration.m_resources.m_hostPools : nullptr;
         if (m_configuration.m_protocol == 3)
         {
-            NetClientOpaqueGateway gateway;
+            NetClientOpaqueGateway gateway(m_configuration.m_resources.m_relay, common);
             NetClientGatewayAddress address;
             address.m_address = m_configuration.m_address;
             address.m_port = m_configuration.m_port;
@@ -48,97 +51,61 @@ void NetClientGatewayTask::doTask()
                 if (!duplicate) { addresses.push_back(seed); }
             }
             m_error.store(gateway.init(addresses, m_configuration.m_cachePath));
-            const auto started = std::chrono::steady_clock::now();
+            m_started.store(m_error.load() == NI_OK && !m_stop.load());
             while (m_error.load() == NI_OK && !m_stop.load())
             {
                 m_execution.begin();
-                if (m_configuration.m_runForMs != 0 &&
-                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() >=
-                        m_configuration.m_runForMs)
+                if (!gateway.poll())
                 {
+                    m_error.store(NI_INVALID_STATE);
                     break;
                 }
-                if (!gateway.poll()) { break; }
                 m_ready.store(true);
-                if (!m_stop.load())
-                {
-                    const int32_t waited = m_execution.wait(100);
-                    if (waited == NI_NEED_MORE)
-                    {
-                        CSystem::sleepPrecise(2);
-                    }
-                    else if (waited < 0)
-                    {
-                        m_error.store(waited);
-                        break;
-                    }
-                }
+                waitForWork();
             }
             m_ready.store(false);
             gateway.shutdown();
             // 已停止接纳业务，生命周期执行者收敛异步缓存，不在网络poll中等待磁盘
             while (gateway.poll())
             {
-                CSystem::sleepPrecise(1);
+                CSystem::sleepPrecise(m_configuration.m_resources.m_shutdownMs);
             }
             m_done.store(true);
             return;
         }
-        NetClientGateway gateway;
+        NetClientGateway gateway(m_configuration.m_resources.m_session, common);
         NetWorkClientOptions options = {};
         options.structSize = sizeof(options);
         options.version = 1;
         options.address = m_configuration.m_address.c_str();
         options.port = m_configuration.m_port;
-        options.tls.authority = reinterpret_cast<const uint8_t*>(m_configuration.m_authority.c_str());
-        options.tls.authoritySize = static_cast<uint32_t>(m_configuration.m_authority.size() + 1);
-        options.tls.hostname = m_configuration.m_hostname.c_str();
-        options.tls.handshakeTimeoutMs = 10000;
+        options.tls = m_configuration.tlsOptions(false);
         options.platform = 1;
-        options.capabilities = 7;
-        options.maxRequests = 32;
-        options.maxChunk = 65536;
-        options.handshakeTimeoutMs = 5000;
+        options.capabilities = m_configuration.m_resources.m_session.m_capabilities;
+        options.maxRequests = m_configuration.m_resources.m_session.m_requestsPerPeer;
+        options.maxChunk = m_configuration.m_resources.m_session.m_chunkBytes;
+        options.handshakeTimeoutMs = m_configuration.m_resources.m_session.m_remoteHandshakeMs;
         std::memcpy(options.device, m_configuration.m_device, sizeof(options.device));
-        NetInterfaceTlsOptions local = {};
-        local.server = 1;
-        local.certificate = reinterpret_cast<const uint8_t*>(m_configuration.m_certificate.c_str());
-        local.certificateSize = static_cast<uint32_t>(m_configuration.m_certificate.size() + 1);
-        local.privateKey = reinterpret_cast<const uint8_t*>(m_configuration.m_privateKey.c_str());
-        local.privateKeySize = static_cast<uint32_t>(m_configuration.m_privateKey.size() + 1);
-        local.handshakeTimeoutMs = 10000;
+        const NetInterfaceTlsOptions local = m_configuration.tlsOptions(true);
         m_error.store(gateway.init(local, options));
-        const auto started = std::chrono::steady_clock::now();
+        m_started.store(m_error.load() == NI_OK && !m_stop.load());
         while (m_error.load() == NI_OK && !m_stop.load())
         {
             m_execution.begin();
-            if (m_configuration.m_runForMs != 0 &&
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() >=
-                    m_configuration.m_runForMs)
-            {
-                break;
-            }
             if (!gateway.poll())
             {
+                m_error.store(NI_INVALID_STATE);
                 break;
             }
             m_ready.store(gateway.ready());
-            if (!m_stop.load())
-            {
-                const int32_t waited = m_execution.wait(100);
-                if (waited == NI_NEED_MORE)
-                {
-                    CSystem::sleepPrecise(2);
-                }
-                else if (waited < 0)
-                {
-                    m_error.store(waited);
-                    break;
-                }
-            }
+            waitForWork();
         }
         m_ready.store(false);
         gateway.shutdown();
+        while (gateway.poll())
+        {
+            CSystem::sleepPrecise(m_configuration.m_resources.m_shutdownMs);
+        }
     }
     catch (...)
     {
@@ -147,10 +114,32 @@ void NetClientGatewayTask::doTask()
     m_done.store(true);
 }
 
+void NetClientGatewayTask::waitForWork()
+{
+    if (m_stop.load())
+    {
+        return;
+    }
+    const int32_t waited = m_execution.wait(m_configuration.m_resources.m_waitMs);
+    if (waited == NI_NEED_MORE)
+    {
+        CSystem::sleepPrecise(m_execution.remainingWaitMs(m_configuration.m_resources.m_idleMs));
+    }
+    else if (waited < 0)
+    {
+        m_error.store(waited);
+    }
+}
+
 void NetClientGatewayTask::stopTask()
 {
     m_stop.store(true);
     m_execution.wake();
+}
+
+bool NetClientGatewayTask::started() const
+{
+    return m_started.load();
 }
 
 bool NetClientGatewayTask::ready() const

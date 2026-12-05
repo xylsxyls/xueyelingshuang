@@ -1,72 +1,54 @@
-﻿#include "NetClientGatewayWatchdog.h"
+﻿#include "NetClientGuardCommand.h"
 #include "CSystem/CSystemAPI.h"
-#include "CStringManager/CStringManagerAPI.h"
-#include "CDump/CDumpAPI.h"
+#include <csignal>
 #include <cstdio>
 #ifdef _WIN32
-#include <windows.h>
+#include "CDump/CDumpAPI.h"
+#endif
 
-/** 独立守护入口，只监视同目录正式网关，不创建ProcessWork收件箱
+#if ATOMIC_BOOL_LOCK_FREE != 2
+#error NetClientManagerGuard requires an always lock-free signal flag
+#endif
+// 入口仅由操作系统信号回调写停止位，实际清理仍由主线程执行。
+static std::atomic<bool> g_clientGuardStop(false);
+
+/** 标准信号只请求主线程协作收尾
+@param [in] signal 操作系统信号编号
+*/
+static void ClientGuardSignal(int signal)
+{
+    (void)signal;
+    g_clientGuardStop.store(true, std::memory_order_relaxed);
+}
+
+/** 客户端网关唯一命令入口；默认常驻，显式覆盖/解绑/停止
 @param [in] argc 原平台参数数量
-@param [in] argv 原平台参数，Windows仍由CSystem读取Unicode命令行
-@return 正常退出0，监视失败1，非法内部调用2
+@param [in] argv 原参数；Windows通过CSystem取得Unicode命令行
+@return 正常0、运行错误1、参数错误2
 */
 int main(int argc, char** argv)
 {
-    if (!CSystem::bindInheritedOutput())
+#ifdef _WIN32
+    if (!CSystem::bindInheritedOutput()) { return 1; }
+    if (!CDump::declareDumpFile())
     {
-        return 1;
+        std::fputs("Cannot install gateway crash diagnostics\n", stderr);
     }
-    CDump::declareDumpFile();
+#endif
     try
     {
         std::vector<std::string> arguments;
-        if (!CSystem::commandArguments(argc, argv, arguments) || arguments.empty())
-        {
-            return 2;
-        }
-        const std::string prefix = "--watch-parent=";
-        if (arguments.front().compare(0, prefix.size(), prefix) != 0)
-        {
-            return 2;
-        }
-        const std::string text = arguments.front().substr(prefix.size());
-        if (text.empty() || text.size() > 10 ||
-            text.find_first_not_of("0123456789") != std::string::npos)
-        {
-            return 2;
-        }
-        uint64_t parent = 0;
-        for (char byte : text)
-        {
-            parent = parent * 10 + byte - '0';
-        }
-        if (parent == 0 || parent > 0x7fffffff)
-        {
-            return 2;
-        }
-        arguments.erase(arguments.begin());
-        for (const std::string& argument : arguments)
-        {
-            if (argument == "--replace" || argument == "--supervised" ||
-                argument.compare(0, prefix.size(), prefix) == 0)
-            {
-                return 2;
-            }
-        }
-        const std::string executable = CSystem::joinPath(CSystem::GetName(CSystem::currentExecutablePathUtf8(), 4),
-            "NetClientManager1.1.exe");
-        if (!CSystem::fileExists(CStringManager::Utf8ToUnicode(executable)))
+        if (!CSystem::commandArguments(argc, argv, arguments)) { return 2; }
+        if (std::signal(SIGINT, ClientGuardSignal) == SIG_ERR || std::signal(SIGTERM, ClientGuardSignal) == SIG_ERR)
         {
             return 1;
         }
-        return NetClientGatewayWatchdog::run(static_cast<uint32_t>(parent), executable, arguments);
+        NetClientGuardCommand command;
+        return command.run(arguments, g_clientGuardStop);
     }
     catch (...)
     {
-        std::fputs("CLIENT_GATEWAY_WATCHDOG_FAILED: startup or monitoring exception\n", stderr);
+        CSystem::writeTextOutput("CLIENT_GATEWAY_GUARD_FAILED: command exception\n", stderr);
         return 1;
     }
 }
-
-#endif

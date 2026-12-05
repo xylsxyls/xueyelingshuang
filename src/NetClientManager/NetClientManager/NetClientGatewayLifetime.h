@@ -23,7 +23,7 @@ public:
     */
     bool init(const std::function<void()>& shutdown);
 
-    /** 有界分派本线程消息，不创建线程或显示窗口
+    /** 有界分派本网关窗口的消息，保留宿主线程消息和退出码
     @return 尚未请求退出为true
     */
     bool poll();

@@ -1,8 +1,9 @@
 {
+    "cmake.buildDirectory": "${workspaceFolder}/../temp/NetClientManager/cmake",
     "cmake.sourceDirectory": "${workspaceFolder}/NetClientManager/",
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=libCDump.a;libCompress.a;libCorrespondParam.a;libLockFreeQueue.a;libLockFreeHashMap.a;libNetSender.a;libNetWork.a;libLibuvTcp.a;libProcessWork.a;libProtoMessageManager.a;libprotobuf-litestatic64.a;libReadWriteMutex.a;libCTaskThreadManager.a;libSemaphore.a;libSharedMemory.a;libCSystem.a;libCStringManager.a;libuv.a;libVariant.a;libzstdstatic64.a;libAtomicMath.a;libCRandom.a;libNetChannel.a;libNetInterface.a;libCEncodeDecode.a;libNetPeer.a",
         "-DBIT=64",
-        "-DDEBUGRELEASE=release"
+        "-DDEBUGRELEASE=release",
+        "-DDLLLIB=lib"
     ]
 }

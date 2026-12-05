@@ -50,10 +50,23 @@ bool NetClientGatewayLifetime::init(const std::function<void()>& shutdown)
 bool NetClientGatewayLifetime::poll()
 {
 #ifdef _WIN32
+    if (m_stopping || m_window == nullptr) { return !m_stopping; }
     MSG message = {};
-    for (uint32_t count = 0; count < 32 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++count)
+    if (PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_NOREMOVE))
     {
-        if (message.message == WM_QUIT) { stop(); break; }
+        stop();
+        return false;
+    }
+    for (uint32_t count = 0; count < 32 && !m_stopping &&
+        PeekMessageW(&message, m_window, 0, 0, PM_REMOVE); ++count)
+    {
+        if (message.message == WM_QUIT)
+        {
+            // 两次查询之间也可能请求退出，保留宿主线程的原退出码。
+            PostQuitMessage(static_cast<int>(message.wParam));
+            stop();
+            break;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }

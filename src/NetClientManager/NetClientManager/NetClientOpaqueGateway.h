@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "NetClientResourceConfig.h"
 #include "NetSender/NetSenderAPI.h"
 #include "NetWork/NetWorkAPI.h"
 #include <map>
@@ -13,13 +14,15 @@ class NetClientOpaqueGatewayPeer;
 // NTW3业务流完全透传；另有独立CLIENT管理连接发现地址，不持有业务TLS密钥。
 class NetClientOpaqueGateway : private NetSenderLocalRawListener
 {
-    friend class NetClientOpaqueGatewayPeer;
 public:
     /** 创建未启用透明网关
+    @param [in] config 本实例的发现、透明中继和本地 IPC 资源，构造时复制
+    @param [in] common 未指定位置模板时借用的公共桥模板，须存活至网关析构；空指针沿用进程登记值
     */
-    NetClientOpaqueGateway();
+    explicit NetClientOpaqueGateway(const NetClientRelayConfig& config = NetClientRelayConfig(), const NetWorkHostPools* common = nullptr);
 
     /** 同一执行者收敛TCP、IPC及旧ProcessWork回调
+    停止暂因登记额度受阻时等待重试，确保收件箱不早于借用回调销毁；永久阻塞可延长析构。
     */
     ~NetClientOpaqueGateway();
 
@@ -45,6 +48,31 @@ public:
     */
     void shutdown();
 
+    /** 将所属端点收到的完整记录直接交给本机运输，不复制额外正文
+    @param [in] local 本机连接代次
+    @param [in] record 仅借用到调用返回，接纳后由运输保存
+    @return 本机运输的接纳、背压或错误码
+    */
+    int32_t sendLocalRecord(uint64_t local, const NetInterfaceTunnelRecord& record);
+
+    /** 查询所属端点的本机输出，沿用运输的代次检查
+    @param [in] local 本机连接代次
+    @return NI_OK 已交付、NI_READY 待交付或运输错误
+    */
+    int32_t localOutputState(uint64_t local) const;
+
+    /** 为所属端点提交本机关闭意图，通知仍由本机运输延后交付
+    @param [in] local 本机连接代次
+    @param [in] reason 原运输错误
+    */
+    void closeLocal(uint64_t local, int32_t reason);
+
+    /** 所属端点在远端关闭回调中报告首次终态，仅由同一执行者调用
+    @param [in] local 本机代次
+    @param [in] reason 原因
+    */
+    void remoteClosed(uint64_t local, int32_t reason);
+
 private:
     /** 为本机新代次选择入口并创建独立TCP运输
     @param [in] peer 本机运输代次
@@ -59,17 +87,16 @@ private:
     */
     virtual bool onRawLocalRecord(uint64_t peer, const NetInterfaceTunnelRecord& record);
 
-    /** 标记本机代次终止并关闭对应TCP，回调退出后由poll回收
+    /** 本机代次终止后等候对应TCP排空已接纳输出，回调退出后由poll回收
     @param [in] peer 本机运输代次
     @param [in] reason 下层终态原因
     */
     virtual void onRawLocalClosed(uint64_t peer, int32_t reason);
 
-    /** 失效本机代次并推进入口选择，新端点须重新建立TLS
-    @param [in] local 本机代次
-    @param [in] reason 原因
+    /** 在运输推进前后结算剩余输出；到期优先于输出完成，保留首次截止并拒绝后续输入
+    @param [in,out] peer 对应本机与远端的连接
     */
-    void remoteClosed(uint64_t local, int32_t reason);
+    void drain(NetClientOpaqueGatewayPeer& peer);
 
     /** 禁止复制包含活动运输与回调地址的网关
     @param [in] other 不可复制的源对象
@@ -83,6 +110,10 @@ private:
     NetClientOpaqueGateway& operator=(const NetClientOpaqueGateway& other);
 
 private:
+    // 透明连接的独立配置，每个端点只借用到各自的运输构造完成。
+    NetClientRelayConfig m_config;
+    // 指向拥有本实例的任务配置，空指针使用进程已登记模板。
+    const NetWorkHostPools* m_commonHostPools;
     // ProcessWork回调收件箱，停止接收并收敛回调后才销毁
     NetSenderLocalInbox m_inbox;
     // 借用收件箱的本机透明记录运输，不解密业务TLS

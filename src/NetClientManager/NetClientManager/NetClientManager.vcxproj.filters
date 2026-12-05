@@ -1,6 +1,14 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <ClCompile Include="NetClientGatewayChild.cpp" />
+    <ClInclude Include="NetClientGatewayChild.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NetClientGatewayConfiguration.cpp" />
+    <ClInclude Include="NetClientGatewayConfiguration.h" />
+  </ItemGroup>
+  <ItemGroup>
     <Filter Include="源文件">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
@@ -18,6 +26,8 @@
     <ClInclude Include="NetClientManager.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="NetClientManager.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="NetClientGateway.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="NetClientResourceConfig.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="NetClientResourceConfig.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="NetClientGateway.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="NetClientGatewayTask.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="NetClientGatewayTask.cpp"><Filter>源文件</Filter></ClCompile>
@@ -36,10 +46,8 @@
   <ItemGroup>
     <ClInclude Include="NetClientGatewayLifetime.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="NetClientGatewayLifetime.cpp"><Filter>源文件</Filter></ClCompile>
-    <ClInclude Include="NetClientGatewayWatchdog.h"><Filter>头文件</Filter></ClInclude>
-    <ClCompile Include="NetClientGatewayWatchdog.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="NetClientOpaqueGatewayPeer.cpp" />
+    <ClCompile Include="NetClientOpaqueGatewayPeer.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
 </Project>

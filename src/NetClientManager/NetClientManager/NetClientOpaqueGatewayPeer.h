@@ -2,6 +2,20 @@
 #include "NetWork/NetWorkAPI.h"
 
 class NetClientOpaqueGateway;
+struct NetClientRelayConfig;
+
+// 输入终止后只保留另一端已接纳的输出，两个执行者均收敛后才回收对象。
+enum NetClientOpaquePhase
+{
+    // 两端正常转发，可以接纳新的完整记录
+    NET_CLIENT_OPAQUE_ACTIVE,
+    // 本机输入已结束，等待已接纳的 TCP 输出排空
+    NET_CLIENT_OPAQUE_DRAIN_TCP,
+    // 远端输入已结束，等待已接纳的本机 IPC 输出排空
+    NET_CLIENT_OPAQUE_DRAIN_IPC,
+    // 已经终止转发，等待执行者安全回收对象
+    NET_CLIENT_OPAQUE_CLOSED
+};
 
 // 每本机端点独占一个透明TCP，避免把不同业务进程的旧TLS流混接到新节点。
 class NetClientOpaqueGatewayPeer : public NetRelayTransportListener
@@ -10,8 +24,9 @@ public:
     /** 绑定本机代次，不启用网络
     @param [in] owner 父网关
     @param [in] local 本机代次
+    @param [in] config 父网关的中继配置，仅借用到运输构造完成
     */
-    NetClientOpaqueGatewayPeer(NetClientOpaqueGateway& owner, uint64_t local);
+    NetClientOpaqueGatewayPeer(NetClientOpaqueGateway& owner, uint64_t local, const NetClientRelayConfig& config);
 
     /** 监听字段析构前关闭原始运输层
     */
@@ -48,6 +63,10 @@ public:
     NetClientDiscoveryPoint m_address;
     // 已收到远端连接就绪，可提交本机排队记录
     bool m_connected;
-    // 已确定终态，父网关在poll外层移除本实例
-    bool m_closed;
+    // 唯一执行者维护转发、单向排空与回收阶段
+    NetClientOpaquePhase m_phase;
+    // 首次终止原因，排空成功后用于关闭另一端
+    int32_t m_reason;
+    // 开始排空的单调毫秒时刻，等候下游不会重置起点
+    uint64_t m_drainSince;
 };

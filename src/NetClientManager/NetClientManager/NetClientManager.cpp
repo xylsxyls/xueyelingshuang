@@ -1,29 +1,32 @@
 ﻿#include "NetClientManager.h"
 #include "NetClientGatewayTask.h"
 #include "NetClientGatewayLifetime.h"
-#include "NetClientGatewayWatchdog.h"
+#include "NetClientGatewayChild.h"
 // 原生文件后端由NetWork正式宿主入口配置
 #include "NetWork/NetWorkAPI.h"
 #include "LibuvTcp/LibuvTcpAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
+#ifdef _WIN32
+#include "CDump/CDumpAPI.h"
+#endif
 #include <csignal>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#ifndef _WIN32
+#include <cerrno>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
-NetClientGatewayConfiguration::NetClientGatewayConfiguration() :
-m_port(5203),
-m_runForMs(0),
-m_protocol(3)
-{
-    std::memset(m_device, 0, sizeof(m_device));
-}
+// 信号可能由工作线程接收，处理器只写始终无锁的停止位。
+#if ATOMIC_BOOL_LOCK_FREE != 2
+#error NetClientManager requires an always lock-free atomic bool for signal handling
+#endif
+static std::atomic<bool> g_clientGatewaySignal(false);
 
-// 标准信号处理器与主循环共享的退出位，只做信号安全的赋值
-static volatile sig_atomic_t g_clientGatewaySignal = 0;
 #ifdef _WIN32
-// Windows控制台回调线程通知主循环停止，不在系统回调内清理工作线程
-static std::atomic<bool> g_clientGatewayConsole(false);
 
 /** 系统回调只置停止位
 @param [in] event 控制台事件
@@ -34,7 +37,7 @@ static BOOL WINAPI ClientGatewayConsole(DWORD event)
     if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT || event == CTRL_CLOSE_EVENT || event == CTRL_SHUTDOWN_EVENT ||
         event == CTRL_LOGOFF_EVENT)
     {
-        g_clientGatewayConsole.store(true);
+        g_clientGatewaySignal.store(true, std::memory_order_relaxed);
         return TRUE;
     }
     return FALSE;
@@ -48,175 +51,75 @@ static BOOL WINAPI ClientGatewayConsole(DWORD event)
 static void ClientGatewaySignal(int signal)
 {
     (void)signal;
-    g_clientGatewaySignal = 1;
+    g_clientGatewaySignal.store(true, std::memory_order_relaxed);
 }
 
-/** 有界十进制解析
-@param [in] text 参数
-@param [in] maximum 上限
-@param [out] value 成功数值
-@return 是否成功
-*/
-static bool ClientGatewayNumber(const std::string& text, uint32_t maximum, uint32_t& value)
+int32_t NetClientManager::configure(const NetClientResourceConfig& config)
 {
-    if (text.empty() || text.size() > 10 || text.find_first_not_of("0123456789") != std::string::npos)
+    if (m_initialized || m_running || m_task || m_thread != 0 || m_child ||
+        m_interruptInstalled || m_terminateInstalled || m_platformSignalInstalled)
     {
-        return false;
+        return NI_INVALID_STATE;
     }
-    uint64_t number = 0;
-    for (char byte : text)
+    try
     {
-        number = number * 10 + byte - '0';
+        if (!config.valid())
+        {
+            return NI_INVALID_ARGUMENT;
+        }
+        std::shared_ptr<NetClientResourceConfig> prepared(new NetClientResourceConfig(config));
+        // 各位置独立建池。使用公共模板的路径在此只预检一次。
+        bool checkedCommon = false;
+        const NetClientHostPoolOverride* positions[] = { &prepared->m_relay.m_discoveryHostPools,
+            &prepared->m_relay.m_dialHostPools, &prepared->m_session.m_dialHostPools };
+        for (const NetClientHostPoolOverride* position : positions)
+        {
+            if (position->m_enabled || !checkedCommon)
+            {
+                const int32_t status = (position->m_enabled ? position->m_pools : prepared->m_hostPools).validate();
+                if (status != NI_OK)
+                {
+                    return status;
+                }
+            }
+            if (!position->m_enabled)
+            {
+                checkedCommon = true;
+            }
+        }
+        if (config.m_executor)
+        {
+            prepared->m_executor = std::make_shared<CTaskThreadConfig>(*config.m_executor);
+        }
+        if (config.m_filePools.m_thread)
+        {
+            prepared->m_filePools.m_thread = std::make_shared<CTaskThreadConfig>(*config.m_filePools.m_thread);
+        }
+        m_resources = prepared;
+        return NI_OK;
     }
-    if (number > maximum)
+    catch (...)
     {
-        return false;
+        return NI_NO_MEMORY;
     }
-    value = static_cast<uint32_t>(number);
-    return true;
 }
 
-/** 复用系统库有界读取，不复制平台文件接口
-@param [in] path UTF8文件
-@param [in] maximum 字节上限
-@param [out] output 文本/PEM
-@return 非空文件读取成功
-*/
-static bool ReadClientGatewayFile(const std::string& path, uint32_t maximum, std::string& output)
+int32_t NetClientManager::connectHost(void* host, const char* address, uint32_t port, uint64_t* peer)
 {
-    std::vector<uint8_t> bytes;
-    if (!CSystem::readBinaryFile(CStringManager::Utf8ToUnicode(path), maximum, bytes) || bytes.empty())
-    {
-        return false;
-    }
-    output.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    NetInterface::wipe(bytes.data(), static_cast<uint32_t>(bytes.size()));
-    return true;
-}
-
-/** 持久设备号从配置读取，每次连接不重新生成
-@param [in] path 32个十六进制字符文件
-@param [out] device 16字节设备号
-@return 非零有效设备号
-*/
-static bool ReadClientGatewayDevice(const std::string& path, uint8_t* device)
-{
-    std::string text;
-    if (!ReadClientGatewayFile(path, 34, text))
-    {
-        return false;
-    }
-    while (!text.empty() && (text.back() == '\r' || text.back() == '\n'))
-    {
-        text.pop_back();
-    }
-    if (text.size() != 32)
-    {
-        return false;
-    }
-    uint8_t combined = 0;
-    for (uint32_t index = 0; index < 32; ++index)
-    {
-        const char byte = text[index];
-        const uint32_t nibble = byte >= '0' && byte <= '9'   ? byte - '0'
-                                : byte >= 'a' && byte <= 'f' ? byte - 'a' + 10
-                                : byte >= 'A' && byte <= 'F' ? byte - 'A' + 10
-                                                             : 16;
-        if (nibble > 15)
-        {
-            return false;
-        }
-        device[index / 2] = static_cast<uint8_t>((index % 2 == 0 ? 0 : device[index / 2] << 4) | nibble);
-        combined |= device[index / 2];
-    }
-    return combined != 0;
-}
-
-/** 严格新网关CLI，不隐式读取生产地址或明文配置
-@param [in] arguments UTF8参数
-@param [out] configuration 启动配置
-@param [out] stopFile 本次停止文件
-@return 是否完整合法
-*/
-static bool ParseClientGateway(const std::vector<std::string>& arguments, NetClientGatewayConfiguration& configuration,
-                               std::string& stopFile)
-{
-    std::map<std::string, std::string> options;
-    for (const auto& argument : arguments)
-    {
-        const size_t separator = argument.find('=');
-        const std::string key = argument.substr(0, separator);
-        if (separator == std::string::npos || separator + 1 == argument.size() || options.count(key) != 0 ||
-            (key != "--address" && key != "--port" && key != "--hostname" && key != "--authority" && key != "--certificate" &&
-             key != "--private-key" && key != "--device-file" && key != "--run-for-ms" && key != "--stop-file" && key != "--protocol" && key != "--cache-file" && key != "--seeds"))
-        {
-            return false;
-        }
-        options[key] = argument.substr(separator + 1);
-    }
-    if (options.count("--protocol") != 0 &&
-        (!ClientGatewayNumber(options["--protocol"], 3, configuration.m_protocol) || configuration.m_protocol < 2))
-    {
-        return false;
-    }
-    if (options.count("--address") == 0 && configuration.m_protocol != 3) { return false; }
-    const bool transparent = configuration.m_protocol == 3;
-    if (transparent)
-    {
-        configuration.m_cachePath = options.count("--cache-file") ? options["--cache-file"] :
-            CSystem::joinPath(CSystem::GetName(CSystem::currentExecutablePathUtf8(), 4), "gateway/nodes.cache");
-        if (options.count("--seeds") && NetGatewayDiscovery::parseSeeds(options["--seeds"], configuration.m_seeds) != NI_OK)
-        {
-            return false;
-        }
-    }
-    else if (options.count("--cache-file") || options.count("--seeds")) { return false; }
-    if (transparent ? (options.count("--hostname") != 0 || options.count("--authority") != 0 ||
-                          options.count("--certificate") != 0 || options.count("--private-key") != 0 || options.count("--device-file") != 0) :
-                      (options.count("--hostname") == 0 || options.count("--authority") == 0 ||
-                          options.count("--certificate") == 0 || options.count("--private-key") == 0 || options.count("--device-file") == 0))
-    {
-        return false;
-    }
-    configuration.m_address = options.count("--address") ? options["--address"] : "175.24.198.162";
-    if (!transparent) { configuration.m_hostname = options["--hostname"]; }
-    if (options.count("--port") != 0 && (!ClientGatewayNumber(options["--port"], 65535, configuration.m_port) || configuration.m_port == 0))
-    {
-        return false;
-    }
-    if (options.count("--run-for-ms") != 0 && !ClientGatewayNumber(options["--run-for-ms"], 86400000, configuration.m_runForMs))
-    {
-        return false;
-    }
-    if (!transparent && (!ReadClientGatewayFile(options["--authority"], 131071, configuration.m_authority) ||
-        !ReadClientGatewayFile(options["--certificate"], 131071, configuration.m_certificate) ||
-        !ReadClientGatewayFile(options["--private-key"], 32767, configuration.m_privateKey) ||
-        !ReadClientGatewayDevice(options["--device-file"], configuration.m_device)))
-    {
-        return false;
-    }
-    if (options.count("--stop-file") != 0)
-    {
-        stopFile = options["--stop-file"];
-        if (CSystem::fileExists(CStringManager::Utf8ToUnicode(stopFile)))
-        {
-            return false;
-        }
-    }
-    return true;
+    return NetClientDialOperation::connectHost(LibuvTcp::hostConnect, host, address, port, peer);
 }
 
 /** 本程序入口将LibuvTcp接入通用宿主表；NetWork不选择具体实现
 @return NI_OK或错误码
 */
-static int32_t ConfigureGatewayHost()
+int32_t NetClientManager::configureHost()
 {
     NetHostFunctions functions = {};
     functions.structSize = sizeof(functions);
     functions.version = 1;
     functions.create = LibuvTcp::hostCreate;
     functions.listen = LibuvTcp::hostListen;
-    functions.connect = LibuvTcp::hostConnect;
+    functions.connect = &connectHost;
     functions.poll = LibuvTcp::hostPoll;
     functions.write = LibuvTcp::post;
     functions.pauseRead = LibuvTcp::hostPauseRead;
@@ -232,7 +135,8 @@ static int32_t ConfigureGatewayHost()
     functions.execution.wait = LibuvTcp::hostLoopWait;
     functions.execution.wake = LibuvTcp::hostLoopWake;
     functions.execution.destroy = LibuvTcp::hostLoopDestroy;
-    return NetWork::configureHost(functions);
+    const int32_t result = NetWork::configureHost(functions, LibuvTcp::hostDialOutputPending, 16U * 1024U * 1024U);
+    return result == NI_OK ? NetExecution::configure(functions.execution) : result;
 }
 
 NetClientManager::NetClientManager() :
@@ -242,12 +146,14 @@ m_initialized(false),
 m_running(false),
 m_completed(false),
 m_cleanupFailed(false),
+m_runForMs(0),
+m_timeFromReady(false),
 m_thread(0),
-m_previousInterrupt(nullptr),
-m_previousTerminate(nullptr),
+m_previousInterrupt(),
+m_previousTerminate(),
 m_interruptInstalled(false),
 m_terminateInstalled(false),
-m_consoleInstalled(false)
+m_platformSignalInstalled(false)
 {
 
 }
@@ -267,18 +173,15 @@ NetClientManager& NetClientManager::instance()
 
 int NetClientManager::init(const std::vector<std::string>& arguments)
 {
-    if (m_initialized || m_running || m_thread != 0 || m_task || !m_lease.empty() ||
-        m_interruptInstalled || m_terminateInstalled || m_consoleInstalled)
+    if (m_initialized || m_running || m_thread != 0 || m_task || m_child ||
+        m_interruptInstalled || m_terminateInstalled || m_platformSignalInstalled)
     {
         return 1;
     }
     m_stop.store(false);
     m_completed = false;
     m_cleanupFailed = false;
-    g_clientGatewaySignal = 0;
-#ifdef _WIN32
-    g_clientGatewayConsole.store(false);
-#endif
+    g_clientGatewaySignal.store(false, std::memory_order_relaxed);
     int result = 1;
     try
     {
@@ -286,7 +189,7 @@ int NetClientManager::init(const std::vector<std::string>& arguments)
     }
     catch (...)
     {
-        std::fputs("NetClientManager startup failed\n", stderr);
+        CSystem::writeTextOutput("NetClientManager startup failed\n", stderr);
     }
     if (result != 0)
     {
@@ -298,120 +201,100 @@ int NetClientManager::init(const std::vector<std::string>& arguments)
 
 int NetClientManager::prepare(const std::vector<std::string>& input)
 {
+    std::vector<std::string> arguments(input);
+    if (arguments.size() == 1 && arguments[0] == "--help")
+    {
+        const char* help =
+            "NetClientManager is an internal Guard-owned process. Business code uses NetSender.\n"
+            "Internal startup requires --guard-pid=<PID> --guard-birth=<uint64> --launch=<uint64>.\n"
+            "Configure the gateway through NetClientManagerGuard --help; this process does not replace or launch Guard.\n";
+        if (!CSystem::writeTextOutput(help, stdout))
+        {
+            CSystem::writeTextOutput("Cannot write client gateway help\n", stderr);
+            return 1;
+        }
+        return 0;
+    }
+    uint32_t guardPid = 0;
+    uint64_t guardBirth = 0, launch = 0;
+    std::vector<std::string> configurationArguments;
+    if (!NetClientGatewayChild::parse(arguments, guardPid, guardBirth, launch, configurationArguments))
+    {
+        CSystem::writeTextOutput("Missing or invalid Guard launch identity\n", stderr);
+        return 2;
+    }
+    arguments.swap(configurationArguments);
+    NetClientGatewayConfiguration configuration(m_resources ? *m_resources : NetClientResourceConfig());
+    if (!NetClientGatewayConfiguration::parseArguments(arguments, configuration, m_stopFile))
+    {
+        CSystem::writeTextOutput("invalid client gateway configuration; use --help\n", stderr);
+        return 2;
+    }
+    const int32_t tlsValidated = configuration.validateTls();
+    if (tlsValidated != NI_OK)
+    {
+        CSystem::writeTextOutput("Invalid client gateway TLS configuration\n", stderr);
+        return tlsValidated == NI_NO_MEMORY ? 1 : 2;
+    }
+    if (!installSignals())
+    {
+        return 1;
+    }
+    m_child.reset(new NetClientGatewayChild());
+    const int32_t authorized = m_child->authorize(guardPid, guardBirth, launch,
+        configuration.m_resources.m_leaseWaitMs, m_stop, &g_clientGatewaySignal);
+    if (authorized != NI_OK)
+    {
+        CSystem::writeTextOutput("Guard launch authorization was not granted\n", stderr);
+        return authorized == NI_CANCELLED ? 2 : 1;
+    }
     if (!m_hostConfigured)
     {
         // NetWork同时登记默认文件后端；本对象后续init继续使用同一份进程宿主表。
-        if (ConfigureGatewayHost() != NI_OK)
+        if (configureHost() != NI_OK)
         {
             return 1;
         }
         m_hostConfigured = true;
     }
-    std::vector<std::string> arguments(input);
-    if (arguments.size() == 1 && arguments[0] == "--help")
+    // 取得Guard许可后按本代用途安装接收器和文件后端；本代失败仍由生命周期负责回收。
+    ProcessWork& work = NetSenderDesktopBackend::processWork();
+    const bool cache = configuration.m_protocol == 3 && !configuration.m_cachePath.empty() && NetWork::nativeFileIoConfigured();
+    if (!work.canStartExclusiveReceive() || (m_resources &&
+        ((cache && NetWork::configureFilePools(m_resources->m_filePools) != NI_OK) || !work.configure(m_resources->m_process))))
     {
-#ifdef _WIN32
-        std::puts("Windows background resident: NetClientManager [--background]. Existing instance is reused.");
-        std::puts("Maintenance only: --replace. Login startup: --install-autostart / --uninstall-autostart (alone).");
-#else
-        std::puts("Existing gateway instances are reused. Maintenance only: --replace.");
-#endif
-        std::puts("NTW3: NetClientManager --protocol=3 --address=<numeric-IP> [--port=5203] "
-                  "[--seeds=<IP:port,[IPv6]:port>] [--cache-file=<UTF8-path>] "
-                  "[--run-for-ms=0..86400000] [--stop-file=<fresh-owned-path>]");
-        std::puts("NetClientManager --address=<numeric-IP> --hostname=<TLS-DNS> --authority=<CA-PEM> "
-                  "--certificate=<local-PEM> --private-key=<local-key> --device-file=<16-byte-hex-file> "
-                  "[--port=5203] [--run-for-ms=0..86400000] [--stop-file=<fresh-owned-path>].");
-        return 0;
+        return 1;
     }
-    if (arguments.size() == 1 && (arguments[0] == "--install-autostart" || arguments[0] == "--uninstall-autostart"))
+    const NetSenderReceiverConfig& receive = configuration.m_protocol == 3 ?
+        configuration.m_resources.m_relay.m_local.m_receiver : configuration.m_resources.m_session.m_local.m_receiver;
+    const auto fileThread = cache ? NetWork::nativeFileThreadConfig() : std::shared_ptr<const CTaskThreadConfig>();
+    const bool usesDefault = !configuration.m_resources.m_executor || (cache && !fileThread);
+    if ((fileThread && !fileThread->acceptsStartupTask()) ||
+        !CTaskThreadManager::instance().canStartThreads(cache ? 4U : 3U, usesDefault) ||
+        work.configuredReceivePayloadLimit(receive.m_bytes, receive.m_initial) < 16440)
     {
-#ifdef _WIN32
-        const std::string command = arguments[0] == "--install-autostart" ?
-            "\"" + CSystem::currentExecutablePathUtf8() + "\" --background" : "";
-        const uint32_t error = CSystem::setUserLoginStartup("NetClientManager", command);
-        if (error != 0) { std::fprintf(stderr, "CLIENT_GATEWAY_AUTOSTART_FAILED error=%u\n", error); return 1; }
-        std::puts(command.empty() ? "CLIENT_GATEWAY_AUTOSTART_REMOVED" : "CLIENT_GATEWAY_AUTOSTART_INSTALLED");
-        return 0;
-#else
-        std::fputs("Login startup options require Windows\n", stderr);
-        return 2;
-#endif
-    }
-    bool replace = false;
-    bool background = false;
-    bool supervised = false;
-    std::vector<std::string> configurationArguments;
-    for (const std::string& argument : arguments)
-    {
-        if (argument == "--background" && !background) { background = true; }
-        else if (argument == "--replace" && !replace) { replace = true; }
-        else if (argument == "--supervised" && !supervised) { supervised = true; }
-        else { configurationArguments.push_back(argument); }
-    }
-    arguments.swap(configurationArguments);
-    // 旧SDK只枚举网关名；崩溃退避时再次触发的启动由网关入口复用独立守护。
-    // 内部守护参数只属于Guard入口，正式网关不能再以自身名字常驻为守护。
-    for (const std::string& argument : arguments)
-    {
-        // 先拒绝已移除的入口，不能因复用或--replace影响现有网关的租约。
-        if (argument == "--legacy" || argument.compare(0, 9, "--legacy=") == 0)
-        {
-            std::fputs("Legacy gateway mode has been removed; use --protocol=3\n", stderr);
-            return 2;
-        }
-        if (argument.compare(0, 15, "--watch-parent=") == 0)
-        {
-            return 2;
-        }
-    }
-    if (!replace && !supervised && NetClientGatewayWatchdog::waitForRecovery())
-    {
-        std::fputs("NetClientManager_REUSED: existing supervisor retains gateway configuration\n", stderr);
-        return 0;
-    }
-    const int32_t acquired = CSystem::acquireProcessLease("NetClientManager", replace, 10000, m_lease);
-    if (acquired != 1)
-    {
-        std::fputs(acquired == 0 ? "NetClientManager_REUSED: existing instance retained; arguments not applied\n" :
-            "NetClientManager lease unavailable or previous instance did not stop in 10 seconds\n", stderr);
-        return acquired == 0 ? 0 : 1;
-    }
-    if (!replace && !supervised && NetClientGatewayWatchdog::waitForRecovery())
-    {
-        std::fputs("NetClientManager_REUSED: existing supervisor retains gateway configuration\n", stderr);
-        return 0;
-    }
-    if (arguments.size() == 1 && arguments[0].compare(0, 2, "--") != 0)
-    {
-        arguments[0] = "--address=" + arguments[0];
-    }
-    NetClientGatewayConfiguration configuration;
-    if (!ParseClientGateway(arguments, configuration, m_stopFile))
-    {
-        std::fputs("invalid client gateway configuration; use --help\n", stderr);
-        return 2;
+        return 1;
     }
     m_lifetime.reset(new NetClientGatewayLifetime());
-    // 回调只在当前主线程分派，m_lifetime销毁前本管理对象始终有效。
-    if (!m_lifetime->init([this]() { stopTask(); }))
+    /** 在当前主线程停止本对象的任务，捕获对象存活至 m_lifetime 销毁
+    */
+    const auto stop = [this]() { stopTask(); };
+    if (!m_lifetime->init(stop))
     {
         return 1;
     }
-    // 守护成功持有本进程句柄之后才启动工作并发布ready，业务不拥有守护生命周期。
-    if (!supervised && !NetClientGatewayWatchdog::start(arguments))
+    m_runForMs = configuration.m_runForMs;
+    m_timeFromReady = configuration.m_protocol == 3;
+    m_task.reset(new NetClientGatewayTask(configuration, static_cast<bool>(m_resources)));
+    const int32_t stopping = m_stop.load() || g_clientGatewaySignal.load(std::memory_order_relaxed) ?
+        1 : m_child->stopping();
+    if (stopping != 0)
     {
-        return 1;
+        m_task->stopTask();
+        return stopping > 0 ? 2 : 1;
     }
-
-    m_task.reset(new NetClientGatewayTask(configuration));
-    NetInterface::wipe(configuration.m_privateKey.empty() ? nullptr : reinterpret_cast<uint8_t*>(&configuration.m_privateKey[0]),
-                     static_cast<uint32_t>(configuration.m_privateKey.size()));
-    if (!installSignals())
-    {
-        return 1;
-    }
-    m_thread = CTaskThreadManager::instance().init();
+    m_thread = m_resources && m_resources->m_executor ? CTaskThreadManager::instance().init(*m_resources->m_executor) :
+        CTaskThreadManager::instance().init();
     if (m_thread == 0)
     {
         return 1;
@@ -431,14 +314,25 @@ int NetClientManager::prepare(const std::vector<std::string>& input)
 
 bool NetClientManager::installSignals()
 {
+#ifdef _WIN32
     m_previousInterrupt = std::signal(SIGINT, ClientGatewaySignal);
     if (m_previousInterrupt == SIG_ERR)
+#else
+    struct sigaction stopAction = {};
+    stopAction.sa_handler = ClientGatewaySignal;
+    stopAction.sa_flags = SA_RESTART;
+    if (sigemptyset(&stopAction.sa_mask) != 0 || sigaction(SIGINT, &stopAction, &m_previousInterrupt) != 0)
+#endif
     {
         return false;
     }
     m_interruptInstalled = true;
+#ifdef _WIN32
     m_previousTerminate = std::signal(SIGTERM, ClientGatewaySignal);
     if (m_previousTerminate == SIG_ERR)
+#else
+    if (sigaction(SIGTERM, &stopAction, &m_previousTerminate) != 0)
+#endif
     {
         return false;
     }
@@ -448,7 +342,24 @@ bool NetClientManager::installSignals()
     {
         return false;
     }
-    m_consoleInstalled = true;
+    m_platformSignalInstalled = true;
+#else
+    if (sigaction(SIGPIPE, nullptr, &m_previousPipe) != 0)
+    {
+        return false;
+    }
+    if (m_previousPipe.sa_handler == SIG_DFL)
+    {
+        struct sigaction handled = {};
+        // 默认动作可能已有被宿主屏蔽的挂起信号；安装非终止处理器时保留该信号。
+        handled.sa_handler = [](int) {};
+        handled.sa_flags = SA_RESTART;
+        if (sigemptyset(&handled.sa_mask) != 0 || sigaction(SIGPIPE, &handled, nullptr) != 0)
+        {
+            return false;
+        }
+        m_platformSignalInstalled = true;
+    }
 #endif
     return true;
 }
@@ -463,9 +374,11 @@ bool NetClientManager::stopTask()
     stop();
     try
     {
-        if (!m_lease.empty())
+        const bool readinessRevoked = !m_child || m_child->revoke() == NI_OK;
+        if (!readinessRevoked)
         {
-            CSystem::setProcessLeaseReady(m_lease, false);
+            m_cleanupFailed = true;
+            CSystem::writeTextOutput("Cannot revoke client gateway readiness\n", stderr);
         }
         if (m_task)
         {
@@ -473,7 +386,8 @@ bool NetClientManager::stopTask()
         }
         if (m_thread != 0)
         {
-            const CTaskThreadResult joined = CTaskThreadManager::instance().waitForEnd(m_thread);
+            // 关闭接纳并通知当前实际任务；有限任务自行收尾，排队任务不再开始。
+            const CTaskThreadResult joined = CTaskThreadManager::instance().uninit(m_thread);
             if (joined.m_status != CTaskThreadOk && joined.m_status != CTaskThreadNotFound)
             {
                 m_cleanupFailed = true;
@@ -481,12 +395,12 @@ bool NetClientManager::stopTask()
             }
             m_thread = 0;
         }
-        return true;
+        return readinessRevoked;
     }
     catch (...)
     {
         m_cleanupFailed = true;
-        std::fputs("NetClientManager cannot finish task cleanup\n", stderr);
+        CSystem::writeTextOutput("NetClientManager cannot finish task cleanup\n", stderr);
         return false;
     }
 }
@@ -507,53 +421,85 @@ int NetClientManager::run()
     try
     {
         bool announced = false;
+        uint64_t deadline = m_runForMs && !m_timeFromReady ? NetInterface::monotonicMilliseconds() + m_runForMs : 0;
         while (!m_task->done())
         {
             if (!m_lifetime->poll())
             {
                 break;
             }
-            if (!announced && m_task->ready() && !m_stop.load() && !CSystem::processLeaseStopRequested(m_lease))
+            const int32_t lifecycleStop = m_child ? m_child->stopping() : NI_INVALID_STATE;
+            if (lifecycleStop < 0)
             {
-                if (!CSystem::setProcessLeaseReady(m_lease, true))
+                CSystem::writeTextOutput("Cannot inspect client gateway stop request\n", stderr);
+                m_cleanupFailed = true;
+                break;
+            }
+            bool stopRequested = m_stop.load() || g_clientGatewaySignal.load(std::memory_order_relaxed) || lifecycleStop != 0;
+            if (!stopRequested && !m_stopFile.empty())
+            {
+                const int state = NetClientGatewayConfiguration::stopFileState(m_stopFile);
+                if (state < 0)
                 {
-                    stop();
-                    m_task->stopTask();
+                    CSystem::writeTextOutput("Cannot inspect client gateway stop file\n", stderr);
+                    m_cleanupFailed = true;
                     break;
                 }
-                std::printf("CLIENT_GATEWAY_READY pid=%u\n", static_cast<uint32_t>(CSystem::currentProcessPid()));
-                std::fflush(stdout);
-                announced = true;
-            }
-            bool stopRequested = m_stop.load() || g_clientGatewaySignal != 0 || CSystem::processLeaseStopRequested(m_lease);
-#ifdef _WIN32
-            stopRequested = stopRequested || g_clientGatewayConsole.load();
-#endif
-            if (!m_stopFile.empty())
-            {
-                stopRequested = stopRequested || CSystem::fileExists(CStringManager::Utf8ToUnicode(m_stopFile));
+                stopRequested = state == 1;
             }
             if (stopRequested)
             {
-                CSystem::setProcessLeaseReady(m_lease, false);
-                stop();
-                m_task->stopTask();
+                break;
             }
-            CSystem::Sleep(10);
+            const bool started = m_task->started();
+            const bool ready = m_task->ready();
+            const int32_t published = m_child->publish(started, ready);
+            if (published != NI_OK)
+            {
+                m_cleanupFailed = published != NI_CANCELLED;
+                break;
+            }
+            if (started && !announced)
+            {
+                const std::string announcement = CStringManager::Format("CLIENT_GATEWAY_STARTED pid=%u\n",
+                    static_cast<uint32_t>(CSystem::currentProcessPid()));
+                if (announcement.empty() || !CSystem::writeTextOutput(announcement.c_str(), stdout))
+                {
+                    m_cleanupFailed = true;
+                    break;
+                }
+                announced = true;
+                if (m_runForMs && m_timeFromReady)
+                {
+                    deadline = NetInterface::monotonicMilliseconds() + m_runForMs;
+                }
+            }
+            uint32_t sleepMs = m_resources ? m_resources->m_pollMs : 10;
+            if (deadline)
+            {
+                const uint64_t now = NetInterface::monotonicMilliseconds();
+                if (now >= deadline)
+                {
+                    break;
+                }
+                sleepMs = static_cast<uint32_t>((std::min<uint64_t>)(sleepMs, deadline - now));
+            }
+            CSystem::Sleep(sleepMs);
         }
         if (stopTask() && !m_cleanupFailed && m_task->error() == 0 && !m_lifetime->failed())
         {
-            std::puts("CLIENT_GATEWAY_STOPPED");
-            result = 0;
+            result = CSystem::writeTextOutput("CLIENT_GATEWAY_STOPPED\n", stdout) ? 0 : 1;
         }
         else
         {
-            std::fprintf(stderr, "NetClientManager stopped with error %d\n", m_task->error());
+            const std::string error = CStringManager::Format("NetClientManager shutdown failed: lifecycle=%s task=%d\n",
+                m_cleanupFailed || m_lifetime->failed() ? "failed" : "ok", m_task->error());
+            CSystem::writeTextOutput(error.empty() ? "NetClientManager shutdown failed\n" : error.c_str(), stderr);
         }
     }
     catch (...)
     {
-        std::fputs("NetClientManager run failed\n", stderr);
+        CSystem::writeTextOutput("NetClientManager run failed\n", stderr);
         stopTask();
     }
     m_running = false;
@@ -573,25 +519,33 @@ bool NetClientManager::uninit()
         return false;
     }
     m_task.reset();
+    m_child.reset();
     m_lifetime.reset();
     m_stopFile.clear();
     bool restored = true;
-#ifdef _WIN32
-    if (m_consoleInstalled)
+    if (m_platformSignalInstalled)
     {
-        if (SetConsoleCtrlHandler(ClientGatewayConsole, FALSE))
+#ifdef _WIN32
+        const bool removed = SetConsoleCtrlHandler(ClientGatewayConsole, FALSE) != FALSE;
+#else
+        const bool removed = sigaction(SIGPIPE, &m_previousPipe, nullptr) == 0;
+#endif
+        if (removed)
         {
-            m_consoleInstalled = false;
+            m_platformSignalInstalled = false;
         }
         else
         {
             restored = false;
         }
     }
-#endif
     if (m_interruptInstalled)
     {
+#ifdef _WIN32
         if (std::signal(SIGINT, m_previousInterrupt) != SIG_ERR)
+#else
+        if (sigaction(SIGINT, &m_previousInterrupt, nullptr) == 0)
+#endif
         {
             m_interruptInstalled = false;
         }
@@ -602,7 +556,11 @@ bool NetClientManager::uninit()
     }
     if (m_terminateInstalled)
     {
+#ifdef _WIN32
         if (std::signal(SIGTERM, m_previousTerminate) != SIG_ERR)
+#else
+        if (sigaction(SIGTERM, &m_previousTerminate, nullptr) == 0)
+#endif
         {
             m_terminateInstalled = false;
         }
@@ -611,7 +569,6 @@ bool NetClientManager::uninit()
             restored = false;
         }
     }
-    CSystem::releaseProcessLease(m_lease);
     m_initialized = false;
     m_completed = false;
     return restored;
@@ -620,7 +577,7 @@ bool NetClientManager::uninit()
 /** 进程入口，只读取平台参数并顺序调用管理器的生命周期
 @param [in] argc 原平台参数数量
 @param [in] argv 原平台参数，Windows经CSystem读取Unicode命令行
-@return 正常退出或复用0，启动运行失败1，参数错误2
+@return 正常退出0，启动运行失败1，参数错误2
 */
 int main(int argc, char** argv)
 {
@@ -628,6 +585,10 @@ int main(int argc, char** argv)
     if (!CSystem::bindInheritedOutput())
     {
         return 1;
+    }
+    if (!CDump::declareDumpFile())
+    {
+        std::fputs("Cannot install gateway crash diagnostics\n", stderr);
     }
 #endif
     try
@@ -647,7 +608,47 @@ int main(int argc, char** argv)
     }
     catch (...)
     {
-        std::fputs("NetClientManager entry failed\n", stderr);
+        CSystem::writeTextOutput("NetClientManager entry failed\n", stderr);
         return 1;
     }
 }
+
+// 嵌入式宿主示例。用此入口替换上面的命令行 main，缺省执行帮助。
+// 正常启动由Guard传入完整的一次性启动许可；业务通过NetSender启动，不直接调用本入口。
+// int main(int argc, char** argv)
+// {
+// #ifdef _WIN32
+//     if (!CSystem::bindInheritedOutput())
+//     {
+//         return 1;
+//     }
+//     if (!CDump::declareDumpFile())
+//     {
+//         std::fputs("Cannot install gateway crash diagnostics\n", stderr);
+//     }
+// #endif
+//     std::vector<std::string> arguments;
+//     if (!CSystem::commandArguments(argc, argv, arguments))
+//     {
+//         return 2;
+//     }
+//     if (arguments.empty())
+//     {
+//         arguments.push_back("--help");
+//     }
+//     NetClientResourceConfig resources;
+//     resources.m_relay.m_drainMs = 3000;
+//     resources.m_session.m_requestsPerPeer = 16;
+//     NetClientManager& manager = NetClientManager::instance();
+//     if (manager.configure(resources) != NI_OK)
+//     {
+//         return 1;
+//     }
+//     int result = manager.init(arguments);
+//     if (result == 0)
+//     {
+//         // 需要提前退出时，其他普通线程可调用 manager.stop()。
+//         result = manager.run();
+//     }
+//     return manager.uninit() ? result : 1;
+// }
