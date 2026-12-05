@@ -86,6 +86,9 @@ void ProcessWorkTestGrowthObserver::operator()(size_t added, uint64_t sequence) 
 int32_t runProcessWorkQuotaProbe(int32_t pid)
 {
     ProcessWork& ipc = ProcessWork::instance();
+    ProcessWorkChannel target;
+    bbCheck(ipc.receivePayloadLimit() == -1 && target.openSender(pid) && target.payloadCapacity() == 52 &&
+            target.payloadLimit() == 23, "remote quota confused with sender's local receiver");
     const std::string rejected(24, 'x');
     const std::string accepted(23, 'x');
     bbCheck(ipc.trySend(pid, rejected.data(), 24, static_cast<MessageType>(5), true, true) == PROCESS_WORK_TOO_LARGE &&
@@ -228,6 +231,7 @@ void testProcessWorkFixedBudget()
         "impossible public post did not return terminal error");
     bbCheck(ipc.addProcessReceiveCallback(&log) && ipc.initReceive(64, 2, 0, 0, 0, 0, config),
         "valid quota smaller than maximum packet incorrectly rejected configuration");
+    bbCheck(ipc.receivePayloadCapacity() == 52 && ipc.receivePayloadLimit() == 23, "local fixed-quota limit");
     const std::string rejected(24, 'x');
     const std::string accepted(23, 'x');
     bbCheck(
@@ -250,7 +254,7 @@ void testProcessWorkFixedBudget()
     scope.close();
     config.m_localQueueBytes = 1;
     bbCheck(ipc.initReceive(64, 2, 0, 0, 0, 0, config), "positive tiny quota should be valid configuration");
-    bbCheck(ipc.sendResult(bbPid(), nullptr, 0) == PROCESS_WORK_TOO_LARGE,
+    bbCheck(ipc.receivePayloadLimit() == -1 && ipc.sendResult(bbPid(), nullptr, 0) == PROCESS_WORK_TOO_LARGE,
         "empty message bypassed impossible remote quota");
     scope.close();
     bbCheck(ipc.configurePostMemory(ProcessWorkMemoryConfig()), "restore default post quota");

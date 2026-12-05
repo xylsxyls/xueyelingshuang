@@ -71,24 +71,29 @@ void ProcessWorkCompatibilityTests::payloadRestart()
     PacketLog log;
     IpcScope scope;
     const std::string name = receiveName("payload-restart");
-    bbCheck(stale.payloadCapacity() == 0 && ipc.receivePayloadCapacity() == 0, "unopened capacity");
+    bbCheck(stale.payloadCapacity() == 0 && ipc.receivePayloadCapacity() == 0 &&
+        stale.payloadLimit() == -1 && ipc.receivePayloadLimit() == -1, "unopened capacity");
     scope.start(&log, name, 65548, 2);
-    bbCheck(ipc.receivePayloadCapacity() == 65536 && stale.openSender(bbPid()) && stale.payloadCapacity() == 65536,
+    bbCheck(ipc.receivePayloadCapacity() == 65536 && ipc.receivePayloadLimit() == 65536 &&
+        stale.openSender(bbPid()) && stale.payloadCapacity() == 65536 && stale.payloadLimit() == 65536,
         "declared capacity differs from body capacity");
     const std::string large = packetBody(0, 65536);
     bbCheck(ipc.send(bbPid(), large, static_cast<MessageType>(65536)), "max body send");
     waitPackets(log, 1);
     scope.close();
-    bbCheck(stale.payloadCapacity() == 0 && ipc.receivePayloadCapacity() == 0, "revoked capacity");
+    bbCheck(stale.payloadCapacity() == 0 && ipc.receivePayloadCapacity() == 0 &&
+        stale.payloadLimit() == -1 && ipc.receivePayloadLimit() == -1, "revoked capacity");
     scope.start(&log, name, 13, 2);
-    bbCheck(ipc.receivePayloadCapacity() == 1 && stale.payloadCapacity() == 0, "old mapping regained capacity");
+    bbCheck(ipc.receivePayloadCapacity() == 1 && ipc.receivePayloadLimit() == 1 &&
+        stale.payloadCapacity() == 0 && stale.payloadLimit() == -1, "old mapping regained capacity");
     bbCheck(stale.trySend(large.data(), 65536, 0) == PROCESS_WORK_UNAVAILABLE, "stale sender reused old large mapping");
     bbCheck(ipc.trySend(bbPid(), large.data(), 2) == PROCESS_WORK_TOO_LARGE, "smaller generation allowed excess");
     bbCheck(ipc.send(name, large.data(), 1, static_cast<MessageType>(1)), "small named send");
     waitPackets(log, 2);
     scope.close();
     scope.start(&log, name, 12, 1);
-    bbCheck(ipc.receivePayloadCapacity() == 0 && ipc.send(bbPid(), nullptr, 0, static_cast<MessageType>(0)), "empty-only send");
+    bbCheck(ipc.receivePayloadCapacity() == 0 && ipc.receivePayloadLimit() == 0 &&
+        ipc.send(bbPid(), nullptr, 0, static_cast<MessageType>(0)), "empty-only send");
     bbCheck(ipc.trySend(bbPid(), large.data(), 1) == PROCESS_WORK_TOO_LARGE, "empty-only excess");
     waitPackets(log, 3);
     scope.close();

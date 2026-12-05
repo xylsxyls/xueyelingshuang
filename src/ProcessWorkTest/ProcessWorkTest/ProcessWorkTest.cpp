@@ -260,6 +260,61 @@ static void Callbacks()
     bbCheck(phase == 10 && first.m_errors == 0 && last.m_errors == 0, "observer exception stopped later observers");
 }
 
+/** 分别在正常停收和本机PID已被另一测试通道占用时，验证回调、Post与发送缓存的所有权
+@param [in] failStart true制造真实接收器所有权冲突，false成功启动并投递给同指针的两次登记
+*/
+static void ReceiveOwnerCleanup(bool failStart)
+{
+    ProcessWork& ipc = ProcessWork::instance();
+    PacketLog host, owner;
+    IpcScope cleanup;
+    const std::string name = receiveName("owner_cleanup");
+    bbCheck(ipc.post(bbPid(), "queued") && ipc.canStartExclusiveReceive(), "pending Post prevented exclusive receive");
+    bbCheck(ipc.setReceiveName(name) && ipc.addProcessReceiveCallback(&host) && !ipc.canStartExclusiveReceive() &&
+        ipc.addProcessReceiveCallback(&owner) && ipc.addProcessReceiveCallback(&owner), "receive owner registration failed");
+    if (failStart)
+    {
+        ProcessWorkChannel occupied;
+        bbCheck(occupied.openReceiver(64, 2, 0, 0, 0, 0), "could not occupy test PID");
+        occupied.publish();
+        bbCheck(!ipc.initReceive(64, 2, 0, 0, 0, 0) && occupied.ready(), "failed startup damaged the existing receiver");
+    }
+    else
+    {
+        bbCheck(ipc.initReceive(64, 2, 0, 0, 0, 0) && ipc.send(bbPid(), "old"), "first generation send failed");
+        waitPackets(host, 1);
+        waitPackets(owner, 2);
+    }
+    const size_t prior = failStart ? 0 : 1;
+    bbCheck(ipc.uninitReceiveCallback(&owner) && ipc.receiveBufferCount() == 0 && !ipc.canStartExclusiveReceive(),
+        "shutdown or rollback lost the host registration");
+    bbCheck(ipc.initReceive(64, 2, 0, 0, 0, 0) && !ipc.uninitReceiveCallback(nullptr) &&
+        ipc.uninitReceiveCallback(&owner), "absent owner stopped the replacement receiver");
+    bbCheck(ipc.initPostThread(), "failed to start queued Post");
+    waitPackets(host, prior + 1);
+    bbCheck(host.snapshot().back().m_body == "queued" && owner.snapshot().size() == prior * 2,
+        "queued Post lost or revoked callback invoked");
+
+    bbCheck(ipc.uninitReceiveCallback(&host) && ipc.canStartExclusiveReceive() &&
+        CTaskThreadManager::instance().count() == 1, "receive shutdown damaged independent Post");
+    if (failStart)
+    {
+        bbCheck(ipc.addProcessReceiveCallback(&owner) && !ipc.initReceive(11, 2, 0, 0, 0, 0) &&
+            ipc.uninitReceiveCallback(&owner) && ipc.canStartExclusiveReceive() &&
+            CTaskThreadManager::instance().count() == 1, "failed initialization stopped the running Post worker");
+    }
+    cleanup.start(&owner, name, 64, 2);
+    bbCheck(ipc.uninitReceiveCallback(&host) && ipc.post(bbPid(), "still-running"), "independent Post rejected");
+    waitPackets(owner, prior * 2 + 1);
+    bbCheck(owner.snapshot().back().m_body == "still-running" && host.snapshot().size() == prior + 1,
+        "old Post failed to deliver to the replacement receiver");
+    bbCheck(ipc.uninitReceiveCallback(&owner), "replacement shutdown failed");
+    ipc.uninitPostThread();
+    bbCheck(ipc.canStartExclusiveReceive() && !ipc.configure(ProcessWorkConfig()), "receive shutdown dropped send mappings");
+    ipc.clear();
+    bbCheck(ipc.configure(ProcessWorkConfig()), "configuration did not recover after explicit sender cleanup");
+}
+
 /** 验证回调内异步投递随后完整交付
 */
 static void CallbackReentry()
@@ -1093,6 +1148,16 @@ std::vector<BlackBoxCase> processCases()
         false, testProcessWorkReceiveBatchPool);
     add("independent-local-limits", "frozen receive and Post limits independently control admission, charge and delivery",
         false, testProcessWorkIndependentLimits);
+    add("receive-owner-shutdown", "selective shutdown preserves registered host, pending Post, Post worker and send mappings",
+        false, []()
+        {
+            ReceiveOwnerCleanup(false);
+        });
+    add("receive-owner-rollback", "PID conflict rollback preserves registered host, pending Post, Post worker and send mappings",
+        false, []()
+        {
+            ReceiveOwnerCleanup(true);
+        });
 #ifdef CTTM_TEST_SINGLE_PROCESS
     // 签名应用不能自行启动测试子进程。保留原编号，由设备宿主记录未执行。
     const int childCases[] = { 23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 35, 46, 47, 48, 49, 50,

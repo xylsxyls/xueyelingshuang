@@ -374,6 +374,8 @@ void testProcessWorkReceiveBatchPool()
     ProcessWork& ipc = ProcessWork::instance();
     bbCheck(ipc.configure(config), "public configuration rejected");
     scope.start(&ledger, receiveName("batch-pool-limit"), 65548, 2);
+    bbCheck(ipc.receivePayloadCapacity() == 65536 && ipc.receivePayloadLimit() == 47,
+        "receive batch pool single-message limit");
     bbCheck(ipc.sendResult(bbPid(), first.data() + 12, 47, static_cast<MessageType>(3)) == PROCESS_WORK_SENT &&
         ipc.sendResult(bbPid(), large.data() + 12, 48, static_cast<MessageType>(5)) == PROCESS_WORK_TOO_LARGE &&
         ipc.sendResult(bbPid(), second.data() + 12, 47, static_cast<MessageType>(4)) == PROCESS_WORK_SENT,
