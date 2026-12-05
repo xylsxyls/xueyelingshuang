@@ -4,7 +4,9 @@
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <cstdio>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
 #include <sys/wait.h>
 #include <signal.h>
@@ -225,7 +227,7 @@ int NetClientGuardCommand::run(const std::vector<std::string>& arguments, const 
         {
             const std::string executable = CSystem::currentExecutablePathUtf8();
             if (executable.empty() || executable.find('"') != std::string::npos ||
-                !CSystem::plainFileUtf8(CSystem::joinPath(CSystem::parentDirectoryUtf8(executable), "NetClientManager1.1.exe")))
+                !CSystem::plainFileUtf8(CSystem::joinPath(CSystem::parentDirectoryUtf8(executable), "NetClientManager1.2.exe")))
             {
                 return 1;
             }
@@ -260,9 +262,9 @@ int NetClientGuardCommand::run(const std::vector<std::string>& arguments, const 
     }
     m_executable = CSystem::currentExecutablePathUtf8();
 #ifdef _WIN32
-    const char* name = "NetClientManager1.1.exe";
+    const char* name = "NetClientManager1.2.exe";
 #else
-    const char* name = "NetClientManager1.1";
+    const char* name = "NetClientManager1.2";
 #endif
     m_manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_executable), name);
     if (m_executable.empty() || !CSystem::plainFileUtf8(m_manager))
@@ -279,8 +281,8 @@ int NetClientGuardCommand::run(const std::vector<std::string>& arguments, const 
     }
     std::function<bool()> mayClaim;
 #ifdef _WIN32
-    // CREATE_BREAKAWAY_FROM_JOB可能只脱离最内层；仍被任意业务Job控制就不创建Manager。
-    if (CSystem::windowsProcessJobState() != 0) { return 1; }
+    // 携带业务登记的 Guard 必须脱离业务作业。手工启动没有业务所有者，可以在桌面作业内监督 Manager。
+    if (m_hasStartBinding && CSystem::windowsProcessJobState() != 0) { return 1; }
 #else
     // 仅在此全新、尚无线程的bootstrap进程fork；绝不从业务SDK进程fork。
     const pid_t bootstrapPid = getpid();
@@ -328,7 +330,13 @@ bool NetClientGuardCommand::spawn(uint64_t epoch)
     if (m_action == NET_SENDER_GATEWAY_REPLACE) { arguments.push_back("--replace"); }
     arguments.insert(arguments.end(), m_arguments.begin(), m_arguments.end());
 #ifdef _WIN32
-    return CSystem::startChildProcess(m_executable, arguments, m_childPid, m_monitor, true) == 0;
+    const uint32_t error = CSystem::startChildProcess(m_executable, arguments, m_childPid, m_monitor, true);
+    if (error == ERROR_ACCESS_DENIED && m_business == 0)
+    {
+        // 手工命令允许继承宿主作业，保留 Windows 对该作业的生命周期约束。
+        return CSystem::startChildProcess(m_executable, arguments, m_childPid, m_monitor) == 0;
+    }
+    return error == 0;
 #else
     return CSystem::startChildProcess(m_executable, arguments, m_childPid, m_monitor) == 0;
 #endif

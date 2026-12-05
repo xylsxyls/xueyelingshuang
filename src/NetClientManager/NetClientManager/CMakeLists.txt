@@ -65,7 +65,7 @@ add_executable(NetClientManager
     "NetClientOpaqueGatewayPeer.cpp"
     "NetClientGatewayLifetime.cpp"
 )
-set_target_properties(NetClientManager PROPERTIES OUTPUT_NAME NetClientManager1.1 RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
+set_target_properties(NetClientManager PROPERTIES OUTPUT_NAME NetClientManager1.2 RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetClientManager PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
@@ -157,7 +157,7 @@ add_executable(NetClientManagerGuard
     "NetClientResourceConfig.cpp"
     "NetClientGatewayLifetime.cpp"
 )
-set_target_properties(NetClientManagerGuard PROPERTIES OUTPUT_NAME NetClientManagerGuard1.1
+set_target_properties(NetClientManagerGuard PROPERTIES OUTPUT_NAME NetClientManagerGuard1.2
     RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetClientManagerGuard PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")

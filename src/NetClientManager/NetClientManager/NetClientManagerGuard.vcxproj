@@ -38,7 +38,7 @@
   <PropertyGroup>
     <OutDir>$(NetClientSdkRoot)\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.1</TargetName>
+    <TargetName>$(ProjectName)1.2</TargetName>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <ItemDefinitionGroup>
