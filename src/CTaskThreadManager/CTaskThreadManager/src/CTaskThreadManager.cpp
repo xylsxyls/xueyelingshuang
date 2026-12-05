@@ -146,7 +146,7 @@ int32_t CTaskThreadManager::count()
 // 覆盖优先级/FIFO、延迟重做、停止、资源配置、异常、动态池与系统线程优先级。
 // Check/WaitUntil只用于核对示例结果，实际业务须定义完成、取消及背压处理。
 // 公开用法回归位于CTaskThreadManagerTest中的CTaskUsageTests；使用契约见
-// common/AI文档/线程开发规范.txt。示例不构成性能或全部平台验证结论。
+// common/AI文档/线程池接入规范.txt。示例不构成性能或全部平台验证结论。
 //
 // #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 // #include <atomic>
