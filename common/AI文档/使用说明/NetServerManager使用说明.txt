@@ -3,11 +3,11 @@ NetServerManager 服务端网关使用说明
 服务端转交业务通道的密文；业务帧编解码由 TLS 两端负责。直连网关的 6 字节单向 DATA 与经客户端 Manager 的 RPC 使用不同计时口径，见《网关体系接入规范.txt》的性能部分。
 
 一、启动与接入
-NetServerManager1.1 是 Windows、Linux、Linux ARM 和 macOS 的桌面网关进程，Windows 文件名以 .exe 结尾。Windows 使用 Visual Studio 工程，Linux 和 macOS 使用工程内 CMake。管理器的 version_debug.sh 固定准备 32 位 DLL Debug 依赖，version_release.sh 固定准备 64 位静态 Release 依赖。直接运行对应脚本，无需参数。
+NetServerManager1.2 是 Windows、Linux、Linux ARM 和 macOS 的桌面网关进程，Windows 文件名以 .exe 结尾。Windows 使用 Visual Studio 工程，Linux 和 macOS 使用工程内 CMake。管理器的 version_debug.sh 固定准备 32 位 DLL Debug 依赖，version_release.sh 固定准备 64 位静态 Release 依赖。直接运行对应脚本，无需参数。
 其他目标应逐项用 CloudRebuild 准备匹配架构、链接方式和配置的依赖。当前 Manager 在 Windows 启动时登记 CDump。Linux ARM 的目标为 arm32 或 arm64，macOS 的目标为 mac-intel64 或 mac-apple-silicon64，配置 macOS 工程 CMake 时分别使用 -DBIT=64 或 -DBIT=arm64。管理器和测试工程应使用相同的目标 SDK。
 当前仓库的 tools 目录缺少上述两种 macOS 目标的 libuv、mbedTLS、zstandard 和 protobuf-3.3.0 归档，也缺少配套的 macOS 宿主 protoc。首次准备 SDK 时，须按第三方库目录约定提供匹配的制品，或在 CMake 的 SDK_ROOT 指定已有的完整目标 SDK。macOS 的构建、链接和运行尚待相应宿主验证。
 本机运行示例。gateway-data 应由启动用户独占并可写。测试用端口 0，实际端口取自标准输出。
-NetServerManager1.1 --protocol=3 --listen=127.0.0.1 --advertise=127.0.0.1 --port=0 --identity-directory=gateway-data --run-for-ms=700
+NetServerManager1.2 --protocol=3 --listen=127.0.0.1 --advertise=127.0.0.1 --port=0 --identity-directory=gateway-data --run-for-ms=700
 就绪行 GATEWAY_READY port=<实际端口> pid=<本次进程号> 表示监听和进程租约均已就绪。监督进程应核对 PID。GATEWAY_STOPPED 表示正常收尾；失败会写标准错误并返回非零。--help 不启动监听。并发普通启动中，若竞争者已分配快照序号但还未公布角色，未取得者只在租约期限内等待读取完整身份。普通重复启动复用现有实例，返回 0 并输出 NetServerManager_REUSED；随附参数不会修改驻留实例。 若复用通知写入标准错误失败，调用者收到退出码 1，驻留实例继续运行。只有维护操作才使用 --replace，默认等待旧进程释放租约 10 秒。替换按单调毫秒计时，每次竞争等待Sleep(1)，系统日期调整不影响期限。替换目标从资源预检之前的首次完整观察开始固定；空闲初始代次0、死亡旧代以及两阶段调用均遵守同一规则。其他竞争者先发布新代后，迟到替换返回未取得，不继续停止获胜者。替换会中断旧连接，调用方须重新接入。
 
 Windows 程序启动时在可执行文件所在目录登记 CDump。登记失败时标准错误会给出提示，命令继续执行。只有系统交付未处理异常时才尝试写入诊断文件；目录和文件应由获准诊断的人员访问。

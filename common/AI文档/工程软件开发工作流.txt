@@ -184,7 +184,7 @@ common/产品名/开发文档.txt：工程关系、架构和类职责、接口�
 测试文档.txt：测试工程用法、完整用例目录、ID/类型/前置/步骤/独立预期、结果含义、素材、报告及实际覆盖缺口；默认位于common/产品Test，用户明确要求App/Test共用部署目录时归入common/产品名，不另建重复目录，实际位置按仓库说明的产品入口及产品文档。
 新会话及每轮接手先完整阅读已有正式文档，再结合源码、产物和笔记核实；有独立测试工程才要求其测试文档。
 完成：新接手的AI能从正式文档了解工程背景与现状；结束流程时这三类文档仍保留。
-详细说明：网关按用户指定归属集中维护：需求、架构、开发接入和使用统一在common/AI文档/网关体系接入规范.txt，测试设计按用户要求写在src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h注释中，网关实测结果同样记入该头文件，LibuvTcp 的用例与实测记入 src/LibuvTcpTest/LibuvTcpTest/LibuvTcpTest.h。测试运行产物放入独立临时目录，网关构建及发布流程不在 common 下输出 NetWorkTest 或 LibuvTcp 目录。不要在NetClientManager、NetServerManager或NetGatewayTest恢复重复需求/开发文档，也不另存两个网关的测试文档；其他业务产品仍按本节三类正式文档执行。
+详细说明：网关运行程序统一发布为 NetClientManager1.2、NetClientManagerGuard1.2 和 NetServerManager1.2；Windows 文件带 .exe 后缀。桌面业务由 NetSender 调起同版 Guard，Guard 启动同目录的 Manager。网关按用户指定归属集中维护：需求、架构、开发接入和使用统一在common/AI文档/网关体系接入规范.txt，测试设计按用户要求写在src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h注释中，网关实测结果同样记入该头文件，LibuvTcp 的用例与实测记入 src/LibuvTcpTest/LibuvTcpTest/LibuvTcpTest.h。测试运行产物放入独立临时目录，网关构建及发布流程不在 common 下输出 NetWorkTest 或 LibuvTcp 目录。不要在NetClientManager、NetServerManager或NetGatewayTest恢复重复需求/开发文档，也不另存两个网关的测试文档；其他业务产品仍按本节三类正式文档执行。
 详细说明：文件名统一为需求文档.txt、开发文档.txt、测试文档.txt，不按任务另建同类正式文档。旧“使用及开发说明.txt”等测试说明应整理后改名，不并存维护两个版本。
 
 2. 缺文档先建立全工程基线，有变化就归位修改。
