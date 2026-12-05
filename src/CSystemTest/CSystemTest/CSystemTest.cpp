@@ -357,8 +357,10 @@ static int TestNative()
     if (parent == nullptr) { parent = std::getenv("TMPDIR"); }
     const std::string identityParent = CSystem::absolutePath(parent == nullptr ? "." : parent);
     CHECK(!identityParent.empty());
-    uint64_t unavailable = 123;
-    CHECK(!CSystem::processIdentity(CSystem::currentProcessPid(), unavailable) && unavailable == 0);
+    CHECK(RunSystemWorkers(8, [](size_t) -> bool {
+        uint64_t unavailable = 123;
+        return !CSystem::processIdentity(CSystem::currentProcessPid(), unavailable) && unavailable == 0;
+    }));
     const std::string unique = CSystem::uuid(0);
     CHECK(!unique.empty());
     const std::string identityDirectory = identityParent + "/identity-" + unique;
@@ -370,6 +372,41 @@ static int TestNative()
     const std::unique_ptr<const std::string, decltype(cleanIdentity)> ownedDirectory(&identityDirectory, cleanIdentity);
     const std::string identityUtf8 = TestPathUtf8(identityDirectory);
     CHECK(CSystem::setProcessDirectory(identityUtf8));
+    const std::string markerPath = CSystem::joinPath(identityDirectory, "m_P2I" + std::to_string(CSystem::currentProcessPid()));
+    // 用同名空目录阻止原子替换。首次发布失败后，仍须允许其他线程完成登记。
+    CHECK(CSystem::CreateDir(markerPath));
+    const bool registrationFailed = RunSystemWorkers(8, [](size_t) -> bool {
+        uint64_t unavailable = 1;
+        return !CSystem::processIdentity(CSystem::currentProcessPid(), unavailable) && unavailable == 0;
+    });
+    CHECK(CSystem::DestroyDir(markerPath));
+    CHECK(registrationFailed);
+    CHECK(CSystem::findFilePath(identityDirectory).empty());
+    const std::string stale(sizeof(uint64_t), '\0');
+    CSystem::saveFile(stale, markerPath);
+    CHECK(CSystem::readFile(markerPath) == stale);
+    const std::string markerUtf8 = TestPathUtf8(markerPath);
+    uint64_t observed[8] = {};
+    CHECK(RunSystemWorkers(8, [&](size_t index) -> bool {
+        if (!CSystem::processIdentity(CSystem::currentProcessPid(), observed[index]) || observed[index] == 0)
+        {
+            std::fprintf(stderr, "identity worker %u could not obtain its process identity\n", static_cast<unsigned>(index));
+            return false;
+        }
+        // 与跨进程登记读者相同，Windows 读取原子改名的记录需要共享删除权限。
+        intptr_t file = CSystem::openSnapshotReadHandle(markerUtf8.c_str());
+        uint8_t record[sizeof(uint64_t) + 1] = {};
+        uint32_t received = 0;
+        const bool read = file != -1 && CSystem::readFileHandle(file, 0, record, sizeof(record), &received);
+        if (!CSystem::closeFileHandle(&file) || !read || received != sizeof(observed[index]) ||
+            std::memcmp(record, &observed[index], sizeof(observed[index])) != 0)
+        {
+            std::fprintf(stderr, "identity worker %u observed an inconsistent record (%u bytes)\n",
+                static_cast<unsigned>(index), received);
+            return false;
+        }
+        return true;
+    }));
 #else
     CHECK(CSystem::setProcessDirectory(""));
 #endif
@@ -378,9 +415,14 @@ static int TestNative()
     CHECK(CSystem::processIdentity(CSystem::currentProcessPid(), identity) && identity != 0);
     CHECK(CSystem::processIdentity(CSystem::currentProcessPid(), repeated) && repeated == identity);
 #ifdef CSYSTEM_SHARED_IDENTITY
+    for (uint64_t value : observed)
+    {
+        CHECK(value == identity);
+    }
     CHECK(CSystem::setProcessDirectory(identityUtf8) && !CSystem::setProcessDirectory(""));
-    const std::string marker = CSystem::readFile(CSystem::joinPath(identityDirectory, "m_P2I" + std::to_string(CSystem::currentProcessPid())));
+    const std::string marker = CSystem::readFile(markerPath);
     CHECK(marker.size() == sizeof(identity) && std::memcmp(marker.data(), &identity, sizeof(identity)) == 0);
+    CHECK(CSystem::findFilePath(identityDirectory).size() == 1);
 #endif
     CHECK(CSystem::currentProcessPid() != 0 && CSystem::SystemThreadId() != 0);
     CHECK(!CSystem::processDefinitelyExited(CSystem::currentProcessPid()) &&
