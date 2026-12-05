@@ -6,7 +6,7 @@ NET_WORK_TEST_CASE(NetWorkTestPreparation, 4, Instant, "发布前配置", "在�
 NET_WORK_TEST_CASE(NetWorkTestTickets, 5, Instant, "纯 C 和 C++ 门面", "用两种门面提交票据和非法请求", "保留输入，错误码和票据输出符合预期", Tickets)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestWorkerConfiguration, 6, Stress, "执行者配置隔离", "并行与串行工作者使用不同线程及队列额度", "各自报告对应的容量或协议错误", RunConfiguredCase<WorkerConfiguration, NetWorkTestWorkerSettings>)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestNativeFiles, 7, Stress, "原生文件", "在独占目录中打开、读写、发布并清理文件", "字节、摘要和系统错误符合预期，目录被回收", RunConfiguredCase<NativeFiles, NetWorkTestFileSettings>)
-NET_WORK_TEST_CASE(NetWorkTestHostBridge, 8, Instant, "原生宿主桥", "限制事件预算和单槽记录、正文池并交付宿主事件", "输入保真，额度耗尽只关闭受影响连接并保留诊断，新实例可用", RunConfiguredCase<HostBridge, NetWorkTestHostSettings>)
+NET_WORK_TEST_CASE(NetWorkTestHostBridge, 8, Instant, "原生宿主桥", "限制事件预算和单槽记录、正文池并交付宿主事件", "单次32769字节和EOF经暂停恢复后按16384、16384、1保真交付，越界及池满只关闭受影响连接并保留诊断，新实例可用", RunConfiguredCase<HostBridge, NetWorkTestHostSettings>)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestWorkerLifecycle, 9, Stress, "活动会话和请求应答", "两个线程竞争同一请求槽并关闭活动会话", "只接纳一个请求，应答和关闭各交付一次", RunConfiguredCase<WorkerLifecycle, NetWorkTestWorkerSettings>)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestSettingLimits, 10, Instant, "参数边界", "检查配置默认值并施加资源和调度预算", "队列、池与调度默认额度符合预期，非法值被拒，限制实际生效", RunConfiguredCase<SettingLimits, NetWorkTestFileSettings | NetWorkTestWorkerSettings | NetWorkTestManagerSettings | NetWorkTestHostSettings>)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestFileDescriptorLifetime, 11, Stress, "原生文件句柄交接", "提交只读副本后立即关闭原始句柄", "副本仍能读到原文，写入和发布失败", RunConfiguredCase<FileDescriptorLifetime, NetWorkTestFileSettings>)
@@ -16,3 +16,4 @@ NET_WORK_TEST_NATIVE_CASE(NetWorkTestThreadReleaseRetry, 14, Stress, "线程注�
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestFallbackDeadline, 15, Stress, "无宿主握手超时", "无事件宿主时延迟通道推进并扣留握手应答", "在观察窗口内按协议期限报告超时", RunConfiguredCase<FallbackDeadline, NetWorkTestExecutionHost | NetWorkTestWorkerSettings>)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestDeliveredTickets, 16, Stress, "已交付的发送票据", "分阶段放行请求和数据并领取发送票据", "每张票据只产生一次交付或取消终态", DeliveredTickets)
 NET_WORK_TEST_NATIVE_CASE(NetWorkTestPlainSubmissions, 17, Stress, "普通发送和主动取消", "在并行与串行连接上发送、投递及主动取消", "保留原始输入，取消回调只发生一次", PlainSubmissions)
+NET_WORK_TEST_NATIVE_CASE(NetWorkTestGatewayControl, 18, Stress, "统一网关控制", "真实握手后调用全部进程级控制再收发", "进程内会话代次与就绪保持，非法枚举拒绝，后续请求应答及关闭正常", GatewayControl)

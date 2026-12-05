@@ -1,6 +1,7 @@
 ﻿#include "NetWorkTest.h"
 #include "NetWork/NetWorkAPI.h"
-#include "NetSender/NetSenderAPI.h"
+#include "NetWork/NetSenderAPI.h"
+#include "../../NetGatewayTest/NetGatewayTest/NetSenderControlTest.h"
 #include "PlatformTest/PlatformTestAPI.h"
 #ifndef __EMSCRIPTEN__
 #include "CSystem/CSystemAPI.h"
@@ -785,9 +786,10 @@ static int CheckPlainSubmissions(NetSenderClient* client, NetWorkTestTicketChann
 
 /** 建立真实工作者上的测试连接，验收普通提交或交付票据并收回连接资源
 @param [in] mode 本连接使用的执行者与提交方式
+@param [in] controls 是否在真实握手后验证进程外网关控制不影响本会话
 @return 建连、提交、观察和清理均成功为零
 */
-static int RunSenderSession(NetWorkTestSubmissionCase mode)
+static int RunSenderSession(NetWorkTestSubmissionCase mode, bool controls = false)
 {
     const bool tickets = mode == NetWorkTestSubmissionCase::Tickets;
     const bool parallel = mode != NetWorkTestSubmissionCase::SerialPost;
@@ -853,6 +855,18 @@ static int RunSenderSession(NetWorkTestSubmissionCase mode)
     CHECK_TEST(WaitForTicketState([&]() { return api.gatewayReady(client); }));
     const uint64_t generation = api.gatewayGeneration(client);
     CHECK_TEST(generation && WaitForTicketState([&]() { return channel->m_inboundConsumed.load(); }));
+    if (controls)
+    {
+        CHECK_TEST(NetSenderControlTest::invoke(api, -1, 0) == NI_INVALID_ARGUMENT &&
+            NetSenderControlTest::invoke(api, 5, 0) == NI_INVALID_ARGUMENT);
+        for (int32_t action = 0; action != 5; ++action)
+        {
+            CHECK_TEST(NetSenderControlTest::progress(api, 0) == NI_OK &&
+                NetSenderControlTest::invoke(api, action, 0) == NI_OK &&
+                api.gatewayReady(client) && api.gatewayGeneration(client) == generation &&
+                channel->m_closeReason.load() == 0);
+        }
+    }
     if (!tickets)
     {
         CHECK_TEST(CheckPlainSubmissions(client, *channel, parallel) == 0);
@@ -949,6 +963,14 @@ static int PlainSubmissions()
 {
     CHECK_TEST(RunSenderSession(NetWorkTestSubmissionCase::ParallelSend) == 0);
     return RunSenderSession(NetWorkTestSubmissionCase::SerialPost);
+}
+
+/** 进程内提供方的统一控制调用不得关闭或重建已握手的业务会话
+@return 所有控制、后续真实请求响应及正常关闭均符合预期时0
+*/
+static int GatewayControl()
+{
+    return RunSenderSession(NetWorkTestSubmissionCase::SerialPost, true);
 }
 
 /** 由真实工作线程运行测试通道，在主动关闭或宿主等待失败时检查所有权及终态
@@ -2482,6 +2504,56 @@ static int HostConcurrentConnections(NetWorkTestHost& host)
 }
 #endif
 
+void NetWorkTestStreamObserver::onData(uint64_t peer, const uint8_t* bytes, uint32_t size)
+{
+    m_events += peer == 7 ? 'D' : '?';
+    m_sizes.push_back(size);
+    m_bytes.insert(m_bytes.end(), bytes, bytes + size);
+}
+
+/** 以一次提供方读取和紧随的远端关闭检查分段边界、暂停恢复、正文所有权及单次终态
+@param [in,out] host 已登记的大读块宿主，只在当前套接字有效期间发起回调
+@return 32769字节按原序交付，第一字节越上限时报告连接错误，则返回零
+*/
+static int HostStreamRead(NetWorkTestHost& host)
+{
+    NetWorkTestStreamObserver observer;
+    std::vector<uint8_t> input(32769);
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        input[i] = static_cast<uint8_t>((i * 17 + (i >> 8)) & 255U);
+    }
+    const std::vector<uint8_t> expected = input;
+    NetHostSocket socket;
+    uint64_t peer = 0;
+    CHECK_TEST(socket.connect("127.0.0.1", 32000, &observer, peer) == NI_OK && peer == 7);
+    host.m_data(host.m_observer, peer, input.data(), static_cast<uint32_t>(input.size()));
+    std::fill(input.begin(), input.end(), 0);
+    host.m_active = false;
+    host.m_closed(host.m_observer, peer, 0);
+    for (unsigned turn = 0; turn < 8; ++turn) { socket.poll(); }
+    CHECK_TEST(observer.m_events == "C");
+    for (unsigned segment = 1; segment <= 3; ++segment)
+    {
+        CHECK_TEST(socket.pauseRead(peer, false) == NI_OK);
+        for (unsigned turn = 0; turn < 8; ++turn) { socket.poll(); }
+        CHECK_TEST(observer.m_sizes.size() == segment);
+    }
+    CHECK_TEST(observer.m_events == "CDDDX" && observer.m_sizes[0] == 16384 && observer.m_sizes[1] == 16384 &&
+        observer.m_sizes[2] == 1 && observer.m_bytes == expected && observer.m_closedIds.size() == 1);
+    socket.shutdown();
+    CHECK_TEST(socket.uninit() == NI_OK);
+    NetWorkTestObserver rejected;
+    NetHostSocket invalid;
+    CHECK_TEST(invalid.connect("127.0.0.1", 32000, &rejected, peer) == NI_OK);
+    input.push_back(1);
+    host.m_data(host.m_observer, peer, input.data(), static_cast<uint32_t>(input.size()));
+    for (unsigned turn = 0; turn < 16 && rejected.m_closeDetails.empty(); ++turn) { invalid.poll(); }
+    CHECK_TEST(rejected.m_events == "CX" && rejected.m_closeDetails.size() == 1 && rejected.m_closeDetails[0] == NI_INVALID_ARGUMENT);
+    invalid.shutdown();
+    return invalid.uninit() == NI_OK ? 0 : 1;
+}
+
 /** 通过注入的原始字节宿主检查真实宿主桥的接纳、数据复制和唯一终态
 @return 全部通过为零
 */
@@ -2585,7 +2657,8 @@ static int HostBridge()
     CHECK_TEST(NetWork::configureHostPools(pools) == NI_INVALID_ARGUMENT);
     pools.m_incoming.m_consumerYield = 1;
     CHECK_TEST(NetWork::configureHostPools(pools) == NI_OK);
-    CHECK_TEST(NetWork::configureHost(table) == NI_OK && NetWork::configureHost(table) == NI_INVALID_STATE);
+    CHECK_TEST(NetWork::configureHost(table, nullptr, 0) == NI_INVALID_ARGUMENT);
+    CHECK_TEST(NetWork::configureHost(table, nullptr, 32769) == NI_OK && NetWork::configureHost(table) == NI_INVALID_STATE);
     uint8_t sample[] = {17, 17, 17, 17};
     CHECK_TEST(NetWork::randomBytes(nullptr, 0) == NI_OK && NetWork::randomBytes(nullptr, 1) == NI_INVALID_ARGUMENT);
     uint8_t oversized[8193] = {17};
@@ -2697,6 +2770,9 @@ static int HostBridge()
         ended.poll();
     }
     CHECK_TEST(remote.m_events == "C" && ended.pauseRead(peer, false) == NI_OK);
+    // 原始 EOF 已到，宿主桥正在保留暂停的尾部；反向写须暂缓而且不能再触碰原始实例。
+    s_byteHost.m_acceptWrite = true;
+    CHECK_TEST(ended.write(peer, payload, sizeof(payload)) == NI_LIMIT_EXCEEDED && !s_byteHost.m_completedWrite);
     for (int poll = 0; poll < 8 && remote.m_events.size() < 3; ++poll)
     {
         ended.poll();
@@ -2787,6 +2863,7 @@ static int HostBridge()
     // 队列自身的保留槽占一个位置，第二个位置供一条正文等待消费。
     queueLimit.m_incoming.initialCapacity = queueLimit.m_incoming.maximumCapacity = 2;
     queueLimit.m_records.initialCapacity = queueLimit.m_records.maximumCapacity = 2;
+    CHECK_TEST(NetWork::configureHostPools(NetWorkHostPools()) == NI_OK && HostStreamRead(s_byteHost) == 0);
     CHECK_TEST(HostInputCapacity(s_byteHost, recordLimit) == 0 && HostInputCapacity(s_byteHost, bodyLimit) == 0 &&
         HostInputCapacity(s_byteHost, queueLimit) == 0);
 #ifndef __EMSCRIPTEN__

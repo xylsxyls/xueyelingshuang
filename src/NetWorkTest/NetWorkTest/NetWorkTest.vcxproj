@@ -167,6 +167,8 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.h" />
+    <ClInclude Include="..\..\NetGatewayTest\NetGatewayTest\NetSenderControlTest.inl" />
     <ClInclude Include="NetWorkTest.h" />
     <ClInclude Include="NetWorkTestCases.inc" />
   </ItemGroup>
