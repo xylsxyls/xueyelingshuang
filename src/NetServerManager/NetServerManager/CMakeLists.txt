@@ -166,7 +166,7 @@ add_executable(NetServerManager
     "NetGatewayPeerHistory.cpp"
     "NetServerEnrollment.cpp"
 )
-set_target_properties(NetServerManager PROPERTIES OUTPUT_NAME NetServerManager1.1 RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
+set_target_properties(NetServerManager PROPERTIES OUTPUT_NAME NetServerManager1.2 RUNTIME_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetServerManager PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
