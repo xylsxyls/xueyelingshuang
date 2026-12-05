@@ -423,9 +423,21 @@ function Invoke-AppOperation {
             if (-not $ownsControl) { throw '另一个 CPUFix 操作尚未结束，请稍后重试。' }
             if ($AutoStart) {
                 # A queued login invocation must not undo a later manual Restore.
-                # This check and the guard start share the same control mutex as Restore.
-                $startupTask = Get-StartupTask $SelectedApp
-                if ($null -eq $startupTask -or -not $startupTask.Settings.Enabled) { return }
+                # Look up just our task, without enumerating tasks via the CIM provider.
+                $scheduler = New-Object -ComObject 'Schedule.Service'
+                $scheduler.Connect()
+                $folder = $scheduler.GetFolder('\')
+                try { $startupTask = $folder.GetTask((Get-StartupTaskName $SelectedApp)) }
+                catch {
+                    if ($_.Exception.GetBaseException().HResult -eq -2147024894) { return }
+                    throw
+                }
+                if (-not $startupTask.Enabled -or $startupTask.Definition.RegistrationInfo.Description -ne (Get-StartupTaskDescription $SelectedApp)) { return }
+                if ($SelectedApp -eq 'Custom' -and -not (Get-CustomState).Enabled) { return }
+                # The worker performs the initial scan before signalling Ready. An existing
+                # worker already enforces the rule. Neither case needs the interactive UI.
+                Start-SessionGuard $SelectedApp 6>$null
+                return
             }
             if ($Mode -eq 'Restore') {
                 Remove-StartupTask $SelectedApp
@@ -435,8 +447,7 @@ function Invoke-AppOperation {
         if ($SelectedApp -eq 'Custom') {
             $state = Get-CustomState
             if ($Mode -eq 'Avoid') {
-                if ($AutoStart -and -not $state.Enabled) { return }
-                $newNames = if ($AutoStart) { @($state.Names) } else { @(Read-CustomIni) }
+                $newNames = @(Read-CustomIni)
                 if ($newNames.Count -eq 0) { throw '没有已保存的自定义进程名单，请运行 01。' }
                 $script:customNames = @($newNames)
                 if (-not $Preview) {
@@ -477,7 +488,7 @@ function Invoke-AppOperation {
             }
             if ($scan.Results.Count -gt 0) { Write-Host '当前匹配进程已避开 CPU 4、5，读取验证通过。' -ForegroundColor Green }
             Start-SessionGuard $SelectedApp
-            if (-not $AutoStart) { Set-StartupTask $SelectedApp }
+            Set-StartupTask $SelectedApp
             Write-Host ('可以关闭此窗口；后续打开或重开 ' + $info.Label + ' 都会自动避开 CPU 4、5，重启后登录也会自动继续。')
             Write-Host ('只有运行 ' + $info.RestoreScript + ' 才会取消登录自动启用、停止该软件的守护并恢复使用。重复运行不会增加任务或守护。')
             Write-Host '进程启动后有短暂检测延迟，不能保证从第一条指令起避开。' -ForegroundColor Yellow
