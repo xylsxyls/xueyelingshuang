@@ -1,7 +1,6 @@
 #include "StockMysql.h"
 #include "MysqlCpp/MysqlCppAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "hiredisinclude/hiredis.h"
 #include "CSystem/CSystemAPI.h"
 #include <algorithm>
 #include "CBase64/CBase64API.h"
@@ -333,10 +332,10 @@ std::shared_ptr<std::vector<std::vector<std::string>>> StockMysql::readCalc(cons
 	}
 	std::shared_ptr<std::vector<std::vector<std::string>>> result(new std::vector<std::vector<std::string>>);
 	std::vector<std::string> vecLine;
-	int32_t index = -1;
-	while (index++ != spResultSet->toReply()->elements - 1)
+	const HiRedisReplyView rows = spResultSet->reply();
+	for (size_t index = 0; index < rows.size(); ++index)
 	{
-		CStringManager::split(vecLine, spResultSet->toReply()->element[index]->str, ',');
+		CStringManager::split(vecLine, rows.at(index).text(), ',');
 		result->push_back(vecLine);
 	}
 	return result;
@@ -920,10 +919,10 @@ std::shared_ptr<std::vector<std::vector<std::string>>> StockMysql::redisFromMysq
 		return result;
 	}
 	std::vector<std::string> vecLine;
-	int32_t index = -1;
-	while (index++ != spResultSet->toReply()->elements - 1)
+	const HiRedisReplyView rows = spResultSet->reply();
+	for (size_t index = 0; index < rows.size(); ++index)
 	{
-		CStringManager::split(vecLine, spResultSet->toReply()->element[index]->str, ',');
+		CStringManager::split(vecLine, rows.at(index).text(), ',');
 		result->push_back(vecLine);
 	}
 	return result;
