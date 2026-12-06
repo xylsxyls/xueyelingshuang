@@ -10,7 +10,7 @@
 #pragma comment(lib, "crypt32.lib")
 #endif
 #endif
-#include "hiredisinclude/hiredis.h"
+#include <hiredis.h>
 #include <exception>
 #if defined(__linux__) && !defined(__GLIBC__)
 #include <netinet/in.h>

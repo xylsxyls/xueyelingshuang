@@ -8,6 +8,43 @@
 struct redisReply;
 class HiRedis;
 
+/** Redis 回复节点的只读视图。所属 HiRedisResultSet 必须在视图和子视图使用期间保持存活。 */
+class HiRedisAPI HiRedisReplyView
+{
+public:
+    /** Redis 回复类别；Missing 表示没有节点，Nil 表示服务端返回空值。 */
+    enum Type
+    {
+        Missing = 0, String = 1, Array = 2, Integer = 3, Nil = 4, Status = 5, Error = 6,
+        Double = 7, Boolean = 8, Map = 9, Set = 10, Attribute = 11, Push = 12,
+        BigNumber = 13, Verbatim = 14
+    };
+
+    /** @return 当前节点的回复类别。 */
+    Type type() const;
+    /** @return 字符串类回复的完整字节，保留内嵌 NUL；无文本时返回空串。 */
+    std::string text() const;
+    /** @return 整数或布尔回复的值，其他类型返回零。 */
+    int64_t integer() const;
+    /** @return 浮点回复的值，其他类型返回零。 */
+    double real() const;
+    /** @return Verbatim 回复的三字节格式标记，其他类型返回空串。 */
+    std::string format() const;
+    /** @return 聚合回复的直接子节点数，其他类型返回零。 */
+    size_t size() const;
+    /** @param [in] index 从零开始的子节点下标。
+    @return 对应子视图；越界或没有子节点时返回 Missing 视图。
+    */
+    HiRedisReplyView at(size_t index) const;
+
+private:
+    friend class HiRedisResultSet;
+    /** @param [in] node 由结果对象持有的节点，可以为空。 */
+    explicit HiRedisReplyView(const redisReply* node);
+    // 结果对象拥有的节点，视图不负责释放。
+    const redisReply* m_node;
+};
+
 /** Redis命令执行结果封装，负责释放底层redisReply并提供常用类型转换
 */
 class HiRedisAPI HiRedisResultSet
@@ -44,7 +81,7 @@ public:
     std::string error() const;
 
     /** 获取底层redisReply类型
-    @return 返回hiredis的回复类型，结果为空时返回0
+    @return 返回 HiRedisReplyView::Type 对应的整数值，结果为空时返回 Missing
     */
     int32_t type() const;
 
@@ -111,10 +148,8 @@ public:
     */
     int32_t toCount() const;
 
-    /** 获取底层redisReply指针
-    @return 返回底层redisReply指针，本对象析构时仍会释放该指针
-    */
-    redisReply* toReply() const;
+    /** @return 根节点的只读视图，生命周期受本结果对象约束。 */
+    HiRedisReplyView reply() const;
 
 private:
     friend class HiRedis;
@@ -151,15 +186,17 @@ protected:
     */
     bool check() const;
 
+private:
     /** 将单个redisReply转换为字符串
     @param [in] reply 要转换的Redis回复对象
     @return 返回回复的字符串表示
     */
     std::string replyToString(const redisReply* reply) const;
 
-protected:
     // 底层hiredis回复对象，由本对象负责释放
     redisReply* m_reply;
+
+protected:
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4251)

@@ -1,6 +1,6 @@
 ﻿#include "HiRedisResultSet.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "hiredisinclude/hiredis.h"
+#include <hiredis.h>
 
 HiRedisResultSet::HiRedisResultSet() :
 m_reply(nullptr)
@@ -274,9 +274,48 @@ int32_t HiRedisResultSet::toCount() const
     return 0;
 }
 
-redisReply* HiRedisResultSet::toReply() const
+HiRedisReplyView HiRedisResultSet::reply() const
 {
-    return m_reply;
+    return HiRedisReplyView(m_reply);
+}
+
+HiRedisReplyView::HiRedisReplyView(const redisReply* node) : m_node(node)
+{
+}
+
+HiRedisReplyView::Type HiRedisReplyView::type() const
+{
+    return m_node ? static_cast<Type>(m_node->type) : Missing;
+}
+
+std::string HiRedisReplyView::text() const
+{
+    return m_node && m_node->str ? std::string(m_node->str, m_node->len) : std::string();
+}
+
+int64_t HiRedisReplyView::integer() const
+{
+    return type() == Integer || type() == Boolean ? m_node->integer : 0;
+}
+
+double HiRedisReplyView::real() const
+{
+    return type() == Double ? m_node->dval : 0.0;
+}
+
+std::string HiRedisReplyView::format() const
+{
+    return type() == Verbatim ? std::string(m_node->vtype, 3) : std::string();
+}
+
+size_t HiRedisReplyView::size() const
+{
+    return m_node ? m_node->elements : 0;
+}
+
+HiRedisReplyView HiRedisReplyView::at(size_t index) const
+{
+    return HiRedisReplyView(index < size() ? m_node->element[index] : nullptr);
 }
 
 bool HiRedisResultSet::check() const

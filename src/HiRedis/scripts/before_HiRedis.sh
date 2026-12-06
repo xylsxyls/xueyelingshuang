@@ -29,7 +29,7 @@ case "$platform:$1" in
     *) echo "HiRedis requires Windows, Linux, or 64-bit macOS" >&2; exit 1 ;;
 esac
 
-records=$(THIRDPARTY_INCLUDE_NAME=hiredisinclude bash "$thirdparty" --print-rely hiredis "$1" lib "$3" "$4") || exit 1
+records=$(bash "$thirdparty" --libraries-only --print-rely hiredis "$1" lib "$3" "$4") || exit 1
 while IFS= read -r record; do
     if [[ -n $record ]]; then librariesrely+=("$record"); fi
 done <<< "$records"

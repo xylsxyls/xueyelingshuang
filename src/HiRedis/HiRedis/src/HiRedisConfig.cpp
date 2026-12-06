@@ -1,5 +1,5 @@
 ﻿#include "HiRedisConfig.h"
-#include "hiredisinclude/hiredis.h"
+#include <hiredis.h>
 
 HiRedisConfig::HiRedisConfig() :
 m_ip("127.0.0.1"),

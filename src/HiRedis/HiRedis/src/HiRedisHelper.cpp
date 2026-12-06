@@ -1,7 +1,7 @@
 ﻿#include "HiRedisHelper.h"
 #include "HiRedisConfig.h"
 #include "HiRedisResultSet.h"
-#include "hiredisinclude/read.h"
+#include <read.h>
 #include <cctype>
 #include <limits>
 
