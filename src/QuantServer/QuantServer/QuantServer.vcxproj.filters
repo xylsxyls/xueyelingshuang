@@ -29,6 +29,9 @@
     <ClCompile Include="QuantServer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="ClientLineManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

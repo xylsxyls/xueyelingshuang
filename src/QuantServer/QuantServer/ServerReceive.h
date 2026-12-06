@@ -1,31 +1,28 @@
 #pragma once
+#include "ClientLineManager.h"
 #include "NetSender/NetSenderAPI.h"
+#include <chrono>
 
-class ServerReceive : public ServerReceiveCallback
+// One accepted request at a time preserves broadcast order during backpressure.
+class ServerReceive : public NetSenderServiceListener
 {
 public:
-	ServerReceive();
+    explicit ServerReceive(NetSenderService& service);
+    void advance();
+    bool closed() const;
+    void onServiceReady(uint64_t endpoint) override;
+    bool onServiceFrame(const NetInterfaceFrame& frame, const NetInterfaceOrigin& origin) override;
+    void onServiceClosed(int32_t reason) override;
 
-public:
-	/** 客户端初始化函数
-	@param [in] connectId 连接ID
-	@param [in] clientPid 客户端进程号
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void clientInit(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length);
-
-	/** 服务端初始化响应函数
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void serverInitResponse(const char* buffer, int32_t length);
-
-	/** 客户端消息
-	@param [in] connectId 连接ID
-	@param [in] clientPid 客户端进程号
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void ClientMessage(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length);
+private:
+    NetSenderService& m_service;
+    ClientLineManager m_clients;
+    std::vector<uint64_t> m_targets;
+    size_t m_next;
+    uint64_t m_request;
+    uint64_t m_sender;
+    uint32_t m_type;
+    uint32_t m_status;
+    bool m_closed;
+    std::chrono::steady_clock::time_point m_deadline;
 };
