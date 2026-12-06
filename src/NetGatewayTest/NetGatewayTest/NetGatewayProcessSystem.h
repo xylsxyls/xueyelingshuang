@@ -20,7 +20,7 @@ public:
     /** 实际创建测试子进程，保留父测试的Job/进程树所有权，缺省启动只连回环地址
     @param [in] executable,arguments 实际绝对测试程序和原始参数
     @param [out] pid,monitor 实际子PID与独占监视，失败0
-    @param [in] breakaway 仅测试边界忽略Windows脱离要求，真实独立性另有专用用例
+    @param [in] breakaway Windows 夹具拒绝脱离测试作业，普通创建保留进程树所有权
     @return 实际CSystem结果；测试作用域或独占根缺失时失败
     */
     static uint32_t startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
@@ -38,13 +38,6 @@ public:
     @param [in,out] monitor 本类唯一监视，成功清零
     */
     static void closeProcessMonitor(uint64_t& monitor);
-#endif
-
-#ifdef _WIN32
-    /** 测试Guard保留自有Job，正式入口仍调用实际CSystem查询
-    @return 有效隔离作用域0，否则-1
-    */
-    static int32_t windowsProcessJobState();
 #endif
 
     /** 整批自有进程及等待者已全部退出后删除该作用域的POSIX租约；禁止在单次release后调用

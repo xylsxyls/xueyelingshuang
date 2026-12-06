@@ -33,6 +33,11 @@ static bool s_sibling = false, s_flat = false;
 static uint32_t s_starts = 0, s_paths = 0, s_closes = 0, s_binds = 0;
 // 注入启动系统错误。
 static uint32_t s_startError = 0;
+#ifdef _WIN32
+// 分别控制普通创建和脱离作业创建，并记录尝试顺序。
+static uint32_t s_breakawayError = 0;
+static std::vector<bool> s_breakawayAttempts;
+#endif
 // 注入子进程监视状态及退出码。
 static int32_t s_monitorState = 0, s_exitCode = 0;
 // 实际进程路径和参数副本。
@@ -121,8 +126,15 @@ bool NetGatewayLaunchSystem::fileExists(const std::wstring& path)
 uint32_t NetGatewayLaunchSystem::startChildProcess(const std::string& executable, const std::vector<std::string>& arguments,
     uint32_t& pid, uint64_t& monitor, bool breakaway)
 {
-    (void)breakaway; ++s_starts; s_executable = executable; s_arguments = arguments;
-    pid = s_startError == 0 ? 99 : 0; monitor = s_startError == 0 ? 900 : 0; return s_startError;
+    uint32_t error = s_startError;
+#ifdef _WIN32
+    s_breakawayAttempts.push_back(breakaway);
+    if (breakaway && s_breakawayError != 0) { error = s_breakawayError; }
+#else
+    (void)breakaway;
+#endif
+    ++s_starts; s_executable = executable; s_arguments = arguments;
+    pid = error == 0 ? 99 : 0; monitor = error == 0 ? 900 : 0; return error;
 }
 int32_t NetGatewayLaunchSystem::pollProcessMonitor(uint64_t monitor, int32_t& code)
 {
@@ -179,7 +191,7 @@ int NetGatewayLaunchTest::check()
         s_executable.find("/Product/NetClientManagerGuard1.2") != std::string::npos);
     s_monitorState = 1; s_exitCode = 2;
     LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_INVALID_STATE && s_closes == 2);
-    s_exitCode = 0; s_startError = 5;
+    s_exitCode = 0; s_startError = 2;
     s_bound = false;
     LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && !s_bound && s_starts == 3);
     LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_INVALID_STATE && s_closes == 2);
@@ -196,6 +208,22 @@ int NetGatewayLaunchTest::check()
     LAUNCH_CHECK(NetGatewayLaunchSubject::control(NET_SENDER_GATEWAY_START) == NI_OK && s_starts == 6);
     s_monitorState = 1;
     LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_OK && s_closes == 5);
+#ifdef _WIN32
+    // 文件找不到等其他错误不得重试；宿主拒绝脱离时只尝试一次普通创建。
+    LAUNCH_CHECK(s_breakawayAttempts == std::vector<bool>(6, true));
+    s_breakawayAttempts.clear();
+    s_bound = false; s_breakawayError = ERROR_ACCESS_DENIED; s_startError = ERROR_ACCESS_DENIED;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_INVALID_STATE && !s_bound);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_INVALID_STATE && s_closes == 5);
+    LAUNCH_CHECK(s_breakawayAttempts.size() == 2 && s_breakawayAttempts[0] && !s_breakawayAttempts[1]);
+    s_breakawayAttempts.clear();
+    s_startError = 0;
+    const uint32_t bindsBeforeRetry = s_binds;
+    LAUNCH_CHECK(NetGatewayLaunchSubject::ensure(pid) == NI_OK && s_bound && s_binds == bindsBeforeRetry + 1);
+    LAUNCH_CHECK(s_breakawayAttempts.size() == 2 && s_breakawayAttempts[0] && !s_breakawayAttempts[1]);
+    LAUNCH_CHECK(NetGatewayLaunchSubject::poll() == NI_OK && s_closes == 6);
+    s_breakawayAttempts.clear(); s_breakawayError = 0;
+#endif
     std::printf("Gateway launch policy assertions=%u PASS\n", assertions);
     return 0;
 #undef LAUNCH_CHECK

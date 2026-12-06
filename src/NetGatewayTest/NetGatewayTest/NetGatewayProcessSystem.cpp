@@ -151,11 +151,16 @@ std::string NetGatewayProcessSystem::sharedApplicationDataDirectory()
 uint32_t NetGatewayProcessSystem::startChildProcess(const std::string& executable,
     const std::vector<std::string>& arguments, uint32_t& pid, uint64_t& monitor, bool breakaway)
 {
-    (void)breakaway;
     pid = 0;
     monitor = 0;
     const std::string root = sharedApplicationDataDirectory();
     if (root.empty()) { return 87; }
+#ifdef _WIN32
+    // 保留测试作业的进程树所有权，同时覆盖宿主拒绝脱离后走普通创建的生产路径。
+    if (breakaway) { return ERROR_ACCESS_DENIED; }
+#else
+    (void)breakaway;
+#endif
     std::vector<std::string> routed(arguments);
     bool daemon = false, configured = false;
     for (const std::string& argument : arguments)
@@ -290,13 +295,6 @@ uint32_t NetGatewayProcessSystem::startChildProcess(const std::string& executabl
     return 0;
 #endif
 }
-
-#ifdef _WIN32
-int32_t NetGatewayProcessSystem::windowsProcessJobState()
-{
-    return sharedApplicationDataDirectory().empty() ? -1 : 0;
-}
-#endif
 
 #ifndef _WIN32
 int32_t NetGatewayProcessSystem::pollProcessMonitor(uint64_t monitor, int32_t& exitCode)
