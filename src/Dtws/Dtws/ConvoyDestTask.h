@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "AssignTask.h"
 
 class ConvoyDestTask : public AssignTask
@@ -7,7 +7,7 @@ public:
 	ConvoyDestTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	AssignTask* copy();
 

@@ -1,7 +1,6 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include <vector>
-#include <mutex>
 
 class AssignThreadTask : public CTask
 {
@@ -11,14 +10,13 @@ public:
 	~AssignThreadTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
-	void StopTask();
+	void stopTask() override;
 
 	void setParam(const std::vector<std::shared_ptr<CTask>>& vecSpDoTask);
 
 private:
-	std::mutex m_isInit;
 	std::vector<uint32_t> m_vecThreadId;
 	std::vector<std::shared_ptr<CTask>> m_vecSpDoTask;
 	std::atomic<bool> m_exit;

@@ -1,4 +1,4 @@
-#include "FollowTask.h"
+﻿#include "FollowTask.h"
 #include "Point/PointAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "CKeyboard/CKeyboardAPI.h"
@@ -6,11 +6,11 @@
 #include "ScreenScript/ScreenScriptAPI.h"
 #include "Config.h"
 #include "ClickAtomicTask.h"
-#include "AssignThreadManager/AssignThreadManagerAPI.h"
 #include "SelectTeamerAtomicTask.h"
 
-void FollowTask::DoTask()
+void FollowTask::doTask()
 {
+    if (m_exit) { return; }
 	std::shared_ptr<SelectTeamerAtomicTask> spTask;
 	do 
 	{
@@ -19,8 +19,8 @@ void FollowTask::DoTask()
 		spTask->heroBlood(true, false);
 		spTask->esc(true, false);
 		spTask->heroBlood(false, true);
-		AssignThreadManager::instance().postTask(spTask);
-		spTask->waitForEnd();
+		if (!postChild(spTask)) { return; }
+		if (!spTask->waitForEnd(m_exit)) { return; }
 	} while (spTask->isReDo() && !m_exit);
 }
 

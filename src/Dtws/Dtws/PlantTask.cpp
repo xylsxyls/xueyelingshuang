@@ -1,16 +1,16 @@
-#include "PlantTask.h"
+﻿#include "PlantTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "Point/PointAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "Config.h"
 #include "PlantAtomicTask.h"
-#include "AssignThreadManager/AssignThreadManagerAPI.h"
 
-void PlantTask::DoTask()
+void PlantTask::doTask()
 {
+    if (m_exit) { return; }
 	std::shared_ptr<PlantAtomicTask> spTask(new PlantAtomicTask);
 	spTask->setAccountIndex(m_accountIndex);
-	AssignThreadManager::instance().postTask(spTask);
+	if (!postChild(spTask)) { return; }
 }
 
 AssignTask* PlantTask::copy()

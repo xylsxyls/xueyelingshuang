@@ -1,4 +1,4 @@
-#include "AssignThreadTask.h"
+﻿#include "AssignThreadTask.h"
 #include "Config.h"
 
 AssignThreadTask::AssignThreadTask():
@@ -7,7 +7,7 @@ m_exit(false)
 	int32_t index = -1;
 	while (index++ != g_config.m_accountCount - 1)
 	{
-		uint32_t threadId = CTaskThreadManager::Instance().Init();
+		uint32_t threadId = CTaskThreadManager::instance().init();
 		m_vecThreadId.push_back(threadId);
 	}
 }
@@ -18,19 +18,18 @@ AssignThreadTask::~AssignThreadTask()
 	int32_t index = -1;
 	while (index++ != g_config.m_accountCount - 1)
 	{
-		CTaskThreadManager::Instance().Uninit(m_vecThreadId[index]);
+		CTaskThreadManager::instance().uninit(m_vecThreadId[index]);
 	}
 	m_vecThreadId.clear();
 }
 
-void AssignThreadTask::DoTask()
+void AssignThreadTask::doTask()
 {
 	if (m_vecSpDoTask.size() != g_config.m_accountCount)
 	{
 		return;
 	}
 	{
-		std::unique_lock<std::mutex> lock(m_isInit);
 		if (m_exit)
 		{
 			return;
@@ -38,30 +37,31 @@ void AssignThreadTask::DoTask()
 		int32_t index = -1;
 		while (index++ != g_config.m_accountCount - 1)
 		{
-			CTaskThreadManager::Instance().GetThreadInterface(m_vecThreadId[index])->PostTask(m_vecSpDoTask[index]);
+			auto worker = CTaskThreadManager::instance().getThreadInterface(m_vecThreadId[index]);
+            if (m_exit || !worker || !worker->postTask(m_vecSpDoTask[index])) { break; }
+            if (m_exit) { m_vecSpDoTask[index]->stopTask(); }
 		}
 	}
 
 	int32_t index = -1;
 	while (index++ != g_config.m_accountCount - 1)
 	{
-		CTaskThreadManager::Instance().WaitForEnd(m_vecThreadId[index]);
+		CTaskThreadManager::instance().waitForEnd(m_vecThreadId[index]);
 	}
 }
 
-void AssignThreadTask::StopTask()
+void AssignThreadTask::stopTask()
 {
-	std::unique_lock<std::mutex> lock(m_isInit);
+    m_exit.store(true);
 	int32_t index = -1;
 	while (index++ != g_config.m_accountCount - 1)
 	{
-		auto taskThread = CTaskThreadManager::Instance().GetThreadInterface(m_vecThreadId[index]);
+		auto taskThread = CTaskThreadManager::instance().getThreadInterface(m_vecThreadId[index]);
 		if (taskThread != nullptr)
 		{
-			taskThread->StopAllTask();
+			taskThread->stopAllTask();
 		}
 	}
-	m_exit = true;
 }
 
 void AssignThreadTask::setParam(const std::vector<std::shared_ptr<CTask>>& vecSpDoTask)

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CommonTask/CommonTaskAPI.h"
 #include "Rect/RectAPI.h"
 
@@ -8,7 +8,7 @@ public:
 	ClickAtomicTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void startWithFindPic(const std::vector<std::pair<std::string, std::pair<xyls::Rect, double>>>& vecFindPic);
 
@@ -26,7 +26,7 @@ public:
 
 	void setAccountIndex(int32_t accountIndex);
 
-	void waitForEnd();
+	bool waitForEnd(const std::atomic<bool>& parentStopped);
 
 	std::vector<std::pair<std::string, xyls::Rect>> findPic(
 		const std::vector<std::pair<std::string, std::pair<xyls::Rect, double>>>& vecPic);
@@ -38,7 +38,7 @@ protected:
 	std::vector<std::pair<std::string, std::pair<xyls::Rect, double>>> m_vecStartNotFindPic;
 	std::vector<std::pair<std::string, std::pair<xyls::Rect, double>>> m_vecEndFindPic;
 	std::vector<std::pair<std::string, std::pair<xyls::Rect, double>>> m_vecEndNotFindPic;
-	bool m_isReDo;
+	std::atomic<bool> m_isReDo;
 	Semaphore m_end;
 	int32_t m_accountIndex;
 };

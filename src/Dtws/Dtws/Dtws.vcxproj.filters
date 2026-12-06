@@ -74,6 +74,7 @@
     <ClCompile Include="SkillTask.cpp">
       <Filter>Task</Filter>
     </ClCompile>
+    <ClCompile Include="DtwsCommands.cpp" />
     <ClCompile Include="ClientReceive.cpp">
       <Filter>receive</Filter>
     </ClCompile>

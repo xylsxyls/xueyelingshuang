@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "Semaphore/SemaphoreAPI.h"
 
@@ -8,9 +8,9 @@ public:
 	CompetitionPrepareTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
-	void StopTask();
+	void stopTask() override;
 
 	void Sleep(int32_t time);
 

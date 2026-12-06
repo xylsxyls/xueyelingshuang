@@ -1,8 +1,8 @@
-#include "ATask.h"
+﻿#include "ATask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CSystem/CSystemAPI.h"
 
-void ATask::DoTask()
+void ATask::doTask()
 {
 	return;
 	CSystem::Sleep(1150);

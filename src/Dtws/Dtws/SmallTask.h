@@ -1,8 +1,8 @@
-#pragma once
+﻿#pragma once
 #include "CommonTask/CommonTaskAPI.h"
 
 class SmallTask : public SleepBaseTask
 {
 public:
-	void DoTask();
+	void doTask() override;
 };

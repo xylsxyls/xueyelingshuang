@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "AssignTask.h"
 
 class SubmitTask : public AssignTask
@@ -7,7 +7,7 @@ public:
 	SubmitTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(int32_t lineIndex);
 

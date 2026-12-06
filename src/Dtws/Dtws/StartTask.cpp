@@ -1,23 +1,24 @@
-#include "StartTask.h"
+﻿#include "StartTask.h"
 #include "CMouse/CMouseAPI.h"
 #include "DtwsParam.h"
 #include "CSystem/CSystemAPI.h"
 #include "ScreenScript/ScreenScriptAPI.h"
 #include "Config.h"
 
-void StartTask::DoTask()
+void StartTask::doTask()
 {
+    if (m_exit) { return; }
 	int32_t accountIndex = -1;
 	while (accountIndex++ != g_config.m_accountCount - 1)
 	{
-		Sleep(500);
+		if (!waitWhileRunning(500)) { return; }
 		CMouse::MoveAbsolute(xyls::Point(39, 38), 50);
 		CMouse::LeftManyClick(3);
 
-		Sleep(3000);
+		if (!waitWhileRunning(3000)) { return; }
 		if (CSystem::getComputerName() == SECOND_COMPUTER)
 		{
-			Sleep(3000);
+			if (!waitWhileRunning(3000)) { return; }
 		}
 		//if (g_accountCount != 1)
 		//{
@@ -31,7 +32,7 @@ void StartTask::DoTask()
 		std::string currentExePath = CSystem::GetCurrentExePath();
 		while (!ScreenScript::FindPic(currentExePath + "res\\update.png", xyls::Rect(647, 342, 1107, 579)).empty())
 		{
-			Sleep(300);
+			if (!waitWhileRunning(300)) { return; }
 		}
 
 		CMouse::MoveAbsolute(CSystem::getComputerName() == SECOND_COMPUTER ?

@@ -1,20 +1,8 @@
-#pragma once
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
-#include "Semaphore/SemaphoreAPI.h"
+﻿#pragma once
+#include "CommonTask/CommonTaskAPI.h"
 
-class AttackTask : public CTask
+class AttackTask : public SleepBaseTask
 {
 public:
-	AttackTask();
-
-public:
-	void DoTask();
-
-	void StopTask();
-
-	void Sleep(int32_t time);
-
-private:
-	Semaphore m_sleep;
-	std::atomic<bool> m_exit;
+    void doTask() override;
 };

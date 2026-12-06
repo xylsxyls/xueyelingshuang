@@ -1,5 +1,15 @@
+Ôªø#include "CorrespondParam/CorrespondParamAPI.h"
+#include <QApplication>
+#include <QDesktopWidget>
+#include <QSettings>
+#include <QLockFile>
+#include <QDir>
+#include <QStandardPaths>
+#include <QCloseEvent>
+#include <cstring>
+#include <QDebug>
 #include "Dtws.h"
-#include "QtControls/COriginalButton.h"
+#include "QtControls/PushButton.h"
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "AccountTask.h"
 #include "Point/PointAPI.h"
@@ -14,9 +24,7 @@
 #include "WaterTask.h"
 #include "SmallTask.h"
 #include "CStopWatch/CStopWatchAPI.h"
-#include "QtControls/ComboBox.h"
 #include "Rect/RectAPI.h"
-#include "AssignThreadTask.h"
 #include "ConvoyTask.h"
 #include "GoFindClickTask.h"
 #include "SubmitTask.h"
@@ -34,15 +42,38 @@
 #include "PeopleTask.h"
 #include "CompetitionPrepareTask.h"
 
+/** Load or create the installation identifier once, before network producers start. */
+static bool loadDevice(uint8_t (&device)[16])
+{
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString directory = root + QStringLiteral("/xyls/Dtws");
+    if (root.isEmpty() || !QDir().mkpath(directory)) { return false; }
+    QLockFile startup(directory + QStringLiteral("/device-init.lock"));
+    if (!startup.tryLock(1000)) { return false; }
+    QSettings settings(directory + QStringLiteral("/device.ini"), QSettings::IniFormat);
+    if (!settings.contains(QStringLiteral("device")))
+    {
+        if (!CSystem::secureRandomBytes(device, sizeof(device))) { return false; }
+        settings.setValue(QStringLiteral("device"), QByteArray(reinterpret_cast<const char*>(device), sizeof(device)).toHex());
+        settings.sync();
+    }
+    const QByteArray hex = settings.value(QStringLiteral("device")).toByteArray();
+    const QByteArray raw = QByteArray::fromHex(hex);
+    if (settings.status() != QSettings::NoError || raw.size() != 16 || raw.toHex() != hex.toLower() ||
+        raw == QByteArray(16, 0)) { return false; }
+    std::memcpy(device, raw.constData(), sizeof(device));
+    return true;
+}
+
 LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 {
-	// «Î‘⁄’‚¿ÔÃÌº”œ˚œ¢¥¶¿Ì¥˙¬Î
+	// ËØ∑Âú®ËøôÈáåÊ∑ªÂä†Ê∂àÊÅØÂ§ÑÁêÜ‰ª£Á†Å
 
 	g_keyboard.acceptParam(wParam, lParam);
 
 	if (g_config.m_isPrintVkCode)
 	{
-		RCSend("vkcode = %d", (int32_t)CHook::GetVkCode(lParam));
+		qDebug("vkcode = %d", static_cast<int32_t>(CHook::GetVkCode(lParam)));
 	}
 
 	if (!g_config.m_hook || g_config.m_textWatch.GetWatchTime() < g_config.m_textWatchTime)
@@ -52,25 +83,24 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 	
 	if (g_keyboard.m_keyDown[DEL])
 	{
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+		CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+		CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 		AssignThreadManager::instance().stopAllTask();
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_STOP); }
 	}
 	else if (g_keyboard.m_keyDown['4'])
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_FOLLOW));
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_FOLLOW); }
 	}
 	else if (g_keyboard.m_keyDown['T'])
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_HEAL));
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_HEAL); }
 	}
 	else if (g_keyboard.m_keyHasDown[CTRL] && g_keyboard.m_keyDown[MINUS])
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_SUBMIT_PLUS));
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_SUBMIT_PLUS, true); }
+		CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+		CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 		AssignThreadManager::instance().stopAllTask();
 		std::shared_ptr<SubmitTask> spTask(new SubmitTask);
 		spTask->setParam(1);
@@ -78,10 +108,9 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 	}
 	else if (g_keyboard.m_keyDown[MINUS])
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_SUBMIT));
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_SUBMIT, true); }
+		CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+		CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 		AssignThreadManager::instance().stopAllTask();
 		std::shared_ptr<SubmitTask> spTask(new SubmitTask);
 		AssignThreadHelper::postEveryAssignTask(spTask);
@@ -91,26 +120,25 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 	{
 		if (g_keyboard.m_keyDown['1'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_CONFIRM));
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_CONFIRM); }
 		}
 		else if (g_keyboard.m_keyDown['2'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_ATTACK));
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_ATTACK); }
 		}
 		else if (g_keyboard.m_keyDown[KEY + '3'])
 		{
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 			AssignThreadManager::instance().stopAllTask();
 			std::shared_ptr<CompetitionPrepareTask> spCompetitionPrepareTask(new CompetitionPrepareTask);
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spCompetitionPrepareTask);
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->postTask(spCompetitionPrepareTask);
 		}
 		else if (g_keyboard.m_keyDown[KEY + '4'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_BINGJIANCUN));
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_BINGJIANCUN, true); }
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 			AssignThreadManager::instance().stopAllTask();
 
 			std::shared_ptr<GoDestTask> spTask(new GoDestTask);
@@ -128,10 +156,9 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 		}
 		else if (g_keyboard.m_keyDown[KEY + '5'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_MUFENGLIN));
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_MUFENGLIN, true); }
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 			AssignThreadManager::instance().stopAllTask();
 
 			std::vector<std::shared_ptr<CTask>> vecTask;
@@ -148,10 +175,9 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 		}
 		else if (g_keyboard.m_keyDown[KEY + '6'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_HUILUODAO));
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_HUILUODAO, true); }
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 			AssignThreadManager::instance().stopAllTask();
 
 			std::vector<std::shared_ptr<CTask>> vecTask;
@@ -168,10 +194,9 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 		}
 		else if (g_keyboard.m_keyDown[KEY + '7'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_LONGMENSHIKU));
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_LONGMENSHIKU, true); }
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 			AssignThreadManager::instance().stopAllTask();
 
 			std::vector<std::shared_ptr<CTask>> vecTask;
@@ -188,10 +213,9 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 		}
 		else if (g_keyboard.m_keyDown[KEY + '8'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_DALEIGONG));
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_DALEIGONG, true); }
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+			CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 			AssignThreadManager::instance().stopAllTask();
 
 			std::vector<std::shared_ptr<CTask>> vecTask;
@@ -211,41 +235,43 @@ LRESULT WINAPI KeyboardHookFun(int nCode, WPARAM wParam, LPARAM lParam)
 	{
 		if (g_keyboard.m_keyDown['1'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_ESC));
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_ESC); }
 		}
 		else if (g_keyboard.m_keyDown['2'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_RISE));
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_RISE); }
 		}
 		else if (g_keyboard.m_keyDown['3'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_PLANT));
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_PLANT); }
 		}
 		else if (g_keyboard.m_keyDown['4'])
 		{
-			NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_TEAM));
+			if (g_config.m_network) { g_config.m_network->submit(DTWS_TEAM); }
 		}
 	}
 
-	// Ω´ ¬º˛¥´µ›µΩœ¬“ª∏ˆπ≥◊”
+	// Â∞Ü‰∫ã‰ª∂‰º†ÈÄíÂà∞‰∏ã‰∏Ä‰∏™Èí©Â≠ê
 	return CallNextHookEx(CHook::s_hHook, nCode, wParam, lParam);
 }
 
 Dtws::Dtws(QWidget* parent):
 	QMainWindow(parent),
-	m_threadId(0),
 	m_account(nullptr),
+    m_account2(nullptr),
+    m_account3(nullptr),
 	m_skill(nullptr),
 	m_water(nullptr),
 	m_small(nullptr),
 	m_muqing(nullptr),
 	m_jidi(nullptr),
+    m_changshougong(nullptr),
 	m_lache(nullptr),
-	m_clientReceive(nullptr),
-	m_account2(nullptr),
-	m_account3(nullptr),
-	m_raffle(nullptr),
-	m_people(nullptr)
+    m_raffle(nullptr),
+    m_people(nullptr),
+    m_threadId(0),
+	m_taskThreadId(0),
+    m_networkThreadId(0)
 {
 	ui.setupUi(this);
 	init();
@@ -253,7 +279,7 @@ Dtws::Dtws(QWidget* parent):
 
 Dtws::~Dtws()
 {
-
+    shutdown();
 }
 
 void Dtws::init()
@@ -264,114 +290,158 @@ void Dtws::init()
 	}
 
 	std::string computerName = CSystem::getComputerName();
-	m_clientReceive = new ClientReceive;
-	NetSender::instance().initClientReceive(m_clientReceive);
-	ProcessWork::instance().initReceive();
-	NetSender::instance().initClient(PROJECT_DTWS, std::string("DtwsServer") + DTWS_SERVER_VERSION, computerName);
-
+    connect(this, &Dtws::networkCommand, this, &Dtws::receiveCommand, Qt::QueuedConnection);
+    connect(this, &Dtws::gatewayAvailabilityChanged, this, [this](bool ready) {
+        if (isEnabled())
+        {
+            setWindowTitle(ready ? QStringLiteral("Dtws 1.1") : QStringLiteral("Dtws 1.1 - Á≠âÂæÖÁΩëÂÖ≥ËøûÊé•"));
+        }
+    }, Qt::QueuedConnection);
+    setWindowTitle(QStringLiteral("Dtws 1.1 - Á≠âÂæÖÁΩëÂÖ≥ËøûÊé•"));
+    uint8_t device[16] = {};
+    if (!loadDevice(device))
+    {
+        setWindowTitle(QStringLiteral("Dtws - gateway device unavailable"));
+    }
+    else
+    {
+        m_clientReceive.reset(new ClientReceive(computerName, device,
+            [this](uint64_t generation, uint32_t command, bool stopFirst) {
+                emit networkCommand(generation, command, stopFirst);
+            }, [this](bool ready) { emit gatewayAvailabilityChanged(ready); }));
+        m_networkThreadId = CTaskThreadManager::instance().init();
+        auto worker = CTaskThreadManager::instance().getThreadInterface(m_networkThreadId);
+        if (worker && m_clientReceive->available() && worker->postTask(m_clientReceive))
+        {
+            g_config.m_network = m_clientReceive.get();
+        }
+        else
+        {
+            setWindowTitle(QStringLiteral("Dtws - gateway worker unavailable"));
+        }
+    }
 	QPalette pattle;
 	pattle.setColor(QPalette::Background, QColor(100, 0, 0, 255));
 	setPalette(pattle);
 
 	g_config.m_textWatch.SetWatchTime(g_config.m_textWatchTime + 1000);
 
-	m_taskThreadId = CTaskThreadManager::Instance().Init();
-	g_config.m_taskThreadId = &m_taskThreadId;
+	m_taskThreadId = CTaskThreadManager::instance().init();
+	g_config.m_taskThreadId = m_taskThreadId;
 
-	m_threadId = CTaskThreadManager::Instance().Init();
-	g_config.m_threadId = &m_threadId;
+	m_threadId = CTaskThreadManager::instance().init();
+	g_config.m_threadId = m_threadId;
 
-	if (computerName == FIRST_COMPUTER || computerName == WORK_COMPUTER)
-	{
-		CHook::Init(WH_KEYBOARD_LL, KeyboardHookFun);
-	}
-	else if (computerName == THIRD_COMPUTER)
+	if (computerName == THIRD_COMPUTER)
 	{
 		g_config.m_accountCount = 3;
 	}
 
-	g_config.m_screenPixel = GetSystemMetrics(SM_CXSCREEN) * GetSystemMetrics(SM_CYSCREEN);
+    const QSize pixels = QApplication::desktop()->screenGeometry(0).size();
+    g_config.m_screenPixel = pixels.width() * pixels.height();
+    const auto layout = g_config.m_accountConfig.find(g_config.m_screenPixel);
+    if (layout != g_config.m_accountConfig.end())
+    {
+        const auto accounts = layout->second.find(g_config.m_accountCount);
+        if (accounts != layout->second.end())
+        {
+            g_config.m_screen = &accounts->second;
+        }
+    }
 
-	AssignThreadManager::instance().init(g_config.m_accountCount);
+	if (!g_config.m_screen)
+    {
+        setWindowTitle(QStringLiteral("Dtws - unsupported screen layout"));
+        setEnabled(false);
+        return;
+    }
+    if (!m_threadId || !m_taskThreadId || !AssignThreadManager::instance().init(g_config.m_accountCount))
+    {
+        setEnabled(false);
+        shutdown();
+        return;
+    }
 
-	m_account = new COriginalButton(this);
-	m_account->setText(QStringLiteral("’À∫≈"));
+	m_account = new PushButton(this);
+	m_account->setText(QStringLiteral("Ë¥¶Âè∑"));
 	m_account->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_account, &COriginalButton::clicked, this, &Dtws::onAccountButtonClicked);
+	QObject::connect(m_account, &PushButton::clicked, this, &Dtws::onAccountButtonClicked);
 
-	m_account2 = new COriginalButton(this);
-	m_account2->setText(QStringLiteral("µ⁄∂˛≈˙"));
+	m_account2 = new PushButton(this);
+	m_account2->setText(QStringLiteral("Á¨¨‰∫åÊâπ"));
 	m_account2->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_account2, &COriginalButton::clicked, this, &Dtws::onAccount2ButtonClicked);
+	QObject::connect(m_account2, &PushButton::clicked, this, &Dtws::onAccount2ButtonClicked);
 
-	m_account3 = new COriginalButton(this);
-	m_account3->setText(QStringLiteral("µ⁄»˝≈˙"));
+	m_account3 = new PushButton(this);
+	m_account3->setText(QStringLiteral("Á¨¨‰∏âÊâπ"));
 	m_account3->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_account3, &COriginalButton::clicked, this, &Dtws::onAccount3ButtonClicked);
+	QObject::connect(m_account3, &PushButton::clicked, this, &Dtws::onAccount3ButtonClicked);
 
-	m_skill = new COriginalButton(this);
-	m_skill->setText(QStringLiteral("ººƒ‹"));
+	m_skill = new PushButton(this);
+	m_skill->setText(QStringLiteral("ÊäÄËÉΩ"));
 	m_skill->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_skill, &COriginalButton::clicked, this, &Dtws::onSkillButtonClicked);
+	QObject::connect(m_skill, &PushButton::clicked, this, &Dtws::onSkillButtonClicked);
 
-	m_water = new COriginalButton(this);
-	m_water->setText(QStringLiteral("≤…ÀÆ"));
+	m_water = new PushButton(this);
+	m_water->setText(QStringLiteral("ÈááÊ∞¥"));
 	m_water->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_water, &COriginalButton::clicked, this, &Dtws::onWaterButtonClicked);
+	QObject::connect(m_water, &PushButton::clicked, this, &Dtws::onWaterButtonClicked);
 
-	m_small = new COriginalButton(this);
-	m_small->setText(QStringLiteral("Àı–°"));
+	m_small = new PushButton(this);
+	m_small->setText(QStringLiteral("Áº©Â∞è"));
 	m_small->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_small, &COriginalButton::clicked, this, &Dtws::onSmallButtonClicked);
+	QObject::connect(m_small, &PushButton::clicked, this, &Dtws::onSmallButtonClicked);
 
-	m_muqing = new COriginalButton(this);
-	m_muqing->setText(QStringLiteral("„Â«Á¡Ë‘∆’Ø"));
+	m_muqing = new PushButton(this);
+	m_muqing->setText(QStringLiteral("Ê≤êÊô¥Âáå‰∫ëÂØ®"));
 	m_muqing->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_muqing, &COriginalButton::clicked, this, &Dtws::onMuqingButtonClicked);
+	QObject::connect(m_muqing, &PushButton::clicked, this, &Dtws::onMuqingButtonClicked);
 
-	m_jidi = new COriginalButton(this);
-	m_jidi->setText(QStringLiteral("ª˘µÿ"));
+	m_jidi = new PushButton(this);
+	m_jidi->setText(QStringLiteral("Âü∫Âú∞"));
 	m_jidi->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_jidi, &COriginalButton::clicked, this, &Dtws::onJidiButtonClicked);
+	QObject::connect(m_jidi, &PushButton::clicked, this, &Dtws::onJidiButtonClicked);
 
-	m_changshougong = new COriginalButton(this);
-	m_changshougong->setText(QStringLiteral("≥§ Ÿπ¨"));
+	m_changshougong = new PushButton(this);
+	m_changshougong->setText(QStringLiteral("ÈïøÂØøÂÆ´"));
 	m_changshougong->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_changshougong, &COriginalButton::clicked, this, &Dtws::onChangshougongButtonClicked);
+	QObject::connect(m_changshougong, &PushButton::clicked, this, &Dtws::onChangshougongButtonClicked);
 
-	m_lache = new COriginalButton(this);
-	m_lache->setText(QStringLiteral("¥Û≥µ"));
+	m_lache = new PushButton(this);
+	m_lache->setText(QStringLiteral("Â§ßËΩ¶"));
 	m_lache->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_lache, &COriginalButton::clicked, this, &Dtws::onLacheButtonClicked);
-	QObject::connect(this, &Dtws::changeLacheText, this, &Dtws::onChangeLacheText, Qt::QueuedConnection);
+	QObject::connect(m_lache, &PushButton::clicked, this, &Dtws::onLacheButtonClicked);
 
-	m_raffle = new COriginalButton(this);
-	m_raffle->setText(QStringLiteral("≥ÈΩ±"));
+	m_raffle = new PushButton(this);
+	m_raffle->setText(QStringLiteral("ÊäΩÂ•ñ"));
 	m_raffle->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_raffle, &COriginalButton::clicked, this, &Dtws::onRaffleButtonClicked);
+	QObject::connect(m_raffle, &PushButton::clicked, this, &Dtws::onRaffleButtonClicked);
 
-	m_people = new COriginalButton(this);
-	m_people->setText(QStringLiteral("º”»À"));
+	m_people = new PushButton(this);
+	m_people->setText(QStringLiteral("Âä†‰∫∫"));
 	m_people->setBkgColor(QColor(255, 0, 0, 255), QColor(0, 255, 0, 255), QColor(0, 0, 255, 255), QColor(255, 0, 0, 255));
-	QObject::connect(m_people, &COriginalButton::clicked, this, &Dtws::onPeopleButtonClicked);
+	QObject::connect(m_people, &PushButton::clicked, this, &Dtws::onPeopleButtonClicked);
 
-	g_config.m_dtws = this;
+    if (computerName == FIRST_COMPUTER || computerName == WORK_COMPUTER)
+    {
+        CHook::Init(WH_KEYBOARD_LL, KeyboardHookFun);
+    }
 }
 
 bool Dtws::check()
 {
-	return true;
+	return isEnabled();
 }
 
 void Dtws::resizeEvent(QResizeEvent* eve)
 {
 	QMainWindow::resizeEvent(eve);
 
-	if (!check())
+	if (!m_people || !check())
 	{
 		return;
 	}
-	std::vector<COriginalButton*> vecButton;
+	std::vector<PushButton*> vecButton;
 	vecButton.push_back(m_account);
 	vecButton.push_back(m_account2);
 	vecButton.push_back(m_account3);
@@ -399,19 +469,7 @@ void Dtws::resizeEvent(QResizeEvent* eve)
 
 void Dtws::closeEvent(QCloseEvent* eve)
 {
-	CHook::Uninit();
-	AssignThreadManager::instance().uninit();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
-	CTaskThreadManager::Instance().Uninit(m_threadId);
-	m_threadId = 0;
-	CTaskThreadManager::Instance().Uninit(m_taskThreadId);
-	m_taskThreadId = 0;
-	CTaskThreadManager::Instance().Uninit(m_threadId);
-	m_threadId = 0;
-	ProcessWork::instance().uninitReceive();
-	delete m_clientReceive;
-	m_clientReceive = nullptr;
+    shutdown();
 	QMainWindow::closeEvent(eve);
 }
 
@@ -420,20 +478,20 @@ void Dtws::onAccountButtonClicked()
 	showMinimized();
 	std::shared_ptr<SleepTask> spSleepTask1(new SleepTask);
 	spSleepTask1->setParam(1500);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask1);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask1);
 
 	std::shared_ptr<StartTask> spStartTask(new StartTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spStartTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spStartTask);
 
 	std::shared_ptr<SleepTask> spSleepTask2(new SleepTask);
 	spSleepTask2->setParam(g_config.m_accountCount == 3 ? 25000 : 1000);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask2);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask2);
 
 	std::shared_ptr<ClickLoginTask> spClickLoginTask(new ClickLoginTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spClickLoginTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spClickLoginTask);
 
 	std::shared_ptr<SmallTask> spSmallTask(new SmallTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSmallTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSmallTask);
 
 	std::vector<std::pair<std::string, std::string>> vecAccount;
 	vecAccount.push_back(std::pair<std::string, std::string>("dtws2shaolin", "yangnan"));
@@ -443,15 +501,15 @@ void Dtws::onAccountButtonClicked()
 	vecAccount.push_back(std::pair<std::string, std::string>("dtws2baihuayixi", "yangnan"));
 	std::shared_ptr<AccountTask> spAccountTask(new AccountTask);
 	spAccountTask->setParam(vecAccount);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spAccountTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spAccountTask);
 
 	std::shared_ptr<SleepTask> spSleepTask3(new SleepTask);
 	spSleepTask3->setParam(g_config.m_accountCount == 1 ?
 		(CSystem::getComputerName() == SECOND_COMPUTER ? 35000 : 20000) : 30000);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask3);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask3);
 
 	std::shared_ptr<CloseBeginTask> spCloseBeginTask(new CloseBeginTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spCloseBeginTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spCloseBeginTask);
 }
 
 void Dtws::onAccount2ButtonClicked()
@@ -459,20 +517,20 @@ void Dtws::onAccount2ButtonClicked()
 	showMinimized();
 	std::shared_ptr<SleepTask> spSleepTask1(new SleepTask);
 	spSleepTask1->setParam(1500);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask1);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask1);
 
 	std::shared_ptr<StartTask> spStartTask(new StartTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spStartTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spStartTask);
 
 	std::shared_ptr<SleepTask> spSleepTask2(new SleepTask);
 	spSleepTask2->setParam(g_config.m_accountCount == 3 ? 25000 : 1000);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask2);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask2);
 
 	std::shared_ptr<ClickLoginTask> spClickLoginTask(new ClickLoginTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spClickLoginTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spClickLoginTask);
 
 	std::shared_ptr<SmallTask> spSmallTask(new SmallTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSmallTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSmallTask);
 
 	std::vector<std::pair<std::string, std::string>> vecAccount;
 	vecAccount.push_back(std::pair<std::string, std::string>("dtws2shaolin22", "Yangnan8"));
@@ -482,14 +540,14 @@ void Dtws::onAccount2ButtonClicked()
 	vecAccount.push_back(std::pair<std::string, std::string>("dtws2baihuayixi22", "Yangnan8"));
 	std::shared_ptr<AccountTask> spAccountTask(new AccountTask);
 	spAccountTask->setParam(vecAccount);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spAccountTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spAccountTask);
 
 	std::shared_ptr<SleepTask> spSleepTask3(new SleepTask);
 	spSleepTask3->setParam(g_config.m_accountCount == 1 ? 20000 : 30000);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask3);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask3);
 
 	std::shared_ptr<CloseBeginTask> spCloseBeginTask(new CloseBeginTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spCloseBeginTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spCloseBeginTask);
 }
 
 void Dtws::onAccount3ButtonClicked()
@@ -497,20 +555,20 @@ void Dtws::onAccount3ButtonClicked()
 	showMinimized();
 	std::shared_ptr<SleepTask> spSleepTask1(new SleepTask);
 	spSleepTask1->setParam(1500);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask1);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask1);
 
 	std::shared_ptr<StartTask> spStartTask(new StartTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spStartTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spStartTask);
 
 	std::shared_ptr<SleepTask> spSleepTask2(new SleepTask);
 	spSleepTask2->setParam(g_config.m_accountCount == 3 ? 25000 : 1000);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask2);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask2);
 
 	std::shared_ptr<ClickLoginTask> spClickLoginTask(new ClickLoginTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spClickLoginTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spClickLoginTask);
 
 	std::shared_ptr<SmallTask> spSmallTask(new SmallTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSmallTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSmallTask);
 
 	std::vector<std::pair<std::string, std::string>> vecAccount;
 	vecAccount.push_back(std::pair<std::string, std::string>("dtws2shaolin33", "Yangnan8"));
@@ -520,28 +578,28 @@ void Dtws::onAccount3ButtonClicked()
 	vecAccount.push_back(std::pair<std::string, std::string>("dtws2baihuayixi33", "Yangnan8"));
 	std::shared_ptr<AccountTask> spAccountTask(new AccountTask);
 	spAccountTask->setParam(vecAccount);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spAccountTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spAccountTask);
 
 	std::shared_ptr<SleepTask> spSleepTask3(new SleepTask);
 	spSleepTask3->setParam(g_config.m_accountCount == 1 ? 20000 : 30000);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSleepTask3);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSleepTask3);
 
 	std::shared_ptr<CloseBeginTask> spCloseBeginTask(new CloseBeginTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spCloseBeginTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spCloseBeginTask);
 }
 
 void Dtws::onSkillButtonClicked()
 {
 	showMinimized();
 	std::shared_ptr<SkillTask> spSkillTask(new SkillTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSkillTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSkillTask);
 }
 
 void Dtws::onWaterButtonClicked()
 {
 	showMinimized();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 	AssignThreadManager::instance().stopAllTask();
 	std::shared_ptr<WaterTask> spTask(new WaterTask);
 	AssignThreadHelper::postEveryAssignTask(spTask);
@@ -551,25 +609,25 @@ void Dtws::onSmallButtonClicked()
 {
 	showMinimized();
 	std::shared_ptr<SmallTask> spSmallTask(new SmallTask);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spSmallTask);
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->postTask(spSmallTask);
 }
 
 void Dtws::onMuqingButtonClicked()
 {
 	g_config.m_muqing = !g_config.m_muqing;
-	m_muqing->setText(m_muqing ? QStringLiteral("„Â«Á¡Ë‘∆’Ø") : QStringLiteral("„Â«Á∞Ÿª®“Ω"));
+	m_muqing->setText(g_config.m_muqing ? QStringLiteral("Ê≤êÊô¥Âáå‰∫ëÂØ®") : QStringLiteral("Ê≤êÊô¥ÁôæËä±Âåª"));
 }
 
 void Dtws::onJidiButtonClicked()
 {
 	showMinimized();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 	AssignThreadManager::instance().stopAllTask();
 
 	if (CSystem::getComputerName() == FIRST_COMPUTER)
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_JIDI));
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_JIDI); }
 	}
 
 	std::vector<std::shared_ptr<CTask>> vecTask;
@@ -587,13 +645,13 @@ void Dtws::onJidiButtonClicked()
 void Dtws::onChangshougongButtonClicked()
 {
 	showMinimized();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 	AssignThreadManager::instance().stopAllTask();
 
 	if (CSystem::getComputerName() == FIRST_COMPUTER)
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_CHANGSHOUGONG));
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_CHANGSHOUGONG); }
 	}
 
 	std::vector<std::shared_ptr<CTask>> vecTask;
@@ -613,26 +671,26 @@ void Dtws::onLacheButtonClicked()
 	if (CSystem::getComputerName() == FIRST_COMPUTER)
 	{
 		g_config.m_isBigLache = !g_config.m_isBigLache;
-		m_lache->setText(g_config.m_isBigLache ? QStringLiteral("¥Û≥µ") : QStringLiteral("–°≥µ"));
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(g_config.m_isBigLache ? DTWS_DACHE : DTWS_XIAOCHE));
+		m_lache->setText(g_config.m_isBigLache ? QStringLiteral("Â§ßËΩ¶") : QStringLiteral("Â∞èËΩ¶"));
+		if (g_config.m_network) { g_config.m_network->submit(g_config.m_isBigLache ? DTWS_DACHE : DTWS_XIAOCHE); }
 	}
 }
 
 void Dtws::onChangeLacheText()
 {
-	m_lache->setText(g_config.m_isBigLache ? QStringLiteral("¥Û≥µ") : QStringLiteral("–°≥µ"));
+	m_lache->setText(g_config.m_isBigLache ? QStringLiteral("Â§ßËΩ¶") : QStringLiteral("Â∞èËΩ¶"));
 }
 
 void Dtws::onRaffleButtonClicked()
 {
 	showMinimized();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 	AssignThreadManager::instance().stopAllTask();
 
 	if (CSystem::getComputerName() == FIRST_COMPUTER)
 	{
-		NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_RAFFLE));
+		if (g_config.m_network) { g_config.m_network->submit(DTWS_RAFFLE); }
 	}
 
 	std::shared_ptr<RaffleTask> spTask(new RaffleTask);
@@ -642,10 +700,40 @@ void Dtws::onRaffleButtonClicked()
 void Dtws::onPeopleButtonClicked()
 {
 	showMinimized();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_taskThreadId)->StopAllTask();
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->StopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_taskThreadId)->stopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId)->stopAllTask();
 	AssignThreadManager::instance().stopAllTask();
 
 	std::shared_ptr<PeopleTask> spTask(new PeopleTask);
 	AssignThreadHelper::postEveryAssignTask(spTask);
+}
+void Dtws::shutdown()
+{
+    if (!m_taskThreadId && !m_threadId && !m_networkThreadId)
+    {
+        return;
+    }
+    CHook::Uninit();
+    if (m_clientReceive)
+    {
+        m_clientReceive->stopTask();
+    }
+    auto& manager = CTaskThreadManager::instance();
+    if (m_networkThreadId)
+    {
+        manager.uninit(m_networkThreadId);
+        m_networkThreadId = 0;
+    }
+    auto task = manager.getThreadInterface(m_taskThreadId);
+    auto actions = manager.getThreadInterface(m_threadId);
+    if (task) { task->stopAllTask(); }
+    if (actions) { actions->stopAllTask(); }
+    AssignThreadManager::instance().stopAllTask();
+    if (m_taskThreadId) { manager.uninit(m_taskThreadId); }
+    if (m_threadId) { manager.uninit(m_threadId); }
+    AssignThreadManager::instance().uninit();
+    m_taskThreadId = m_threadId = 0;
+    g_config.m_taskThreadId = g_config.m_threadId = 0;
+    g_config.m_network = nullptr;
+    m_clientReceive.reset();
 }

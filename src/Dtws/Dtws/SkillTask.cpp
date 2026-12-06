@@ -1,17 +1,12 @@
-#include "SkillTask.h"
+﻿#include "SkillTask.h"
 #include "ScreenScript/ScreenScriptAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 
-SkillTask::SkillTask():
-m_exit(false)
+void SkillTask::doTask()
 {
-
-}
-
-void SkillTask::DoTask()
-{
+    if (m_exit.load()) { return; }
 	int32_t x = 817;
 	xyls::Point lastPos;
 	std::string currentExePath = CSystem::GetCurrentExePath();
@@ -22,14 +17,14 @@ void SkillTask::DoTask()
 		if (lastPos.x() == currentPos.x() && lastPos.y() == currentPos.y())
 		{
 			CKeyboard::InputString("\t");
-			Sleep(200);
+			if (!waitWhileRunning(200)) { return; }
 		}
 		if (ScreenScript::FindClick(currentExePath + "res\\shoufu.png", true, false, xyls::Rect(xyls::Point(904, 557), 96, 80)))
 		{
-			Sleep(15000);
+			if (!waitWhileRunning(15000)) { return; }
 			x -= 100;
 		}
-		Sleep(1000);
+		if (!waitWhileRunning(1000)) { return; }
 		if (++index % 5 == 0)
 		{
 			if (lastPos.x() == currentPos.x() && lastPos.y() == currentPos.y())
@@ -41,19 +36,4 @@ void SkillTask::DoTask()
 			lastPos = currentPos;
 		}
 	}
-}
-
-void SkillTask::StopTask()
-{
-	m_exit = true;
-	m_sleep.signal();
-}
-
-void SkillTask::Sleep(int32_t time)
-{
-	if (m_exit)
-	{
-		return;
-	}
-	m_sleep.wait(time);
 }

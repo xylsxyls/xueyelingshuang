@@ -1,4 +1,4 @@
-#include "AccountTask.h"
+Ôªø#include "AccountTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "CSystem/CSystemAPI.h"
@@ -6,9 +6,20 @@
 #include "ScreenScript/ScreenScriptAPI.h"
 #include "Config.h"
 
-void AccountTask::DoTask()
+namespace
 {
-	g_config.m_hook = false;
+    struct AccountHookPause
+    {
+        AccountHookPause() : previous(g_config.m_hook.exchange(false)) {}
+        ~AccountHookPause() { g_config.m_hook.store(previous); }
+        bool previous;
+    };
+}
+
+void AccountTask::doTask()
+{
+    if (m_exit) { return; }
+	AccountHookPause pause;
 
 	std::vector<std::pair<std::string, std::string>> vecAccount;
 	if (g_config.m_accountCount == 3)
@@ -32,24 +43,24 @@ void AccountTask::DoTask()
 	int32_t accountIndex = -1;
 	while (accountIndex++ != g_config.m_accountCount - 1)
 	{
-		//µ„ª˜»ŒŒÒ¿∏
+		//ÁÇπÂáª‰ªªÂä°Ê†è
 		CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 50);
 		CMouse::MiddleClick();
 
 		if (g_config.m_accountCount == 3)
 		{
-			Sleep(500);
+			if (!waitWhileRunning(500)) { return; }
 			CMouse::LeftDoubleClick();
-			Sleep(1500);
+			if (!waitWhileRunning(1500)) { return; }
 		}
 		
-		//µ„ª˜’ÀªßøÚ
+		//ÁÇπÂáªË¥¶Êà∑Ê°Ü
 		CMouse::MoveAbsolute(xyls::Point(585, 131), 50);
 		CMouse::LeftClick();
 		CKeyboard::InputString("\t");
-		Sleep(200);
+		if (!waitWhileRunning(200)) { return; }
 		CKeyboard::KeyPress(CKeyboard::Shift);
-		Sleep(100);
+		if (!waitWhileRunning(100)) { return; }
 		CKeyboard::KeyDown(CKeyboard::Ctrl);
 		CKeyboard::KeyDown('A');
 		CKeyboard::KeyUp(CKeyboard::Ctrl);
@@ -64,11 +75,11 @@ void AccountTask::DoTask()
 		if (g_config.m_accountCount == 3)
 		{
 			CMouse::LeftDoubleClick();
-			Sleep(1500);
+			if (!waitWhileRunning(1500)) { return; }
 		}
 	}
 
-	Sleep(1500);
+	if (!waitWhileRunning(1500)) { return; }
 
 	accountIndex = -1;
 	while (accountIndex++ != g_config.m_accountCount - 1)
@@ -79,17 +90,17 @@ void AccountTask::DoTask()
 		if (g_config.m_accountCount == 3)
 		{
 			CMouse::LeftDoubleClick();
-			Sleep(1500);
+			if (!waitWhileRunning(1500)) { return; }
 		}
 
-		//µ„ª˜¥Û«¯
+		//ÁÇπÂáªÂ§ßÂå∫
 		//CMouse::MoveAbsolute(xyls::Point(405, 732), 50);
 		//CMouse::LeftClick();
-		////µ„ª˜–°«¯
+		////ÁÇπÂáªÂ∞èÂå∫
 		//CMouse::MoveAbsolute(xyls::Point(1381, 350), 50);
 		//CMouse::LeftClick();
 		//sleep(500);
-		//ø™ º
+		//ÂºÄÂßã
 		//CMouse::MoveAbsolute(xyls::Point(1411, 800), 50);
 
 		if (g_config.m_screenPixel == 3840 * 2160)
@@ -109,15 +120,15 @@ void AccountTask::DoTask()
 		if (g_config.m_accountCount == 3)
 		{
 			CMouse::LeftDoubleClick();
-			Sleep(1500);
+			if (!waitWhileRunning(1500)) { return; }
 		}
 	}
 
-	Sleep(3000);
+	if (!waitWhileRunning(3000)) { return; }
 
 	if (CSystem::getComputerName() == SECOND_COMPUTER)
 	{
-		Sleep(5000);
+		if (!waitWhileRunning(5000)) { return; }
 	}
 
 	accountIndex = -1;
@@ -126,12 +137,11 @@ void AccountTask::DoTask()
 		CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 50);
 		CMouse::MiddleClick();
 
-		//µ„ª˜Ω¯»Î
+		//ÁÇπÂáªËøõÂÖ•
 		CMouse::MoveAbsolute(g_screen.m_intoGamePoint[accountIndex], 50);
 		CMouse::LeftClick();
 	}
 
-	g_config.m_hook = true;
 }
 
 void AccountTask::setParam(const std::vector<std::pair<std::string, std::string>>& vecAccount)

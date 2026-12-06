@@ -1,28 +1,33 @@
-#include "FindTask.h"
+﻿#include "FindTask.h"
 #include "ScreenScript/ScreenScriptAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "Config.h"
 
 FindTask::FindTask():
-m_isFind(nullptr),
-m_findEnd(nullptr),
+m_found(false),
 m_exit(false)
 {
 
 }
 
-FindTask::~FindTask()
+bool FindTask::waitForResult(const std::atomic<bool>& parentStopped)
 {
-	m_findEnd->signal();
+    while (!parentStopped.load() && !m_exit.load())
+    {
+        if (m_done.wait(25)) { return m_found.load(); }
+    }
+    stopTask();
+    return false;
 }
 
-void FindTask::DoTask()
+void FindTask::doTask()
+try
 {
 	if (m_exit)
 	{
 		return;
 	}
-	*m_isFind = false;
+
 	if (g_config.m_accountCount != 1)
 	{
 		CMouse::MoveAbsolute(m_click, 0);
@@ -33,7 +38,6 @@ void FindTask::DoTask()
 	{
 		return;
 	}
-	m_clone->m_exit = true;
 	int32_t count = 3;
 	while (count-- != 0)
 	{
@@ -43,37 +47,31 @@ void FindTask::DoTask()
 		}
 		if (!ScreenScript::FindPic(m_findPic, m_findPicRect).empty())
 		{
-			*m_isFind = true;
+			m_found.store(true);
 			break;
 		}
 	}
+    m_done.signal();
 }
 
-void FindTask::StopTask()
+catch (...)
+{
+    stopTask();
+    throw;
+}
+
+void FindTask::stopTask()
 {
 	m_exit = true;
 	m_sleep.signal();
+    m_done.signal();
 }
 
-bool FindTask::ReExecute()
-{
-	return true;
-}
-
-CTask* FindTask::Clone()
-{
-	m_clone = new FindTask;
-	m_clone->setParam(m_click, m_findPicRect, m_findPic, m_isFind, m_findEnd);
-	return m_clone;
-}
-
-void FindTask::setParam(const xyls::Point& click, const xyls::Rect& findPicRect, const std::string& findPic, bool* isFind, Semaphore* findEnd)
+void FindTask::setParam(const xyls::Point& click, const xyls::Rect& findPicRect, const std::string& findPic)
 {
 	m_click = click;
 	m_findPicRect = findPicRect;
 	m_findPic = findPic;
-	m_isFind = isFind;
-	m_findEnd = findEnd;
 }
 
 void FindTask::Sleep(int32_t time)

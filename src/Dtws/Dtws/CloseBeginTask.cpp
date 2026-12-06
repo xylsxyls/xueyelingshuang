@@ -1,24 +1,25 @@
-#include "CloseBeginTask.h"
+ï»¿#include "CloseBeginTask.h"
 #include "CMouse/CMouseAPI.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "Config.h"
 
-void CloseBeginTask::DoTask()
+void CloseBeginTask::doTask()
 {
+    if (m_exit) { return; }
 	int32_t accountIndex = -1;
 	while (accountIndex++ != g_config.m_accountCount - 1)
 	{
 		CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 0);
 		CMouse::MiddleClick();
-		//µã»÷¹Ø±Õ¶¥²¿
+		//ç‚¹å‡»å…³é—­é¡¶éƒ¨
 		//CMouse::MoveAbsolute(xyls::Point(921, 47), 50);
 		//CMouse::LeftClick();
-		//µã»÷¹Ø±Õ¹ú¼Ò
+		//ç‚¹å‡»å…³é—­å›½å®¶
 		//CMouse::MoveAbsolute(xyls::Point(1391, 234), 50);
 		//CMouse::LeftClick();
 		//F11
 		CKeyboard::KeyPress(CKeyboard::F11);
-		//µã»÷¹Ø±ÕÖĞ¼ä
+		//ç‚¹å‡»å…³é—­ä¸­é—´
 		//CMouse::MoveAbsolute(xyls::Point(1420, 730), 50);
 		//CMouse::LeftClick();
 	}
@@ -28,11 +29,11 @@ void CloseBeginTask::DoTask()
 	//{
 	//	if (g_accountCount != 1)
 	//	{
-	//		//µã»÷ÈÎÎñÀ¸
+	//		//ç‚¹å‡»ä»»åŠ¡æ 
 	//		CMouse::MoveAbsolute(g_accountPoint[accountIndex], 50);
 	//		CMouse::LeftClick();
 	//	}
-	//	//µã»÷¹Ø±ÕÖĞ¼ä
+	//	//ç‚¹å‡»å…³é—­ä¸­é—´
 	//	CMouse::MoveAbsolute(xyls::Point(1398, 306), 50);
 	//	CMouse::LeftClick();
 	//}

@@ -1,4 +1,4 @@
-#include "ConvoyTask.h"
+﻿#include "ConvoyTask.h"
 #include "GoTask.h"
 #include "FindTask.h"
 #include "AcceptTask.h"
@@ -15,7 +15,7 @@ m_exit(false)
 
 }
 
-void ConvoyTask::DoTask()
+void ConvoyTask::doTask()
 {
 	if (m_preSleepTime != 0)
 	{
@@ -29,46 +29,46 @@ void ConvoyTask::DoTask()
 		g_screen.m_rightTopRect[m_clientIndex],
 		m_placeName,
 		m_clickIndex);
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spGoTask);
+	auto worker = CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId);
+    if (m_exit.load() || !worker || !worker->postTask(spGoTask)) { return; }
+    if (m_exit.load()) { spGoTask->stopTask(); return; }
 
 	bool isFind = false;
 	bool isFindError = false;
 	while (!m_exit)
 	{
-		Semaphore findSemaphore;
+
 		std::shared_ptr<FindTask> spFindTask(new FindTask);
 		spFindTask->setParam(g_screen.m_clickTop[m_clientIndex],
 			g_screen.m_talkWindowHeadRect[m_clientIndex],
-			currentExePath + "res\\talkhead.png",
-			&isFind,
-			&findSemaphore);
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spFindTask);
-		findSemaphore.wait();
+			currentExePath + "res\\talkhead.png");
+		if (m_exit.load() || !worker->postTask(spFindTask)) { return; }
+		isFind = spFindTask->waitForResult(m_exit);
 		if (isFind)
 		{
 			break;
 		}
-		Semaphore findErrorSemaphore;
+
 		std::shared_ptr<FindTask> spFindErrorTask(new FindTask);
 		spFindErrorTask->setParam(g_screen.m_clickTop[m_clientIndex],
 			g_screen.m_chatRect[m_clientIndex],
-			currentExePath + "res\\jiaohumaer.png",
-			&isFindError,
-			&findErrorSemaphore);
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spFindErrorTask);
-		findErrorSemaphore.wait();
+			currentExePath + "res\\jiaohumaer.png");
+		if (m_exit.load() || !worker->postTask(spFindErrorTask)) { return; }
+		isFindError = spFindErrorTask->waitForResult(m_exit);
 		if (isFindError)
 		{
 			std::shared_ptr<WaitTask> spWaitTask(new WaitTask);
 			spWaitTask->setParam(g_screen.m_clickTop[m_clientIndex]);
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spWaitTask, 2);
+			if (m_exit.load() || !worker->postTask(spWaitTask, 2)) { return; }
+            if (m_exit.load()) { spWaitTask->stopTask(); return; }
 			Sleep(15000);
 			std::shared_ptr<GoTask> spGoTask(new GoTask);
 			spGoTask->setParam(g_screen.m_clickTop[m_clientIndex],
 				g_screen.m_rightTopRect[m_clientIndex],
 				m_placeName,
 				m_clickIndex);
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spGoTask, 2);
+			if (m_exit.load() || !worker->postTask(spGoTask, 2)) { return; }
+            if (m_exit.load()) { spGoTask->stopTask(); return; }
 			continue;
 		}
 		Sleep(500);
@@ -79,11 +79,12 @@ void ConvoyTask::DoTask()
 		spAcceptTask->setParam(g_screen.m_clickTop[m_clientIndex],
 			g_screen.m_talkWindowHeadRect[m_clientIndex],
 			m_acceptPoint);
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spAcceptTask, 2);
+		if (m_exit.load() || !worker->postTask(spAcceptTask, 2)) { return; }
+            if (m_exit.load()) { spAcceptTask->stopTask(); return; }
 	}
 }
 
-void ConvoyTask::StopTask()
+void ConvoyTask::stopTask()
 {
 	m_exit = true;
 	m_sleep.signal();

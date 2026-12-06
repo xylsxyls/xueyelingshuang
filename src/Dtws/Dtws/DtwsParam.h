@@ -1,6 +1,4 @@
-#pragma once
-
-#define DTWS_SERVER_VERSION "1.0"
+﻿#pragma once
 
 #define FIRST_COMPUTER "PC-202506070047"
 #define WORK_COMPUTER "CN0614001185W"

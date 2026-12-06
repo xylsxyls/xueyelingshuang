@@ -1,8 +1,7 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}/Dtws/",
+    "cmake.sourceDirectory": "${workspaceFolder}/Dtws",
+    "cmake.buildDirectory": "${workspaceFolder}/../temp/Dtws/cmake",
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=",
-        "-DBIT=32",
-        "-DDEBUGRELEASE=debug"
+        "-DCMAKE_PREFIX_PATH=${env:QTDIR}"
     ]
 }

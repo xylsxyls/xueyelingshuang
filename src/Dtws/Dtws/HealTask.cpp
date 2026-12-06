@@ -1,59 +1,54 @@
-#include "HealTask.h"
+Ôªø#include "HealTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "Config.h"
 
-HealTask::HealTask():
-m_exit(false)
+void HealTask::doTask()
 {
-
-}
-
-void HealTask::DoTask()
-{
+    if (m_exit.load()) { return; }
 	if (g_config.m_accountCount == 1)
 	{
 		if (g_config.m_muqing)
 		{
 			CKeyboard::KeyPress(CKeyboard::Right, 20);
-			Sleep(300);
+			if (!waitWhileRunning(300)) { return; }
 			while (!m_exit)
 			{
-				//≤π≥‰
+				//Ë°•ÂÖÖ
 				//CKeyboard::KeyPress(CKeyboard::F1);
 				//Sleep(20);
 				//CKeyboard::InputString("6");
 				//Sleep(800);
 				CKeyboard::KeyPress(CKeyboard::F2);
-				Sleep(150);
+				if (!waitWhileRunning(150)) { return; }
 				CKeyboard::InputString("6");
-				Sleep(2300);
+				if (!waitWhileRunning(2300)) { return; }
 				CKeyboard::InputString("8");
-				Sleep(4500);
+				if (!waitWhileRunning(4500)) { return; }
 				CKeyboard::InputString("5");
-				Sleep(6500);
+				if (!waitWhileRunning(6500)) { return; }
 			}
 		}
 		else
 		{
 			CKeyboard::KeyPress(CKeyboard::Right, 20);
-			Sleep(300);
+			if (!waitWhileRunning(300)) { return; }
 			CKeyboard::KeyDown('8');
 			Sleep(800);
 			CKeyboard::KeyUp('8');
-			Sleep(3500);
+			if (!waitWhileRunning(3500)) { return; }
 			while (!m_exit)
 			{
 				CKeyboard::KeyPress(CKeyboard::F2);
-				Sleep(50);
+				if (!waitWhileRunning(50)) { return; }
 				CKeyboard::InputString("5");
-				Sleep(1600);
+				if (!waitWhileRunning(1600)) { return; }
 			}
 		}
 		return;
 	}
 
-	//µ„ª˜»ŒŒÒ¿∏
+	//ÁÇπÂáª‰ªªÂä°Ê†è
 	//CMouse::MoveAbsolute(xyls::Point(463, 1061), 0);
 	//CMouse::LeftClick(0);
 	//Sleep(100);
@@ -61,31 +56,31 @@ void HealTask::DoTask()
 	int32_t accountIndex = -1;
 	while (accountIndex++ != g_config.m_accountCount - 1)
 	{
-		//µ„ª˜»ŒŒÒ¿∏
+		//ÁÇπÂáª‰ªªÂä°Ê†è
 		CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 0);
 		CMouse::MiddleClick();
-		Sleep(100);
+		if (!waitWhileRunning(100)) { return; }
 		CKeyboard::KeyPress(CKeyboard::Right, 20);
 	}
 
-	Sleep(300);	
+	if (!waitWhileRunning(300)) { return; }
 
 	while (!m_exit)
 	{
-		//≤π≥‰
+		//Ë°•ÂÖÖ
 		int32_t accountIndex = -1;
 		while (accountIndex++ != g_config.m_accountCount - 1)
 		{
-			//µ„ª˜»ŒŒÒ¿∏
+			//ÁÇπÂáª‰ªªÂä°Ê†è
 			CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 0);
 			CMouse::MiddleClick();
-			Sleep(20);
+			if (!waitWhileRunning(20)) { return; }
 			CKeyboard::InputString("5");
-			Sleep(600);
+			if (!waitWhileRunning(600)) { return; }
 			CKeyboard::KeyPress(CKeyboard::F2, 0);
-			Sleep(1200);
+			if (!waitWhileRunning(1200)) { return; }
 		}
-		Sleep(1200);
+		if (!waitWhileRunning(1200)) { return; }
 		if (m_exit)
 		{
 			return;
@@ -94,28 +89,14 @@ void HealTask::DoTask()
 		accountIndex = -1;
 		while (accountIndex++ != g_config.m_accountCount - 1)
 		{
-			//µ„ª˜»ŒŒÒ¿∏
+			//ÁÇπÂáª‰ªªÂä°Ê†è
 			CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 0);
 			CMouse::MiddleClick();
-			Sleep(50);
+			if (!waitWhileRunning(50)) { return; }
 			CKeyboard::InputString("6", 0);
-			Sleep(1600);
+			if (!waitWhileRunning(1600)) { return; }
 			CKeyboard::InputString("8", 0);
-			Sleep(300);
+			if (!waitWhileRunning(300)) { return; }
 		}
-	}
-}
-
-void HealTask::StopTask()
-{
-	m_exit = true;
-}
-
-void HealTask::Sleep(int32_t time)
-{
-	int32_t count = time / 16;
-	while (count-- != 0 && !m_exit)
-	{
-		::Sleep(16);
 	}
 }

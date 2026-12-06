@@ -1,10 +1,11 @@
-#ifndef QTTEST_H
+﻿#ifndef QTTEST_H
 #define QTTEST_H
 
 #include <QtWidgets/QMainWindow>
+#include <memory>
 #include "ui_Dtws.h"
 
-class COriginalButton;
+class PushButton;
 class ClientReceive;
 
 class Dtws : public QMainWindow
@@ -16,6 +17,7 @@ public:
 
 protected:
 	void init();
+    void shutdown();
 	bool check();
 
 protected:
@@ -23,9 +25,11 @@ protected:
 	void closeEvent(QCloseEvent* eve);
 
 Q_SIGNALS:
-	void changeLacheText();
+    void gatewayAvailabilityChanged(bool ready);
+	void networkCommand(quint64 generation, uint command, bool stopFirst);
 
 private slots:
+    void receiveCommand(quint64 generation, uint command, bool stopFirst);
 	void onAccountButtonClicked();
 	void onAccount2ButtonClicked();
 	void onAccount3ButtonClicked();
@@ -42,21 +46,22 @@ private slots:
 
 private:
 	Ui::DtwsClass ui;
-	COriginalButton* m_account;
-	COriginalButton* m_account2;
-	COriginalButton* m_account3;
-	COriginalButton* m_skill;
-	COriginalButton* m_water;
-	COriginalButton* m_small;
-	COriginalButton* m_muqing;
-	COriginalButton* m_jidi;
-	COriginalButton* m_changshougong;
-	COriginalButton* m_lache;
-	COriginalButton* m_raffle;
-	COriginalButton* m_people;
+	PushButton* m_account;
+	PushButton* m_account2;
+	PushButton* m_account3;
+	PushButton* m_skill;
+	PushButton* m_water;
+	PushButton* m_small;
+	PushButton* m_muqing;
+	PushButton* m_jidi;
+	PushButton* m_changshougong;
+	PushButton* m_lache;
+	PushButton* m_raffle;
+	PushButton* m_people;
 	uint32_t m_threadId;
 	uint32_t m_taskThreadId;
-	ClientReceive* m_clientReceive;
+	uint32_t m_networkThreadId;
+    std::shared_ptr<ClientReceive> m_clientReceive;
 };
 
 #endif // QTTEST_H

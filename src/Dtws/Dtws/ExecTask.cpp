@@ -1,10 +1,11 @@
-#include "ExecTask.h"
+﻿#include "ExecTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "CSystem/CSystemAPI.h"
 
-void ExecTask::DoTask()
+void ExecTask::doTask()
 {
+    if (m_exit) { return; }
 	int32_t loopIndex = -1;
 	while (loopIndex++ != m_loopTimes - 1 && !m_exit)
 	{

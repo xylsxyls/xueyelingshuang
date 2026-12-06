@@ -1,6 +1,6 @@
-#pragma once
+﻿#pragma once
 #include <stdint.h>
-#include <windows.h>
+#include <map>
 #include "CStopWatch/CStopWatchAPI.h"
 #include "Point/PointAPI.h"
 #include <atomic>
@@ -10,9 +10,9 @@
 #include "Rect/RectAPI.h"
 
 #define g_config CConfig::instance()
-#define g_screen g_config.m_accountConfig[g_config.m_screenPixel][g_config.m_accountCount]
+#define g_screen (*g_config.m_screen)
 
-class Dtws;
+class ClientReceive;
 
 struct AccountConfig
 {
@@ -39,18 +39,19 @@ struct AccountConfig
 struct CConfig
 {
 	std::map<int32_t, std::map<int32_t, AccountConfig>> m_accountConfig;
+    const AccountConfig* m_screen = nullptr;
 	
 	xyls::Point m_accept = { 63, 418 };
 	xyls::Point m_get = { 64, 326 };
 	int32_t m_accountCount = 1;
 	int32_t m_screenPixel = 1920 * 1080;
-	uint32_t* m_taskThreadId = nullptr;
-	uint32_t* m_threadId = nullptr;
+	uint32_t m_taskThreadId = 0;
+	uint32_t m_threadId = 0;
 	CStopWatch m_stopWatch;
-	bool m_muqing = true;
-	bool m_hook = true;
+	std::atomic<bool> m_muqing{true};
+	std::atomic<bool> m_hook{true};
 	bool m_isBigLache = true;
-	Dtws* m_dtws = nullptr;
+	ClientReceive* m_network = nullptr;
 
 	CStopWatch m_textWatch;
 	uint32_t m_textWatchTime = 10000;

@@ -1,4 +1,4 @@
-#include "GoFindClickTask.h"
+﻿#include "GoFindClickTask.h"
 #include "CSystem/CSystemAPI.h"
 #include "GoTask.h"
 #include "FindTask.h"
@@ -15,7 +15,7 @@ m_exit(false)
 
 }
 
-void GoFindClickTask::DoTask()
+void GoFindClickTask::doTask()
 {
 	if (m_preSleepTime != 0)
 	{
@@ -29,37 +29,39 @@ void GoFindClickTask::DoTask()
 		g_config.m_accountCount == 1 ? xyls::Rect(1318, 191, 1920, 249) : g_screen.m_rightTopRect[m_clientIndex],
 		m_placeName,
 		m_clickIndex);
-	CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spGoTask);
+	auto worker = CTaskThreadManager::instance().getThreadInterface(g_config.m_threadId);
+    if (m_exit.load() || !worker || !worker->postTask(spGoTask)) { return; }
+    if (m_exit.load()) { spGoTask->stopTask(); return; }
 
 	bool isFindYizhan = false;
 	bool isFind = false;
 	while (!m_exit)
 	{
-		Semaphore findSemaphore;
+
 		std::shared_ptr<FindTask> spFindTask(new FindTask);
 		spFindTask->setParam(g_screen.m_clickTop[m_clientIndex],
 			g_config.m_accountCount == 1 ? xyls::Rect(439, 77, 1336, 552) : g_screen.m_talkWindowHeadRect[m_clientIndex],
-			currentExePath + "res\\talkhead.png", &isFind, &findSemaphore);
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spFindTask);
-		findSemaphore.wait();
+			currentExePath + "res\\talkhead.png");
+		if (m_exit.load() || !worker->postTask(spFindTask)) { return; }
+		isFind = spFindTask->waitForResult(m_exit);
 		if (isFind)
 		{
-			Semaphore findYizhanSemaphore;
+
 			std::shared_ptr<FindTask> spFindYizhanTask(new FindTask);
 			spFindYizhanTask->setParam(g_screen.m_clickTop[m_clientIndex],
 				g_config.m_accountCount == 1 ? xyls::Rect(439, 77, 1336, 552) : g_screen.m_talkWindowHeadRect[m_clientIndex],
-				currentExePath + "res\\yizhan.png", &isFindYizhan, &findYizhanSemaphore);
-			CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spFindYizhanTask);
-			findYizhanSemaphore.wait();
+				currentExePath + "res\\yizhan.png");
+			if (m_exit.load() || !worker->postTask(spFindYizhanTask)) { return; }
+			isFindYizhan = spFindYizhanTask->waitForResult(m_exit);
 			if (!isFindYizhan)
 			{
-				Semaphore findSemaphore;
+
 				std::shared_ptr<FindTask> spFindTask(new FindTask);
 				spFindTask->setParam(g_screen.m_clickTop[m_clientIndex],
 					g_config.m_accountCount == 1 ? xyls::Rect(439, 77, 1336, 552) : g_screen.m_talkWindowHeadRect[m_clientIndex],
-					currentExePath + "res\\talkhead.png", &isFind, &findSemaphore);
-				CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spFindTask);
-				findSemaphore.wait();
+					currentExePath + "res\\talkhead.png");
+				if (m_exit.load() || !worker->postTask(spFindTask)) { return; }
+				isFind = spFindTask->waitForResult(m_exit);
 				if (isFind)
 				{
 					break;
@@ -78,11 +80,11 @@ void GoFindClickTask::DoTask()
 		spAcceptTask->setParam(g_config.m_accountCount == 1 ? xyls::Point(149, 9) : g_screen.m_clickTop[m_clientIndex],
 			g_config.m_accountCount == 1 ? xyls::Rect(439, 77, 1336, 552) : g_screen.m_talkWindowHeadRect[m_clientIndex],
 			m_acceptPoint);
-		CTaskThreadManager::Instance().GetThreadInterface(*g_config.m_threadId)->PostTask(spAcceptTask, 2);
+		if (worker->postTask(spAcceptTask, 2) && m_exit.load()) { spAcceptTask->stopTask(); }
 	}
 }
 
-void GoFindClickTask::StopTask()
+void GoFindClickTask::stopTask()
 {
 	m_exit = true;
 	m_sleep.signal();

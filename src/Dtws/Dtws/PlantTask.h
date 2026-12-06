@@ -1,10 +1,10 @@
-#pragma once
+﻿#pragma once
 #include "AssignTask.h"
 
 class PlantTask : public AssignTask
 {
 public:
-	void DoTask();
+	void doTask() override;
 
 	AssignTask* copy();
 };

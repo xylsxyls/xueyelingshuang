@@ -1,11 +1,11 @@
-#pragma once
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
+﻿#pragma once
+#include "CommonTask/CommonTaskAPI.h"
 #include "Point/PointAPI.h"
 
-class WaitTask : public CTask
+class WaitTask : public SleepBaseTask
 {
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(const xyls::Point& click);
 

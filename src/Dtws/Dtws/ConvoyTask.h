@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "Semaphore/SemaphoreAPI.h"
 #include <vector>
@@ -10,9 +10,9 @@ public:
 	ConvoyTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
-	void StopTask();
+	void stopTask() override;
 
 	void setParam(int32_t preSleepTime,
 		int32_t clientIndex,

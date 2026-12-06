@@ -1,8 +1,8 @@
-#include "FiveTask.h"
+﻿#include "FiveTask.h"
 #include "CSystem/CSystemAPI.h"
 #include "CKeyboard/CKeyboardAPI.h"
 
-void FiveTask::DoTask()
+void FiveTask::doTask()
 {
 	return;
 	CSystem::Sleep(950);

@@ -1,12 +1,13 @@
-#include "WaitTask.h"
+﻿#include "WaitTask.h"
 #include "CMouse/CMouseAPI.h"
 #include "CKeyboard/CKeyboardAPI.h"
 
-void WaitTask::DoTask()
+void WaitTask::doTask()
 {
+    if (m_exit.load()) { return; }
 	CMouse::MoveAbsolute(m_click, 0);
 	CMouse::MiddleClick();
-	Sleep(100);
+	if (!waitWhileRunning(100)) { return; }
 
 	CKeyboard::KeyPress(CKeyboard::Right);
 	CKeyboard::KeyPress(96);

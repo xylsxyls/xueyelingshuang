@@ -1,41 +1,36 @@
-#include "AttackTask.h"
+Ôªø#include "AttackTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "Config.h"
 
-AttackTask::AttackTask():
-m_exit(false)
+void AttackTask::doTask()
 {
-
-}
-
-void AttackTask::DoTask()
-{
+    if (m_exit.load()) { return; }
 	if (g_config.m_accountCount == 1)
 	{
 		while (!m_exit)
 		{
 			CKeyboard::InputString("\t2", 0);
-			Sleep(3200);
+			if (!waitWhileRunning(3200)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(800);
+			if (!waitWhileRunning(800)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(800);
+			if (!waitWhileRunning(800)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(800);
+			if (!waitWhileRunning(800)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(800);
+			if (!waitWhileRunning(800)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(500);
+			if (!waitWhileRunning(500)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(500);
+			if (!waitWhileRunning(500)) { return; }
 			CKeyboard::InputString("1", 0);
-			Sleep(2000);
+			if (!waitWhileRunning(2000)) { return; }
 		}
 		return;
 	}
 
-	//µ„ª˜»ŒŒÒ¿∏
+	//ÁÇπÂáª‰ªªÂä°Ê†è
 	//CMouse::MoveAbsolute(xyls::Point(463, 1061), 0);
 	//CMouse::LeftClick(0);
 
@@ -59,29 +54,14 @@ void AttackTask::DoTask()
 			{
 				if (g_config.m_accountCount != 1)
 				{
-					//µ„ª˜»ŒŒÒ¿∏
+					//ÁÇπÂáª‰ªªÂä°Ê†è
 					CMouse::MoveAbsolute(g_screen.m_clickTop[accountIndex], 0);
 					CMouse::MiddleClick();
 				}
-				Sleep(50);
+				if (!waitWhileRunning(50)) { return; }
 				CKeyboard::InputString(vecSkill[skillIndex].first, 0);
 			}
-			Sleep(vecSkill[skillIndex].second);
+			if (!waitWhileRunning(vecSkill[skillIndex].second)) { return; }
 		}
 	}
-}
-
-void AttackTask::StopTask()
-{
-	m_exit = true;
-	m_sleep.signal();
-}
-
-void AttackTask::Sleep(int32_t time)
-{
-	if (m_exit)
-	{
-		return;
-	}
-	m_sleep.wait(time);
 }

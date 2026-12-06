@@ -1,9 +1,10 @@
+﻿#include "ClientReceive.h"
+#include "CorrespondParam/CorrespondParamAPI.h"
 #include "CompetitionPrepareTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "Config.h"
 #include "ScreenScript/ScreenScriptAPI.h"
-#include "NetSender/NetSenderAPI.h"
 
 CompetitionPrepareTask::CompetitionPrepareTask() :
 m_exit(false)
@@ -11,18 +12,17 @@ m_exit(false)
 
 }
 
-void CompetitionPrepareTask::DoTask()
+void CompetitionPrepareTask::doTask()
 {
 	if (!ScreenScript::WaitClickPic(g_config.m_currentExePath + g_config.m_competitionPath,
 		true, false, g_config.m_competitionRect, 0.7, 600000, &m_exit, 100, 10))
 	{
 		return;
 	}
-	NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_STOP));
-	NetSender::instance().sendServer(PROJECT_DTWS, std::to_string(DTWS_COMPETITION));
+	if (!m_exit.load() && g_config.m_network) { g_config.m_network->submit(DTWS_COMPETITION, true); }
 }
 
-void CompetitionPrepareTask::StopTask()
+void CompetitionPrepareTask::stopTask()
 {
 	m_exit = true;
 	m_sleep.signal();

@@ -1,8 +1,7 @@
-#include "GoDestTask.h"
+﻿#include "GoDestTask.h"
 #include "GoOpenAtomicTask.h"
 #include "GoWriteDestAtomicTask.h"
 #include "AcceptAtomicTask.h"
-#include "AssignThreadManager/AssignThreadManagerAPI.h"
 #include "Config.h"
 #include "CSystem/CSystemAPI.h"
 #include "DtwsParam.h"
@@ -14,8 +13,9 @@ m_isClick(false)
 
 }
 
-void GoDestTask::DoTask()
+void GoDestTask::doTask()
 {
+    if (m_exit) { return; }
 	if (CSystem::getComputerName() == FIRST_COMPUTER)
 	{
 		Sleep(g_config.m_goFirstSleepTime);
@@ -28,8 +28,8 @@ void GoDestTask::DoTask()
 			spTask->setAccountIndex(m_accountIndex);
 			spTask->go(true, false);
 			spTask->go(false, true);
-			AssignThreadManager::instance().postTask(spTask);
-			spTask->waitForEnd();
+			if (!postChild(spTask)) { return; }
+			if (!spTask->waitForEnd(m_exit)) { return; }
 		} while (spTask->isReDo() && !m_exit);
 	}
 	
@@ -42,8 +42,8 @@ void GoDestTask::DoTask()
 			spTask->go(true, true);
 			spTask->go(false, false);
 			spTask->setParam(m_dest, m_clickIndex);
-			AssignThreadManager::instance().postTask(spTask);
-			spTask->waitForEnd();
+			if (!postChild(spTask)) { return; }
+			if (!spTask->waitForEnd(m_exit)) { return; }
 		} while (spTask->isReDo() && !m_exit);
 	}
 
@@ -56,8 +56,8 @@ void GoDestTask::DoTask()
 			spTask->setAccountIndex(m_accountIndex);
 			spTask->accept(true, true);
 			spTask->accept(false, false);
-			AssignThreadManager::instance().postTask(spTask);
-			spTask->waitForEnd();
+			if (!postChild(spTask)) { return; }
+			if (!spTask->waitForEnd(m_exit)) { return; }
 		} while (spTask->isReDo() && !m_exit);
 	}
 }

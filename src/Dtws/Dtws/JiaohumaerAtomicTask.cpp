@@ -1,4 +1,4 @@
-#include "JiaohumaerAtomicTask.h"
+﻿#include "JiaohumaerAtomicTask.h"
 #include "CKeyboard/CKeyboardAPI.h"
 
 JiaohumaerAtomicTask::JiaohumaerAtomicTask():
@@ -11,11 +11,9 @@ bool JiaohumaerAtomicTask::DoFun(const std::vector<std::pair<std::string, xyls::
 {
 	if (vecPic.empty())
 	{
-		RCSend("222");
 		m_isFind = false;
 		return false;
 	}
-	RCSend("111");
 	CKeyboard::KeyPress(CKeyboard::Right);
 	CKeyboard::KeyPress(CKeyboard::Left);
 	CKeyboard::KeyPress(96);

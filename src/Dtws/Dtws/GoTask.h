@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "Rect/RectAPI.h"
 #include "CommonTask/CommonTaskAPI.h"
@@ -9,7 +9,7 @@ public:
 	GoTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(const xyls::Point& click, const xyls::Rect& placeRect, const std::string& placeName, int32_t clickIndex);
 

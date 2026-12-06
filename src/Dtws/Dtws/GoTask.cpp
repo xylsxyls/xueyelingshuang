@@ -1,4 +1,4 @@
-#include "GoTask.h"
+﻿#include "GoTask.h"
 #include "CMouse/CMouseAPI.h"
 #include "ScreenScript/ScreenScriptAPI.h"
 #include "CSystem/CSystemAPI.h"
@@ -14,11 +14,12 @@ m_clickIndex(0)
 
 }
 
-void GoTask::DoTask()
+void GoTask::doTask()
 {
+    if (m_exit) { return; }
 	CMouse::MoveAbsolute(m_click, 0);
 	CMouse::MiddleClick();
-	Sleep(50);
+	if (!waitWhileRunning(50)) { return; }
 
 	std::string currentExePath = CSystem::GetCurrentExePath();
 	ScreenScript::FindClick(currentExePath + "res\\go.png", true, false, m_placeRect, 0.7, 0);
@@ -26,7 +27,7 @@ void GoTask::DoTask()
 	while (!m_exit && ScreenScript::FindPic(currentExePath + "res\\xun.png", xyls::Rect(385, 257, 1647, 900)).empty())
 	{
 		++findTimes;
-		Sleep(50);
+		if (!waitWhileRunning(50)) { return; }
 		if (findTimes % 10 == 0)
 		{
 			if (m_exit)
@@ -56,15 +57,15 @@ void GoTask::DoTask()
 	//CKeyboard::KeyDown('V');
 	//CKeyboard::KeyUp(CKeyboard::Ctrl);
 	//CKeyboard::KeyUp('V');
-	Sleep(1000);
+	if (!waitWhileRunning(1000)) { return; }
 	bool isSecond = false;
 	if (CSystem::getComputerName() == SECOND_COMPUTER)
 	{
 		isSecond = true;
-		Sleep(2000);
+		if (!waitWhileRunning(2000)) { return; }
 	}
 	CKeyboard::InputString(m_placeName + " ", isSecond ? 50 : 20);
-	Sleep(200);
+	if (!waitWhileRunning(200)) { return; }
 	CMouse::MoveAbsolute(picPoint, 0);
 	CMouse::LeftClick(0);
 	CMouse::MoveOpposite(xyls::Point(0, -305 + m_clickIndex * 45), 0);
@@ -76,9 +77,9 @@ void GoTask::DoTask()
 		{
 			break;
 		}
-		Sleep(50);
+		if (!waitWhileRunning(50)) { return; }
 		CMouse::LeftDoubleClick(0);
-		Sleep(200);
+		if (!waitWhileRunning(200)) { return; }
 	} while (!ScreenScript::FindPic(currentExePath + "res\\xun.png", xyls::Rect(385, 257, 1647, 900)).empty());
 }
 

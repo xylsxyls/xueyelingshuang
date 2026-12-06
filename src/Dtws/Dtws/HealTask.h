@@ -1,19 +1,8 @@
-#pragma once
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
-#include <atomic>
+﻿#pragma once
+#include "CommonTask/CommonTaskAPI.h"
 
-class HealTask : public CTask
+class HealTask : public SleepBaseTask
 {
 public:
-	HealTask();
-
-public:
-	void DoTask();
-
-	void StopTask();
-
-	void Sleep(int32_t time);
-
-private:
-	std::atomic<bool> m_exit;
+    void doTask() override;
 };

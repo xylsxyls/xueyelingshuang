@@ -1,10 +1,9 @@
-#include "SubmitTask.h"
+﻿#include "SubmitTask.h"
 #include "CMouse/CMouseAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include "DtwsParam.h"
 #include "Config.h"
 #include "SubmitAtomicTask.h"
-#include "AssignThreadManager/AssignThreadManagerAPI.h"
 
 SubmitTask::SubmitTask():
 m_lineIndex(0)
@@ -12,12 +11,13 @@ m_lineIndex(0)
 
 }
 
-void SubmitTask::DoTask()
+void SubmitTask::doTask()
 {
+    if (m_exit) { return; }
 	std::shared_ptr<SubmitAtomicTask> spTask(new SubmitAtomicTask);
 	spTask->setAccountIndex(m_accountIndex);
 	spTask->setParam(m_lineIndex);
-	AssignThreadManager::instance().postTask(spTask);
+	if (!postChild(spTask)) { return; }
 }
 
 void SubmitTask::setParam(int32_t lineIndex)

@@ -1,14 +1,15 @@
-#include "SmallTask.h"
+﻿#include "SmallTask.h"
 #include "CMouse/CMouseAPI.h"
 #include "Config.h"
 
-void SmallTask::DoTask()
+void SmallTask::doTask()
 {
+    if (m_exit) { return; }
 	if (g_config.m_accountCount != 3)
 	{
 		return;
 	}
-	Sleep(1500);
+	if (!waitWhileRunning(1500)) { return; }
 
 	CMouse::MoveAbsolute(xyls::Point(402, 10), 0);
 	CMouse::MiddleClick();
@@ -18,7 +19,7 @@ void SmallTask::DoTask()
 	{
 		CMouse::MoveAbsolute(xyls::Point(402, 10), 0);
 		CMouse::LeftDoubleClick();
-		Sleep(100);
+		if (!waitWhileRunning(100)) { return; }
 	}
 	
 	count = 3;
@@ -28,19 +29,19 @@ void SmallTask::DoTask()
 		CMouse::LeftDown();
 		CMouse::MoveAbsolute(xyls::Point(897, 557), 50);
 		CMouse::LeftUp();
-		Sleep(100);
+		if (!waitWhileRunning(100)) { return; }
 	}
 
 	CMouse::MoveAbsolute(xyls::Point(367, 1060), 0);
 	CMouse::LeftClick(0);
-	Sleep(800);
+	if (!waitWhileRunning(800)) { return; }
 
 	int32_t index = -1;
 	while (index++ != g_config.m_accountCount - 1)
 	{
 		CMouse::MoveAbsolute(g_screen.m_accountPoint[index], 0);
 		CMouse::LeftClick(0);
-		Sleep(500);
+		if (!waitWhileRunning(500)) { return; }
 
 		if (index == 0)
 		{
@@ -49,7 +50,7 @@ void SmallTask::DoTask()
 			Sleep(100);
 			CMouse::MoveAbsolute(xyls::Point(817, 13), 50);
 			CMouse::LeftUp();
-			Sleep(100);
+			if (!waitWhileRunning(100)) { return; }
 		}
 		else if (index == 1)
 		{
@@ -58,7 +59,7 @@ void SmallTask::DoTask()
 			Sleep(100);
 			CMouse::MoveAbsolute(xyls::Point(495, 322), 50);
 			CMouse::LeftUp();
-			Sleep(100);
+			if (!waitWhileRunning(100)) { return; }
 		}
 		else if (index == 2)
 		{
@@ -67,7 +68,7 @@ void SmallTask::DoTask()
 			Sleep(100);
 			CMouse::MoveAbsolute(xyls::Point(1131, 322), 50);
 			CMouse::LeftUp();
-			Sleep(100);
+			if (!waitWhileRunning(100)) { return; }
 		}
 	}
 }

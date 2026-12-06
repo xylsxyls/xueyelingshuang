@@ -1,4 +1,4 @@
-#include "ClickAtomicTask.h"
+﻿#include "ClickAtomicTask.h"
 #include "Config.h"
 #include "CMouse/CMouseAPI.h"
 #include "ScreenScript/ScreenScriptAPI.h"
@@ -14,8 +14,10 @@ m_accountIndex(0)
 
 }
 
-void ClickAtomicTask::DoTask()
+void ClickAtomicTask::doTask()
+try
 {
+    if (m_exit) { return; }
 	if (CSystem::getComputerName() != FIRST_COMPUTER)
 	{
 		CMouse::MoveAbsolute(g_screen.m_clickTop[m_accountIndex], 0);
@@ -25,6 +27,7 @@ void ClickAtomicTask::DoTask()
 	
 	std::vector<std::pair<std::string, xyls::Rect>> vecPic;
 	vecPic = findPic(m_isStartWithFindPic ? m_vecStartFindPic : m_vecStartNotFindPic);
+    if (m_exit.load()) { return; }
 	m_isReDo = DoFun(vecPic);
 	if (m_isReDo)
 	{
@@ -32,9 +35,16 @@ void ClickAtomicTask::DoTask()
 		return;
 	}
 	vecPic = findPic(m_isEndWithFindPic ? m_vecEndFindPic : m_vecEndNotFindPic);
+    if (m_exit.load()) { return; }
 	m_isReDo = CheckFun(vecPic);
 
 	m_end.signal();
+}
+
+catch (...)
+{
+    stopTask();
+    throw;
 }
 
 void ClickAtomicTask::startWithFindPic(
@@ -77,7 +87,7 @@ void ClickAtomicTask::endWithNotFindPic(
 
 bool ClickAtomicTask::isReDo()
 {
-	return m_isReDo;
+	return m_isReDo.load() && !m_exit.load();
 }
 
 void ClickAtomicTask::setAccountIndex(int32_t accountIndex)
@@ -85,9 +95,17 @@ void ClickAtomicTask::setAccountIndex(int32_t accountIndex)
 	m_accountIndex = accountIndex;
 }
 
-void ClickAtomicTask::waitForEnd()
+bool ClickAtomicTask::waitForEnd(const std::atomic<bool>& parentStopped)
 {
-	m_end.wait();
+    while (!parentStopped.load() && !m_exit.load())
+    {
+        if (m_end.wait(25))
+        {
+            return !parentStopped.load() && !m_exit.load();
+        }
+    }
+    stopTask();
+    return false;
 }
 
 std::vector<std::pair<std::string, xyls::Rect>> ClickAtomicTask::findPic(
@@ -95,7 +113,7 @@ std::vector<std::pair<std::string, xyls::Rect>> ClickAtomicTask::findPic(
 {
 	std::vector<std::pair<std::string, xyls::Rect>> result;
 	int32_t index = -1;
-	while (index++ != vecPic.size() - 1)
+	while (!m_exit.load() && index++ != vecPic.size() - 1)
 	{
 		xyls::Rect picRect = ScreenScript::FindPic(vecPic[index].first,
 			vecPic[index].second.first, vecPic[index].second.second);

@@ -1,10 +1,10 @@
-#pragma once
+﻿#pragma once
 #include "CommonTask/CommonTaskAPI.h"
 
 class AccountTask : public SleepBaseTask
 {
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(const std::vector<std::pair<std::string, std::string>>& vecAccount);
 

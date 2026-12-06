@@ -1,18 +1,18 @@
-#include "ConfirmTask.h"
+﻿#include "ConfirmTask.h"
 #include "CSystem/CSystemAPI.h"
 #include "CKeyboard/CKeyboardAPI.h"
 #include "CMouse/CMouseAPI.h"
 #include "DtwsParam.h"
 #include "Config.h"
 #include "ConfirmAtomicTask.h"
-#include "AssignThreadManager/AssignThreadManagerAPI.h"
 
-void ConfirmTask::DoTask()
+void ConfirmTask::doTask()
 {
+    if (m_exit) { return; }
 	std::shared_ptr<ConfirmAtomicTask> spTask(new ConfirmAtomicTask);
 	spTask->setConfirmParam(m_vecConfirm);
 	spTask->setAccountIndex(m_accountIndex);
-	AssignThreadManager::instance().postTask(spTask);
+	if (!postChild(spTask)) { return; }
 }
 
 AssignTask* ConfirmTask::copy()

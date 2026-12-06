@@ -1,11 +1,10 @@
-#include "ConvoyDestTask.h"
+﻿#include "ConvoyDestTask.h"
 #include "CSystem/CSystemAPI.h"
 #include "DtwsParam.h"
 #include "Config.h"
 #include "GoOpenAtomicTask.h"
 #include "GoWriteDestAtomicTask.h"
 #include "AcceptTwiceAtomicTask.h"
-#include "AssignThreadManager/AssignThreadManagerAPI.h"
 #include "JiaohumaerAtomicTask.h"
 
 ConvoyDestTask::ConvoyDestTask():
@@ -14,8 +13,9 @@ m_clickIndex(0)
 
 }
 
-void ConvoyDestTask::DoTask()
+void ConvoyDestTask::doTask()
 {
+    if (m_exit) { return; }
 	if (CSystem::getComputerName() == FIRST_COMPUTER)
 	{
 		Sleep(g_config.m_goFirstSleepTime);
@@ -28,8 +28,8 @@ void ConvoyDestTask::DoTask()
 			spTask->setAccountIndex(m_accountIndex);
 			spTask->go(true, false);
 			spTask->go(false, true);
-			AssignThreadManager::instance().postTask(spTask);
-			spTask->waitForEnd();
+			if (!postChild(spTask)) { return; }
+			if (!spTask->waitForEnd(m_exit)) { return; }
 		} while (spTask->isReDo() && !m_exit);
 	}
 
@@ -42,8 +42,8 @@ void ConvoyDestTask::DoTask()
 			spTask->go(true, true);
 			spTask->go(false, false);
 			spTask->setParam(m_dest, m_clickIndex);
-			AssignThreadManager::instance().postTask(spTask);
-			spTask->waitForEnd();
+			if (!postChild(spTask)) { return; }
+			if (!spTask->waitForEnd(m_exit)) { return; }
 		} while (spTask->isReDo() && !m_exit);
 	}
 
@@ -56,8 +56,8 @@ void ConvoyDestTask::DoTask()
 				spTask->setAccountIndex(m_accountIndex);
 				spTask->jiaohumaer(true, true);
 				spTask->jiaohumaer(false, false);
-				AssignThreadManager::instance().postTask(spTask);
-				spTask->waitForEnd();
+				if (!postChild(spTask)) { return; }
+				if (!spTask->waitForEnd(m_exit)) { return; }
 				if (spTask->isFind())
 				{
 					Sleep(15000);
@@ -69,8 +69,8 @@ void ConvoyDestTask::DoTask()
 							spTask->setAccountIndex(m_accountIndex);
 							spTask->go(true, false);
 							spTask->go(false, true);
-							AssignThreadManager::instance().postTask(spTask);
-							spTask->waitForEnd();
+							if (!postChild(spTask)) { return; }
+							if (!spTask->waitForEnd(m_exit)) { return; }
 						} while (spTask->isReDo() && !m_exit);
 					}
 
@@ -83,8 +83,8 @@ void ConvoyDestTask::DoTask()
 							spTask->go(true, true);
 							spTask->go(false, false);
 							spTask->setParam(m_dest, m_clickIndex);
-							AssignThreadManager::instance().postTask(spTask);
-							spTask->waitForEnd();
+							if (!postChild(spTask)) { return; }
+							if (!spTask->waitForEnd(m_exit)) { return; }
 						} while (spTask->isReDo() && !m_exit);
 					}
 				}
@@ -93,8 +93,8 @@ void ConvoyDestTask::DoTask()
 			spTask->setAccountIndex(m_accountIndex);
 			spTask->accept(true, true);
 			spTask->accept(false, false);
-			AssignThreadManager::instance().postTask(spTask);
-			spTask->waitForEnd();
+			if (!postChild(spTask)) { return; }
+			if (!spTask->waitForEnd(m_exit)) { return; }
 		} while (spTask->isReDo() && !m_exit);
 	}
 }
