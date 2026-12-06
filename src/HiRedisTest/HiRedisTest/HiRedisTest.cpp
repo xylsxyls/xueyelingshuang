@@ -463,9 +463,10 @@ static int RunSettings()
     auto first = pool.acquire(), second = pool.acquire();
     std::chrono::steady_clock::duration elapsed = std::chrono::steady_clock::duration::zero();
     // 只计工作线程实际等待时间；若配置失效而永久阻塞，由主线程关闭池唤醒。
+    std::string timeoutError;
     auto waiting = std::async(std::launch::async, [&]() {
         const auto start = std::chrono::steady_clock::now();
-        auto acquired = pool.acquire();
+        auto acquired = pool.acquire(timeoutError);
         elapsed = std::chrono::steady_clock::now() - start;
         return acquired;
     });
@@ -474,7 +475,7 @@ static int RunSettings()
         pool.close();
         return 1;
     }
-    if (!first || !second || waiting.get() || pool.lastError() != "redis pool acquire timeout" ||
+    if (!first || !second || waiting.get() || timeoutError != "redis pool acquire timeout" ||
         elapsed < std::chrono::milliseconds(35) || elapsed >= std::chrono::seconds(2))
     {
         std::cerr << "Pool did not retain its configured bounds and wait time" << std::endl;
@@ -519,9 +520,10 @@ static int RunPoolRecovery()
     config.setKeepAlive(false);
     config.setReaderLimits(4096, 3);
     HiRedisConnectionPool pool;
-    if (!pool.init(config, 1))
+    std::string poolError;
+    if (!pool.init(config, 1, poolError))
     {
-        std::cerr << pool.lastError() << std::endl;
+        std::cerr << poolError << std::endl;
         return 1;
     }
     auto borrowed = pool.acquire(0);
@@ -538,10 +540,10 @@ static int RunPoolRecovery()
         return 1;
     }
     borrowed.reset();
-    auto restored = pool.acquire(0);
+    auto restored = pool.acquire(0, poolError);
     if (!restored || !restored->ping() || !SocketSettings(*restored, 1234, 2000, false))
     {
-        std::cerr << "Pool configuration was not restored: " << pool.lastError() << std::endl;
+        std::cerr << "Pool configuration was not restored: " << poolError << std::endl;
         return 1;
     }
     const auto* context = (*restored).*ContextMember(HiRedisContextMember());
@@ -571,20 +573,21 @@ static int RunPoolAuthFailure()
     invalid.setPassword(valid.m_password + "_invalid");
     invalid.setPoolBounds(1, 1);
     HiRedisConnectionPool pool;
-    if (pool.init(invalid) || pool.lastError().find("WRONGPASS") == std::string::npos ||
+    std::string poolError;
+    if (pool.init(invalid, poolError) || poolError.find("WRONGPASS") == std::string::npos ||
         pool.totalCount() != 0 || pool.availableCount() != 0)
     {
         std::cerr << "Prewarming with invalid credentials did not report the authentication failure" << std::endl;
         return 1;
     }
     invalid.setPoolBounds(0, 1);
-    if (!pool.init(invalid) || !pool.lastError().empty())
+    if (!pool.init(invalid, poolError) || !poolError.empty())
     {
         return 1;
     }
     for (int attempt = 0; attempt < 2; ++attempt)
     {
-        if (pool.acquire(0) || pool.lastError().find("WRONGPASS") == std::string::npos ||
+        if (pool.acquire(0, poolError) || poolError.find("WRONGPASS") == std::string::npos ||
             pool.totalCount() != 0 || pool.availableCount() != 0)
         {
             std::cerr << "Failed lazy authentication did not release the only pool slot" << std::endl;
@@ -597,8 +600,8 @@ static int RunPoolAuthFailure()
     {
         return 1;
     }
-    auto loan = pool.acquire(0);
-    if (!loan || !loan->ping() || pool.totalCount() != 1 || pool.availableCount() != 0 || !pool.lastError().empty())
+    auto loan = pool.acquire(0, poolError);
+    if (!loan || !loan->ping() || pool.totalCount() != 1 || pool.availableCount() != 0 || !poolError.empty())
     {
         return 1;
     }
@@ -689,6 +692,117 @@ static int RunConcurrentCapacity()
     fresh.reset();
     return newId > 0 && !std::binary_search(ids.begin(), ids.end(), newId) &&
         pool.availableCount() == 0 && pool.totalCount() == 0 ? 0 : 1;
+}
+
+/** 观察多个等待者的独立诊断、关闭广播以及跨线程移交的会话与回复。
+@return 全部等待者退出、会话身份和只读回复在交接后正确时返回 0。
+*/
+static int RunPoolOwnership()
+{
+    HiRedisConfig config;
+    if (!ReadConfig(config))
+    {
+        return 1;
+    }
+    HiRedisConnectionPool pool;
+    std::string initError = "old error";
+    if (!pool.init(config, 1, initError) || !initError.empty())
+    {
+        return 1;
+    }
+    auto held = pool.acquire(0);
+    if (!held)
+    {
+        return 1;
+    }
+    const int64_t originalId = held->command("CLIENT ID")->toInt64();
+    const std::string payload("hand\0off", 8);
+    auto reply = held->command(std::vector<std::string>{"ECHO", payload});
+    std::string timeoutError;
+    if (pool.acquire(0, timeoutError) || timeoutError != "redis pool acquire timeout")
+    {
+        return 1;
+    }
+    std::atomic<int32_t> entered(0);
+    std::vector<std::future<bool>> waiters;
+    for (int32_t i = 0; i < 8; ++i)
+    {
+        waiters.push_back(std::async(std::launch::async, [&pool, &entered]() {
+            std::string error;
+            entered.fetch_add(1);
+            return !pool.acquire(4000, error) && error == "redis pool is not initialized";
+        }));
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (entered.load() != 8 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    bool ok = entered.load() == 8 && originalId > 0;
+    for (auto& waiter : waiters)
+    {
+        if (waiter.wait_for(std::chrono::milliseconds(5)) != std::future_status::timeout)
+        {
+            ok = false;
+        }
+    }
+    pool.close();
+    const auto closedBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (auto& waiter : waiters)
+    {
+        if (waiter.wait_until(closedBy) != std::future_status::ready || !waiter.get())
+        {
+            ok = false;
+        }
+    }
+    // 发布到工作线程后本线程放弃借用，后续只有工作线程操作该连接。
+    auto worker = std::async(std::launch::async, [held, reply, originalId, payload]() mutable {
+        const bool sameSession = held->command("CLIENT ID")->toInt64() == originalId && held->ping() &&
+            reply->reply().text() == payload;
+        held.reset();
+        return sameSession;
+    });
+    held.reset();
+    ok = worker.get() && ok;
+    if (!ok || reply->toString() != payload || pool.totalCount() != 0 || timeoutError != "redis pool acquire timeout")
+    {
+        std::cerr << "Pool handoff or close failed: workers=" << ok << " entered=" << entered.load()
+            << " total=" << pool.totalCount() << " timeout=" << timeoutError << std::endl;
+        return 1;
+    }
+    HiRedis observer;
+    if (!observer.init(config))
+    {
+        return 1;
+    }
+    for (int32_t round = 0; round < 12; ++round)
+    {
+        std::unique_ptr<HiRedisConnectionPool> closing(new HiRedisConnectionPool);
+        if (!closing->init(config, 1))
+        {
+            return 1;
+        }
+        auto loan = closing->acquire(0);
+        if (!loan)
+        {
+            return 1;
+        }
+        const int64_t id = loan->command("CLIENT ID")->toInt64();
+        std::promise<void> start;
+        auto gate = start.get_future().share();
+        std::thread returning([gate, &loan]() {
+            gate.wait();
+            loan.reset();
+        });
+        start.set_value();
+        closing.reset();
+        returning.join();
+        if (!ClientState(observer, id, false))
+        {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /** 模拟服务端拒绝事务结束命令，观察原会话及诊断
@@ -788,13 +902,14 @@ static int RunDefaultWait()
     {
         return 1;
     }
-    auto immediate = std::async(std::launch::async, [&]() { return pool.acquire(); });
+    std::string timeoutError;
+    auto immediate = std::async(std::launch::async, [&]() { return pool.acquire(timeoutError); });
     if (immediate.wait_for(std::chrono::seconds(1)) != std::future_status::ready)
     {
         pool.close();
         return 1;
     }
-    return !immediate.get() && pool.lastError() == "redis pool acquire timeout" ? 0 : 1;
+    return !immediate.get() && timeoutError == "redis pool acquire timeout" ? 0 : 1;
 }
 
 /** 通过实际套接字、回复内容与缓冲容量验证连接初始化参数
@@ -881,7 +996,8 @@ static int RunReaderSettings()
             invalid.setKeepAliveIdleSeconds(i == 4 ? 0 : INT32_MAX);
         }
         HiRedisConnectionPool lazy;
-        if (redis.init(invalid) || redis.lastError().empty() || lazy.init(invalid) || lazy.lastError().empty() ||
+        std::string poolError;
+        if (redis.init(invalid) || redis.lastError().empty() || lazy.init(invalid, poolError) || poolError.empty() ||
             id <= 0 || redis.command("CLIENT ID")->toInt64() != id)
         {
             return 1;
@@ -946,11 +1062,12 @@ static int RunChecks(bool online, bool benchmark)
         check(!HiRedisHelper::splitCommandText("GET '", parsed, error) && parsed.empty() && !error.empty(),
             "invalid text clears partial arguments");
         HiRedisConnectionPool lazy;
+        std::string poolError;
         defaults.setPoolBounds(0, -1);
         defaults.setEndpoint("", 6379);
-        check(!lazy.init(defaults) && !lazy.lastError().empty(), "lazy pool rejects empty host before borrowing");
+        check(!lazy.init(defaults, poolError) && !poolError.empty(), "lazy pool rejects empty host before borrowing");
         defaults.setEndpoint("127.0.0.1", 65536);
-        check(!lazy.init(defaults) && !lazy.lastError().empty(), "lazy pool rejects invalid TCP port");
+        check(!lazy.init(defaults, poolError) && !poolError.empty(), "lazy pool rejects invalid TCP port");
         HiRedis disconnected;
         check(!disconnected.isConnected(), "HiRedis default disconnected");
         check(!disconnected.ping(), "HiRedis ping disconnected");
@@ -1610,7 +1727,8 @@ int main(int argc, char** argv)
         {HiRedisSessionSettings, false, RunSessionSettings},
         {HiRedisConcurrentCapacity, true, RunConcurrentCapacity},
         {HiRedisPoolAuthFailure, false, RunPoolAuthFailure},
-        {HiRedisBlockingTimeout, false, RunBlockingTimeout}
+        {HiRedisBlockingTimeout, false, RunBlockingTimeout},
+        {HiRedisPoolOwnership, true, RunPoolOwnership}
     };
     if (argc == 1 || (argc == 2 && std::strcmp(argv[1], "--all") == 0))
     {
