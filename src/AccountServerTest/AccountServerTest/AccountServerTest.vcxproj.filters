@@ -24,4 +24,82 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountApiTestCases.h" />
+    <ClCompile Include="AccountApiTestCases.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountCProbe.h" />
+    <ClCompile Include="AccountCProbe.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountDatabaseTestCases.cpp" />
+    <ClInclude Include="AccountDatabaseTestCases.h" />
+    <ClCompile Include="AccountRaceTask.cpp" />
+    <ClInclude Include="AccountRaceTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountRequestTestCases.cpp" />
+    <ClInclude Include="AccountRequestTestCases.h" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseTask.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountServerState.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountFrameTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountSql.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountCrypto.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseTypes.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabase.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseOrders.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseProviders.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountService.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountServiceC.cpp" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountCrypto.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountDatabase.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountDatabaseTypes.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountService.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountServiceAPI.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountServiceTypes.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountSql.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountSqlContext.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Config.cpp" />
+    <ClCompile Include="AccountNativeTransport.cpp" />
+    <ClCompile Include="AccountDesktopTransport.cpp" />
+    <ClCompile Include="AccountPeerTransport.cpp" />
+    <ClCompile Include="AccountNetworkClient.cpp" />
+    <ClCompile Include="AccountNetworkFixture.cpp" />
+    <ClCompile Include="AccountTestMessage.cpp" />
+    <ClCompile Include="AccountNetworkMetrics.cpp" />
+    <ClCompile Include="AccountNetworkTestCases.cpp" />
+    <ClInclude Include="Config.h" />
+    <ClInclude Include="AccountNetworkTransport.h" />
+    <ClInclude Include="AccountNetworkClient.h" />
+    <ClInclude Include="AccountNetworkFixture.h" />
+    <ClInclude Include="AccountTestMessage.h" />
+    <ClInclude Include="AccountNetworkMetrics.h" />
+    <ClInclude Include="AccountNetworkTestCases.h" />
+    <ClInclude Include="AccountNetworkStressCases.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountNetworkStressCases.cpp" />
+    <ClCompile Include="AccountNetworkSessionCases.cpp" />
+    <ClInclude Include="AccountNetworkSessionCases.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountDesktopTransport.h" />
+    <ClInclude Include="AccountProviderTransport.inl" />
+    <ClCompile Include="AccountExecutionTest.cpp" />
+    <ClInclude Include="AccountExecutionTest.h" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountServerExecution.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountGatewayRelay.cpp" />
+    <ClInclude Include="AccountGatewayRelay.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountTestPlatform.cpp" />
+    <ClInclude Include="AccountTestPlatform.h" />
+  </ItemGroup>
 </Project>

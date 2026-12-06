@@ -165,7 +165,159 @@
   <ItemGroup>
     <ClCompile Include="AccountServerTest.cpp" />
   </ItemGroup>
+  <PropertyGroup>
+    <StandaloneScope>account-server-test</StandaloneScope>
+    <StandaloneAutoPrepareDependencies>false</StandaloneAutoPrepareDependencies>
+  </PropertyGroup>
+  <PropertyGroup>
+    <StandaloneNeedsNetWork>false</StandaloneNeedsNetWork>
+  </PropertyGroup>
+  <PropertyGroup>
+    <StandaloneStatic Condition="'$(StandaloneStatic)'==''">true</StandaloneStatic>
+    <StandaloneRepoRoot>$(ProjectDir)..\..\..\</StandaloneRepoRoot>
+    <PreparedSdkRoot Condition="'$(PreparedSdkRoot)'==''">$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneBits Condition="'$(Platform)'=='x64'">64</StandaloneBits>
+    <StandaloneBits Condition="'$(Platform)'=='Win32'">32</StandaloneBits>
+    <StandaloneZstdName>zstd$(StandaloneSuffix).lib</StandaloneZstdName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir);$(StandaloneHeaderDir)mysql-connector-cpp;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountDatabaseTestCases.cpp" />
+    <ClInclude Include="AccountDatabaseTestCases.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountRaceTask.cpp" />
+    <ClInclude Include="AccountRaceTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountApiTestCases.h" />
+    <ClCompile Include="AccountApiTestCases.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountCProbe.h" />
+    <ClCompile Include="AccountCProbe.c">
+      <CompileAs>CompileAsC</CompileAs>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountRequestTestCases.cpp" />
+    <ClInclude Include="AccountRequestTestCases.h" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseTask.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountServerState.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountFrameTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountSql.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountCrypto.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseTypes.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabase.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseOrders.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountDatabaseProviders.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountService.cpp" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountServiceC.cpp" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountCrypto.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountDatabase.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountDatabaseTypes.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountService.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountServiceAPI.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountServiceTypes.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountSql.h" />
+    <ClInclude Include="..\..\AccountServer\AccountServer\AccountSqlContext.h" />
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <Link><AdditionalDependencies>Account$(StandaloneSuffix).lib;MysqlCpp$(StandaloneSuffix).lib;Cini$(StandaloneSuffix).lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckAccountServerDependencies" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll')" Text="Missing matching static network / MysqlCpp DLL SDK. Run this application's version script first." />
+    <ItemGroup><AccountPreparedLibrary Include="CStringManager;CSystem;Semaphore;SharedMemory;CTaskThreadManager;Compress;CorrespondParam;ProcessWork;CDump;NetChannel;NetInterface;Variant;ProtoMessageManager;CEncodeDecode;NetSender;NetPeer;NetWork;LibuvTcp" /></ItemGroup>
+    <Error Condition="!Exists('$(StandaloneLibraryDir)%(AccountPreparedLibrary.Identity)$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)$(StandaloneZstdName)')" Text="Missing prepared dependency %(AccountPreparedLibrary.Identity). Run the matching version script before building; VS does not build dependencies." />
+    <Error Condition="!Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)Cini$(StandaloneSuffix).lib')" Text="Missing AccountServer storage dependencies. Run the matching version script before building this application." />
+  </Target>
+  <Target Name="CopyAccountServerRuntime" AfterTargets="Build" Condition="'$(StandaloneStatic)'=='true'">
+    <Copy SourceFiles="$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
+    <ClCompile Include="Config.cpp" />
+    <ClCompile Include="AccountNativeTransport.cpp" />
+    <ClCompile Include="AccountDesktopTransport.cpp" />
+    <ClCompile Include="AccountPeerTransport.cpp" />
+    <ClCompile Include="AccountNetworkClient.cpp" />
+    <ClCompile Include="AccountNetworkFixture.cpp" />
+    <ClCompile Include="AccountTestMessage.cpp" />
+    <ClCompile Include="AccountNetworkMetrics.cpp" />
+    <ClCompile Include="AccountNetworkTestCases.cpp" />
+    <ClInclude Include="Config.h" />
+    <ClInclude Include="AccountNetworkTransport.h" />
+    <ClInclude Include="AccountNetworkClient.h" />
+    <ClInclude Include="AccountNetworkFixture.h" />
+    <ClInclude Include="AccountTestMessage.h" />
+    <ClInclude Include="AccountNetworkMetrics.h" />
+    <ClInclude Include="AccountNetworkTestCases.h" />
+    <ClInclude Include="AccountNetworkStressCases.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountNetworkStressCases.cpp" />
+    <ClCompile Include="AccountNetworkSessionCases.cpp" />
+    <ClInclude Include="AccountNetworkSessionCases.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountDesktopTransport.h" />
+    <ClInclude Include="AccountProviderTransport.inl" />
+    <ClCompile Include="..\..\AccountServer\AccountServer\AccountServerExecution.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountExecutionTest.cpp" />
+    <ClInclude Include="AccountExecutionTest.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountGatewayRelay.cpp" />
+    <ClInclude Include="AccountGatewayRelay.h" />
+  </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(AccountGatewayFixtures)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>ACCOUNT_GATEWAY_FIXTURES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetInterface\NetInterface\src;$(ProjectDir)..\..\NetServerManager\NetServerManager;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <Target Name="CheckAccountGatewayFixtures" BeforeTargets="ClCompile" Condition="'$(AccountGatewayFixtures)'=='true'">
+    <Error Condition="!Exists('$(NetGatewayFixtureGeneratedDir)/NetInterface.cpp') or !Exists('$(NetGatewayFixtureGeneratedDir)/NetServerEnrollment.cpp')" Text="Build isolated NetGatewayFixtureServer first with the same generated directory." />
+  </Target>
+  <ItemGroup Condition="'$(AccountGatewayFixtures)'=='true'">
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetInterface.cpp" />
+    <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetServerEnrollment.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayProcessSystem.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayFixtureServerLease.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayFixtureLaunch.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetTestProcess.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayClientStackTest.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayFixtureIpc.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayFixtureTransport.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayFixtureService.cpp" />
+    <ClCompile Include="../../NetGatewayTest/NetGatewayTest/NetGatewayFixtureServiceGateway.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountTestPlatform.cpp" />
+    <ClInclude Include="AccountTestPlatform.h" />
+  </ItemGroup>
 </Project>
