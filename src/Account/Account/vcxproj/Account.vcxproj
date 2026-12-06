@@ -176,4 +176,19 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\AccountTypes.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\AccountC.h" />
+    <ClCompile Include="..\src\AccountC.cpp" />
+    <ClInclude Include="..\src\AccountClientState.h" />
+    <ClCompile Include="..\src\AccountClientState.cpp" />
+    <ClInclude Include="..\src\AccountWire.h" />
+    <ClInclude Include="..\src\AccountNetSender.h" />
+    <ClInclude Include="..\src\AccountNetSender.inl" />
+    <ClCompile Include="..\src\AccountWire.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+  </ItemGroup>
 </Project>

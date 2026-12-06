@@ -30,4 +30,17 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\AccountC.h" />
+    <ClCompile Include="..\src\AccountC.cpp" />
+    <ClInclude Include="..\src\AccountClientState.h" />
+    <ClCompile Include="..\src\AccountClientState.cpp" />
+    <ClInclude Include="..\src\AccountWire.h" />
+    <ClInclude Include="..\src\AccountNetSender.h" />
+    <ClInclude Include="..\src\AccountNetSender.inl" />
+    <ClCompile Include="..\src\AccountWire.cpp" />
+    <ClInclude Include="..\src\AccountTypes.h" />
+  </ItemGroup>
+  <ItemGroup>
+  </ItemGroup>
 </Project>

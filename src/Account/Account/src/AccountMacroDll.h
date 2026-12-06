@@ -8,8 +8,8 @@
     #endif
 #else
     #if defined(__GNUC__) && __GNUC__ >= 4
-        #define AccountAPI __attribute__ ((visibility("default")))
+        #define AccountAPI __attribute__((visibility("default")))
     #else
-        #define AccountAPI
+        #define AccountAPI 
     #endif
 #endif
