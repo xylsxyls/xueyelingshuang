@@ -20,9 +20,23 @@ public:
     // RPC等待、端点索引及取消实际存储
     NetRequestTablePools m_requests;
     // 端点对象及其会话元数据；存活至关闭和文件清理完成
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_endpoints;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 文件流及令牌；存活至过期、关闭或完成，索引和期限数组随实际记录增长
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_files;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 public:
     /** 默认预热128槽，各对象池最大槽数按8MiB实际槽大小计算

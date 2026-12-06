@@ -21,11 +21,25 @@ public:
     // 业务密文按大小分级的正文池
     NetBufferPoolConfig m_outputBodies;
     // 每条待输出业务记录占一个槽
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_outputRecords;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 管理 TLS 自己的控制、数据记录及两套正文池
     NetConnectionPoolConfig m_controlConnection;
     // 仅管理 TLS 的输入、输出密文字节预算，与业务 TLS 独立
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     CEncodeDecodeTlsQueueLimits m_controlCiphertext;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 public:
     /** 使用各组件的默认配置，业务记录初始128槽

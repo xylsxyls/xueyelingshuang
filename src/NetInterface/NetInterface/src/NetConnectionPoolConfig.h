@@ -6,9 +6,23 @@ struct NetInterfaceAPI NetConnectionPoolConfig
 {
 public:
     // 普通帧记录的初值、上限与增长策略
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_dataRecords;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 控制帧记录的初值、上限与增长策略
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_controlRecords;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 普通帧实际编码缓冲
     NetBufferPoolConfig m_dataBytes;
     // 控制帧实际编码缓冲

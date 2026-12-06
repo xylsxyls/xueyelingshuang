@@ -37,9 +37,23 @@ public:
     // 同步 DATA 在交付前的本地期限毫秒，至少1，独立于业务请求的应答期限
     uint32_t m_deliveryTimeoutMs;
     // 入口节点增长策略，空表示使用基础队列默认策略
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeQueueGrowPolicy m_growPolicy;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 入口节点回收策略，空表示使用基础队列默认策略
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeQueueShrinkPolicy m_shrinkPolicy;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 public:
     /** 使用两个128桶索引、分散计数和基础队列的默认维护策略
@@ -52,28 +66,105 @@ struct NetInterfaceAPI NetSenderSubmissionPools
 {
 public:
     // 请求身份和生命周期记录
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_requests;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 普通长DATA/同步流记录；异步短DATA直接由m_queue节点存储，不占本池
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_frames;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // ACK和取消记录，与普通数据隔离
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_controls;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 并发请求身份
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_fronts;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 同步交付回执，与业务应答隔离
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_receipts;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // RPC/同步及控制的提交记录；异步DATA由队列内联或m_frames拥有，不重复占输入槽
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_inputs;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // RPC/同步正文所有权记录；异步DATA由帧记录直接拥有
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_payloads;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 控制正文所有权记录
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_controlPayloads;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 请求索引含退役节点
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_requestIndex;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 回执索引含退役节点
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_receiptIndex;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // MPSC入口实际节点和生产者记录；异步DATA的至多64字节正文内联在节点中
     // owner持有32个入口项和对应的32个命令工作位，上一批完整释放后复用
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeQueuePoolConfig m_queue;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 普通正文的五级物理池；异步DATA的64字节内联正文不占此池
     NetBufferPoolConfig m_bodies;
     // 控制正文独立保留，避免普通正文耗尽后无法取消

@@ -7,7 +7,14 @@ struct NetInterfaceAPI NetBufferPoolConfig
 {
 public:
     // 64、1024、16448、131072、1048704字节五级；元数据也占实际内存
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_classes[5];
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 public:
     /** 默认预分配小正文，较大正文按需增长；每级最大槽数按8MiB实际槽大小计算，包含槽内元数据

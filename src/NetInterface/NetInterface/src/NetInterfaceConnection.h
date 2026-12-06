@@ -213,7 +213,14 @@ private:
     // 明文已消费偏移。
     uint32_t m_plainOffset;
     // 实际物理池和两级FIFO，所有权覆盖部分发送和失败回收。
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     std::unique_ptr<NetConnectionQueue> m_queue;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 活动帧已经交给TLS的前缀长度。
     uint32_t m_activeOffset;
     // 首次驱动后冻结池配置，避免替换仍被TLS借用的帧存储。
