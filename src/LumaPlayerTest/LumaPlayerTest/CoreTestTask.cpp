@@ -168,12 +168,12 @@ m_state(state)
 
 }
 
-void CoreTestTask::StopTask()
+void CoreTestTask::stopTask()
 {
     m_exit.store(true);
 }
 
-void CoreTestTask::DoTask()
+void CoreTestTask::doTask()
 {
     const int32_t id = m_mode.toInt();
     TestResults report(m_directory, id);
@@ -322,11 +322,11 @@ void CoreTestTask::DoTask()
         }
         else if (id == CaseThreadStopRace)
         {
-            const int32_t before = CTaskThreadManager::Instance().Count();
+            const int32_t before = CTaskThreadManager::instance().count();
             for (int32_t iteration = 0; iteration < 200 && !m_exit.load(); ++iteration)
             {
-                const uint32_t threadId = CTaskThreadManager::Instance().Init();
-                std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+                const uint32_t threadId = CTaskThreadManager::instance().init();
+                std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
                 if (thread == nullptr)
                 {
                     report.check(id, false, "regression thread creation failed");
@@ -345,7 +345,7 @@ void CoreTestTask::DoTask()
                             std::this_thread::yield();
                         }
                     }));
-                thread->PostTask(task, 1);
+                thread->tryPostTaskResult(task, 1);
                 const int64_t deadline = LumaPlayerTestHelper::nowMs() + 1000;
                 while (!started->load() && !m_exit.load() && LumaPlayerTestHelper::nowMs() < deadline)
                 {
@@ -353,12 +353,12 @@ void CoreTestTask::DoTask()
                 }
                 for (int32_t stop = 0; stop < 32; ++stop)
                 {
-                    thread->StopCurTask();
+                    thread->stopCurTask();
                 }
-                thread->StopTask(task->GetTaskId());
+                thread->stopTask(task->getPropertyId());
                 thread.reset();
-                CTaskThreadManager::Instance().Uninit(threadId);
-                report.check(id, started->load() && CTaskThreadManager::Instance().Count() == before,
+                CTaskThreadManager::instance().uninit(threadId);
+                report.check(id, started->load() && CTaskThreadManager::instance().count() == before,
                     "thread stop and reclaim iteration=" + QString::number(iteration + 1));
             }
         }

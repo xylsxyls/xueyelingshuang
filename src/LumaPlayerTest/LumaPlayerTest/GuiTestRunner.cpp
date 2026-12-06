@@ -30,8 +30,59 @@
 #include <qt_windows.h>
 #endif
 
+bool GuiTestRunner::activateForInput(QWidget* widget)
+{
+    if (widget == nullptr)
+    {
+        return false;
+    }
+    QWidget* window = widget->window();
+    window->raise();
+    window->activateWindow();
+#ifdef Q_OS_WIN
+    const HWND target = reinterpret_cast<HWND>(window->winId());
+    DWORD owner = 0;
+    GetWindowThreadProcessId(target, &owner);
+    if (owner != GetCurrentProcessId())
+    {
+        return false;
+    }
+    const DWORD current = GetCurrentThreadId();
+    const DWORD foreground = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const bool attached = foreground != 0 && foreground != current && AttachThreadInput(current, foreground, TRUE) != FALSE;
+    BringWindowToTop(target);
+    SetForegroundWindow(target);
+    if (attached)
+    {
+        AttachThreadInput(current, foreground, FALSE);
+    }
+    return GetForegroundWindow() == target;
+#else
+    return window->isActiveWindow();
+#endif
+}
+
 bool GuiTestRunner::clickDesktopPoint(const QPoint& point)
 {
+    QWidget* targetWindow = QApplication::activeModalWidget();
+    if (!targetWindow || !targetWindow->frameGeometry().contains(point))
+    {
+        targetWindow = nullptr;
+        const QWidgetList windows = QApplication::topLevelWidgets();
+        for (QWidget* window : windows)
+        {
+            if (window->isVisible() && window->windowType() != Qt::ToolTip && window->frameGeometry().contains(point) &&
+                (!targetWindow || window->width() * window->height() < targetWindow->width() * targetWindow->height()))
+            {
+                targetWindow = window;
+            }
+        }
+    }
+    if (!activateForInput(targetWindow))
+    {
+        LOGERROR("Native click target window could not become foreground");
+        return false;
+    }
     QCursor::setPos(point);
 #ifdef Q_OS_WIN
     const HWND foreground = GetForegroundWindow();
@@ -543,6 +594,7 @@ m_originalHelpWidth(g_config.m_helpWidth)
                             return;
                         }
                         const QPoint target = button->mapToGlobal(QPoint(10, button->height() / 2));
+                        m_results.check(66, activateForInput(button), "native target window owns foreground");
                         m_results.check(66, QApplication::widgetAt(target) == button, "native hit target is the inline radio button");
                         m_results.check(66, clickDesktopPoint(target), "native radio click submitted");
                         QTimer::singleShot(500, this, [this]()
@@ -1053,7 +1105,7 @@ m_originalHelpWidth(g_config.m_helpWidth)
                     saved.close();
                     m_results.check(58, valid && bytes.size() > 1000, "export task commits encoded MP3 through QSaveFile: " + task.error());
                     LumaPlayerKaraokeJob canceled(&m_player->m_core, media, target, false, false, 0, 100, nullptr);
-                    canceled.StopTask();
+                    canceled.stopTask();
                     if (canceled.start())
                     {
                         LumaPlayerKaraokeProgressParam param(&canceled);
@@ -1767,6 +1819,7 @@ m_originalHelpWidth(g_config.m_helpWidth)
             }
             add(CaseButtonVisuals, "capture knob without hover", [this]()
                 {
+                    activateForInput(m_player);
                     move(m_player->videoViewportRect().center());
                     const QPoint point(m_player->progressTimeToX(m_player->displayPosition100ns()), m_player->progressTrackRect().center().y());
                     const int32_t radius = g_config.m_positionDragRadius + 2;
@@ -1809,8 +1862,17 @@ m_originalHelpWidth(g_config.m_helpWidth)
                 [this]()
                 {
                     const QPoint point(m_player->progressTimeToX(m_player->displayPosition100ns()), m_player->progressTrackRect().center().y());
-                    return !m_player->m_isDraggingProgress && !m_player->m_hasDragPosition &&
-                        QColor(m_player->grab().toImage().pixel(point)) == QColor(m_image.pixel(m_image.width() / 2, m_image.height() / 2));
+                    const QColor actual(m_player->grab().toImage().pixel(point));
+                    const QColor normal = g_config.m_playbackPositionColor;
+                    // 松开会真实定位并更新底图；按source-over公式核对正常半透明色，不复用旧帧RGB。
+                    const auto normalChannel = [&normal](int32_t value, int32_t foreground)
+                    {
+                        const int32_t lower = foreground * normal.alpha() / 255;
+                        return value >= lower - 1 && value <= lower + 255 - normal.alpha() + 1;
+                    };
+                    return !m_player->m_progressPressPending && !m_player->m_isDraggingProgress && !m_player->m_hasDragPosition &&
+                        normalChannel(actual.red(), normal.red()) && normalChannel(actual.green(), normal.green()) &&
+                        normalChannel(actual.blue(), normal.blue());
                 });
             add(37, "pin pressed overlay", [this]()
                 {

@@ -15,11 +15,11 @@ public:
 
     /** 安全边界执行一次命令
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 可重复请求退出，不等待线程
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     // 协作退出标记

@@ -11,7 +11,7 @@ const std::map<TestCaseId, TestCaseMetadata> kTestCases =
         {CaseRepeatedInit, {QStringLiteral("反复初始化20次并释放，不得残留初始化状态"), TestPressure, "legacy", 60000}},
         {CaseCApiLifecycle, {QStringLiteral("C接口生命周期和非法参数返回值正确"), TestInstant, "legacy", 30000}},
         {CaseCApiMedia, {QStringLiteral("C接口打开、预览、逐帧及异步播放暂停正确"), TestInstant, "legacy", 30000}},
-        {CaseMediaControl, {QStringLiteral("预览覆盖目标帧，短AB包括B帧，暂停不清音频"), TestInstant, "legacy", 30000}},
+        {CaseMediaControl, {QStringLiteral("预览覆盖目标帧，短AB包括B帧，暂停不清音频，调速不丢定位"), TestInstant, "legacy", 30000}},
         {CaseConfiguration, {QStringLiteral("C和C++独立配置、错误描述及参数校验一致"), TestInstant, "legacy", 30000}},
         {CaseFullLoopCache, {QStringLiteral("完整缓存循环接缝及单帧100次循环均正确"), TestPressure, "legacy", 60000}},
         {CasePrefixLoopCache, {QStringLiteral("小缓存循环不得跳过A帧或越过B边界"), TestPressure, "legacy", 60000}},

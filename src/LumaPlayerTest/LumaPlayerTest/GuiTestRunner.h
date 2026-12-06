@@ -9,6 +9,7 @@
 #include <vector>
 
 class LumaPlayer;
+class QWidget;
 
 /** 实际播放器GUI事件测试，使用事件循环等待，不阻塞GUI
 */
@@ -33,6 +34,11 @@ public:
     bool completed() const;
 
 private:
+    /** 激活本测试拥有的窗口，不改其他进程设置或模拟控件结果
+    @param [in] widget 目标控件，窗口必须属于本进程
+    @return 窗口实际取得前台时为true
+    */
+    static bool activateForInput(QWidget* widget);
     /** 向桌面坐标发送一次鼠标点击，Windows使用系统输入
     @param [in] point 桌面像素坐标
     @return 输入成功提交；不代表目标操作已完成

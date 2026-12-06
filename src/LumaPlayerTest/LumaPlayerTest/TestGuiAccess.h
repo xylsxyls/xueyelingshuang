@@ -7,7 +7,15 @@
 #include <QtWidgets>
 #include <QElapsedTimer>
 #include "QtControls/Widget.h"
+#define ACCOUNT_USE_C
+#include "NetSender/NetSenderAPI.h"
+#include "Account/AccountAPI.h"
+#include "NetInterface/NetInterfaceAPI.h"
+#include "Semaphore/SemaphoreAPI.h"
+#include <deque>
+#include <mutex>
 // 仅测试构建统一访问权限，避免MSVC访问级别参与符号修饰造成不一致
 #define private public
 #include "LumaPlayer.h"
+#include "LumaPlayerAccount.h"
 #undef private

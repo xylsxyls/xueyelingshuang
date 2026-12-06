@@ -7,13 +7,13 @@ m_command(command)
 
 }
 
-void TestCommandTask::DoTask()
+void TestCommandTask::doTask()
 {
     // 即使已取消也通知命令，由其返回取消结果，避免GUI永久等待。
     m_command(m_exit);
 }
 
-void TestCommandTask::StopTask()
+void TestCommandTask::stopTask()
 {
     m_exit.store(true);
 }

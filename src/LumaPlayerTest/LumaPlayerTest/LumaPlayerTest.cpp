@@ -112,8 +112,8 @@ m_output(nullptr)
     for (int32_t i = 0; i < 2; ++i)
     {
         const int32_t index = options.indexOf(i == 0 ? "--release-dir" : "--debug-dir");
-        const QString directory = QDir::cleanPath(index >= 0 && index + 1 < options.size() ? QFileInfo(options[index + 1]).absoluteFilePath() : QApplication::applicationDirPath() + (i == 0 ? "/../LumaPlayer" : "/../LumaPlayer/debug"));
-        if (QFileInfo(directory + (i == 0 ? "/LumaPlayer1.0.exe" : "/LumaPlayerd.exe")).isFile())
+        const QString directory = QDir::cleanPath(index >= 0 && index + 1 < options.size() ? QFileInfo(options[index + 1]).absoluteFilePath() : QApplication::applicationDirPath() + (i == 0 ? QString() : QStringLiteral("/debug")));
+        if (QFileInfo(directory + (i == 0 ? "/LumaPlayer1.1.exe" : "/LumaPlayerd1.1.exe")).isFile())
         {
             (i == 0 ? m_releasePath : m_debugPath)->setText(directory);
         }
@@ -203,7 +203,7 @@ m_output(nullptr)
 
 void LumaPlayerTest::start()
 {
-    m_commandThread = CTaskThreadManager::Instance().Init();
+    m_commandThread = CTaskThreadManager::instance().init();
     if (m_commandThread == 0)
     {
         m_status->setText(m_config.m_commandFailed);
@@ -223,7 +223,7 @@ LumaPlayerTest::~LumaPlayerTest()
     // 主事件循环已经结束，窗口基类尚未析构，任务不会使用悬空this。
     if (m_commandThread != 0)
     {
-        CTaskThreadManager::Instance().Uninit(m_commandThread);
+        CTaskThreadManager::instance().uninit(m_commandThread);
     }
 }
 
@@ -233,7 +233,7 @@ void LumaPlayerTest::beginRun(const QString& mode, const QString& ids)
     {
         if (m_prepareTask != nullptr)
         {
-            m_prepareTask->StopTask();
+            m_prepareTask->stopTask();
         }
         return;
     }
@@ -247,7 +247,7 @@ void LumaPlayerTest::beginRun(const QString& mode, const QString& ids)
     }
     try
     {
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_commandThread);
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_commandThread);
         if (thread == nullptr)
         {
             m_status->setText(m_config.m_commandFailed);
@@ -303,7 +303,7 @@ void LumaPlayerTest::beginRun(const QString& mode, const QString& ids)
             m_status->setText(m_config.m_mediaPreparing);
         }
         updatePathControls();
-        thread->PostTask(task, 1);
+        thread->tryPostTaskResult(task, 1);
     }
     catch (...)
     {
@@ -410,7 +410,7 @@ void LumaPlayerTest::executeCommand(const QString& mode, const QStringList& sele
                 }
                 if (job.m_player)
                 {
-                    job.m_program = configuration == 0 ? m_releasePath->text() + "/LumaPlayer1.0.exe" : m_debugPath->text() + "/LumaPlayerd.exe";
+                    job.m_program = configuration == 0 ? m_releasePath->text() + "/LumaPlayer1.1.exe" : m_debugPath->text() + "/LumaPlayerd1.1.exe";
                     if (iteration % 4 != 0)
                     {
                         job.m_arguments << (iteration % 4 == 1 ? m_media : (iteration % 4 == 2 ? m_fixture : QFileInfo(m_fixture).absolutePath() + QStringLiteral("/中文 空格.avi")));
@@ -418,7 +418,7 @@ void LumaPlayerTest::executeCommand(const QString& mode, const QStringList& sele
                 }
                 else
                 {
-                    job.m_program = configuration == 0 ? base + "/LumaPlayerTest1.0.exe" : m_debugPath->text() + "/LumaPlayerTestd.exe";
+                    job.m_program = configuration == 0 ? base + "/LumaPlayerTest1.1.exe" : m_debugPath->text() + "/LumaPlayerTestd1.1.exe";
                     job.m_arguments << "--mode" << "case" << "--case" << QString::number(id) << "--media" << m_media << "--fixture" << m_fixture << "--output" << job.m_directory;
                 }
                 m_jobs.push_back(job);
@@ -780,7 +780,7 @@ void LumaPlayerTest::choosePath(bool debug)
     {
         return;
     }
-    const QString exe = debug ? "/LumaPlayerd.exe" : "/LumaPlayer1.0.exe";
+    const QString exe = debug ? "/LumaPlayerd1.1.exe" : "/LumaPlayer1.1.exe";
     if (!QFileInfo(path + exe).isFile())
     {
         showInformation(m_config.m_pathRequired + exe.mid(1));
@@ -797,20 +797,20 @@ bool LumaPlayerTest::validatePaths()
         return false;
     }
     QStringList missing;
-    if (m_releasePath->text().isEmpty() || !QFileInfo(m_releasePath->text() + "/LumaPlayer1.0.exe").isFile())
+    if (m_releasePath->text().isEmpty() || !QFileInfo(m_releasePath->text() + "/LumaPlayer1.1.exe").isFile())
     {
-        missing << "LumaPlayer1.0.exe";
+        missing << "LumaPlayer1.1.exe";
     }
-    if (m_debugCheck->isChecked() && (m_debugPath->text().isEmpty() || !QFileInfo(m_debugPath->text() + "/LumaPlayerd.exe").isFile()))
+    if (m_debugCheck->isChecked() && (m_debugPath->text().isEmpty() || !QFileInfo(m_debugPath->text() + "/LumaPlayerd1.1.exe").isFile()))
     {
-        missing << "LumaPlayerd.exe";
+        missing << "LumaPlayerd1.1.exe";
     }
     QString error;
     if (!missing.isEmpty())
     {
         error = m_config.m_pathRequired + missing.join(", ");
     }
-    else if (m_debugCheck->isChecked() && !QFileInfo(m_debugPath->text() + "/LumaPlayerTestd.exe").isFile())
+    else if (m_debugCheck->isChecked() && !QFileInfo(m_debugPath->text() + "/LumaPlayerTestd1.1.exe").isFile())
     {
         error = m_config.m_debugRunnerRequired;
     }
@@ -838,6 +838,12 @@ PushButton* LumaPlayerTest::createButton(const QString& text, QWidget* parent)
 
 void LumaPlayerTest::showInformation(const QString& message)
 {
+    if (m_autoExit)
+    {
+        LOGERROR("Unattended test cannot proceed: %s", message.toUtf8().constData());
+        QTimer::singleShot(0, qApp, []() { QCoreApplication::exit(2); });
+        return;
+    }
     TipDialogParam param;
     param.m_parent = windowHandle();
     param.m_title = m_config.m_title;

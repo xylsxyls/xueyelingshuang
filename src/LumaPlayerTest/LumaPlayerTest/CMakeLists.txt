@@ -32,10 +32,12 @@ elseif(${BIT} STREQUAL "64")
     SET(QT5_GCC "$ENV{QT5GCC64}")
 elseif(${BIT} STREQUAL "arm32")
     MESSAGE(STATUS "using arm32 (armhf)")
+    SET(QT5_GCC "$ENV{QT5GCCARM32}")
     SET(CMAKE_C_COMPILER "arm-linux-gnueabihf-gcc")
     SET(CMAKE_CXX_COMPILER "arm-linux-gnueabihf-g++")
 elseif(${BIT} STREQUAL "arm64")
     MESSAGE(STATUS "using arm64 (aarch64)")
+    SET(QT5_GCC "$ENV{QT5GCCARM64}")
     SET(CMAKE_C_COMPILER "aarch64-linux-gnu-gcc")
     SET(CMAKE_CXX_COMPILER "aarch64-linux-gnu-g++")
 else()
@@ -45,16 +47,25 @@ endif()
 #建立项目
 PROJECT(${PROJECT_NAME})
 
+if(NOT SDK_ROOT)
+    set(SDK_ROOT "$ENV{CLOUD_REBUILD_SDK_ROOT}")
+endif()
+if(NOT SDK_ROOT)
+    get_filename_component(SDK_ROOT "${PROJECT_SOURCE_DIR}/../../.." ABSOLUTE)
+endif()
+get_filename_component(SDK_ROOT "${SDK_ROOT}" ABSOLUTE)
+
+
 #MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
 #${PROJECT_SOURCE_DIR}="xueyelingshuang/src/LumaPlayerTest/LumaPlayerTest"
-SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-#SET(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
+SET(EXECUTABLE_OUTPUT_PATH ${SDK_ROOT}/lib/)
+#SET(LIBRARY_OUTPUT_PATH ${SDK_ROOT}/lib/)
 
 #添加包含目录
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../include/)
+INCLUDE_DIRECTORIES(${SDK_ROOT}/include/)
 
 #添加库目录
-LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
+LINK_DIRECTORIES(${SDK_ROOT}/lib/)
 
 SET(CMAKE_INCLUDE_CURRENT_DIR ON)
 
@@ -88,6 +99,8 @@ SET(RCC_FILES "${PROJECT_SOURCE_DIR}/LumaPlayerTest.qrc")
 
 #编译可执行程序
 ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES})
+SET(LUMA_OUTPUT_NAME "${PROJECT_NAME}1.1")
+SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${LUMA_OUTPUT_NAME}")
 ##如果要生成静态链接库
 ##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
 ##如果要生成动态链接库
@@ -98,8 +111,20 @@ endforeach ()
 
 #添加库
 list(APPEND LIBRARYLIST ${LIBRARIESRELY})
+IF(UNIX)
+    SET(LUMAPLAYER_ACCOUNT_SUFFIX "")
+    IF(DEBUGRELEASE STREQUAL "debug")
+        SET(LUMAPLAYER_ACCOUNT_SUFFIX "d")
+    ENDIF()
+    IF(APPLE)
+        LIST(APPEND LIBRARYLIST "libAccount${LUMAPLAYER_ACCOUNT_SUFFIX}.dylib" "libNetSender${LUMAPLAYER_ACCOUNT_SUFFIX}.dylib" "libNetInterface${LUMAPLAYER_ACCOUNT_SUFFIX}.dylib")
+    ELSE()
+        LIST(APPEND LIBRARYLIST "libAccount${LUMAPLAYER_ACCOUNT_SUFFIX}.so" "libNetSender${LUMAPLAYER_ACCOUNT_SUFFIX}.so" "libNetInterface${LUMAPLAYER_ACCOUNT_SUFFIX}.so")
+    ENDIF()
+    LIST(REMOVE_DUPLICATES LIBRARYLIST)
+ENDIF()
 foreach (EVERYLIBRARY ${LIBRARYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
+TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${SDK_ROOT}/lib/${EVERYLIBRARY})
 endforeach ()
 
 # Match the VS test target: exercise real player code, excluding its entry point.
@@ -123,3 +148,9 @@ TARGET_SOURCES(${PROJECT_NAME} PRIVATE ${LUMAPLAYER_TEST_SOURCES}
 TARGET_COMPILE_OPTIONS(${PROJECT_NAME} PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-include>"
     "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/TestGuiAccess.h>")
+
+# 32-bit ARM may implement 64-bit atomics through the target libatomic.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND
+    (BIT MATCHES "^arm" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|ARM|aarch64|AARCH64)"))
+    target_link_libraries(${PROJECT_NAME} atomic)
+endif()

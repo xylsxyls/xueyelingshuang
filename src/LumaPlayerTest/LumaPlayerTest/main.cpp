@@ -11,6 +11,7 @@
 #include "LumaPlayerHelper.h"
 #include "Config.h"
 #include "LumaPlayerDialogSession.h"
+#include "LumaAccountGuiProbe.h"
 #include "CDump/CDumpAPI.h"
 #include "DialogManager/DialogManagerAPI.h"
 #include "FFmpegCpp/FFmpegCppAPI.h"
@@ -77,6 +78,7 @@ int main(int argc, char* argv[])
     }
     const bool dump = CDump::declareDumpFile();
     QApplication app(argc, argv);
+    app.setApplicationVersion(QStringLiteral("1.1"));
     app.setQuitOnLastWindowClosed(false);
     const QStringList args = app.arguments();
     const QString root = ReadOption(args, "--output", QApplication::applicationDirPath());
@@ -90,12 +92,17 @@ int main(int argc, char* argv[])
     }
     QDir().mkpath(root);
     LogManagerConfig log;
+#ifdef _WIN32
+    // 既有LogManager目录契约是Windows本机多字节；Qt文件路径/JSON仍保持Unicode。
+    log.m_path = root.toLocal8Bit().constData();
+#else
     log.m_path = root.toUtf8().constData();
+#endif
     log.m_outputConsole = false;
     log.m_archiveOldLog = true;
     LogManager::instance().init(log);
     DialogManager::setLogCallback(ForwardDialogLog);
-    LOGINFO("LumaPlayerTest1.0 startup mode=%s dump=%d", mode.toUtf8().constData(), dump ? 1 : 0);
+    LOGINFO("LumaPlayerTest1.1 startup mode=%s dump=%d", mode.toUtf8().constData(), dump ? 1 : 0);
     LOGINFO("Karaoke CRT bootstrap Win32=%u shellFixture=%s", karaokeRuntimeError, shellRuntimePath.constData());
     int result = 1;
     uint32_t threadId = 0;
@@ -114,6 +121,49 @@ int main(int argc, char* argv[])
                         window.start();
                     });
                 result = app.exec();
+            }
+            else if (mode == "account-state")
+            {
+                result = LumaAccountGuiProbe::runStateTests(root);
+            }
+            else if (mode == "account-load")
+            {
+                g_config.init(QStringList());
+                bool validPid = false;
+                bool validClients = false;
+                bool validSeconds = false;
+                const int32_t pid = ReadOption(args, "--account-gateway-pid", "0").toInt(&validPid);
+                const int32_t clients = ReadOption(args, "--clients", "1").toInt(&validClients);
+                const int32_t seconds = ReadOption(args, "--seconds", "30").toInt(&validSeconds);
+                if (!validPid || pid <= 0 || !validClients || !validSeconds)
+                {
+                    break;
+                }
+                g_config.m_accountGatewayPid = pid;
+                g_config.m_accountDeviceFile = root + QStringLiteral("/device.ini");
+                result = LumaAccountGuiProbe::runLoad(clients, seconds, root);
+            }
+            else if (mode == "account" || mode == "account-recovery")
+            {
+                g_config.init(QStringList());
+                bool validPid = false;
+                const int32_t gatewayPid = ReadOption(args, "--account-gateway-pid", "0").toInt(&validPid);
+                if (!validPid || gatewayPid < 0)
+                {
+                    LOGERROR("Invalid diagnostic account gateway PID");
+                    break;
+                }
+                g_config.m_accountGatewayPid = gatewayPid;
+                g_config.m_accountDeviceFile = root + QStringLiteral("/device.ini");
+                app.setQuitOnLastWindowClosed(true);
+                LumaPlayerDialogSession dialogs;
+                LumaPlayerAccountSession account;
+                LumaPlayer player(false, nullptr, &account);
+                LumaAccountGuiProbe probe(&player, account.task(), root, mode == "account-recovery");
+                player.show();
+                probe.start();
+                result = app.exec();
+                if (!probe.completed()) { result = 1; }
             }
             else if (mode == "media-probe")
             {
@@ -188,14 +238,14 @@ int main(int argc, char* argv[])
             {
                 std::shared_ptr<TestRunState> state(new TestRunState());
                 std::shared_ptr<CoreTestTask> task(new CoreTestTask(QString::number(caseId), media, fixture, root, state));
-                threadId = CTaskThreadManager::Instance().Init();
-                std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+                threadId = CTaskThreadManager::instance().init();
+                std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
                 if (thread == nullptr)
                 {
                     LOGERROR("Test worker creation failed");
                     break;
                 }
-                thread->PostTask(task, 1);
+                thread->tryPostTaskResult(task, 1);
                 thread.reset();
                 QTimer timer;
                 QObject::connect(&timer, &QTimer::timeout, &app, [state]()
@@ -207,9 +257,9 @@ int main(int argc, char* argv[])
                     });
                 timer.start(20);
                 result = app.exec();
-                task->StopTask();
+                task->stopTask();
                 // 事件循环已经结束，工作任务已发布实际完成；最终按管理器ID回收，不UninitAll
-                CTaskThreadManager::Instance().Uninit(threadId);
+                CTaskThreadManager::instance().uninit(threadId);
                 threadId = 0;
             }
         } while (false);
@@ -224,7 +274,7 @@ int main(int argc, char* argv[])
     }
     if (threadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(threadId);
+        CTaskThreadManager::instance().uninit(threadId);
     }
     LOGINFO("LumaPlayerTest finish result=%d", result);
     DialogManager::setLogCallback(nullptr);

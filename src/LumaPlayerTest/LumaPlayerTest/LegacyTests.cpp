@@ -28,6 +28,27 @@
 #include <stdexcept>
 #include <memory>
 
+LumaPlayerTestGatedVideoRender::LumaPlayerTestGatedVideoRender() :
+m_armed(false),
+m_entered(false),
+m_release(false)
+{
+}
+
+bool LumaPlayerTestGatedVideoRender::renderVideo(const LumaPlayerVideoFrame& frame)
+{
+    if (m_armed.exchange(false))
+    {
+        m_entered.store(true);
+        const int64_t deadline = LumaPlayerTestHelper::nowMs() + 2000;
+        while (!m_release.load() && LumaPlayerTestHelper::nowMs() < deadline)
+        {
+            LumaPlayerTestHelper::sleepMs(1);
+        }
+    }
+    return LumaPlayerTestVideoRender::renderVideo(frame);
+}
+
 int64_t LumaPlayerTestHelper::nowMs()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -859,13 +880,14 @@ static void RunMediaCase(LumaPlayerTestReport& report, const std::string& mediaP
     report.beginCase("真实媒体打开、预览、seek和AB循环");
     if (mediaPath.empty())
     {
-        report.info("未传入媒体路径，真实解码用例跳过。用法：LumaPlayerTestd.exe test.mp4");
+        report.info("未传入媒体路径，真实解码用例跳过。用法：LumaPlayerTestd1.1.exe test.mp4");
         report.endCase();
         return;
     }
 
     LumaPlayerTestAudioRender audioRender;
     LumaPlayerTestVideoRender videoRender;
+    LumaPlayerTestGatedVideoRender gatedVideo;
     LumaPlayerCore core;
     core.setAudioRender(&audioRender);
     core.setVideoRender(&videoRender);
@@ -1034,6 +1056,45 @@ static void RunMediaCase(LumaPlayerTestReport& report, const std::string& mediaP
     }
     core.closeMedia();
     core.uninit();
+
+    // 使用同一个真实Core，控制回调返回时机，不以概率碰撞替代命令排序验证。
+    core.setVideoRender(&gatedVideo);
+    const bool reopened = core.init() == LumaPlayerCoreResultSuccess &&
+        core.openMedia(mediaPath) == LumaPlayerCoreResultSuccess;
+    report.check(reopened, "定位后调速回归可以重新打开自产素材");
+    if (reopened && core.snapshot().m_mediaInfo.m_hasVideo)
+    {
+        gatedVideo.m_armed.store(true);
+        const bool playing = core.playAsync() == LumaPlayerCoreResultSuccess;
+        const int64_t enteredDeadline = LumaPlayerTestHelper::nowMs() + 1500;
+        while (playing && !gatedVideo.m_entered.load() && LumaPlayerTestHelper::nowMs() < enteredDeadline)
+        {
+            LumaPlayerTestHelper::sleepMs(1);
+        }
+        const bool gated = playing && gatedVideo.m_entered.load();
+        const int64_t target = core.snapshot().m_mediaInfo.m_duration100ns / 2;
+        const bool posted = gated && core.seekToAsync(target, true) == LumaPlayerCoreResultSuccess &&
+            core.setPlaybackRatePermilleAsync(2000) == LumaPlayerCoreResultSuccess;
+        gatedVideo.m_release.store(true);
+        report.check(posted, "定位和调速在同一播放回调结束前按顺序入队");
+        const int64_t appliedDeadline = LumaPlayerTestHelper::nowMs() + 700;
+        bool applied = false;
+        while (posted && LumaPlayerTestHelper::nowMs() < appliedDeadline)
+        {
+            const LumaPlayerSnapshot current = core.snapshot();
+            applied = current.m_state == LumaPlayerCoreStatePlaying && current.m_ratePermille == 2000 &&
+                gatedVideo.stats().m_lastTimestamp100ns >= target;
+            if (applied)
+            {
+                break;
+            }
+            LumaPlayerTestHelper::sleepMs(5);
+        }
+        report.check(applied, "后续调速不能淘汰已接纳的定位；定位后必须继续输出目标位置视频");
+    }
+    gatedVideo.m_release.store(true);
+    core.uninit();
+    core.setVideoRender(nullptr);
     report.endCase();
 }
 
@@ -1874,7 +1935,7 @@ static void KaraokePitchCompletionCallback(const LumaPlayerCoreCCompletion* comp
     }
 }
 
-/** 提交升降调请求并等待指定结果
+/** 提交升降调请求并等待指定结果；超时先停止Core并收敛回调
 @param [in] handle 有效Core会话句柄，调用期间不得销毁
 @param [in] requestId 当前请求唯一标识
 @param [in] semitones 升降调半音数，-7至7
@@ -1900,7 +1961,13 @@ static bool SubmitKaraokePitchRequest(LumaPlayerCoreHandle handle, int32_t reque
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    return state.m_done.load() && state.m_result == expectedResult;
+    if (!state.m_done.load())
+    {
+        // 超时不代表取消成功；先收敛所有Core回调，再释放栈上的接收状态。
+        lumaPlayerCoreUninit(handle);
+        return false;
+    }
+    return state.m_result == expectedResult;
 }
 
 /** 验证升降调频率及异步结果边界

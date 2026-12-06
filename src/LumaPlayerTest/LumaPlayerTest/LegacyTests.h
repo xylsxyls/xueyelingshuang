@@ -314,6 +314,30 @@ private:
     std::atomic<int32_t> m_result;
 };
 
+/** 有界挂起一次真实视频回调，用于确定性排列后续控制命令
+*/
+class LumaPlayerTestGatedVideoRender : public LumaPlayerTestVideoRender
+{
+public:
+    /** 初始化关闭的测试门闩
+    */
+    LumaPlayerTestGatedVideoRender();
+
+    /** 首次启用后等待测试线程放行，最多等待两秒
+    @param [in] frame 借用的视频帧，仅回调期间有效
+    @return 基类渲染统计是否成功
+    */
+    virtual bool renderVideo(const LumaPlayerVideoFrame& frame) override;
+
+public:
+    // 测试线程启用一次挂起
+    std::atomic<bool> m_armed;
+    // 工作线程已进入挂起回调
+    std::atomic<bool> m_entered;
+    // 测试线程允许回调返回
+    std::atomic<bool> m_release;
+};
+
 /** 测试进程内部工具函数集合
 */
 class LumaPlayerTestHelper

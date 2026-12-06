@@ -72,4 +72,40 @@
     <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneRetireTask.cpp" />
     <ClCompile Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeMicrophoneControls.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="LumaAccountGuiProbe.cpp" />
+    <ClInclude Include="LumaAccountGuiProbe.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccount.cpp" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountDevice.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountDevice.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountView.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccount.h" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountView.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneCapture.cpp" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerKaraokeTask.cpp" />
+    <ClCompile Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeTimeline.cpp" />
+    <ClInclude Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeTimeline.h" />
+    <ClCompile Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokePcmTimeline.cpp" />
+    <ClInclude Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokePcmTimeline.h" />
+    <ClInclude Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokePcmProcessor.h" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneCapture.h" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerKaraokeTask.h" />
+    <ClCompile Include="GeneratedFiles\Debug\moc_LumaPlayer.cpp" />
+    <ClCompile Include="GeneratedFiles\Release\moc_LumaPlayer.cpp" />
+    <ClCompile Include="GeneratedFiles\Debug\moc_LumaPlayerLogicController.cpp" />
+    <ClCompile Include="GeneratedFiles\Release\moc_LumaPlayerLogicController.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerFrameTask.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerFrameTask.cpp" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCapture.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureJob.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureJob.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureRegion.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureRegion.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureView.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureView.cpp" />
+  </ItemGroup>
 </Project>

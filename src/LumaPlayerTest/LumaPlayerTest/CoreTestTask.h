@@ -21,11 +21,11 @@ public:
 
     /** 执行有限批次，不在GUI线程等待
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 只设置退出标记；长调用在返回后的安全点检查
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     // 停止请求

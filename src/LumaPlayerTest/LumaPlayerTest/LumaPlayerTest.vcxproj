@@ -60,23 +60,23 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-      <TargetName>$(ProjectName)1.0</TargetName>
+      <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-      <TargetName>$(ProjectName)1.0</TargetName>
+      <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -376,5 +376,26 @@
 <ItemGroup><ClInclude Include="TestGuiAccess.h" /></ItemGroup><ItemGroup><ClCompile Include="TestCaseRegistry.cpp" /><ClInclude Include="TestCaseRegistry.h" /></ItemGroup><ItemGroup><ClCompile Include="TestCommandTask.cpp" /><ClInclude Include="TestCommandTask.h" /></ItemGroup><ItemGroup><ClCompile Include="TestMediaHelper.cpp" /><ClInclude Include="TestMediaHelper.h" /></ItemGroup><ItemGroup><ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerKaraokeJob.cpp" /><ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerKaraokeJob.h" /><ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerKaraokeProgressView.cpp" /><ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerKaraokeProgressView.h" /></ItemGroup><ItemGroup><ClInclude Include="KaraokeBackendTests.h" /><ClCompile Include="KaraokeBackendTests.cpp" /><ClCompile Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeSpectrum.cpp" /></ItemGroup><ItemGroup><ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerRecordingSaveView.cpp" /><ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerRecordingSaveView.h" /></ItemGroup><ItemGroup><ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneChannel.cpp" /><ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneChannel.h" /><ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneView.cpp" /><ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneView.h" /><ClCompile Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeRecordingTracks.cpp" /><ClInclude Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeRecordingTracks.h" /></ItemGroup>  <ItemGroup>
     <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerMicrophoneRetireTask.cpp" />
     <ClCompile Include="..\..\LumaPlayerCore\LumaPlayerCore\src\KaraokeMicrophoneControls.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="LumaAccountGuiProbe.cpp"><ForcedIncludeFiles>$(ProjectDir)TestGuiAccess.h;%(ForcedIncludeFiles)</ForcedIncludeFiles></ClCompile>
+    <ClInclude Include="LumaAccountGuiProbe.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccount.cpp"><ForcedIncludeFiles>$(ProjectDir)TestGuiAccess.h;%(ForcedIncludeFiles)</ForcedIncludeFiles></ClCompile>
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountDevice.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountDevice.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountView.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccount.h" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerAccountView.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerFrameTask.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerFrameTask.cpp" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCapture.cpp"><ForcedIncludeFiles>$(ProjectDir)TestGuiAccess.h;%(ForcedIncludeFiles)</ForcedIncludeFiles></ClCompile>
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureJob.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureJob.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureRegion.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureRegion.cpp" />
+    <ClInclude Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureView.h" />
+    <ClCompile Include="..\..\LumaPlayer\LumaPlayer\LumaPlayerCaptureView.cpp" />
   </ItemGroup>
 </Project>
