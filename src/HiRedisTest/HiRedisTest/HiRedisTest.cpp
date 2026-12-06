@@ -12,13 +12,13 @@
 #include <netinet/tcp.h>
 #include <netdb.h>
 #endif
-#include "hiredisinclude/hiredis.h"
-#include "hiredisinclude/sds.h"
+#include <hiredis.h>
+#include <sds.h>
 #include <cerrno>
 #include <climits>
 #include <stdexcept>
 #include <algorithm>
-#include "HiRedis/HiRedisHelper.h"
+#include "HiRedisHelper.h"
 
 #include <atomic>
 #include <cstdlib>
@@ -369,7 +369,7 @@ static int RunBlockingTimeout()
     // Linux 和 macOS 上阻塞 recv 达到 SO_RCVTIMEO 时可返回 EAGAIN 或 EWOULDBLOCK。
     readTimeout = readTimeout || diagnostic == std::strerror(EAGAIN) || diagnostic == std::strerror(EWOULDBLOCK);
 #endif
-    if (!expired->isError() || expired->toReply() != nullptr || !readTimeout ||
+    if (!expired->isError() || expired->reply().type() != HiRedisReplyView::Missing || !readTimeout ||
         client.lastError() != diagnostic || client.isConnected() || !client.reconnect() || !client.ping())
     {
         std::cerr << "Expected a client read timeout followed by successful reconnect" << std::endl;
@@ -1011,15 +1011,29 @@ static int RunChecks(bool online, bool benchmark)
         check(ClientState(redis, scopedId, true), "scoped client is visible before destruction");
     }
     check(ClientState(redis, scopedId, false) && redis.ping(), "destructor closed the observed client");
-    const redisReply* raw = retained ? retained->toReply() : nullptr;
-    check(raw && raw->type == REDIS_REPLY_STRING && raw->len == echoBytes.size() && raw->str &&
-        std::memcmp(raw->str, echoBytes.data(), echoBytes.size()) == 0 && retained->toString() == echoBytes,
+    check(retained && retained->reply().type() == HiRedisReplyView::String &&
+        retained->reply().text() == echoBytes && retained->toString() == echoBytes,
         "single HiRedisCommand preserves binary data and the result owns it after client destruction");
+    const auto tree = redis.command(std::vector<std::string>{"EVAL", "return {{7,false},'abc'}", "0"});
+    const HiRedisReplyView root = tree->reply();
+    check(root.type() == HiRedisReplyView::Array && root.size() == 2 &&
+        root.at(0).at(0).integer() == 7 && root.at(0).at(1).type() == HiRedisReplyView::Nil &&
+        root.at(1).text() == "abc" && root.at(2).at(0).type() == HiRedisReplyView::Missing,
+        "public reply view reads nested arrays, nil and missing elements");
     {
         HiRedis keepAliveOff;
         HiRedisConfig options = config;
         options.m_enableKeepAlive = false;
         check(keepAliveOff.init(options) && keepAliveOff.ping(), "Redis connects without TCP keepalive");
+        const auto hello = keepAliveOff.command("HELLO 3");
+        const auto mixed = keepAliveOff.command(std::vector<std::string>{"EVAL",
+            "redis.setresp(3); return {true,{double=1.25},{verbatim_string={format='txt',string='hello'}}}", "0"});
+        const HiRedisReplyView values = mixed->reply();
+        check(hello->reply().type() == HiRedisReplyView::Map &&
+            values.at(0).type() == HiRedisReplyView::Boolean && values.at(0).integer() == 1 &&
+            values.at(1).type() == HiRedisReplyView::Double && values.at(1).real() == 1.25 &&
+            values.at(2).type() == HiRedisReplyView::Verbatim && values.at(2).format() == "txt" &&
+            values.at(2).text() == "hello", "public reply view preserves RESP3 types and values");
         const auto high = redis.command(std::vector<std::string>{"EVAL", "return 2147483664", "0"});
         const auto low = redis.command(std::vector<std::string>{"EVAL", "return -2147483664", "0"});
         check(high->toInt64() == INT64_C(2147483664) && high->toCount() == INT32_MAX,

@@ -1,12 +1,12 @@
 ﻿#pragma once
 #include "HiRedis/HiRedisAPI.h"
 
-/** HiRedis 功能测试与实测记录，2026-11-30
+/** HiRedis 功能测试与实测记录，2026-12-06
 构建 Windows 目标时按位宽准备 HiRedis 静态 SDK、PlatformTest 动态 SDK 和对应 CRT。测试程序从公开入口调用库；命令解析、套接字状态观察及事务取消故障模拟只在测试工程中使用。
 默认或 --all 先执行瞬时用例 1、3、4、5、6、8、9、11、12，再执行压力用例 2、7、10。--instant 和 --stress 分别选择上述两组。--cases 1 可完全离线执行，--cases 1,3 或 --cases 1-3 可指定编号，重复编号只执行一次。退出码 0 表示全部选中项通过，1 表示功能失败，2 表示选择无效。
 ID 2～12 使用启用密码认证的独立本机 Redis 测试服务。HIREDIS_TEST_IP、HIREDIS_TEST_PORT、HIREDIS_TEST_PASSWORD、HIREDIS_TEST_DB 配置实例；可用 HIREDIS_TEST_CONNECT_TIMEOUT_MS 和 HIREDIS_TEST_COMMAND_TIMEOUT_MS 设置用例 2 的超时。设置用例会用固定值分别观察两种超时。服务须支持 CLIENT、EVAL、事务及数据命令。测试实例需要开放 DB 0、1、2 及配置的业务库。不可用端点检查使用测试连接占用的本机非监听端口。错误凭据、错误库号和不可用服务应使相应检查失败。
 ID 1〔瞬时〕离线配置、解析、错误。构造配置，核对端点、密码、逻辑库、两个超时、保活开关及空闲时间、读取阈值、元素上限、池上下界及等待时间的默认值。解析带引号、空参数和转义的文本后比较完整参数列表；不闭合引号应清除部分输出并返回原因。延迟建连的池须在初始化时拒绝空主机和越界端口。未连接的 PING 失败，普通命令、管线及事务返回可读错误。
-ID 2〔压力〕真实会话与并发。先用 INFO server 核对 Redis 8.10.3。验证 PING、连接/重连/关闭、错误密码、显式 AUTH 的成功与失败、不可用端口、错误数据库，以及经 setEndpoint 设置的含 NUL 主机被拒绝后 CLIENT ID 不变。仅给主机和端口的两个简写入口在认证实例收到 NOAUTH，在免密实例均可连接并 PING。以 HiRedisCommand 单条发送含 NUL 的 ECHO，销毁客户端后按 toReply 的类型、长度和字节内容核对结果。覆写 KeepAlive 后须能读写；超出 int32_t 的计数按上下界饱和，toInt64 保留完整值。
+ID 2〔压力〕真实会话与并发。先用 INFO server 核对 Redis 8.10.3。验证 PING、连接/重连/关闭、错误密码、显式 AUTH 的成功与失败、不可用端口、错误数据库，以及经 setEndpoint 设置的含 NUL 主机被拒绝后 CLIENT ID 不变。仅给主机和端口的两个简写入口在认证实例收到 NOAUTH，在免密实例均可连接并 PING。以 HiRedisCommand 单条发送含 NUL 的 ECHO，销毁客户端后按 reply().type() 及 text() 的完整字节内容核对结果。用嵌套数组核对整数、NIL 及越界的 Missing；切换独占连接至 RESP3 后核对映射、布尔、浮点及带格式文本。覆写 KeepAlive 后须能读写；超出 int32_t 的计数按上下界饱和，toInt64 保留完整值。
   字符串、计数器及过期：逐项回读值、NUL 字节、引号、反斜杠、百分号；NX 第二次写入保留原值，检查 TTL 为 -1、缺失为 -2，以及显式有效期的范围，增减得到 10、7；批量读跳过缺失键。删除后检查本次拥有的键。
   哈希和表格：正常 HSET 写入，MULTI 中仅获 QUEUED 时不报完成，DISCARD 后 HGET 必须成功返回 NIL。另用空字符串回显及离线命令分别区分零字节字符串、缺失值和未收到回复。分别回读 hmSet 与 setHashMap 写入和覆盖后的字段值。核对字段名称以及删除后实际保留的字段和值。按列读回整张表、多字符分隔后的空列和缺失行，按内容比较。
   集合及有序集：验证成员、个数、整数分数、准确排名、按分数或下标的顺序与数量、单条和范围删除。删除后检查成员及保留项。普通字符串键上的有序集查询应返回失败值并保留服务端错误。
@@ -25,6 +25,7 @@ ID 12〔瞬时〕同一个不存在的列表，两次 BLPOP 均要求服务端�
 2026-11-23 的 Windows 实测采用 VS2013 和独立回环 Redis 8.10.3 实例。x86、x64 各运行 Debug /MDd 和 Release /MT。四种构建均通过 12/12 个用例（瞬时 9、压力 3），失败、取消、跳过均为 0。默认入口和 --all 分别跑完全量，另测 --instant、--stress、指定范围和重复 ID。用例 1、2 在认证实例分别输出 10、197 项子检查，其余用例按独立 ID 判定。无效编号返回 2，畸形数据库号或错误密码运行相应在线用例返回 1。用例 1 在连接环境变量无效时仍能离线通过。
 每组使用独立端口和密码，业务库为 DB 11，配置用例另查 DB 0、1、2。x64 Release 另以免密实例运行用例 2，196 项检查全部通过。HiRedis.cpp 的注释示例在 x64 Release 静态库和只引用公开头的 DLL 调用方中均正常完成，畸形库号返回 1。每个实例结束时由独立客户端确认 INFO keyspace 为空。
 在 x64 Release 隔离副本中，省略 auth 成功后的密码保存时，用例 9 在重连认证处返回 1；强制使用 3000 ms 读写期限时，用例 12 在短期限分支返回 1。Linux x86、x64、ARM32 硬浮点、ARM64 的库和测试程序已用临时目标工具链交叉编译链接，未执行目标程序。
+2026-12-06 发布 SDK 验证。将 HiRedis 公开头与匹配的封装库放入独立目录，业务中间静态库只包含 HiRedis/HiRedisAPI.h，最终主程序只调用中间库。Windows x86/x64 的 Debug、Release 静态调用方和 x64 Release DLL 调用方均连接认证实例并读到嵌套整数和 NIL。四种 Windows 静态构建均通过全部 12 个功能用例，在线用例 2 的 199 项子检查全部通过。对含空格的 SDK 路径连续执行 after 两次，原有 hiredis 头均被移除，第三方归档与无关文件保留；再次执行依赖准备也没有发布 hiredis 头。Linux x86、x64、ARM32、ARM64 及 macOS Intel、Apple Silicon 已用独立静态 SDK 交叉链接调用方，未运行目标程序。本次缺少性能测试数据。
 2026-11-30 平台验证。Windows x86、x64 的 Debug、Release 四种配置分别在隔离的 Redis 8.10.3 认证实例执行 --all，每种配置 12/12 通过。macOS Intel x86_64（部署目标 10.15）、Apple Silicon arm64（部署目标 11.0）均从 Windows 交叉编译链接了 Debug、Release 测试程序、HiRedis 静态库和动态库，另用 Release 公开 SDK 链接了动态库调用方。CTest 在每个 Mac 构建目录各登记一个 HiRedisTest。两种架构均待 Mac 真机执行，未取得运行结果。真机执行入口及环境见 common/AI文档/使用说明/HiRedis使用说明.txt。保活空闲时间用例在 macOS 读取 TCP_KEEPALIVE，默认和自定义值应分别等于本例配置的秒数。
 2026-11-23 的 --all 进程耗时与测试 EXE 的 SHA-256。耗时含用例 7 和 12 主动等待，仅用于识别本批功能测试。
   x86 Debug  HiRedisTestd.exe  5.255 s  e437ae7292507f0e2ce7dac9b3b3b53f52672293f9ad8f8872c0a01e5de1433e
