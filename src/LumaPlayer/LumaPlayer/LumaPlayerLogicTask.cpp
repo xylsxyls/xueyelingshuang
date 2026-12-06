@@ -10,7 +10,7 @@ m_exit(false)
 
 }
 
-void LumaPlayerLogicTask::DoTask()
+void LumaPlayerLogicTask::doTask()
 {
     if (!m_exit.load() && m_controller != nullptr)
     {
@@ -18,7 +18,7 @@ void LumaPlayerLogicTask::DoTask()
     }
 }
 
-void LumaPlayerLogicTask::StopTask()
+void LumaPlayerLogicTask::stopTask()
 {
     m_exit = true;
 }

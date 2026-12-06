@@ -1,4 +1,5 @@
-﻿#ifdef _MSC_VER
+﻿#include "LumaPlayerHelper.h"
+#ifdef _MSC_VER
 #pragma execution_character_set("utf-8")
 #endif
 #include "LumaPlayerKaraokeTask.h"
@@ -60,14 +61,14 @@ bool LumaPlayerKaraokeTask::init()
         m_done.store(false);
         m_recordingEnd100ns = -1;
         m_recordingSnapshot100ns = -1;
-        m_threadId = CTaskThreadManager::Instance().Init();
+        m_threadId = CTaskThreadManager::instance().init();
         std::shared_ptr<CTaskThread> thread =
-            CTaskThreadManager::Instance().GetThreadInterface(m_threadId);
+            CTaskThreadManager::instance().getThreadInterface(m_threadId);
         if (thread == nullptr)
         {
             if (m_threadId != 0)
             {
-                CTaskThreadManager::Instance().Uninit(m_threadId);
+                LumaPlayerHelper::retireTaskThread(m_threadId);
             }
             m_threadId = 0;
             m_done.store(true);
@@ -76,17 +77,23 @@ bool LumaPlayerKaraokeTask::init()
         /** 任务对象由麦克风槽位拥有，队列只借用而不销毁
         @param [in] task 借用的任务指针，槽位等待任务退出后才销毁
         */
-        thread->PostTask(std::shared_ptr<CTask>(this, [](CTask* task)
+        const bool accepted = thread->tryPostTaskResult(std::shared_ptr<CTask>(this, [](CTask* task)
                              {
                                  Q_UNUSED(task);
                              }),
-            1);
+            1).m_committed;
+        if (!accepted)
+        {
+            m_done.store(true);
+            uninit();
+            return false;
+        }
     }
     catch (...)
     {
         if (m_threadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(m_threadId);
+            LumaPlayerHelper::retireTaskThread(m_threadId);
         }
         m_threadId = 0;
         m_done.store(true);
@@ -101,8 +108,8 @@ void LumaPlayerKaraokeTask::uninit()
     {
         return;
     }
-    StopTask();
-    CTaskThreadManager::Instance().Uninit(m_threadId);
+    stopTask();
+    LumaPlayerHelper::retireTaskThread(m_threadId);
     m_threadId = 0;
 }
 
@@ -159,7 +166,7 @@ int32_t LumaPlayerKaraokeTask::monitorBytesPerSecond() const
     return 48000 * 2;
 }
 
-void LumaPlayerKaraokeTask::DoTask()
+void LumaPlayerKaraokeTask::doTask()
 {
     if (m_capture == nullptr || m_core == nullptr)
     {
@@ -263,7 +270,7 @@ void LumaPlayerKaraokeTask::setError(int32_t code, const char* message)
     }
 }
 
-void LumaPlayerKaraokeTask::StopTask()
+void LumaPlayerKaraokeTask::stopTask()
 {
     m_exit.store(true);
     m_wake.signal();

@@ -1,4 +1,5 @@
-﻿#ifdef _MSC_VER
+﻿#include "LumaPlayerHelper.h"
+#ifdef _MSC_VER
 #pragma execution_character_set("utf-8")
 #endif
 #include "Config.h"
@@ -56,14 +57,18 @@ int32_t LumaPlayerAudioRender::init(int32_t intervalMs)
     try
     {
         m_task = std::make_shared<LumaPlayerAudioTask>(this, intervalMs);
-        m_threadId = CTaskThreadManager::Instance().Init();
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_threadId);
+        m_threadId = CTaskThreadManager::instance().init();
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_threadId);
         if (thread == nullptr)
         {
             uninit();
             return LumaPlayerCoreCResultThreadInitFailed;
         }
-        thread->PostTask(m_task, 1);
+        if (!thread->tryPostTaskResult(m_task, 1).m_committed)
+        {
+            uninit();
+            return LumaPlayerCoreCResultCommandQueueFailed;
+        }
     }
     catch (...)
     {
@@ -77,13 +82,13 @@ void LumaPlayerAudioRender::uninit()
 {
     if (m_task != nullptr)
     {
-        m_task->StopTask();
+        m_task->stopTask();
     }
     if (m_threadId != 0)
     {
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         LOGINFO("Audio thread stopping managerId=%u", m_threadId);
-        CTaskThreadManager::Instance().Uninit(m_threadId);
+        LumaPlayerHelper::retireTaskThread(m_threadId);
         LOGINFO("Audio thread stopped managerId=%u elapsedMs=%lld", m_threadId,
             static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
         m_threadId = 0;

@@ -55,7 +55,7 @@ bool LumaPlayerKaraokeProgressView::initView(const DialogParam&)
         {
             if (m_task)
             {
-                m_task->StopTask();
+                m_task->stopTask();
             }
             cancel->setEnabled(false);
             title->setText(QStringLiteral("正在取消，请稍候"));
@@ -93,7 +93,7 @@ bool LumaPlayerKaraokeProgressView::eventFilter(QObject* object, QEvent* event)
     if (object == window() && (event->type() == QEvent::Close || (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)) &&
         m_task && !m_task->done())
     {
-        m_task->StopTask();
+        m_task->stopTask();
         event->ignore();
         return true;
     }

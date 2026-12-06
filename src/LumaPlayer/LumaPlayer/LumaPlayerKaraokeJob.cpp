@@ -1,4 +1,5 @@
-﻿#include "LumaPlayerKaraokeJob.h"
+﻿#include "LumaPlayerHelper.h"
+#include "LumaPlayerKaraokeJob.h"
 
 #include <QTemporaryDir>
 #include "Config.h"
@@ -87,10 +88,10 @@ m_end100ns(end100ns)
 
 LumaPlayerKaraokeJob::~LumaPlayerKaraokeJob()
 {
-    StopTask();
+    stopTask();
     if (m_threadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(m_threadId);
+        LumaPlayerHelper::retireTaskThread(m_threadId);
     }
     lumaPlayerCoreBackingDestroy(m_result);
 }
@@ -103,8 +104,8 @@ bool LumaPlayerKaraokeJob::start()
     }
     try
     {
-        m_threadId = CTaskThreadManager::Instance().Init();
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_threadId);
+        m_threadId = CTaskThreadManager::instance().init();
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_threadId);
         if (!thread)
         {
             return false;
@@ -112,12 +113,11 @@ bool LumaPlayerKaraokeJob::start()
         /** 工作对象由宿主拥有，队列只借用而不销毁
         @param [in] task 借用的任务指针，宿主等待任务退出后才销毁
         */
-        thread->PostTask(std::shared_ptr<CTask>(this, [](CTask* task)
+        return thread->tryPostTaskResult(std::shared_ptr<CTask>(this, [](CTask* task)
                              {
                                  Q_UNUSED(task);
                              }),
-            1);
-        return true;
+            1).m_committed;
     }
     catch (...)
     {
@@ -125,7 +125,7 @@ bool LumaPlayerKaraokeJob::start()
     }
 }
 
-void LumaPlayerKaraokeJob::DoTask()
+void LumaPlayerKaraokeJob::doTask()
 {
     try
     {
@@ -258,7 +258,7 @@ void LumaPlayerKaraokeJob::exportRecording()
     m_success = true;
 }
 
-void LumaPlayerKaraokeJob::StopTask()
+void LumaPlayerKaraokeJob::stopTask()
 {
     m_cancel.store(true);
 }

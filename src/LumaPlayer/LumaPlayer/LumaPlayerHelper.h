@@ -11,6 +11,12 @@ class QPainter;
 class LumaPlayerHelper
 {
 public:
+    /** 生命周期owner停止并回收线程，管理器暂忙时保留借用对象直到真实完成
+    只在后台生命周期线程或事件循环结束后的最终析构调用；不得在目标线程自身调用。
+    @param [in] threadId 管理器线程编号，0无需处理
+    */
+    static void retireTaskThread(uint32_t threadId);
+
     /** 在Qt及系统文件框启动前优先选择EXE同目录完整私有CRT，无私有文件时使用系统CRT
     @return Windows加载错误码，0表示成功或非Windows无需准备；仅主线程启动时调用
     */

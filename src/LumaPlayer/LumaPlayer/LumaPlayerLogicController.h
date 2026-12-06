@@ -6,6 +6,7 @@
 #include <deque>
 #include <mutex>
 #include <memory>
+#include <vector>
 class CTask;
 
 /** 每播放器独立逻辑控制器；Qt对象只发送信号，不从后台操作窗口
@@ -110,6 +111,10 @@ private:
     */
     void complete(const LumaPlayerCoreCCompletion& completion);
 
+    /** 在逻辑线程取走本轮至多一个容量的完成结果，业务处理不持收件箱锁
+    */
+    void drainCompletions();
+
     /** 按当前状态发送GUI呈现
     @param [in] type 呈现种类
     @param [in] error 错误码
@@ -136,6 +141,14 @@ private:
     void finishReset();
 
 private:
+    // 回调收件箱容量同时限制Core在途数，完成发布不再分配队列节点
+    static const size_t kCompletionCapacity = 256;
+    // 固定容量完成结果槽
+    std::vector<LumaPlayerCoreCCompletion> m_completionSlots;
+    // 下一个可消费完成结果索引
+    std::atomic<uint64_t> m_completionRead;
+    // Core唯一完成派发线程发布的写序号，release/acquire交付固定槽
+    std::atomic<uint64_t> m_completionWritten;
     // 外层拥有Core
     LumaPlayerCoreBridge* m_core;
     // 保护提交入口及线程ID
@@ -146,8 +159,12 @@ private:
     uint32_t m_lifecycleThreadId;
     // 正在关闭，不接受新的业务动作
     std::atomic<bool> m_closing;
+    // 最多一个待执行快照任务，避免定时器积压和反复扫描取消
+    std::atomic<bool> m_pollPending;
     // 初始化是否完成，仅逻辑线程读写
     bool m_ready;
+    // 生命周期线程发布初始化结果，-1表示尚无结果，逻辑线程取走
+    std::atomic<int32_t> m_initializationResult;
     // 请求编号
     uint64_t m_nextRequestId;
     // 已接受请求参数，真实结果到达后移除

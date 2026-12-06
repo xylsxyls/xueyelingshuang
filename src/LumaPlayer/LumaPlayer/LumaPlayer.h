@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "LumaPlayerAudioRender.h"
 #include "LumaPlayerVideoRender.h"
+#include "LumaPlayerCaptureJob.h"
+#include "LumaPlayerAccount.h"
 #include "LumaPlayerCoreBridge.h"
 #include "LumaPlayerLogicController.h"
 #include "LumaPlayerMicrophoneCapture.h"
@@ -20,6 +22,7 @@
 #include <stdint.h>
 
 class QPainter;
+class LumaPlayerAccountSession;
 
 /** 窗口命中区域，用于自绘按钮、拖动、缩放和进度条交互
 */
@@ -58,7 +61,13 @@ enum HitArea
     // 上浮框中打开或收起麦克风控制面板的按钮
     HitMicrophoneButton,
     // 麦克风控制面板区域
-    HitMicrophonePopup
+    HitMicrophonePopup,
+    // 标题栏账号入口，与网络任务通信，不阻塞GUI。
+    HitAccountButton,
+    // 标题栏独立VIP充值入口
+    HitRechargeButton,
+    // 录屏、截帧和源视频区域导出入口
+    HitCaptureButton
 };
 
 /** 手动调整窗口大小时命中的边缘
@@ -87,7 +96,7 @@ public:
     @param [in] debugEnabled true表示命令行带debug参数，需要输出详细日志
     @param [in] parent 父窗口，顶层播放器通常为空
     */
-    explicit LumaPlayer(bool debugEnabled = false, QWidget* parent = nullptr);
+    explicit LumaPlayer(bool debugEnabled = false, QWidget* parent = nullptr, LumaPlayerAccountSession* account = nullptr);
 
     /** 析构函数会停止Core并释放Qt音频设备
     */
@@ -131,6 +140,60 @@ public:
     @param [in] event Qt事件，借用至事件处理返回，不保留指针
     */
     void microphonePanelKey(QKeyEvent* event);
+
+private:
+    /** 打开DialogManager设置面板；已有任务时请求结束
+    */
+    void openCapture();
+
+    /** 主线程定时查询已发布结果，倒计时结束后投递录制
+    */
+    void pollCapture();
+
+    /** 绘制入口、倒计时和任务状态
+    @param [in] painter 当前GUI绘制器
+    */
+    void paintCapture(QPainter& painter);
+
+    /** 取得标题栏捕获按钮区域
+    @return 窗口坐标矩形
+    */
+    QRect captureButtonRect() const;
+
+    /** 提交独立媒体任务，不等待执行
+    @param [in] task 输入已冻结的任务
+    @param [out] id 所属线程，收尾前必须保留
+    @return 是否接纳
+    */
+    bool submitCapture(const std::shared_ptr<LumaPlayerCaptureJob>& task, uint32_t& id);
+
+    /** 只在任务发布完成后收尾线程，暂忙时留待下一周期
+    @param [in] task 已提交任务
+    @param [in,out] id 成功收尾后清零
+    @return 是否收尾完成
+    */
+    bool reapCapture(const std::shared_ptr<LumaPlayerCaptureJob>& task, uint32_t& id);
+
+    // 已提交的媒体任务
+    std::shared_ptr<LumaPlayerCaptureJob> m_captureTask;
+    // 后台音频设备枚举任务
+    std::shared_ptr<LumaPlayerCaptureJob> m_captureDevices;
+    // 倒计时中的录屏任务，尚未提交
+    std::shared_ptr<LumaPlayerCaptureJob> m_capturePending;
+    // 媒体任务线程ID
+    uint32_t m_captureThread;
+    // 枚举任务线程ID
+    uint32_t m_captureDeviceThread;
+    // 倒计时截止单调毫秒
+    int64_t m_captureStartMs;
+    // 完成提示截止单调毫秒
+    int64_t m_captureNoticeUntil;
+    // 捕获任务完成提示
+    QString m_captureNotice;
+    // 收尾后继续关闭播放器
+    bool m_captureClosePending;
+    // 保存窗口会运行嵌套事件循环，期间禁止重复收尾或关闭宿主
+    bool m_captureSelectingPath;
 
 protected:
     /** 仅过滤本窗口输入，处理模态隔离及窗口外点击收起
@@ -751,6 +814,8 @@ private:
     LumaPlayerCoreCBacking m_karaokeBacking;
     // 本轮K歌来源视频路径
     QString m_karaokeSource;
+    // 最近经Core确认打开的文件路径，截取不能使用尚未生效的新路径
+    QString m_captureSource;
     // 背景音升降调半音数，默认零
     int32_t m_karaokePitchSemitones;
     // 最近K歌状态提示文本
@@ -958,4 +1023,27 @@ private:
     bool m_cancelClickToggle;
     // 离开普通窗口前保存的最新位置和尺寸，最大化/全屏切换不能覆盖
     QRect m_normalWindowGeometry;
+private:
+    /** 取得账号入口绘制及命中共用矩形
+    @return 标题栏逻辑像素矩形
+    */
+    QRect accountButtonRect() const;
+
+    /** 取得充值入口矩形，与绘制和命中共用
+    @return 标题栏逻辑像素矩形
+    */
+    QRect rechargeButtonRect() const;
+
+    /** 通过DialogManager打开账户或充值页，未认证先引导登录
+    @param [in] recharge 是否进入充值；默认账户管理
+    */
+    void showAccountDialog(bool recharge = false);
+
+private:
+    // main持有的账户会话，晚于播放器析构
+    LumaPlayerAccountSession* m_accountSession;
+    // 最近已绘制的账户快照修订
+    uint64_t m_accountRevision;
+    // GUI独占的一致账号展示快照，仅版本变化时刷新
+    LumaPlayerAccountState m_accountDisplay;
 };

@@ -1,4 +1,5 @@
-﻿#include "LumaPlayerLogicController.h"
+﻿#include "LumaPlayerHelper.h"
+#include "LumaPlayerLogicController.h"
 #include "LumaPlayerLogicTask.h"
 #include "LumaPlayerLoadTask.h"
 #include "LumaPlayerViewTask.h"
@@ -15,11 +16,16 @@
 #include <chrono>
 
 LumaPlayerLogicController::LumaPlayerLogicController(LumaPlayerCoreBridge* core) :
+m_completionSlots(kCompletionCapacity),
+m_completionRead(0),
+m_completionWritten(0),
 m_core(core),
 m_logicThreadId(0),
 m_lifecycleThreadId(0),
 m_closing(false),
+m_pollPending(false),
 m_ready(false),
+m_initializationResult(-1),
 m_nextRequestId(0),
 m_seekRequest(0),
 m_seekTarget(0),
@@ -52,12 +58,12 @@ LumaPlayerLogicController::~LumaPlayerLogicController()
     m_closing.store(true);
     if (m_lifecycleThreadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(m_lifecycleThreadId);
+        LumaPlayerHelper::retireTaskThread(m_lifecycleThreadId);
         m_lifecycleThreadId = 0;
     }
     if (m_logicThreadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(m_logicThreadId);
+        LumaPlayerHelper::retireTaskThread(m_logicThreadId);
         m_logicThreadId = 0;
     }
     // 所有生产者停止之后才允许销毁本QObject和借用的Bridge
@@ -69,15 +75,14 @@ bool LumaPlayerLogicController::init()
 {
     try
     {
-        m_logicThreadId = CTaskThreadManager::Instance().Init();
-        m_lifecycleThreadId = CTaskThreadManager::Instance().Init();
-        std::shared_ptr<CTaskThread> lifecycle = CTaskThreadManager::Instance().GetThreadInterface(m_lifecycleThreadId);
+        m_logicThreadId = CTaskThreadManager::instance().init();
+        m_lifecycleThreadId = CTaskThreadManager::instance().init();
+        std::shared_ptr<CTaskThread> lifecycle = CTaskThreadManager::instance().getThreadInterface(m_lifecycleThreadId);
         if (m_logicThreadId == 0 || lifecycle == nullptr)
         {
             return false;
         }
-        lifecycle->PostTask(std::make_shared<LumaPlayerLifecycleTask>(this, false), 1);
-        return true;
+        return lifecycle->tryPostTaskResult(std::make_shared<LumaPlayerLifecycleTask>(this, false), 1).m_committed;
     }
     catch (...)
     {
@@ -94,13 +99,12 @@ bool LumaPlayerLogicController::submitCleanup(const std::shared_ptr<CTask>& task
     }
     try
     {
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_lifecycleThreadId);
-        if (!thread || thread->GetWaitTaskCount() >= g_config.m_logicQueueLimit)
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_lifecycleThreadId);
+        if (!thread || thread->getWaitTaskCount() >= g_config.m_logicQueueLimit)
         {
             return false;
         }
-        thread->PostTask(task, 1);
-        return true;
+        return thread->tryPostTaskResult(task, 1).m_committed;
     }
     catch (...)
     {
@@ -115,18 +119,18 @@ bool LumaPlayerLogicController::submit(const LumaPlayerLogicAction& action)
     {
         return false;
     }
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_logicThreadId);
+    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_logicThreadId);
     if (thread == nullptr)
     {
         return false;
     }
     try
     {
-        if (action.m_type == LumaActionPoll)
+        if (action.m_type == LumaActionPoll && m_pollPending.load())
         {
-            thread->StopTask(4000 + static_cast<int32_t>(LumaActionPoll));
+            return true;
         }
-        if (thread->GetWaitTaskCount() >= g_config.m_logicQueueLimit &&
+        if (thread->getWaitTaskCount() >= g_config.m_logicQueueLimit &&
             action.m_type != LumaActionCompleted && action.m_type != LumaActionShutdown)
         {
             LOGWARNING("Logic queue full, action=%d", static_cast<int32_t>(action.m_type));
@@ -159,7 +163,8 @@ bool LumaPlayerLogicController::submit(const LumaPlayerLogicAction& action)
             task = std::make_shared<LumaPlayerPlaybackTask>(this, action);
         }
         else if (action.m_type == LumaActionWindowApplied || action.m_type == LumaActionHelpClose ||
-            action.m_type == LumaActionHelp || action.m_type == LumaActionMinimize ||
+            action.m_type == LumaActionHelp || action.m_type == LumaActionAccount || action.m_type == LumaActionRecharge ||
+            action.m_type == LumaActionMinimize ||
             action.m_type == LumaActionMaximize || action.m_type == LumaActionFullscreen ||
             action.m_type == LumaActionExitFullscreen ||
             action.m_type == LumaActionViewport || action.m_type == LumaActionPin)
@@ -174,14 +179,33 @@ bool LumaPlayerLogicController::submit(const LumaPlayerLogicAction& action)
         {
             m_closing.store(true);
         }
-        thread->PostTask(task, 1);
-        return true;
+        if (action.m_type == LumaActionPoll)
+        {
+            m_pollPending.store(true);
+        }
+        const bool accepted = thread->tryPostTaskResult(task, 1).m_committed;
+        if (!accepted)
+        {
+            if (action.m_type == LumaActionPoll)
+            {
+                m_pollPending.store(false);
+            }
+            if (action.m_type == LumaActionShutdown)
+            {
+                m_closing.store(false);
+            }
+        }
+        return accepted;
     }
     catch (...)
     {
         if (action.m_type == LumaActionShutdown)
         {
             m_closing.store(false);
+        }
+        if (action.m_type == LumaActionPoll)
+        {
+            m_pollPending.store(false);
         }
         LOGERROR("Logic task submission failed, action=%d", static_cast<int32_t>(action.m_type));
         return false;
@@ -203,7 +227,7 @@ void LumaPlayerLogicController::publish(LumaPlayerActionType type, int32_t error
 
 uint64_t LumaPlayerLogicController::submitCore(const LumaPlayerLogicAction& action)
 {
-    if (m_pending.size() >= static_cast<size_t>(g_config.m_corePendingLimit))
+    if (m_pending.size() >= static_cast<size_t>(g_config.m_corePendingLimit) || m_pending.size() >= kCompletionCapacity)
     {
         publish(LumaActionCompleted, LumaPlayerCoreCResultCommandQueueFailed, 0,
             action.m_operation, action.m_point, action.m_revision);
@@ -267,10 +291,40 @@ void LumaPlayerLogicController::coreCompleted(const LumaPlayerCoreCCompletion* c
     {
         return;
     }
+    if (controller->m_closing.load())
+    {
+        return;
+    }
+    // Core回调由PlayerCompletionTask串行派发；销毁时先停生产者，逻辑线程唯一消费。
+    const uint64_t written = controller->m_completionWritten.load(std::memory_order_relaxed);
+    const uint64_t read = controller->m_completionRead.load(std::memory_order_acquire);
+    if (written - read >= kCompletionCapacity)
+    {
+        LOGERROR("Core completion contract violated: inbox capacity exceeded");
+        return;
+    }
+    controller->m_completionSlots[written % kCompletionCapacity] = *completion;
+    controller->m_completionWritten.store(written + 1, std::memory_order_release);
     LumaPlayerLogicAction action;
-    action.m_type = LumaActionCompleted;
-    action.m_completion = *completion;
+    action.m_type = LumaActionPoll;
+    // 唤醒投递失败也不丢结果；下一次UI定时轮询继续消费同一收件箱。
     controller->submit(action);
+}
+
+void LumaPlayerLogicController::drainCompletions()
+{
+    for (size_t count = 0; count < kCompletionCapacity; ++count)
+    {
+        LumaPlayerCoreCCompletion completion = {};
+        const uint64_t read = m_completionRead.load(std::memory_order_relaxed);
+        if (read == m_completionWritten.load(std::memory_order_acquire))
+        {
+            break;
+        }
+        completion = m_completionSlots[read % kCompletionCapacity];
+        m_completionRead.store(read + 1, std::memory_order_release);
+        complete(completion);
+    }
 }
 
 void LumaPlayerLogicController::finishReset()
@@ -401,6 +455,7 @@ void LumaPlayerLogicController::complete(const LumaPlayerCoreCCompletion& comple
     }
     if (completion.m_operation == LumaPlayerCoreCOperationOpen && success)
     {
+        m_state.m_sourcePath = action.m_path;
         m_state.m_zoom = 100;
         m_state.m_pan = QPointF(0, 0);
         m_state.m_dirty = false;
@@ -420,18 +475,26 @@ void LumaPlayerLogicController::complete(const LumaPlayerCoreCCompletion& comple
 
 void LumaPlayerLogicController::execute(const LumaPlayerLogicAction& action)
 {
+    if (action.m_type == LumaActionPoll)
+    {
+        m_pollPending.store(false);
+    }
     try
     {
         if (action.m_type == LumaActionShutdown)
         {
-            std::shared_ptr<CTaskThread> lifecycle = CTaskThreadManager::Instance().GetThreadInterface(m_lifecycleThreadId);
+            std::shared_ptr<CTaskThread> lifecycle = CTaskThreadManager::instance().getThreadInterface(m_lifecycleThreadId);
             if (lifecycle == nullptr)
             {
                 m_closing.store(false);
                 publish(LumaActionShutdown, LumaPlayerCoreCResultThreadUnavailable);
                 return;
             }
-            lifecycle->PostTask(std::make_shared<LumaPlayerLifecycleTask>(this, true), 1);
+            if (!lifecycle->tryPostTaskResult(std::make_shared<LumaPlayerLifecycleTask>(this, true), 1).m_committed)
+            {
+                m_closing.store(false);
+                publish(LumaActionShutdown, LumaPlayerCoreCResultThreadUnavailable);
+            }
             return;
         }
         if (m_closing.load())
@@ -459,12 +522,24 @@ void LumaPlayerLogicController::execute(const LumaPlayerLogicAction& action)
             return;
         }
 
+        if (action.m_type == LumaActionPoll)
+        {
+            const int32_t initialized = m_initializationResult.exchange(-1, std::memory_order_acq_rel);
+            if (initialized != -1)
+            {
+                LumaPlayerLogicAction ready;
+                ready.m_type = LumaActionInitialized;
+                ready.m_value = initialized;
+                execute(ready);
+            }
+        }
         if (!m_ready)
         {
             return;
         }
         if (action.m_type == LumaActionPoll)
         {
+            drainCompletions();
             m_state.m_snapshot = m_core->snapshot();
             publish(LumaActionPoll);
             return;
@@ -515,6 +590,7 @@ void LumaPlayerLogicController::executeLoad(const LumaPlayerLogicAction& action)
             m_dragCommitRequest = 0;
             m_dragDeferred.clear();
             ++m_state.m_mediaGeneration;
+            m_state.m_sourcePath.clear();
             m_seekRequest = 0;
             m_rateRequest = 0;
             m_playRequest = 0;
@@ -528,7 +604,8 @@ void LumaPlayerLogicController::executeLoad(const LumaPlayerLogicAction& action)
     {
         LOGERROR("Business task failed, action=%d", static_cast<int32_t>(action.m_type));
         publish(LumaActionCompleted, LumaPlayerCoreCResultInternalError, 0,
-            action.m_operation, action.m_point, action.m_revision);
+            action.m_type == LumaActionLoad ? LumaPlayerCoreCOperationOpen : action.m_operation,
+            action.m_point, action.m_revision);
     }
 }
 
@@ -713,7 +790,8 @@ void LumaPlayerLogicController::executeWindow(const LumaPlayerLogicAction& actio
             publish(LumaActionHelpClose, 0, action.m_revision);
             return;
         }
-        if (action.m_type == LumaActionHelp || action.m_type == LumaActionMinimize ||
+        if (action.m_type == LumaActionHelp || action.m_type == LumaActionAccount || action.m_type == LumaActionRecharge ||
+            action.m_type == LumaActionMinimize ||
             action.m_type == LumaActionMaximize || action.m_type == LumaActionFullscreen ||
             action.m_type == LumaActionExitFullscreen)
         {
@@ -826,8 +904,9 @@ void LumaPlayerLogicController::executeLifecycle(bool shutdown, const std::atomi
             result = LumaPlayerCoreCResultInternalError;
         }
         LumaPlayerLogicAction initialized;
-        initialized.m_type = LumaActionInitialized;
-        initialized.m_value = result;
+        m_initializationResult.store(result, std::memory_order_release);
+        initialized.m_type = LumaActionPoll;
+        // 唤醒失败不丢结果；下一次GUI轮询继续收取初始化状态。
         submit(initialized);
         return;
     }
@@ -841,7 +920,7 @@ void LumaPlayerLogicController::executeLifecycle(bool shutdown, const std::atomi
     LOGINFO("Shutdown begin logicThread=%u lifecycleThread=%u", logicId, m_lifecycleThreadId);
     if (logicId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(logicId);
+        LumaPlayerHelper::retireTaskThread(logicId);
     }
     LOGINFO("Shutdown logic complete elapsedMs=%lld, Core begin", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
     m_core->uninit();

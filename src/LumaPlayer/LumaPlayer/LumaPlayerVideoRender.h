@@ -5,9 +5,25 @@
 #include "LumaPlayerCore/LumaPlayerCoreAPI.h"
 
 #include <QImage>
-#include <QMutex>
+#include "LockFreeHashMap/LockFreeHashMapAPI.h"
+#include <atomic>
 #include <QSize>
 #include <memory>
+class LumaPlayerFrameTask;
+
+/** 一次发布的原图及时间边界，发布后不可变
+*/
+struct LumaPlayerVideoFrameSnapshot
+{
+    // 拥有像素的图像，GUI只做隐式共享引用
+    QImage m_image;
+    // 帧起点，单位100纳秒
+    int64_t m_start;
+    // 帧终点，单位100纳秒
+    int64_t m_end;
+    // 帧发布序号
+    uint64_t m_serial;
+};
 
 /** Qt桌面端视频渲染器，接收Core的BGRA帧并缓存给窗口绘制
 */
@@ -17,6 +33,26 @@ public:
     /** 构造一个空视频渲染器
     */
     LumaPlayerVideoRender();
+
+    /** 正常由Core关闭设备后析构；兜底等待缩放任务停止
+    */
+    ~LumaPlayerVideoRender();
+
+    /** 请求后台缩放尺寸并取得最近完成的显示帧
+    @param [in] target 绘制区域尺寸，不修改原帧
+    @return 显示帧，尚未完成时为空
+    */
+    QImage displayFrame(const QSize& target);
+
+    /** 查询显示帧更新版本
+    @return 后台完成版本，无工作者时为0
+    */
+    uint64_t displayRevision() const;
+
+    /** 借用最近完成的显示帧对应的原像素
+    @return 供截帧使用的不可变原图
+    */
+    QImage displayedSource() const;
 
     /** 记录Core通知的视频尺寸并清空旧帧
     @param [in] format 外部输出设备需要的格式
@@ -54,16 +90,22 @@ public:
     QSize videoSize() const;
 
 private:
-    // 保护图像和尺寸，Core工作线程与GUI线程会同时访问
-    std::unique_ptr<QMutex> m_mutex;
-    // 最近一帧ARGB图像，GUI线程按需复制
-    QImage m_image;
-    // 当前视频原始尺寸
-    QSize m_videoSize;
-    // 最近一帧起始时间，单位100纳秒
-    int64_t m_frameStart100ns;
-    // 最近一帧结束边界，单位100纳秒
-    int64_t m_frameEnd100ns;
-    // 最近一帧更新序号，每次新帧或关闭视频时递增
-    uint64_t m_frameSerial;
+    // 单键发布缩放任务，生命周期线程写，GUI和渲染只借用强引用
+    LockFreeHashMap<int, std::shared_ptr<LumaPlayerFrameTask>> m_scaleTasks;
+    // 单键发布不可变帧，图像和时间一起更新
+    LockFreeHashMap<int, std::shared_ptr<const LumaPlayerVideoFrameSnapshot>> m_frames;
+    // 构造时冻结的池初始化结果，失败不启动渲染
+    bool m_ready;
+    // 生命周期线程保留强引用，关闭不依赖并发查表能否成功
+    std::shared_ptr<LumaPlayerFrameTask> m_ownedScaleTask;
+    // Core生命周期线程独占，open/render/close须由Core串行协调
+    uint32_t m_scaleThread;
+    // 最近一次GUI绘制使用的任务，后台不得修改
+    std::shared_ptr<LumaPlayerFrameTask> m_presentedTask;
+    // GUI独占的已显示原图，截图不读取未显示输入
+    QImage m_presentedSource;
+    // 原图宽高打包发布，关闭归零
+    std::atomic<uint64_t> m_videoSize;
+    // 新帧或关闭时递增的版本
+    std::atomic<uint64_t> m_frameSerial;
 };

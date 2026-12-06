@@ -20,11 +20,11 @@ public:
 
     /** 运行Qt事件处理和音频队列服务，退出前销毁设备
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 请求退出并唤醒等待
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     // 借用的音频渲染器

@@ -51,11 +51,11 @@ public:
 
     /** 执行当前任务的处理步骤，完成状态由实现发布
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 发布任务取消或退出请求，不代表执行线程已退出
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
     /** 读取任务完成标记，完成后才能读取结果数据
     @return true表示任务已退出处理并发布结果

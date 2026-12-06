@@ -16,7 +16,7 @@ m_exit(false)
 
 }
 
-void LumaPlayerAudioTask::DoTask()
+void LumaPlayerAudioTask::doTask()
 {
     if (m_exit.load())
     {
@@ -44,7 +44,7 @@ void LumaPlayerAudioTask::DoTask()
     m_render->shutdownInAudioThread();
 }
 
-void LumaPlayerAudioTask::StopTask()
+void LumaPlayerAudioTask::stopTask()
 {
     m_exit = true;
     m_wake.signal();

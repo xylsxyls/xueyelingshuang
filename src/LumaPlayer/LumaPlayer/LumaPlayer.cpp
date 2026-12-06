@@ -13,6 +13,7 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include "LumaPlayerHelper.h"
 #include "LumaPlayerHelpView.h"
+#include "LumaPlayerAccountView.h"
 #include "DialogManager/DialogManagerAPI.h"
 
 #include "LogManager/LogManagerAPI.h"
@@ -41,8 +42,14 @@
 #include <limits>
 #include <vector>
 
-LumaPlayer::LumaPlayer(bool debugEnabled, QWidget* parent) :
+LumaPlayer::LumaPlayer(bool debugEnabled, QWidget* parent, LumaPlayerAccountSession* account) :
 Widget(parent),
+m_captureThread(0),
+m_captureDeviceThread(0),
+m_captureStartMs(0),
+m_captureNoticeUntil(0),
+m_captureClosePending(false),
+m_captureSelectingPath(false),
 m_volumePercent(100),
 m_appliedVolumePercent(100),
 m_restoreVolumePercent(100),
@@ -133,13 +140,31 @@ m_loopMoveKey(0),
 m_loopMoveRepeating(false),
 m_pendingLoopMovePoint(-1),
 m_cancelClickToggle(false),
-m_normalWindowGeometry()
+m_normalWindowGeometry(),
+m_accountSession(account),
+m_accountRevision(0)
 {
     init(debugEnabled);
 }
 
 LumaPlayer::~LumaPlayer()
 {
+    if (m_captureTask)
+    {
+        m_captureTask->stopTask();
+    }
+    if (m_captureDevices)
+    {
+        m_captureDevices->stopTask();
+    }
+    if (m_captureThread != 0)
+    {
+        LumaPlayerHelper::retireTaskThread(m_captureThread);
+    }
+    if (m_captureDeviceThread != 0)
+    {
+        LumaPlayerHelper::retireTaskThread(m_captureDeviceThread);
+    }
     qApp->removeEventFilter(this);
     m_uiTimer.stop();
     m_clickTimer.stop();
@@ -201,6 +226,7 @@ void LumaPlayer::paintEvent(QPaintEvent* event)
     paintBottomOverlay(painter);
     paintVolume(painter, true);
     paintZoomTip(painter);
+    paintCapture(painter);
 }
 
 void LumaPlayer::resizeEvent(QResizeEvent* event)
@@ -350,6 +376,10 @@ void LumaPlayer::mouseMoveEvent(QMouseEvent* event)
     else if (m_hoverArea == HitPinButton)
     {
         tooltip = m_pinned ? g_config.m_unpinText : g_config.m_pinText;
+    }
+    else if (m_hoverArea == HitCaptureButton)
+    {
+        tooltip = g_config.m_captureTitle;
     }
     else if (m_hoverArea == HitHelpButton)
     {
@@ -595,6 +625,10 @@ void LumaPlayer::mouseReleaseEvent(QMouseEvent* event)
     {
         openFileDialog();
     }
+    else if (m_pressArea == HitCaptureButton && releaseArea == HitCaptureButton)
+    {
+        openCapture();
+    }
     else if (m_pressArea == HitResetButton && releaseArea == HitResetButton && m_resetEnabled)
     {
         postAction(LumaActionReset);
@@ -602,6 +636,14 @@ void LumaPlayer::mouseReleaseEvent(QMouseEvent* event)
     else if (m_pressArea == HitPinButton && releaseArea == HitPinButton)
     {
         postAction(LumaActionPin);
+    }
+    else if (m_pressArea == HitAccountButton && releaseArea == HitAccountButton)
+    {
+        postAction(LumaActionAccount);
+    }
+    else if (m_pressArea == HitRechargeButton && releaseArea == HitRechargeButton)
+    {
+        postAction(LumaActionRecharge);
     }
     else if (m_pressArea == HitHelpButton && releaseArea == HitHelpButton)
     {
@@ -882,6 +924,17 @@ void LumaPlayer::leaveEvent(QEvent* event)
 
 void LumaPlayer::onUiTimer()
 {
+    pollCapture();
+    if (m_accountSession != nullptr)
+    {
+        const uint64_t revision = m_accountSession->task()->revision();
+        if (revision != m_accountRevision)
+        {
+            m_accountDisplay = m_accountSession->task()->snapshot();
+            m_accountRevision = m_accountDisplay.m_revision;
+            update(accountButtonRect().united(rechargeButtonRect()));
+        }
+    }
     syncMicrophonePanel();
     if (m_isDraggingProgress)
     {
@@ -889,6 +942,9 @@ void LumaPlayer::onUiTimer()
     }
     const LumaPlayerCoreCSnapshot previous = m_snapshot;
     const uint64_t previousFrame = m_cachedFrameSerial;
+    const uint64_t displayRevision = m_videoRender.displayRevision();
+    const bool displayChanged = displayRevision != m_scaledFrameSourceKey;
+    m_scaledFrameSourceKey = displayRevision;
     const bool previousDragPosition = m_hasDragPosition;
     const int32_t previousHover = m_hoverLoopPoint;
     const QString previousMicrophoneStatus = currentMicrophone().m_status;
@@ -1015,7 +1071,7 @@ void LumaPlayer::onUiTimer()
         previous.m_duration100ns != m_snapshot.m_duration100ns || previous.m_ratePermille != m_snapshot.m_ratePermille ||
         previous.m_hasLoopA != m_snapshot.m_hasLoopA || previous.m_hasLoopB != m_snapshot.m_hasLoopB ||
         previous.m_loopAStart100ns != m_snapshot.m_loopAStart100ns || previous.m_loopBEnd100ns != m_snapshot.m_loopBEnd100ns ||
-        previousFrame != m_cachedFrameSerial || previousDragPosition != m_hasDragPosition || previousHover != m_hoverLoopPoint ||
+        displayChanged || previousFrame != m_cachedFrameSerial || previousDragPosition != m_hasDragPosition || previousHover != m_hoverLoopPoint ||
         centerTip != m_lastCenterTipVisible || zoomTip != m_lastZoomTipVisible ||
         previousMicrophoneStatus != currentMicrophone().m_status;
     m_lastCenterTipVisible = centerTip;
@@ -1076,8 +1132,15 @@ void LumaPlayer::loadMedia(const QString& filePath)
     lumaPlayerCoreBackingDestroy(m_karaokeBacking);
     m_karaokeBacking = nullptr;
     m_vocalRemovalEnabled = false;
-    m_karaokeSource = filePath;
-    m_logic.submit(action);
+    if (m_logic.submit(action))
+    {
+        m_karaokeSource = filePath;
+        m_pendingMediaLoad = true;
+    }
+    else
+    {
+        LOGWARNING("Load request rejected before acceptance");
+    }
 }
 
 void LumaPlayer::fitWindowToMedia()
@@ -1438,6 +1501,15 @@ HitArea LumaPlayer::hitTest(const QPoint& point) const
     }
     if (m_topVisibleHeight > 0)
     {
+        if (captureButtonRect().contains(point))
+        {
+            return HitCaptureButton;
+        }
+        if (accountButtonRect().contains(point)) { return HitAccountButton; }
+        if (rechargeButtonRect().contains(point))
+        {
+            return HitRechargeButton;
+        }
         if (resetButtonRect().contains(point))
         {
             return m_resetEnabled ? HitResetButton : HitNone;
@@ -1790,26 +1862,11 @@ void LumaPlayer::paintVideo(QPainter& painter)
     QRect drawRect = videoDrawRect();
     if (!m_cachedFrame.isNull() && drawRect.isValid())
     {
-        if (drawRect.width() < m_cachedFrame.width() && drawRect.height() < m_cachedFrame.height())
+        const QImage display = m_videoRender.displayFrame(drawRect.size());
+        if (!display.isNull())
         {
-            // 缩小采用面积采样，避免仅用双线性绘制时细节混叠；平移不改变缓存
-            if (m_scaledFrameSourceKey != m_cachedFrame.cacheKey() || m_scaledFrame.size() != drawRect.size())
-            {
-                m_scaledFrame = m_cachedFrame.scaled(drawRect.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                m_scaledFrameSourceKey = m_cachedFrame.cacheKey();
-            }
-            if (!m_scaledFrame.isNull())
-            {
-                painter.drawImage(drawRect.topLeft(), m_scaledFrame);
-                return;
-            }
+            painter.drawImage(drawRect, display);
         }
-        else
-        {
-            m_scaledFrame = QImage();
-            m_scaledFrameSourceKey = 0;
-        }
-        painter.drawImage(drawRect, m_cachedFrame);
         return;
     }
     if (!m_hasMedia)
@@ -1856,11 +1913,19 @@ void LumaPlayer::paintTopOverlay(QPainter& painter)
     windowIcon().paint(&painter, titleIconRect());
     paintTitleButton(painter, loadButtonRect(), HitLoadButton);
     paintTitleButton(painter, resetButtonRect(), HitResetButton);
+    paintTitleButton(painter, captureButtonRect(), HitCaptureButton);
     paintTitleButton(painter, pinButtonRect(), HitPinButton);
     paintTitleButton(painter, helpButtonRect(), HitHelpButton);
     paintTitleButton(painter, minimizeButtonRect(), HitMinButton);
     paintTitleButton(painter, maximizeButtonRect(), HitMaxButton);
     paintTitleButton(painter, closeButtonRect(), HitCloseButton);
+    const LumaPlayerAccountState& account = m_accountDisplay;
+    painter.setPen(g_config.m_textColor);
+    const QString accountText = account.m_category == 0 ? g_config.m_accountEntry :
+        QString::fromStdWString(CStringManager::Format(g_config.m_accountVip.toStdWString().c_str(), account.m_level));
+    painter.drawText(accountButtonRect(), Qt::AlignCenter, accountText);
+    painter.setPen(g_config.m_themeColor);
+    painter.drawText(rechargeButtonRect(), Qt::AlignCenter, g_config.m_rechargeEntry);
     painter.restore();
 }
 
@@ -2518,6 +2583,10 @@ void LumaPlayer::paintTitleButton(QPainter& painter, const QRect& rect, HitArea 
     const bool blue = hitArea == HitHelpButton || (hitArea == HitPinButton && m_pinned);
     QPen pen(!enabled ? g_config.m_disabledColor : blue ? g_config.m_themeColor
                                                         : g_config.m_iconColor);
+    if (hitArea == HitCaptureButton && (m_capturePending || m_captureTask))
+    {
+        pen.setColor(g_config.m_captureActiveColor);
+    }
     pen.setWidthF(g_config.m_iconStroke);
     pen.setCapStyle(Qt::RoundCap);
     pen.setJoinStyle(Qt::RoundJoin);
@@ -2529,6 +2598,10 @@ void LumaPlayer::paintTitleButton(QPainter& painter, const QRect& rect, HitArea 
     if (hitArea == HitResetButton)
     {
         path = &g_config.m_resetIcon;
+    }
+    else if (hitArea == HitCaptureButton)
+    {
+        path = &g_config.m_captureIcon;
     }
     else if (hitArea == HitHelpButton)
     {
@@ -2640,6 +2713,20 @@ void LumaPlayer::postAction(LumaPlayerActionType type, int64_t value, int32_t po
     }
     if (type == LumaActionShutdown)
     {
+        m_capturePending.reset();
+        if (m_captureTask || m_captureDevices || m_captureSelectingPath)
+        {
+            m_captureClosePending = true;
+            if (m_captureTask)
+            {
+                m_captureTask->stopTask();
+            }
+            if (m_captureDevices)
+            {
+                m_captureDevices->stopTask();
+            }
+            return;
+        }
         if ((m_karaokeRecording || m_karaokeSessionStarted) && !finishKaraokeSession())
         {
             return;
@@ -3326,7 +3413,11 @@ void LumaPlayer::toggleVocalRemoval()
         }
         if (model.isEmpty())
         {
-            model = QCoreApplication::applicationDirPath() + QStringLiteral("/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx");
+            model = QCoreApplication::applicationDirPath() + QStringLiteral("/UVR-MDX-NET-Inst_HQ_5.onnx");
+            if (!QFileInfo(model).isFile())
+            {
+                model = QCoreApplication::applicationDirPath() + QStringLiteral("/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx");
+            }
         }
         if (!QFileInfo(runtime).isFile() || !QFileInfo(model).isFile())
         {
@@ -3348,7 +3439,7 @@ void LumaPlayer::toggleVocalRemoval()
         m_microphonePopupVisible = true;
         if (!task.done())
         {
-            task.StopTask();
+            task.stopTask();
         }
         m_karaokeBacking = task.takeResult();
         if (m_karaokeBacking == nullptr)
@@ -3494,7 +3585,7 @@ bool LumaPlayer::finishKaraokeSession()
             task.succeeded() ? 1 : 0, task.error().toUtf8().constData());
         if (!task.done())
         {
-            task.StopTask();
+            task.stopTask();
         }
         if (!task.succeeded())
         {
@@ -3571,6 +3662,11 @@ void LumaPlayer::onLogicResult(const LumaPlayerLogicResult& result)
         return;
     }
     m_mediaGeneration = result.m_mediaGeneration;
+    if (result.m_type == LumaActionAccount || result.m_type == LumaActionRecharge)
+    {
+        showAccountDialog(result.m_type == LumaActionRecharge);
+        return;
+    }
     if (result.m_type == LumaActionHelp)
     {
         showHelpDialog();
@@ -3597,6 +3693,7 @@ void LumaPlayer::onLogicResult(const LumaPlayerLogicResult& result)
         return;
     }
     m_snapshot = result.m_snapshot;
+    m_captureSource = result.m_sourcePath;
     m_hasMedia = LumaPlayerHelper::isOpenedState(m_snapshot.m_state) && m_snapshot.m_hasVideo;
     if (result.m_type == LumaActionCompleted && result.m_operation == LumaPlayerCoreCOperationRate && result.m_error == 0)
     {
@@ -3742,4 +3839,46 @@ void LumaPlayer::acknowledgeWindow(LumaPlayerActionType type, bool success)
     action.m_point = static_cast<int32_t>(type);
     action.m_flag = success;
     m_logic.submit(action);
+}
+
+QRect LumaPlayer::accountButtonRect() const
+{
+    const QRect pin = pinButtonRect();
+    return QRect(pin.left() - g_config.m_titleButtonGap - g_config.m_accountTitleWidth, pin.top(),
+        g_config.m_accountTitleWidth, pin.height());
+}
+
+QRect LumaPlayer::rechargeButtonRect() const
+{
+    const QRect account = accountButtonRect();
+    return QRect(account.left() - g_config.m_titleButtonGap - g_config.m_rechargeTitleWidth,
+        account.top(), g_config.m_rechargeTitleWidth, account.height());
+}
+
+void LumaPlayer::showAccountDialog(bool recharge)
+{
+    const LumaPlayerActionType action = recharge ? LumaActionRecharge : LumaActionAccount;
+    if (!m_accountSession)
+    {
+        acknowledgeWindow(action, false);
+        return;
+    }
+    hideVolumePopup();
+    cancelDeferredInput();
+    if (recharge && m_accountSession->task()->snapshot().m_category == 0)
+    {
+        showAccountDialog(false);
+        if (m_closeRequested || m_accountSession->task()->snapshot().m_category == 0)
+        {
+            acknowledgeWindow(action, false);
+            return;
+        }
+    }
+    LumaPlayerAccountParam param(m_accountSession->task(), recharge);
+    param.m_title = recharge ? g_config.m_rechargeTitle : g_config.m_accountTitle;
+    param.m_parent = windowHandle();
+    param.m_businessId = CUSTOM_DIALOG_TYPE_BEGIN + (recharge ? 5 : 4);
+    param.m_userId = static_cast<quint64>(reinterpret_cast<uintptr_t>(this));
+    DialogManager::instance().makeDialog(param);
+    acknowledgeWindow(action, param.m_dialogId != 0);
 }

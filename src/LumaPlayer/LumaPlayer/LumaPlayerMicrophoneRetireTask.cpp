@@ -7,14 +7,14 @@ m_channel(channel)
 
 }
 
-void LumaPlayerMicrophoneRetireTask::DoTask()
+void LumaPlayerMicrophoneRetireTask::doTask()
 {
     m_channel->m_task.uninit();
     m_channel->m_capture.stop();
     m_channel->m_retired.store(true);
 }
 
-void LumaPlayerMicrophoneRetireTask::StopTask()
+void LumaPlayerMicrophoneRetireTask::stopTask()
 {
 
 }

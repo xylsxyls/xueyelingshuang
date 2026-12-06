@@ -1,4 +1,4 @@
-; Build with Inno Setup 6.3+; keep this file UTF-8 without BOM.
+﻿; Build with Inno Setup 6.3+; keep this file UTF-8 without BOM.
 ; Product paths are relative to this script; Qt/CRT are read from installed SDKs.
 ; Shell entry: sh ./setup.sh. The default output is beside this script.
 ; This packages the player only. App/Test deployments still share common/LumaPlayer.
@@ -8,10 +8,16 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "1.0"
+  #define AppVersion "1.1"
 #endif
 #ifndef ProductDir
   #define ProductDir SourcePath
+#endif
+#define ModelFile "UVR-MDX-NET-Inst_HQ_5.onnx"
+#if FileExists(ProductDir + "\" + ModelFile)
+  #define ModelDir ProductDir
+#else
+  #define ModelDir ProductDir + "\karaoke"
 #endif
 #ifndef QtDir
   #define QtDir GetEnv("QTDIR")
@@ -77,9 +83,9 @@ LZMADictionarySize={#CompressionDictionarySize}
 LZMANumFastBytes=273
 LZMAUseSeparateProcess=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\LumaPlayer1.0.exe
+UninstallDisplayIcon={app}\LumaPlayer1.1.exe
 CloseApplications=yes
-CloseApplicationsFilter=LumaPlayer1.0.exe,*.dll
+CloseApplicationsFilter=LumaPlayer1.1.exe,*.dll
 RestartApplications=no
 InfoAfterFile={#ProductDir}\karaoke\licenses\第三方使用说明.txt
 
@@ -99,15 +105,26 @@ Source: "{#VC14Dir}\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC14Dir}\msvcp140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC14Dir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC14Dir}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ProductDir}\LumaPlayer1.0.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\LumaPlayer1.1.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\LumaPlayerCore.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\Account.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\NetSender.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\NetChannel.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\NetInterface.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\ProcessWork.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\SharedMemory.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\Compress.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\ProtoMessageManager.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\Variant.dll"; DestDir: "{app}"; Flags: ignoreversion
+; NetClientManager is shared in a sibling directory and deployed separately.
+Source: "{#ProductDir}\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\KissFFTCpp.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\FFmpegCpp.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CStringManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CSystem.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CTaskThreadManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\Semaphore.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ProductDir}\ReadWriteMutex.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\CEncodeDecode.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\IntDateTime.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\LogManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CDump.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -143,14 +160,14 @@ Source: "{#QtDir}\plugins\imageformats\qjpeg.dll"; DestDir: "{app}\plugins\image
 Source: "{#VC120Dir}\msvcp120.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC120Dir}\msvcr120.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; Keep the large model last so related binaries share the solid dictionary.
-Source: "{#ProductDir}\karaoke\UVR-MDX-NET-Inst_HQ_5.onnx"; DestDir: "{app}\karaoke"; Flags: ignoreversion
+Source: "{#ModelDir}\{#ModelFile}"; DestDir: "{app}\karaoke"; Flags: ignoreversion
 
 [INI]
 Filename: "{app}\qt.conf"; Section: "Paths"; Key: "Plugins"; String: "plugins"; Flags: uninsdeleteentry uninsdeletesectionifempty
 
 [Icons]
-Name: "{autoprograms}\流光播放器"; Filename: "{app}\LumaPlayer1.0.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaPlayer1.0.exe"
-Name: "{autodesktop}\流光播放器"; Filename: "{app}\LumaPlayer1.0.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaPlayer1.0.exe"; Tasks: desktopicon
+Name: "{autoprograms}\流光播放器"; Filename: "{app}\LumaPlayer1.1.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaPlayer1.1.exe"
+Name: "{autodesktop}\流光播放器"; Filename: "{app}\LumaPlayer1.1.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaPlayer1.1.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\LumaPlayer1.0.exe"; WorkingDir: "{app}"; Description: "启动流光播放器"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\LumaPlayer1.1.exe"; WorkingDir: "{app}"; Description: "启动流光播放器"; Flags: nowait postinstall skipifsilent unchecked

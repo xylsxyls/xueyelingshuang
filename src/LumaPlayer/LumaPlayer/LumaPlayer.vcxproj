@@ -60,23 +60,23 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -132,7 +132,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <OutputFile>$(OutDir)\$(ProjectName)1.0.exe</OutputFile>
+      <OutputFile>$(OutDir)\$(ProjectName)1.1.exe</OutputFile>
       <AdditionalLibraryDirectories>$(QTDIR)\lib;$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>qtmain.lib;Qt5Core.lib;Qt5Gui.lib;Qt5Widgets.lib;Qt5Multimedia.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -152,7 +152,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <OutputFile>$(OutDir)\$(ProjectName)1.0.exe</OutputFile>
+      <OutputFile>$(OutDir)\$(ProjectName)1.1.exe</OutputFile>
       <AdditionalLibraryDirectories>$(QTDIR)\lib;$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>qtmain.lib;Qt5Core.lib;Qt5Gui.lib;Qt5Widgets.lib;Qt5Multimedia.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -267,11 +267,19 @@
 if errorlevel 1 exit /b 1
 copy /Y "$(ProjectDir)LumaPlayer.iss" "$(OutDir)LumaPlayer.iss" &gt;nul
 if errorlevel 1 exit /b 1
+copy /Y "$(ProjectDir)..\..\..\common\LumaPlayer\network-third-party.txt" "$(OutDir)network-third-party.txt" &gt;nul
+if errorlevel 1 exit /b 1
 xcopy "$(ProjectDir)..\..\..\common\LumaPlayer\res\*" "$(OutDir)res\" /E /I /Y &gt;nul
 if errorlevel 1 exit /b 1
 xcopy "$(ProjectDir)..\..\..\common\LumaPlayer\karaoke\licenses\*" "$(OutDir)karaoke\licenses\" /E /I /Y &gt;nul
 if errorlevel 1 exit /b 1</Command>
     </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+    </ClCompile>
+    <Link>
+    </Link>
   </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <PropertyGroup>
@@ -403,5 +411,24 @@ if errorlevel 1 exit /b 1</Command>
   </ItemGroup>
 <ItemGroup><ClCompile Include="LumaPlayerRecordingSaveView.cpp" /><ClInclude Include="LumaPlayerRecordingSaveView.h" /></ItemGroup><ItemGroup><ClCompile Include="LumaPlayerMicrophoneChannel.cpp" /><ClInclude Include="LumaPlayerMicrophoneChannel.h" /><ClCompile Include="LumaPlayerMicrophoneView.cpp" /><ClInclude Include="LumaPlayerMicrophoneView.h" /></ItemGroup>  <ItemGroup>
     <ClCompile Include="LumaPlayerMicrophoneRetireTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="LumaPlayerAccount.cpp" />
+    <ClCompile Include="LumaPlayerAccountDevice.cpp" />
+    <ClInclude Include="LumaPlayerAccountDevice.h" />
+    <ClInclude Include="LumaPlayerAccount.h" />
+    <ClCompile Include="LumaPlayerAccountView.cpp" />
+    <ClInclude Include="LumaPlayerAccountView.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="LumaPlayerFrameTask.h" />
+    <ClCompile Include="LumaPlayerFrameTask.cpp" />
+    <ClCompile Include="LumaPlayerCapture.cpp" />
+    <ClInclude Include="LumaPlayerCaptureJob.h" />
+    <ClCompile Include="LumaPlayerCaptureJob.cpp" />
+    <ClInclude Include="LumaPlayerCaptureRegion.h" />
+    <ClCompile Include="LumaPlayerCaptureRegion.cpp" />
+    <ClInclude Include="LumaPlayerCaptureView.h" />
+    <ClCompile Include="LumaPlayerCaptureView.cpp" />
   </ItemGroup>
 </Project>

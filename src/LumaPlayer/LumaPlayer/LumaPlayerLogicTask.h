@@ -18,11 +18,11 @@ public:
 
     /** 检查取消后处理短动作；一次状态提交段完整完成
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 标记取消，不等待
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 protected:
     // 借用控制器

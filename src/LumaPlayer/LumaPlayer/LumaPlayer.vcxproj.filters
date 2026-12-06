@@ -245,4 +245,26 @@
 <ItemGroup><ClCompile Include="LumaPlayerRecordingSaveView.cpp" /><ClInclude Include="LumaPlayerRecordingSaveView.h" /></ItemGroup><ItemGroup><ClCompile Include="LumaPlayerMicrophoneChannel.cpp" /><ClInclude Include="LumaPlayerMicrophoneChannel.h" /><ClCompile Include="LumaPlayerMicrophoneView.cpp" /><ClInclude Include="LumaPlayerMicrophoneView.h" /></ItemGroup>  <ItemGroup>
     <ClCompile Include="LumaPlayerMicrophoneRetireTask.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="LumaPlayerAccount.cpp" />
+    <ClCompile Include="LumaPlayerAccountDevice.cpp" />
+    <ClInclude Include="LumaPlayerAccountDevice.h" />
+    <ClInclude Include="LumaPlayerAccount.h" />
+    <ClCompile Include="LumaPlayerAccountView.cpp" />
+    <ClInclude Include="LumaPlayerAccountView.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="LumaPlayerMicrophoneRetireTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="LumaPlayerFrameTask.h" />
+    <ClCompile Include="LumaPlayerFrameTask.cpp" />
+    <ClCompile Include="LumaPlayerCapture.cpp" />
+    <ClInclude Include="LumaPlayerCaptureJob.h" />
+    <ClCompile Include="LumaPlayerCaptureJob.cpp" />
+    <ClInclude Include="LumaPlayerCaptureRegion.h" />
+    <ClCompile Include="LumaPlayerCaptureRegion.cpp" />
+    <ClInclude Include="LumaPlayerCaptureView.h" />
+    <ClCompile Include="LumaPlayerCaptureView.cpp" />
+  </ItemGroup>
 </Project>

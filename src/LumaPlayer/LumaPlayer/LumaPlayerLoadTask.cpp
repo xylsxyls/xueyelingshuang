@@ -7,7 +7,7 @@ LumaPlayerLogicTask(controller, action)
 
 }
 
-void LumaPlayerLoadTask::DoTask()
+void LumaPlayerLoadTask::doTask()
 {
     if (!m_exit.load() && m_controller != nullptr)
     {

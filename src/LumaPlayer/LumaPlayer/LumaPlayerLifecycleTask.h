@@ -17,11 +17,11 @@ public:
 
     /** 执行初始化或完整有序回收，不在自身线程Uninit自身
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 请求中断初始化，关闭任务仍必须完成资源回收
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     // 借用控制器

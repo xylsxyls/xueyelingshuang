@@ -14,5 +14,5 @@ public:
 
     /** 取消检查后完成一次短投递段，不等待解码或GUI
     */
-    virtual void DoTask();
+    virtual void doTask();
 };

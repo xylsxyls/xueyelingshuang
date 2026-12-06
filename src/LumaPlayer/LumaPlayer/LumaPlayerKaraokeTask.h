@@ -89,11 +89,11 @@ public:
 
     /** 执行当前任务的处理步骤，完成状态由实现发布
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 发布任务取消或退出请求，不代表执行线程已退出
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     /** 消费已采集PCM并按媒体时间线写入，监听由Core设备回调完成

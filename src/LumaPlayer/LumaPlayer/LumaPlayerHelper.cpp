@@ -2,6 +2,8 @@
 #pragma execution_character_set("utf-8")
 #endif
 #include "LumaPlayerHelper.h"
+#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
+#include "CSystem/CSystemAPI.h"
 #include "Config.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <QPainter>
@@ -181,4 +183,22 @@ void LumaPlayerHelper::paintLoadIcon(QPainter& painter, const QRect& rect, bool 
     painter.scale(rect.width() / g_config.m_iconCanvasSize, rect.height() / g_config.m_iconCanvasSize);
     painter.drawPath(g_config.m_loadIcon);
     painter.restore();
+}
+
+void LumaPlayerHelper::retireTaskThread(uint32_t threadId)
+{
+    if (threadId == 0)
+    {
+        return;
+    }
+    for (;;)
+    {
+        const CTaskThreadResult result = CTaskThreadManager::instance().uninit(threadId);
+        if (result.m_status == CTaskThreadOk || result.m_status == CTaskThreadNotFound || result.m_status == CTaskThreadCallbackFailure)
+        {
+            return;
+        }
+        // 未成功注销不能释放任务借用的窗口/Core；暂忙与保护记录耗尽均由原owner重试。
+        CSystem::sleepPrecise(1);
+    }
 }

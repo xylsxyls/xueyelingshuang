@@ -47,6 +47,110 @@ private:
     Config& operator=(const Config& other);
 
 public:
+    // 媒体任务投递失败提示
+    QString m_captureSubmitFailed;
+    // 倒计时取消提示
+    QString m_captureCountdownCanceled;
+    // 停止请求反馈
+    QString m_captureEnding;
+    // 捕获面板标题
+    QString m_captureTitle;
+    // 封装收尾提示
+    QString m_captureFinishing;
+    // 媒体任务取消提示
+    QString m_captureCanceled;
+    // 录屏设备枚举失败提示
+    QString m_captureEnumerationFailed;
+    // 拒绝覆盖已有文件提示
+    QString m_captureExists;
+    // 媒体任务异常边界提示
+    QString m_captureFailure;
+    // 全屏录制模式
+    QString m_captureFullScreen;
+    // 选区录制模式
+    QString m_captureRegion;
+    // 截帧模式
+    QString m_captureFrame;
+    // 源文件裁剪模式
+    QString m_captureCrop;
+    // 选区调整说明
+    QString m_captureHint;
+    // 设备枚举等待说明
+    QString m_captureEnumerating;
+    // 不混入麦克风选项
+    QString m_captureNoMic;
+    // 取消设置按钮
+    QString m_captureCancel;
+    // 开始捕获按钮
+    QString m_captureStart;
+    // 输出设备名前缀
+    QString m_captureOutputPrefix;
+    // 麦克风名前缀
+    QString m_captureInputPrefix;
+    // 截帧没有来源提示
+    QString m_captureNoFrame;
+    // 源文件导出语义说明
+    QString m_captureCropHint;
+    // 截帧保存说明
+    QString m_capturePngHint;
+    // 显示器移除提示
+    QString m_captureScreenMissing;
+    // 录屏倒计时操作说明
+    QString m_captureCountdownHint;
+    // 捕获参数不可用提示
+    QString m_captureInvalid;
+    // 捕获路径选择标题
+    QString m_captureSaveTitle;
+    // 默认捕获文件名
+    QString m_captureDefaultName;
+    // 显示模式变化提示
+    QString m_captureScreenChanged;
+    // 屏幕访问失败提示
+    QString m_captureScreenDenied;
+    // PNG保存过滤器
+    QString m_capturePngFilter;
+    // MP4保存过滤器
+    QString m_captureMp4Filter;
+    // 捕获完成提示格式，参数为输出路径
+    QString m_captureSavedFormat;
+    // 录屏状态格式，参数为已录秒数
+    QString m_captureRecordingFormat;
+    // 裁剪进度格式，参数为百分比
+    QString m_captureExportFormat;
+    // 错误码提示格式
+    QString m_captureResultFormat;
+    // 提交失败提示格式，参数为临时成品路径
+    QString m_captureCommitFormat;
+    // 临时文件清理失败提示格式
+    QString m_captureRemoveFormat;
+    // 屏幕选项格式，参数为序号和设备名
+    QString m_captureScreenFormat;
+    // 录屏倒计时，毫秒
+    int32_t m_captureCountdownMs;
+    // 完成和失败消息保留时长，毫秒
+    int32_t m_captureNoticeMs;
+    // 设备枚举结果收取周期，毫秒
+    int32_t m_captureDevicePollMs;
+    // 倒计时字号，像素
+    int32_t m_captureCountdownFontPixels;
+    // 捕获面板建议尺寸
+    QSize m_capturePanelSize;
+    // 选区预览最小尺寸
+    QSize m_capturePreviewMinimum;
+    // 录屏或导出中的按钮颜色
+    QColor m_captureActiveColor;
+    // 选区画布背景
+    QColor m_captureBackground;
+    // 捕获状态半透明背景
+    QColor m_captureNoticeBackground;
+    // 选区四角拖动柄大小，像素
+    int32_t m_captureHandleSize;
+    // 选区四角命中容差，逻辑像素
+    int32_t m_captureHandleTolerance;
+    // 捕获状态左右边距
+    int32_t m_captureNoticeMargin;
+    // 捕获状态区域高度
+    int32_t m_captureNoticeHeight;
     // 窗口标题
     QString m_windowTitle;
     // 编译进Qt资源的应用图标路径
@@ -263,6 +367,8 @@ public:
     QColor m_helpBackground;
     // 加载图标路径，坐标以iconCanvasSize为基准
     QPainterPath m_loadIcon;
+    // 录屏与截取摄像机路径，统一24像素图标画布
+    QPainterPath m_captureIcon;
     // 重置图标路径
     QPainterPath m_resetIcon;
     // 竖直图钉路径
@@ -425,6 +531,60 @@ public:
     std::atomic<bool> m_logInitialized;
     // 注入Core的独立实例配置
     LumaPlayerCoreCConfig m_coreConfig;
+    // 账号入口及弹窗参数；账号网络工作不进入播放器Core。
+    int32_t m_accountTitleWidth;
+    int32_t m_accountWidth;
+    int32_t m_accountHeight;
+    // 标题栏独立充值入口宽度，逻辑像素
+    int32_t m_rechargeTitleWidth;
+    // 充值窗口高度，逻辑像素
+    int32_t m_rechargeHeight;
+    // 固定演示二维码单模块像素，包含四模块静区，不编码真实订单
+    int32_t m_accountQrModuleSize;
+    // 屏幕录制采集帧率，后台落后时跳过过期采集时隙，范围1至60
+    int32_t m_screenCaptureFps;
+    // 桌面网关诊断PID，0自动发现；隔离测试可显式指定就绪网关
+    int32_t m_accountGatewayPid;
+    QString m_accountDeviceFile; // 诊断时的独占设备标识文件；空值沿用用户目录。
+    // 不可收款演示二维码的25乘25黑白模块数据，后续真实渠道提供内容
+    QString m_accountDemoQr;
+    // 标题栏充值入口文字
+    QString m_rechargeEntry;
+    // 充值弹窗标题
+    QString m_rechargeTitle;
+    // 演示二维码下方提示
+    QString m_accountDemoText;
+    // 获取新题目按钮文案
+    QString m_accountNewQuestion;
+    // 答题成功提示
+    QString m_accountGranted;
+    // 服务端未开放演示渠道时的提示
+    QString m_accountChannelDisabled;
+    // 未登录时充值引导
+    QString m_accountSignInFirst;
+    QString m_accountTitle;
+    QString m_accountEntry;
+    QString m_accountLogin;
+    QString m_accountRegister;
+    QString m_accountLogout;
+    QString m_accountRefresh;
+    QString m_accountLoginHint;
+    QString m_accountPasswordHint;
+    QString m_accountAnswerHint;
+    QString m_accountRecharge;
+    QString m_accountSubmitAnswer;
+    QString m_accountInvalid;
+    QString m_accountNormal;
+    QString m_accountVip;
+    // 业务连接尚未结束时的等待提示
+    QString m_accountConnecting;
+    // 业务连接结束后的失败提示，参数为传输原因及底层诊断
+    QString m_accountUnavailable;
+    // 离线状态下刷新按钮的重连文案
+    QString m_accountReconnect;
+    QString m_accountPending;
+    QString m_accountDone;
+    QString m_accountFailed;
 };
 
 #define g_config Config::instance()

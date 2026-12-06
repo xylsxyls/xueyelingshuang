@@ -9,6 +9,7 @@
 #include "LogManager/LogManagerAPI.h"
 #include "LumaPlayerHelper.h"
 #include "LumaPlayerDialogSession.h"
+#include "LumaPlayerAccount.h"
 
 #include <QApplication>
 #include <QFont>
@@ -54,11 +55,12 @@ int main(int argc, char* argv[])
     // 在Qt和工作线程启动前注册崩溃转储，默认写入EXE目录
     const bool dumpEnabled = CDump::declareDumpFile();
     Config::instance();
-    CTaskThreadManager::Instance();
+    CTaskThreadManager::instance();
     int result = -1;
     try
     {
         QApplication application(argc, argv);
+        application.setApplicationVersion(QStringLiteral("1.1"));
         g_config.init(application.arguments());
         LogManagerConfig logConfig;
         logConfig.m_fileId = 0;
@@ -77,7 +79,8 @@ int main(int argc, char* argv[])
         LumaPlayerDialogSession dialogSession;
         const bool debugEnabled = g_config.m_debugEnabled;
         {
-            LumaPlayer player(debugEnabled);
+            LumaPlayerAccountSession account;
+            LumaPlayer player(debugEnabled, nullptr, &account);
             player.show();
             player.loadMedia(g_config.m_startupMediaPath);
             result = application.exec();

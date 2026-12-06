@@ -62,7 +62,11 @@ enum LumaPlayerActionType
     // 仅退出全屏，重复请求不得反向进入全屏
     LumaActionExitFullscreen,
     // 核对播放器音量范围并回报界面，不修改系统音量
-    LumaActionVolume
+    LumaActionVolume,
+    // 外层账号弹窗，网络由独立账号任务负责。
+    LumaActionAccount,
+    // 请求GUI显示本产品充值窗口，网络和权益仍由Account负责
+    LumaActionRecharge
 };
 
 /** GUI输入或后台结果的值副本，不借用QWidget
@@ -111,6 +115,8 @@ public:
     int32_t m_error;
     // Core真实状态副本
     LumaPlayerCoreCSnapshot m_snapshot;
+    // 当前成功打开的源文件路径，加载中清空
+    QString m_sourcePath;
     // 完成请求身份
     uint64_t m_requestId;
     // 原始输入序号，用于过滤旧定位和端点结果

@@ -3,12 +3,38 @@
 #include "LumaPlayerKaraokeProgressView.h"
 #include "LumaPlayerRecordingSaveView.h"
 #include "LumaPlayerMicrophoneView.h"
+#include "LumaPlayerAccountView.h"
+#include "LumaPlayerCaptureView.h"
 #include "DialogManager/DialogManagerAPI.h"
 #include "LogManager/LogManagerAPI.h"
 #include <memory>
 
 LumaPlayerDialogSession::LumaPlayerDialogSession()
 {
+    std::unique_ptr<LumaPlayerCaptureFactory> capture(new LumaPlayerCaptureFactory());
+    if (DialogManager::instance().registerCustomViewFactory(static_cast<DialogType>(CUSTOM_DIALOG_TYPE_BEGIN + 6),
+        capture.get(), POP_DIALOG_SHOW_MODE, &LumaPlayerCaptureFactory::destroy))
+    {
+        capture.release();
+    }
+    else
+    {
+        LOGERROR("Capture dialog factory registration failed");
+    }
+    std::unique_ptr<LumaPlayerAccountFactory> account(new LumaPlayerAccountFactory());
+    if (DialogManager::instance().registerCustomViewFactory(static_cast<DialogType>(CUSTOM_DIALOG_TYPE_BEGIN + 4),
+        account.get(), POP_DIALOG_SHOW_MODE, &LumaPlayerAccountFactory::destroy)) { account.release(); }
+    else { LOGERROR("Account dialog factory registration failed"); }
+    std::unique_ptr<LumaPlayerAccountFactory> recharge(new LumaPlayerAccountFactory());
+    if (DialogManager::instance().registerCustomViewFactory(static_cast<DialogType>(CUSTOM_DIALOG_TYPE_BEGIN + 5),
+        recharge.get(), POP_DIALOG_SHOW_MODE, &LumaPlayerAccountFactory::destroy))
+    {
+        recharge.release();
+    }
+    else
+    {
+        LOGERROR("Recharge dialog factory registration failed");
+    }
     std::unique_ptr<LumaPlayerMicrophoneFactory> microphone(new LumaPlayerMicrophoneFactory());
     if (DialogManager::instance().registerCustomViewFactory(static_cast<DialogType>(CUSTOM_DIALOG_TYPE_BEGIN + 3),
             microphone.get(), MODELESS_DIALOG_SHOW_MODE, &LumaPlayerMicrophoneFactory::destroy))

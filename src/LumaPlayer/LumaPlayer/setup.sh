@@ -5,7 +5,7 @@ set -eu
 
 base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 host=$(uname -s)
-version=1.0
+version=1.1
 stage=
 
 fail()
@@ -78,7 +78,7 @@ pack_windows()
 {
     require_tool cygpath
     require_file "$base/LumaPlayer.iss"
-    require_pe_x64 "$base/LumaPlayer1.0.exe"
+    require_pe_x64 "$base/LumaPlayer1.1.exe"
     # Preflight the same SDK paths used by the Inno script before opening its IDE.
     qt=$(cygpath -u "${QTDIR:-${SystemDrive:-C:}/Qt/Qt5.5.1_64_2013/5.5/msvc2013_64}")
     if [ -n "${VC120DIR:-}" ]; then
@@ -156,12 +156,14 @@ pack_windows()
 copy_resources()
 {
     destination=$1
-    require_file "$base/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx"
+    model="$base/UVR-MDX-NET-Inst_HQ_5.onnx"
+    if [ ! -f "$model" ]; then model="$base/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx"; fi
+    require_file "$model"
     [ -d "$base/res" ] && [ -d "$base/karaoke/licenses" ] || fail 'Missing local resources/licenses'
     mkdir -p "$destination/res" "$destination/karaoke/licenses"
     cp -pR "$base/res/." "$destination/res/"
     cp -pR "$base/karaoke/licenses/." "$destination/karaoke/licenses/"
-    copy_file "$base/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx" "$destination/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx"
+    copy_file "$model" "$destination/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx"
 }
 
 pack_linux()
@@ -170,8 +172,7 @@ pack_linux()
     deploy=${LINUXDEPLOYQT:-linuxdeployqt}
     require_tool "$deploy"
     require_tool ldd
-    executable="$base/LumaPlayer"
-    [ -f "$executable" ] || executable="$base/LumaPlayer1.0"
+    executable="$base/LumaPlayer${version}"
     require_file "$executable"
     [ "$(od -An -tx1 -N4 "$executable" | tr -d ' \r\n')" = 7f454c46 ] || fail 'Linux packaging requires a native ELF player'
     machine=$(od -An -tx1 -j18 -N2 "$executable" | tr -d ' \r\n')
@@ -190,7 +191,7 @@ pack_linux()
     mkdir -p "$appbin" "$appdir/usr/lib" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
     copy_file "$executable" "$appbin/LumaPlayer"
     copy_resources "$appbin"
-    for name in CStringManager CSystem CTaskThreadManager Semaphore ReadWriteMutex IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL; do
+    for name in CStringManager CSystem CTaskThreadManager Semaphore IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL Account NetSender NetChannel NetInterface Compress ProcessWork SharedMemory CEncodeDecode CorrespondParam ProtoMessageManager Variant; do
         for library in "$base/lib$name.so"*; do
             [ ! -e "$library" ] || cp -pP "$library" "$appdir/usr/lib/"
         done
@@ -245,8 +246,7 @@ pack_macos()
     require_tool file
     deploy=${MACDEPLOYQT:-macdeployqt}
     require_tool "$deploy"
-    bundle="$base/LumaPlayer.app"
-    [ -d "$bundle" ] || bundle="$base/LumaPlayer1.0.app"
+    bundle="$base/LumaPlayer${version}.app"
     require_file "$bundle/Contents/Info.plist"
     require_file "$base/karaoke/libonnxruntime.dylib"
     executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")
@@ -260,7 +260,7 @@ pack_macos()
     for library in "$base/karaoke/"*.dylib; do
         [ ! -e "$library" ] || cp -pP "$library" "$appbin/karaoke/"
     done
-    for name in CStringManager CSystem CTaskThreadManager Semaphore ReadWriteMutex IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL avcodec avformat avutil swresample swscale; do
+    for name in CStringManager CSystem CTaskThreadManager Semaphore IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL Account NetSender NetChannel NetInterface Compress ProcessWork SharedMemory CEncodeDecode CorrespondParam ProtoMessageManager Variant avcodec avformat avutil swresample swscale; do
         for library in "$base/lib$name.dylib" "$base/lib$name."[0-9]*.dylib; do
             [ ! -e "$library" ] || cp -pP "$library" "$appbin/"
         done

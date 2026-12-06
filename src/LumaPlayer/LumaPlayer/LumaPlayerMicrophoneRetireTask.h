@@ -13,11 +13,11 @@ public:
 
     /** 在生命周期线程同步停止写入与采集并发布释放完成
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 释放步骤不可中断，管理器仍须等待DoTask退出
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     // 待释放麦克风槽位的共享所有权，保持到任务退出
