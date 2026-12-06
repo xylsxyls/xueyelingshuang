@@ -5,7 +5,6 @@
 #include "HiRedisResultSet.h"
 #include <map>
 #include <memory>
-#include <mutex>
 #include <stdint.h>
 #include <string>
 #include <utility>
@@ -13,7 +12,7 @@
 
 struct redisContext;
 
-/** Redis客户端封装，所有命令通过本类进入hiredis，业务层不直接依赖底层库
+/** Redis客户端封装，所有命令通过本类进入hiredis，业务层不直接依赖底层库。连接独占使用，跨线程交接须由调用方同步
 */
 class HiRedisAPI HiRedis
 {
@@ -519,32 +518,20 @@ public:
     int64_t del(const std::vector<std::string>& keys);
 
 protected:
-    /** 持有 m_mutex 时按配置建立连接，供初始化和重连共用
-    @param [in] config 建连配置，可引用对象自身保存的配置
-    @return 连接、认证及选库全部成功时返回 true
-    */
-    bool initNoLock(const HiRedisConfig& config);
-
-    /** 不加锁执行argv命令，调用者必须已持有m_mutex
-    @param [in] args Redis命令及参数
-    @return 返回命令结果对象
-    */
-    std::shared_ptr<HiRedisResultSet> commandArgvNoLock(const std::vector<std::string>& args);
-
-    /** 不加锁追加管线命令，调用者必须已持有m_mutex
+    /** 向当前独占连接追加一条管线命令
     @param [in] args Redis命令及参数
     @return 返回是否追加成功
     */
-    bool appendCommandArgvNoLock(const std::vector<std::string>& args);
+    bool appendCommandArgv(const std::vector<std::string>& args);
 
     /** 设置最近一次错误信息
     @param [in] error 错误文本
     */
     void setLastError(const std::string& error);
 
-    /** 不加锁关闭连接，调用者需保证线程安全
+    /** 释放底层连接并清空连接指针
     */
-    void closeNoLock();
+    void closeConnection();
 
 private:
     /** 拷贝构造函数禁用，连接对象不能被复制
@@ -559,17 +546,8 @@ private:
     HiRedis& operator=(const HiRedis& other);
 
 private:
-    // 由客户端独占；完成建连前始终持锁，关闭或建连失败后为空
+    // 由客户端独占，释放底层连接后为空
     redisContext* m_redis;
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4251)
-#endif
-    // 保护连接、配置和错误信息的互斥锁
-    std::mutex m_mutex;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4251)

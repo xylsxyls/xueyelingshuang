@@ -2,183 +2,142 @@
 #include "HiRedisConfig.h"
 #include "HiRedisMacro.h"
 #include <atomic>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
 #include <stdint.h>
 #include <string>
-#include <vector>
 
 class HiRedis;
+class HiRedisPoolGeneration;
 
-/** Redis连接池，用于复用多个HiRedis连接并控制并发访问
+/** 多线程共享的连接池。每份借用独占一个会话；init、close、uninit 由管理方串行调用
 */
 class HiRedisAPI HiRedisConnectionPool
 {
 public:
-    /** 构造函数
+    /** 构造未初始化的池
     */
     HiRedisConnectionPool();
 
-    /** 析构函数，会兜底关闭连接池，调用方仍应在退出前主动调用uninit
+    /** 关闭池。须先结束调用池方法的线程，已有借用可在池析构后释放
     */
     ~HiRedisConnectionPool();
 
-public:
-    /** 按配置的空闲目标和总量上限初始化，默认预建一个、最多一个
-    @param [in] config 包含连接参数及 m_poolMinConnections、m_poolMaxConnections
-    @return 成功或已初始化时为 true，范围无效、仍有旧借用或资源不足时为 false
+    /** 使用配置的预建数及总上限初始化；已打开时成功返回并沿用原配置
+    @param [in] config 创建或恢复会话时使用的配置，本次初始化按值保存
+    @return 是否成功，池已打开时也返回 true
     */
     bool init(const HiRedisConfig& config = HiRedisConfig());
 
-    /** 初始化连接池，已经初始化时直接返回true，不会重建已有连接
-    @param [in] config Redis连接配置
-    @param [in] connectionCount 连接池大小
-    @return 返回是否所有连接都创建成功
+    /** 同 init(config)，用 error 输出本次失败原因，成功时清空
+    @param [in] config 创建或恢复会话时使用的配置，本次初始化按值保存
+    @param [out] error 本次调用的错误文本，成功时清空；并发调用使用各自的字符串
+    @return 是否成功，池已打开时也返回 true
+    */
+    bool init(const HiRedisConfig& config, std::string& error);
+
+    /** 用正数 connectionCount 同时指定预建数和总上限
+    @param [in] config 创建或恢复会话时使用的配置，本次初始化按值保存
+    @param [in] connectionCount 固定池的正连接数
+    @return 是否成功，池已打开时也返回 true
     */
     bool init(const HiRedisConfig& config, size_t connectionCount);
 
-    /** 反初始化连接池，关闭空闲连接，正在借出的连接会在归还时释放，未初始化时直接返回
+    /** 初始化固定池，用 error 输出本次失败原因，成功时清空
+    @param [in] config 创建或恢复会话时使用的配置，本次初始化按值保存
+    @param [in] connectionCount 固定池的正连接数
+    @param [out] error 本次调用的错误文本，成功时清空；并发调用使用各自的字符串
+    @return 是否成功，池已打开时也返回 true
+    */
+    bool init(const HiRedisConfig& config, size_t connectionCount, std::string& error);
+
+    /** 关闭空闲会话并唤醒等待者，已借出的会话在最后一份借用释放时关闭
     */
     void uninit();
 
-    /** 关闭连接池并释放连接，等同于uninit
+    /** 关闭当前一代连接池，等同于 uninit
     */
     void close();
 
-    /** 按初始化时配置的默认等待期限借用连接
-    @return 成功返回自动归还的连接，关闭或超时返回空指针
+    /** 在配置的等待期限内独占借用连接，失败返回空
+    @return 独占使用的会话，失败返回空
     */
     std::shared_ptr<HiRedis> acquire();
 
-    /** 借用现有连接或按池配置建连；发现连接已断开时按池初始化快照恢复
-    @param [in] timeoutMs 等待池名额的毫秒数，零立即判断，负数一直等待；建连另用连接配置的期限
-    @return 返回连接对象，超时或连接池关闭时返回空指针
+    /** 按配置的等待期限借用，用 error 输出本次失败原因，成功时清空
+    @param [out] error 本次调用的错误文本，成功时清空；并发调用使用各自的字符串
+    @return 独占使用的会话，失败返回空
+    */
+    std::shared_ptr<HiRedis> acquire(std::string& error);
+
+    /** timeoutMs 仅限定等待名额的毫秒数；零立即尝试，负数无限等待
+    @param [in] timeoutMs 等待名额的毫秒数，零立即尝试，负数无限等待
+    @return 独占使用的会话，失败返回空
     */
     std::shared_ptr<HiRedis> acquire(int32_t timeoutMs);
 
-    /** 获取当前空闲连接数量
-    @return 返回可立即获取的连接数量
+    /** 在指定期限内借用，用 error 输出本次失败原因，成功时清空
+    @param [out] error 本次调用的错误文本，成功时清空；并发调用使用各自的字符串
+    @param [in] timeoutMs 等待名额的毫秒数，零立即尝试，负数无限等待
+    @return 独占使用的会话，失败返回空
+    */
+    std::shared_ptr<HiRedis> acquire(int32_t timeoutMs, std::string& error);
+
+    /** 扫描空闲槽位并返回观测数量；并发期间仅供监控
+    @return 观测到的空闲会话数
     */
     size_t availableCount();
 
-    /** 获取连接池总连接数量
-    @return 返回连接池持有的连接总数
+    /** 返回已建会话数，含外借及空闲会话，未完成的建连不计入
+    @return 已建会话数，包括本代外借会话
     */
     size_t totalCount();
 
-    /** 获取最近一次错误信息
-    @return 返回错误文本，没有错误返回空字符串
-    */
-    std::string lastError();
-
 private:
-    friend class HiRedisConnectionReleaser;
-
-    /** 在同一个池代次中选择等待期限并借用连接
-    @param [in] useDefault 是否使用初始化配置中的等待期限
-    @param [in] timeoutMs 显式等待毫秒数，仅在 useDefault 为 false 时使用
-    @return 自动归还的连接，失败时为空
+    /** 验证容量并一次性发布完整的一代连接
+    @param [in] config 创建或恢复会话时使用的配置，本次初始化按值保存
+    @param [in] minimum 预建数和空闲保留数，可为零
+    @param [in] maximum 总连接上限，-1 表示按需增长
+    @param [out] error 本次调用的错误文本，成功时清空；并发调用使用各自的字符串
+    @return 是否成功发布池或已有打开的池
     */
-    std::shared_ptr<HiRedis> acquireImpl(bool useDefault, int32_t timeoutMs);
+    bool initRange(const HiRedisConfig& config, size_t minimum, int64_t maximum, std::string& error);
 
-    /** 按统一的固定或弹性边界构造池
-    @param [in] config 每个连接使用的参数
-    @param [in] minimum 预建数量及空闲目标
-    @param [in] maximum 总量上限，-1 表示不限制
-    @return 是否初始化成功
+    /** 绑定本次池代次，按默认或显式期限执行借用
+    @param [out] error 本次调用的错误文本，成功时清空；并发调用使用各自的字符串
+    @param [in] timeoutMs 等待名额的毫秒数，零立即尝试，负数无限等待
+    @param [in] useDefault 为 true 时采用配置的借用等待期限
+    @return 独占使用的会话，失败返回空
     */
-    bool initRange(const HiRedisConfig& config, size_t minimum, int64_t maximum);
+    std::shared_ptr<HiRedis> acquireImpl(bool useDefault, int32_t timeoutMs, std::string& error);
 
-    /** 在已保存的配置下创建一条连接，失败后对象随局部所有权释放
-    @param [out] error 建连失败原因
-    @return 成功时返回独占连接，否则为空
+    /** 固定当前槽位并取得独立的代次引用
+    @return 本次操作持有的池代次，尚未发布时为空
     */
-    std::unique_ptr<HiRedis> createConnection(std::string& error);
+    std::shared_ptr<HiRedisPoolGeneration> snapshot();
 
-    /** 接收本池最后一份借用，保留为空闲连接或在关闭、超过空闲目标时释放
-    @param [in] connection 要归还的连接对象
+    /** 连接池独占其发布状态，禁止复制
+    @param [in] other 禁止复制的源池
     */
-    void releaseConnection(HiRedis* connection);
+    HiRedisConnectionPool(const HiRedisConnectionPool& other) = delete;
 
-    /** 拷贝构造函数禁用，连接池不能被复制
-    @param [in] other 另一个Redis连接池对象
+    /** 连接池独占其发布状态，禁止赋值
+    @param [in] other 禁止复制的源池
+    @return 禁用的操作，不会执行
     */
-    HiRedisConnectionPool(const HiRedisConnectionPool& other);
-
-    /** 赋值函数禁用，连接池不能被复制
-    @param [in] other 另一个Redis连接池对象
-    @return 不会被调用
-    */
-    HiRedisConnectionPool& operator=(const HiRedisConnectionPool& other);
+    HiRedisConnectionPool& operator=(const HiRedisConnectionPool& other) = delete;
 
 private:
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4251)
 #endif
-    // 保护连接池内部状态的互斥锁
-    std::mutex m_mutex;
+    // 当前向借用方发布的槽号。
+    std::atomic<uint32_t> m_current;
+    // 正在复制对应槽位引用的读者数量。
+    std::atomic<uint32_t> m_readers[2];
+    // 管理方仅改写未发布且无读者的槽位，借用独立持有所属代次。
+    std::shared_ptr<HiRedisPoolGeneration> m_generations[2];
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4251)
-#endif
-    // 等待和唤醒空闲连接的条件变量
-    std::condition_variable m_condition;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    // 已交给借用方、尚未归还的连接数，包括正在恢复会话的借用
-    size_t m_borrowed;
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4251)
-#endif
-    // 独占空闲连接，初始化时预留空闲目标容量，归还无需扩容
-    std::vector<std::unique_ptr<HiRedis>> m_availableConnections;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4251)
-#endif
-    // 最近一次连接池操作的错误信息
-    std::string m_lastError;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4251)
-#endif
-    // 借用归还与池析构通过同一把锁串行，删除器可以比池本身活得更久
-    std::shared_ptr<std::mutex> m_returnGate;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    // 本轮连接使用的配置，创建请求全部结束前禁止重新初始化
-    HiRedisConfig m_config;
-    // 预建和空闲保留数
-    size_t m_minimum;
-    // 总连接上限，-1 可按需继续增长
-    int64_t m_maximum;
-    // 已预占名额、正在锁外执行建连的请求数
-    size_t m_pending;
-    // 成功初始化一次递增；关闭期间被唤醒的旧借用不能进入下一轮池
-    uint64_t m_generation;
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4251)
-#endif
-    // 连接池生命周期标记，外借连接的删除器会通过它判断池对象是否仍然存在
-    std::shared_ptr<std::atomic<bool>> m_aliveFlag;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    // 当前连接池是否已经完成init
-    bool m_isInit;
 };

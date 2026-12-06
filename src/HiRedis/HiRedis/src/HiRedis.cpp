@@ -41,12 +41,6 @@ bool HiRedis::init(const std::string& ip, int32_t port)
 
 bool HiRedis::init(const HiRedisConfig& config)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return initNoLock(config);
-}
-
-bool HiRedis::initNoLock(const HiRedisConfig& config)
-{
     // toTimeval入参：timeoutMs是毫秒级超时时间，小于等于0时使用默认值。
     // toTimeval出参：无。
     // toTimeval返回值：返回hiredis连接和命令超时需要的timeval结构。
@@ -68,7 +62,7 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
         setLastError(invalid);
         return false;
     }
-    closeNoLock();
+    closeConnection();
     m_config = config;
 
     try
@@ -83,7 +77,7 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
         if (m_redis->err)
         {
             setLastError(m_redis->errstr[0] ? m_redis->errstr : "redis connect failed");
-            closeNoLock();
+            closeConnection();
             return false;
         }
 
@@ -93,7 +87,7 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
         if (setsockopt(m_redis->fd, SOL_SOCKET, SO_NOSIGPIPE, &suppressSigpipe, sizeof(suppressSigpipe)) != 0)
         {
             setLastError("redis socket could not enable SO_NOSIGPIPE");
-            closeNoLock();
+            closeConnection();
             return false;
         }
 #endif
@@ -105,13 +99,13 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
         if (redisSetTimeout(m_redis, commandTimeout) != REDIS_OK)
         {
             setLastError(m_redis->errstr);
-            closeNoLock();
+            closeConnection();
             return false;
         }
         if (config.m_enableKeepAlive && redisEnableKeepAliveWithInterval(m_redis, config.m_keepAliveIdleSeconds) != REDIS_OK)
         {
             setLastError(m_redis->errstr[0] ? m_redis->errstr : "redis TCP keepalive failed");
-            closeNoLock();
+            closeConnection();
             return false;
         }
 
@@ -121,28 +115,28 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
             &config.m_keepAliveIdleSeconds, sizeof(config.m_keepAliveIdleSeconds)) != 0)
         {
             setLastError("redis TCP keepalive idle time could not be set");
-            closeNoLock();
+            closeConnection();
             return false;
         }
 #endif
         if (!config.m_password.empty())
         {
-            std::shared_ptr<HiRedisResultSet> auth = commandArgvNoLock(std::vector<std::string>{ "AUTH", config.m_password });
+            std::shared_ptr<HiRedisResultSet> auth = command(std::vector<std::string>{ "AUTH", config.m_password });
             if (!auth->toStatus())
             {
                 setLastError(auth->error().empty() ? "redis auth failed" : auth->error());
-                closeNoLock();
+                closeConnection();
                 return false;
             }
         }
 
         if (config.m_dbIndex >= 0)
         {
-            std::shared_ptr<HiRedisResultSet> select = commandArgvNoLock(std::vector<std::string>{ "SELECT", CStringManager::toStringInt32(config.m_dbIndex) });
+            std::shared_ptr<HiRedisResultSet> select = command(std::vector<std::string>{ "SELECT", CStringManager::toStringInt32(config.m_dbIndex) });
             if (!select->toStatus())
             {
                 setLastError(select->error().empty() ? "redis select failed" : select->error());
-                closeNoLock();
+                closeConnection();
                 return false;
             }
         }
@@ -153,15 +147,14 @@ bool HiRedis::initNoLock(const HiRedisConfig& config)
     catch (const std::exception&)
     {
         // 认证或选库期间的 C++ 异常也必须释放未就绪的连接。
-        closeNoLock();
+        closeConnection();
         throw;
     }
 }
 
 void HiRedis::uninit()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    closeNoLock();
+    closeConnection();
     setLastError("");
 }
 
@@ -180,7 +173,7 @@ void HiRedis::close()
     uninit();
 }
 
-void HiRedis::closeNoLock()
+void HiRedis::closeConnection()
 {
     if (m_redis != nullptr)
     {
@@ -191,8 +184,7 @@ void HiRedis::closeNoLock()
 
 bool HiRedis::reconnect()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return initNoLock(m_config);
+    return init(m_config);
 }
 
 bool HiRedis::ping()
@@ -203,13 +195,11 @@ bool HiRedis::ping()
 
 bool HiRedis::isConnected()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     return m_redis != nullptr && !m_redis->err;
 }
 
 std::string HiRedis::lastError()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     return m_lastError;
 }
 
@@ -219,21 +209,13 @@ std::shared_ptr<HiRedisResultSet> HiRedis::command(const std::string& commandTex
     std::string error;
     if (!HiRedisHelper::splitCommandText(commandText, args, error))
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
         std::shared_ptr<HiRedisResultSet> result(new HiRedisResultSet);
         result->setError(error);
         setLastError(error);
         return result;
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return commandArgvNoLock(args);
-}
-
-std::shared_ptr<HiRedisResultSet> HiRedis::command(const std::vector<std::string>& args)
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return commandArgvNoLock(args);
+    return command(args);
 }
 
 std::shared_ptr<HiRedisResultSet> HiRedis::command(const HiRedisCommand& commandInfo)
@@ -244,7 +226,6 @@ std::shared_ptr<HiRedisResultSet> HiRedis::command(const HiRedisCommand& command
 std::vector<std::shared_ptr<HiRedisResultSet>> HiRedis::pipeline(const std::vector<HiRedisCommand>& commands)
 {
     std::vector<std::shared_ptr<HiRedisResultSet>> result;
-    std::lock_guard<std::mutex> lock(m_mutex);
     if (m_redis == nullptr)
     {
         std::shared_ptr<HiRedisResultSet> error(new HiRedisResultSet);
@@ -270,12 +251,12 @@ std::vector<std::shared_ptr<HiRedisResultSet>> HiRedis::pipeline(const std::vect
     {
         for (size_t i = 0; i < commands.size(); ++i)
         {
-            if (!appendCommandArgvNoLock(commands[i].m_args))
+            if (!appendCommandArgv(commands[i].m_args))
             {
                 std::shared_ptr<HiRedisResultSet> error(new HiRedisResultSet);
                 error->setError(m_lastError);
                 result.push_back(error);
-                closeNoLock();
+                closeConnection();
                 return result;
             }
         }
@@ -292,7 +273,7 @@ std::vector<std::shared_ptr<HiRedisResultSet>> HiRedis::pipeline(const std::vect
                 item->setError(m_redis->errstr[0] ? m_redis->errstr : "redis pipeline failed");
                 setLastError(item->error());
                 result.push_back(item);
-                closeNoLock();
+                closeConnection();
                 return result;
             }
             if (m_lastError.empty() && item->isError())
@@ -306,14 +287,13 @@ std::vector<std::shared_ptr<HiRedisResultSet>> HiRedis::pipeline(const std::vect
     catch (const std::exception&)
     {
         // 批次可能已部分发送或读取，关闭连接以免后续调用拿到遗留回复。
-        closeNoLock();
+        closeConnection();
         throw;
     }
 }
 
 std::shared_ptr<HiRedisResultSet> HiRedis::execTransaction(const std::vector<HiRedisCommand>& commands)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     for (size_t i = 0; i < commands.size(); ++i)
     {
         if (commands[i].m_args.empty())
@@ -344,41 +324,41 @@ std::shared_ptr<HiRedisResultSet> HiRedis::execTransaction(const std::vector<HiR
 
     try
     {
-        std::shared_ptr<HiRedisResultSet> begin = commandArgvNoLock({ "MULTI" });
+        std::shared_ptr<HiRedisResultSet> begin = command(std::vector<std::string>{ "MULTI" });
         if (!begin->toStatus())
         {
             return begin;
         }
         for (size_t i = 0; i < commands.size(); ++i)
         {
-            std::shared_ptr<HiRedisResultSet> queued = commandArgvNoLock(commands[i].m_args);
+            std::shared_ptr<HiRedisResultSet> queued = command(commands[i].m_args);
             if (queued->type() != REDIS_REPLY_STATUS || queued->toString() != "QUEUED")
             {
                 if (!queued->isError())
                 {
                     queued->setError("redis transaction expected QUEUED");
                 }
-                if (!commandArgvNoLock({ "DISCARD" })->toStatus())
+                if (!command(std::vector<std::string>{ "DISCARD" })->toStatus())
                 {
                     // 服务端未确认退出 MULTI，下一次命令不能复用这个会话。
-                    closeNoLock();
+                    closeConnection();
                 }
                 setLastError(queued->error());
                 return queued;
             }
         }
-        auto executed = commandArgvNoLock({ "EXEC" });
+        auto executed = command(std::vector<std::string>{ "EXEC" });
         if (executed->isError())
         {
             // EXEC 被拒绝时服务端可能仍在 MULTI，不能将该连接用于下一次业务操作。
-            closeNoLock();
+            closeConnection();
         }
         return executed;
     }
     catch (const std::exception&)
     {
         // MULTI 后内存分配等失败时，关闭连接以结束未完成的事务。
-        closeNoLock();
+        closeConnection();
         throw;
     }
 }
@@ -390,9 +370,8 @@ bool HiRedis::selectDbIndex(int32_t index)
 
 bool HiRedis::selectDb(int32_t index)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     std::shared_ptr<HiRedisResultSet> result =
-        commandArgvNoLock(std::vector<std::string>{ "SELECT", CStringManager::toStringInt32(index) });
+        command(std::vector<std::string>{ "SELECT", CStringManager::toStringInt32(index) });
     if (result->toStatus())
     {
         m_config.m_dbIndex = index;
@@ -403,8 +382,7 @@ bool HiRedis::selectDb(int32_t index)
 
 bool HiRedis::auth(const std::string& password)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    std::shared_ptr<HiRedisResultSet> result = commandArgvNoLock(std::vector<std::string>{ "AUTH", password });
+    std::shared_ptr<HiRedisResultSet> result = command(std::vector<std::string>{ "AUTH", password });
     if (result->toStatus())
     {
         m_config.m_password = password;
@@ -830,7 +808,7 @@ int64_t HiRedis::del(const std::vector<std::string>& keys)
     return command(args)->toInt64();
 }
 
-std::shared_ptr<HiRedisResultSet> HiRedis::commandArgvNoLock(const std::vector<std::string>& args)
+std::shared_ptr<HiRedisResultSet> HiRedis::command(const std::vector<std::string>& args)
 {
     std::shared_ptr<HiRedisResultSet> result(new HiRedisResultSet);
     if (m_redis == nullptr)
@@ -860,7 +838,7 @@ std::shared_ptr<HiRedisResultSet> HiRedis::commandArgvNoLock(const std::vector<s
     return result;
 }
 
-bool HiRedis::appendCommandArgvNoLock(const std::vector<std::string>& args)
+bool HiRedis::appendCommandArgv(const std::vector<std::string>& args)
 {
     if (m_redis == nullptr)
     {
@@ -1018,9 +996,10 @@ void HiRedis::setLastError(const std::string& error)
 //        config.setPoolBounds(1, 2);
 //        config.setPoolAcquireTimeout(500);
 //        HiRedisConnectionPool pool;
-//        if (!pool.init(config) || pool.totalCount() != 1 || pool.availableCount() != 1)
+//        std::string poolError;
+//        if (!pool.init(config, poolError) || pool.totalCount() != 1 || pool.availableCount() != 1)
 //        {
-//            std::cerr << pool.lastError() << std::endl;
+//            std::cerr << poolError << std::endl;
 //            return false;
 //        }
 //        auto reader = pool.acquire();

@@ -1549,7 +1549,7 @@ endif()
 # Publish this library's headers only; before/CloudRebuild remains responsible for dependencies.
 file(GLOB native_headers CONFIGURE_DEPENDS "${native_source}/*.h" "${native_source}/*.hpp" "${native_source}/*.inl")
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    list(REMOVE_ITEM native_headers "${native_source}/HiRedisHelper.h" "${native_source}/HiRedisConnectionReleaser.h"
+    list(REMOVE_ITEM native_headers "${native_source}/HiRedisHelper.h" "${native_source}/HiRedisPoolGeneration.h" "${native_source}/HiRedisPoolWake.h"
         "${native_source}/HiRedisMacroLib.h" "${native_source}/HiRedisMacroDll.h")
 endif()
 if(DLLLIB STREQUAL "lib")

@@ -27,7 +27,10 @@
     <ClInclude Include="..\src\HiRedisConnectionPool.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\HiRedisConnectionReleaser.h">
+    <ClInclude Include="..\src\HiRedisPoolGeneration.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\HiRedisPoolWake.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\HiRedisCommand.h">
@@ -50,7 +53,10 @@
     <ClCompile Include="..\src\HiRedisConnectionPool.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\HiRedisConnectionReleaser.cpp">
+    <ClCompile Include="..\src\HiRedisPoolGeneration.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\HiRedisPoolWake.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="..\src\HiRedisCommand.cpp">

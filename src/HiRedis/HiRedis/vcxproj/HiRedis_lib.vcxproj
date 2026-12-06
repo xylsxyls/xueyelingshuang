@@ -23,7 +23,8 @@
     <ClInclude Include="..\src\HiRedisMacro.h" />
     <ClInclude Include="..\src\HiRedis.h" />
     <ClInclude Include="..\src\HiRedisConnectionPool.h" />
-    <ClInclude Include="..\src\HiRedisConnectionReleaser.h" />
+    <ClInclude Include="..\src\HiRedisPoolGeneration.h" />
+    <ClInclude Include="..\src\HiRedisPoolWake.h" />
     <ClInclude Include="..\src\HiRedisCommand.h" />
     <ClInclude Include="..\src\HiRedisConfig.h" />
     <ClInclude Include="..\src\HiRedisResultSet.h" />
@@ -32,7 +33,8 @@
   <ItemGroup>
     <ClCompile Include="..\src\HiRedis.cpp" />
     <ClCompile Include="..\src\HiRedisConnectionPool.cpp" />
-    <ClCompile Include="..\src\HiRedisConnectionReleaser.cpp" />
+    <ClCompile Include="..\src\HiRedisPoolGeneration.cpp" />
+    <ClCompile Include="..\src\HiRedisPoolWake.cpp" />
     <ClCompile Include="..\src\HiRedisCommand.cpp" />
     <ClCompile Include="..\src\HiRedisConfig.cpp" />
     <ClCompile Include="..\src\HiRedisResultSet.cpp" />
