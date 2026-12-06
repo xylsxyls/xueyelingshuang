@@ -53,8 +53,10 @@ enum
 	DTWS_RAFFLE,
 	DTWS_TEAM,
 	DTWS_CONFIRM,
+    DTWS_REGISTER,
 
 	QUANT_PRINT = 30000,
+    QUANT_REGISTER = 30001,
 };
 
 enum StockEnum
@@ -68,7 +70,11 @@ enum StockEnum
 
 // 线协议使用32位类型值，固定底层类型使业务自定义值也在枚举表示域内。
 // ProcessWork仅接受非负值；负值可安全表示，但由发送入口拒绝。
+#ifdef __cplusplus
 enum MessageType : int32_t
+#else
+enum MessageType
+#endif
 {
 	INIT,
 	CLIENT_INIT,
@@ -130,7 +136,9 @@ enum GatewayProduct
     PROJECT_COOK = 100,
     PROJECT_LUMA_PLAYER = 101,
     PROJECT_SPLIT_VIEWER = 102,
-    PROJECT_PDF_READER = 103
+    PROJECT_PDF_READER = 103,
+    PROJECT_DTWS_GATEWAY = 104,
+    PROJECT_QUANT_GATEWAY = 105
 };
 
 enum
