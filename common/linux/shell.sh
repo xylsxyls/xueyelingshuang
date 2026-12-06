@@ -7,7 +7,7 @@ chmod 777 ../FindText/FindText1.0
 chmod 777 ../Launch/Launch1.0
 chmod 777 ../NetServerManager/NetServerManager1.2
 chmod 777 ../LogTestServer/LogTestServer1.1
-chmod 777 ../DtwsServer/DtwsServer1.0
+chmod 777 ../DtwsServer/DtwsServer1.1
 chmod 777 ../NetClientManager/NetClientManager1.2
 chmod 777 ../NetClientManager/NetClientManagerGuard1.2
 chmod 777 ../LogTest/LogTest1.2
