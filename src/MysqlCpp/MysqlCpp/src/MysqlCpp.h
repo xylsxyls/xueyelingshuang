@@ -4,7 +4,6 @@
 #include "MysqlCppExecuteResult.h"
 #include "MysqlCppResultSet.h"
 #include "MysqlCppPrepareStatement.h"
-#include "mysql-connector-cpp/cppconn/connection.h"
 #include <memory>
 #include <stdint.h>
 #include <string>
@@ -256,10 +255,10 @@ private:
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    // mysql-connector-cpp驱动对象，不由本类释放
-    sql::Driver* m_driver;
-    // 当前连接对象，由本类负责释放
-    sql::Connection* m_con;
+    // 借用的驱动句柄，所有权属于驱动工厂
+    void* m_driver;
+    // 本类拥有的连接句柄，由 close 释放
+    void* m_con;
     // 当前对象是否已经完成init
     bool m_isInit;
     // 最近一次成功或尝试连接使用的配置，用于重连和恢复数据库设置

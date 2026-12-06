@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "MysqlCppMacro.h"
-#include "mysql-connector-cpp/cppconn/resultset.h"
 #include <memory>
+#include <stddef.h>
 #include <stdint.h>
 #include <istream>
 #include <map>
@@ -207,8 +207,8 @@ private:
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    // 底层MySQL查询结果集对象
-    sql::ResultSet* m_resultSet;
+    // 本对象拥有的结果集句柄，由 close 释放
+    void* m_resultSet;
     // 仅动态返回列时借用来源语句，释放首组行后用它消费过程的剩余响应
-    sql::Statement* m_pendingStatement;
+    void* m_pendingStatement;
 };

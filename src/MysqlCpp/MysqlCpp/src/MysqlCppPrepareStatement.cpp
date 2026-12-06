@@ -51,19 +51,19 @@ bool MysqlCppPrepareStatement::selectForExecution(MysqlCppExecution& execution)
     {
         return false;
     }
-    execution.m_statement = m_preparedStatement;
+    execution.m_statement = static_cast<sql::PreparedStatement*>(m_preparedStatement);
     execution.m_cursor = &m_cursor;
     return true;
 }
 
 MysqlCppPrepareStatement::~MysqlCppPrepareStatement()
 {
-    delete m_preparedStatement;
+    delete static_cast<sql::PreparedStatement*>(m_preparedStatement);
 }
 
 void MysqlCppPrepareStatement::close()
 {
-    sql::PreparedStatement* native = m_preparedStatement;
+    sql::PreparedStatement* native = static_cast<sql::PreparedStatement*>(m_preparedStatement);
     m_preparedStatement = nullptr;
     auto cursor = m_cursor.lock();
     m_cursor.reset();
@@ -93,7 +93,7 @@ void MysqlCppPrepareStatement::setBigInt(uint32_t parameterIndex, const std::str
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, &value](uint32_t index)
     {
-        m_preparedStatement->setBigInt(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setBigInt(index, value);
     });
 }
 
@@ -107,7 +107,7 @@ void MysqlCppPrepareStatement::setBlob(uint32_t parameterIndex, std::istream* bl
     }
     bindParameter<MysqlCppHelper>(parameterIndex, [this, blob](uint32_t index)
     {
-        m_preparedStatement->setBlob(index, blob);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setBlob(index, blob);
     });
 }
 
@@ -115,7 +115,7 @@ void MysqlCppPrepareStatement::setBoolean(uint32_t parameterIndex, bool value)
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, value](uint32_t index)
     {
-        m_preparedStatement->setBoolean(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setBoolean(index, value);
     });
 }
 
@@ -123,7 +123,7 @@ void MysqlCppPrepareStatement::setDateTime(uint32_t parameterIndex, const std::s
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, &value](uint32_t index)
     {
-        m_preparedStatement->setDateTime(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setDateTime(index, value);
     });
 }
 
@@ -131,7 +131,7 @@ void MysqlCppPrepareStatement::setDouble(uint32_t parameterIndex, double value)
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, value](uint32_t index)
     {
-        m_preparedStatement->setDouble(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setDouble(index, value);
     });
 }
 
@@ -139,7 +139,7 @@ void MysqlCppPrepareStatement::setInt(uint32_t parameterIndex, int32_t value)
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, value](uint32_t index)
     {
-        m_preparedStatement->setInt(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setInt(index, value);
     });
 }
 
@@ -147,7 +147,7 @@ void MysqlCppPrepareStatement::setUInt(uint32_t parameterIndex, uint32_t value)
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, value](uint32_t index)
     {
-        m_preparedStatement->setUInt(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setUInt(index, value);
     });
 }
 
@@ -155,7 +155,7 @@ void MysqlCppPrepareStatement::setInt64(uint32_t parameterIndex, int64_t value)
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, value](uint32_t index)
     {
-        m_preparedStatement->setInt64(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setInt64(index, value);
     });
 }
 
@@ -163,7 +163,7 @@ void MysqlCppPrepareStatement::setUInt64(uint32_t parameterIndex, uint64_t value
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, value](uint32_t index)
     {
-        m_preparedStatement->setUInt64(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setUInt64(index, value);
     });
 }
 
@@ -171,7 +171,7 @@ void MysqlCppPrepareStatement::setNull(uint32_t parameterIndex, int32_t sqlType)
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, sqlType](uint32_t index)
     {
-        m_preparedStatement->setNull(index, sqlType);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setNull(index, sqlType);
     });
 }
 
@@ -179,6 +179,6 @@ void MysqlCppPrepareStatement::setString(uint32_t parameterIndex, const std::str
 {
     bindParameter<MysqlCppHelper>(parameterIndex, [this, &value](uint32_t index)
     {
-        m_preparedStatement->setString(index, value);
+        static_cast<sql::PreparedStatement*>(m_preparedStatement)->setString(index, value);
     });
 }

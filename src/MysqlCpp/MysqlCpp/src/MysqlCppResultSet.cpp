@@ -41,7 +41,7 @@ MysqlCppResultSet::~MysqlCppResultSet()
 
 bool MysqlCppResultSet::close()
 {
-    delete m_resultSet;
+    delete static_cast<sql::ResultSet*>(m_resultSet);
     m_resultSet = nullptr;
     bool success = true;
     if (m_pendingStatement && !m_pendingSession.expired())
@@ -49,9 +49,10 @@ bool MysqlCppResultSet::close()
         // CALL 在首组行后还会发送结束状态，也可能继续返回行；先释放各组再取下一响应。
         try
         {
-            while (m_pendingStatement->getMoreResults())
+            sql::PreparedStatement* pending = static_cast<sql::PreparedStatement*>(m_pendingStatement);
+            while (pending->getMoreResults())
             {
-                std::unique_ptr<sql::ResultSet> remaining(m_pendingStatement->getResultSet());
+                std::unique_ptr<sql::ResultSet> remaining(pending->getResultSet());
             }
         }
         catch (...)
@@ -110,7 +111,7 @@ int32_t MysqlCppResultSet::columnCount()
     }
     try
     {
-        sql::ResultSetMetaData* metaData = m_resultSet->getMetaData();
+        sql::ResultSetMetaData* metaData = static_cast<sql::ResultSet*>(m_resultSet)->getMetaData();
         if (metaData == nullptr)
         {
             return 0;
@@ -132,7 +133,7 @@ std::vector<std::string> MysqlCppResultSet::columnNames() const
     }
     try
     {
-        sql::ResultSetMetaData* metaData = m_resultSet->getMetaData();
+        sql::ResultSetMetaData* metaData = static_cast<sql::ResultSet*>(m_resultSet)->getMetaData();
         if (metaData == nullptr)
         {
             return names;
@@ -163,7 +164,7 @@ uint32_t MysqlCppResultSet::findColumnIndex(const std::string& label) const
     }
     try
     {
-        const uint32_t index = m_resultSet->findColumn(label);
+        const uint32_t index = static_cast<sql::ResultSet*>(m_resultSet)->findColumn(label);
         return index == 0 ? UINT32_MAX : index - 1;
     }
     catch (...)
@@ -185,7 +186,7 @@ std::istream* MysqlCppResultSet::getBlob(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getBlob(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getBlob(driverIndex);
     }
     catch (...)
     {
@@ -211,7 +212,7 @@ bool MysqlCppResultSet::getBoolean(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getBoolean(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getBoolean(driverIndex);
     }
     catch (...)
     {
@@ -237,7 +238,7 @@ long double MysqlCppResultSet::getDouble(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getDouble(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getDouble(driverIndex);
     }
     catch (...)
     {
@@ -263,7 +264,7 @@ int32_t MysqlCppResultSet::getInt(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getInt(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getInt(driverIndex);
     }
     catch (...)
     {
@@ -289,7 +290,7 @@ uint32_t MysqlCppResultSet::getUInt(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getUInt(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getUInt(driverIndex);
     }
     catch (...)
     {
@@ -315,7 +316,7 @@ int64_t MysqlCppResultSet::getInt64(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getInt64(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getInt64(driverIndex);
     }
     catch (...)
     {
@@ -341,7 +342,7 @@ uint64_t MysqlCppResultSet::getUInt64(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getUInt64(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getUInt64(driverIndex);
     }
     catch (...)
     {
@@ -367,7 +368,7 @@ std::string MysqlCppResultSet::getString(uint32_t columnIndex) const
     }
     try
     {
-        return m_resultSet->getString(driverIndex);
+        return static_cast<sql::ResultSet*>(m_resultSet)->getString(driverIndex);
     }
     catch (...)
     {
@@ -388,7 +389,7 @@ bool MysqlCppResultSet::next()
     }
     try
     {
-        return m_resultSet->next();
+        return static_cast<sql::ResultSet*>(m_resultSet)->next();
     }
     catch (...)
     {
@@ -404,7 +405,7 @@ bool MysqlCppResultSet::previous()
     }
     try
     {
-        return m_resultSet->previous();
+        return static_cast<sql::ResultSet*>(m_resultSet)->previous();
     }
     catch (...)
     {
@@ -420,7 +421,7 @@ size_t MysqlCppResultSet::rowsCount()
     }
     try
     {
-        return m_resultSet->rowsCount();
+        return static_cast<sql::ResultSet*>(m_resultSet)->rowsCount();
     }
     catch (...)
     {

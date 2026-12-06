@@ -1,6 +1,5 @@
 ﻿#pragma once
 #include "MysqlCppMacro.h"
-#include "mysql-connector-cpp/cppconn/connection.h"
 #include <memory>
 #include <stdint.h>
 #include <istream>
@@ -94,9 +93,9 @@ public:
 
     /** 绑定nullptr参数，下标从0开始
     @param [in] parameterIndex 参数下标
-    @param [in] sqlType 底层驱动要求的SQL类型
+    @param [in] sqlType 可省略，默认 0；本库使用的驱动按 SQL NULL 绑定，忽略类型值
     */
-    void setNull(uint32_t parameterIndex, int32_t sqlType);
+    void setNull(uint32_t parameterIndex, int32_t sqlType = 0);
 
     /** 绑定字符串参数，下标从0开始
     @param [in] parameterIndex 参数下标
@@ -155,8 +154,8 @@ private:
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    // 底层MySQL预编译语句对象
-    sql::PreparedStatement* m_preparedStatement;
+    // 本对象拥有的预编译语句句柄，由 close 或析构函数释放
+    void* m_preparedStatement;
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4251)

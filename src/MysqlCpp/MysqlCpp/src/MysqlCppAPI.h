@@ -2,11 +2,6 @@
 #ifdef _WIN32
 #define _MysqlCppAPI
 #endif
-// Connector/C++在本封装的DLL和LIB构建中均为静态依赖。
-// 公开类型首次声明前使用与库实现一致的静态声明规则。
-#ifndef CPPCONN_LIB_BUILD
-    #define CPPCONN_LIB_BUILD 
-#endif
 #include "MysqlCppConfig.h"
 #include "MysqlCppExecuteResult.h"
 #include "MysqlCppPrepareStatement.h"

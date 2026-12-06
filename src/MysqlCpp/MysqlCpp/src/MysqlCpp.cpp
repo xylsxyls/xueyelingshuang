@@ -173,18 +173,19 @@ bool MysqlCpp::connect(const MysqlCppConfig& config)
     {
         sql::ConnectOptionsMap connectionProperties;
         MysqlCppHelper::connectionOptions(config, connectionProperties);
-        m_con = m_driver->connect(connectionProperties);
-        if (m_con == nullptr)
+        sql::Connection* connection = static_cast<sql::Driver*>(m_driver)->connect(connectionProperties);
+        m_con = connection;
+        if (connection == nullptr)
         {
             setLastError("mysql connect returned null");
             return false;
         }
         if (!config.m_dbName.empty())
         {
-            SelectSessionSchema(*m_con, config.m_dbName);
+            SelectSessionSchema(*connection, config.m_dbName);
         }
-        ExecuteSessionCommand(*m_con, config.m_autoCommit ? "SET SESSION autocommit=1" : "SET SESSION autocommit=0");
-        if (!m_con->isValid())
+        ExecuteSessionCommand(*connection, config.m_autoCommit ? "SET SESSION autocommit=1" : "SET SESSION autocommit=0");
+        if (!connection->isValid())
         {
             close();
             setLastError("mysql connection is invalid");
@@ -213,7 +214,7 @@ void MysqlCpp::close()
     m_session.reset();
     if (m_con != nullptr)
     {
-        delete m_con;
+        delete static_cast<sql::Connection*>(m_con);
         m_con = nullptr;
     }
 }
@@ -232,7 +233,7 @@ bool MysqlCpp::ping() const
     }
     try
     {
-        return m_con->isValid();
+        return static_cast<sql::Connection*>(m_con)->isValid();
     }
     catch (...)
     {
@@ -264,9 +265,10 @@ bool MysqlCpp::selectDb(const std::string& dbName, bool autoCommit)
     }
     try
     {
-        SelectSessionSchema(*m_con, dbName);
+        sql::Connection& connection = *static_cast<sql::Connection*>(m_con);
+        SelectSessionSchema(connection, dbName);
         m_config.m_dbName = dbName;
-        ExecuteSessionCommand(*m_con, autoCommit ? "SET SESSION autocommit=1" : "SET SESSION autocommit=0");
+        ExecuteSessionCommand(connection, autoCommit ? "SET SESSION autocommit=1" : "SET SESSION autocommit=0");
         m_config.m_autoCommit = autoCommit;
         setLastError("");
         return true;
@@ -297,7 +299,7 @@ std::shared_ptr<MysqlCppPrepareStatement> MysqlCpp::prepare(const std::string& s
 
 MysqlCppExecution MysqlCpp::currentExecution() const
 {
-    MysqlCppExecution execution = {m_con, m_session, nullptr, nullptr};
+    MysqlCppExecution execution = {static_cast<sql::Connection*>(m_con), m_session, nullptr, nullptr};
     return execution;
 }
 
@@ -454,7 +456,7 @@ bool MysqlCpp::executeControl(const char* command, const char* failure)
     }
     try
     {
-        ExecuteSessionCommand(*m_con, command);
+        ExecuteSessionCommand(*static_cast<sql::Connection*>(m_con), command);
         setLastError("");
         return true;
     }
@@ -582,7 +584,7 @@ uint64_t MysqlCpp::queryLastInsertId() const
     }
     try
     {
-        std::unique_ptr<sql::Statement> statement(m_con->createStatement());
+        std::unique_ptr<sql::Statement> statement(static_cast<sql::Connection*>(m_con)->createStatement());
         if (statement.get() == nullptr)
         {
             return 0;
