@@ -1,8 +1,9 @@
 ﻿AccountServer开发文档
 
 当前构建与测试入口：依赖由本工程version脚本通过CloudRebuild准备，Windows应用由VS/MSBuild编译，其他原生平台使用本工程CMakeLists。网关测试入口及参数见src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。以下带日期的旧记录中出现的build_standalone_gateway.py、build_gateway_test_hosts.py及publish_gateway.py属于当时的工具记录，目前已删除，不能再作为执行命令；没有同名的新位置。部署仍须核对同批SDK、运行依赖、符号与摘要，并保留配置、身份和用户数据。
-版本：3.31
+版本：3.32
 更新日期：2026-12-06
+2026-12-06 17:23 从 lib 发布重新编译的 Windows x64 Release。AccountServer1.1.exe 的 SHA-256 为 ab4f35b69a7a787b50db8efd663a9410ba99a89a3ac04912c7091234b494f9e6。当前符号包 symbols-AccountServer-1.1-x64-20261206.7z 大小为 2347840 字节，解压后的 PDB 与 lib 原件逐字节一致，GUID 为 778a685d-1938-43c2-9a85-b1ee7cee7477，Age 为 1，与 EXE 匹配。配套 libmysql.dll 与 lib 中的 SHA-256 一致。发布目录中的程序已通过 --help 启动检查，本批未运行数据库和网关业务回归。
 2026-12-06 14:13 重新发布 Windows x64 Release。AccountServer1.1.exe 的 SHA-256 为 6a8138c1a0be085236d005dd5f7ed46854853d2a2d7f09275f8514daa2c82641。同一份 PDB 的 .7z 为 2344840 字节，.tar.xz 为 2346652 字节，发布 symbols-AccountServer-1.1-x64-20261206.7z，解压内容与 EXE 的 GUID/Age 匹配。发布目录程序通过隔离 MySQL 8.4.13 初始化核验，schema 6、11 张表。配套测试程序在同一实例执行用例 1、2、3、4、5、7、12、130，8 项通过。
 当前发布版本为 AccountServer 1.1（Windows x64 Release）。启动文件为 AccountServer1.1.exe，数据库客户端为同目录的 libmysql.dll 5.7.44。测试工程主头为 src/AccountServerTest/AccountServerTest/AccountServerTest.h，接入和部署说明见 common/AI文档/使用说明/Account使用说明.txt。
 发布前的源码验证记录：固定十万轮增量已编译并完成56项回归（46瞬时、10压力），全部通过。本机真实登录样本29、31毫秒；上层调用接口不变，未发布common程序。详细结果见测试文档第二十七节。
