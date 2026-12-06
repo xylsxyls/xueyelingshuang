@@ -24,4 +24,17 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountClientTest.cpp" />
+    <ClCompile Include="AccountTestMessage.cpp" />
+    <ClInclude Include="AccountTestMessage.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountSenderTest.cpp" />
+    <ClInclude Include="AccountSenderTest.h" />
+    <ClCompile Include="AccountCBoundaryTest.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountPureC.c" />
+  </ItemGroup>
 </Project>

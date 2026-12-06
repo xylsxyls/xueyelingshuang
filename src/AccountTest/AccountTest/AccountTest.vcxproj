@@ -168,4 +168,21 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountClientTest.cpp" />
+    <ClCompile Include="AccountTestMessage.cpp" />
+    <ClInclude Include="AccountTestMessage.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountSenderTest.cpp" />
+    <ClCompile Include="AccountCBoundaryTest.cpp" />
+    <ClInclude Include="AccountSenderTest.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountPureC.c">
+      <CompileAs>CompileAsC</CompileAs>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
 </Project>
