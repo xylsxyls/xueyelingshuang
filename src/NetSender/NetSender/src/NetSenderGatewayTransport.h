@@ -53,7 +53,14 @@ private:
     // 固定PID或0发现模式
     int32_t m_pid;
     // 固定本次公开连接的许可，运输重建只能共享该许可。
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     std::shared_ptr<NetSenderGatewayPermit> m_permit;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 尚未捕获为NI_READY；之后保留原始接纳结果。
     int32_t m_prepared;
 };
@@ -166,7 +173,14 @@ private:
     // 正数为受控诊断直达PID，0通过固定业务许可等待本地STARTED
     int32_t m_pid;
     // 固定业务许可；destroy、stop和detach后的旧许可不能重新登记。
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     std::shared_ptr<NetSenderGatewayPermit> m_permit;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 固定捕获结果，NI_READY仅允许独立构造入口首次取得许可。
     int32_t m_prepared;
     // 上层监听者借用到唯一关闭结束。

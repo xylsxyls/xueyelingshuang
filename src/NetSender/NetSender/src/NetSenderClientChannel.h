@@ -147,7 +147,14 @@ public:
     // 本运输独立的配置回调及借用上下文
     NetSenderDesktopConfig m_config;
     // 首次连接前复制的帧池配置，由本机TLS运输申请物理存储
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     std::unique_ptr<NetConnectionPoolConfig> m_connectionPools;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 借用到shutdown完成，实际注册/注销归宿主。
     NetSenderLocalInbox* m_inbox;
     // 本模块独占，替换和析构都在本模块释放。
@@ -175,5 +182,12 @@ public:
     // 自公开connect进入起的固定运输截止，TLS就绪后清零。
     uint64_t m_connectDeadline;
     // 本代固定业务许可；等待和重连发现不能改变epoch或ticket。
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     std::shared_ptr<NetSenderGatewayPermit> m_permit;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 };

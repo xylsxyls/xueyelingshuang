@@ -24,13 +24,41 @@ public:
     // 未识别OPEN独立正文槽，洪泛不挪用已建通道的数据或控制池
     NetBufferPoolConfig m_open;
     // 回调MPSC入口节点池，出队后正文仍继续占用对应正文池
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeQueuePoolConfig m_queue;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 并发路由索引实际池，包含候选和退役节点
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeHashMapPoolConfig m_routes;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 入口队列增长策略；空使用基础队列默认算法，调用方提供的策略可被生产者并发调用
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeQueueGrowPolicy m_queueGrowPolicy;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 入口队列缩容策略；空关闭自动缩容，由唯一消费者维护时调用
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4251)
+#endif
     LockFreeQueueShrinkPolicy m_queueShrinkPolicy;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     // 每消费多少项触发队列自动维护，默认64，至少1；独立于每次导入后的显式维护
     uint32_t m_queueMaintenanceInterval;
     // 每次自动维护的工作预算，默认8，至少1
