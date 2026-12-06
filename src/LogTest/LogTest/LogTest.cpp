@@ -1,165 +1,111 @@
-﻿#include "LogTest.h"
-#include <stdint.h>
-#include <stdio.h>
-#include "LogReceive.h"
-#include "NetSender/NetSenderAPI.h"
-#include "CSystem/CSystemAPI.h"
-#include "CDump/CDumpAPI.h"
-#include "LogManager/LogManagerAPI.h"
-#include "CorrespondParam/CorrespondParamAPI.h"
-#include "NetReceive.h"
-#include "Semaphore/SemaphoreAPI.h"
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
-#include "LogDeleteTask.h"
-#include "LockFreeQueue/LockFreeQueueAPI.h"
-#include "ScreenTask.h"
+﻿#include "LogReceive.h"
 #include "LogTask.h"
-#include "NetTask.h"
-#ifdef __unix__
-#include <signal.h>
-#include <stdlib.h>
-#endif
+#include "NetReceive.h"
+#include "ScreenTask.h"
+#include "CDump/CDumpAPI.h"
+#include "CSystem/CSystemAPI.h"
+#include "LogManager/LogManagerAPI.h"
+#include <csignal>
+#include <cstdio>
 
-bool g_exit = false;
-uint32_t g_screenThreadId = 0;
-uint32_t g_logThreadId = 0;
-uint32_t g_logDeleteThreadId = 0;
-uint32_t g_netThreadId = 0;
+static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "LogTest requires a signal-safe stop flag");
+static std::atomic<bool> g_stopping(false);
 
-#ifdef _MSC_VER
-BOOL CALLBACK ConsoleHandler(DWORD eve)
+/** Signal handlers only publish shutdown intent to the lifecycle owner. */
+static void RequestStop(int)
 {
-	if (eve == CTRL_CLOSE_EVENT)
-	{
-		//关闭退出事件
-		//RCSend("close ConsoleTest");
-		ProcessWork::instance().uninitReceive();
-		
-		CTaskThreadManager::Instance().Uninit(g_screenThreadId);
-		CTaskThreadManager::Instance().Uninit(g_logDeleteThreadId);
-		CTaskThreadManager::Instance().Uninit(g_logThreadId);
-		CTaskThreadManager::Instance().Uninit(g_netThreadId);
-
-		g_exit = true;
-	}
-	return FALSE;
+    g_stopping.store(true);
 }
 
-int32_t consoleCloseResult = ::SetConsoleCtrlHandler(ConsoleHandler, TRUE);
+#ifdef _WIN32
+static std::atomic<bool> g_stopped(false);
 
-#elif __unix__
-//ctrl+c消息捕获函数
-void CtrlCMessage(int eve)
+static BOOL WINAPI ConsoleStop(DWORD event)
 {
-	if (eve == 2)
-	{
-		//关闭退出事件
-		//RCSend("close ConsoleTest");
-		ProcessWork::instance().uninitReceive();
-
-		CTaskThreadManager::Instance().Uninit(g_screenThreadId);
-		CTaskThreadManager::Instance().Uninit(g_logDeleteThreadId);
-		CTaskThreadManager::Instance().Uninit(g_logThreadId);
-		CTaskThreadManager::Instance().Uninit(g_netThreadId);
-
-		g_exit = true;
-		exit(0);
-	}	
+    if (event == CTRL_CLOSE_EVENT || event == CTRL_BREAK_EVENT || event == CTRL_C_EVENT)
+    {
+        RequestStop(0);
+        if (event == CTRL_CLOSE_EVENT)
+        {
+            for (size_t attempt = 0; attempt < 450 && !g_stopped.load(); ++attempt)
+            {
+                CSystem::Sleep(10);
+            }
+        }
+        return TRUE;
+    }
+    return FALSE;
 }
-
-struct CtrlC
-{
-	CtrlC()
-	{
-		struct sigaction sigIntHandler;
-		sigIntHandler.sa_handler = CtrlCMessage;
-		sigemptyset(&sigIntHandler.sa_mask);
-		sigIntHandler.sa_flags = 0;
-		sigaction(SIGINT, &sigIntHandler, nullptr);
-	}
-};
-
-CtrlC g_ctrlc;
 #endif
 
-#define LOGTEST_CLIENT_VERSION "1.2"
-#define LOGTEST_SERVER_VERSION "1.1"
-
-int32_t main()
+/** Keep the thread ID even if submission fails so that startup can unwind. */
+static bool StartOutput(const std::shared_ptr<LogOutput>& output, uint32_t& id)
 {
-	CDump::declareDumpFile();
+    CTaskThreadManager& manager = CTaskThreadManager::instance();
+    if (!output->init())
+    {
+        return false;
+    }
+    id = manager.init();
+    const std::shared_ptr<CTaskThread> worker = manager.getThreadInterface(id);
+    return worker && worker->postTask(output) && output->waitStarted();
+}
 
-	LogManager::instance().set(true, false);
-
-	g_screenThreadId = CTaskThreadManager::Instance().Init();
-	g_logThreadId = CTaskThreadManager::Instance().Init();
-	g_logDeleteThreadId = CTaskThreadManager::Instance().Init();
-	g_netThreadId = CTaskThreadManager::Instance().Init();
-
-	Semaphore screenSemaphore;
-	LockFreeQueue<std::string> screenQueue;
-	Semaphore logSemaphore;
-	LockFreeQueue<std::string> logQueue;
-	Semaphore netSemaphore;
-	LockFreeQueue<std::string> netQueue;
-
-	std::shared_ptr<ScreenTask> spScreenTask(new ScreenTask);
-	spScreenTask->setParam(&screenSemaphore, &screenQueue);
-	CTaskThreadManager::Instance().GetThreadInterface(g_screenThreadId)->PostTask(spScreenTask);
-
-	std::shared_ptr<LogTask> spLogTask(new LogTask);
-	spLogTask->setParam(&logSemaphore, &logQueue);
-	CTaskThreadManager::Instance().GetThreadInterface(g_logThreadId)->PostTask(spLogTask);
-
-	std::shared_ptr<NetTask> spNetTask(new NetTask);
-	spNetTask->setParam(&netSemaphore, &netQueue);
-	CTaskThreadManager::Instance().GetThreadInterface(g_netThreadId)->PostTask(spNetTask);
-
-	std::atomic<int32_t> lastLogTime;
-	lastLogTime = (int32_t)CSystem::GetTickCount();
-
-	std::shared_ptr<LogDeleteTask> spLogDeleteTask(new LogDeleteTask);
-	spLogDeleteTask->setParam(&logSemaphore, &logQueue, &lastLogTime);
-	CTaskThreadManager::Instance().GetThreadInterface(g_logDeleteThreadId)->PostTask(spLogDeleteTask);
-
-	Semaphore initResponseSemaphore;
-
-	ProcessWork::instance().initPostThread();
-	NetReceive netReceive;
-	netReceive.setInitResponseSemaphore(&initResponseSemaphore);
-	netReceive.setArea(&screenSemaphore, &screenQueue, &logSemaphore, &logQueue);
-	netReceive.setLastLogTime(&lastLogTime);
-	NetSender::instance().initClientReceive(&netReceive);
-
-	std::string loginName = CSystem::getComputerName();
-
-	LogReceive logReceive;
-	logReceive.setArea(&screenSemaphore, &screenQueue, &logSemaphore, &logQueue, &netSemaphore, &netQueue);
-	logReceive.setLastLogTime(&lastLogTime);
-	ProcessWork::instance().addProcessReceiveCallback(&logReceive);
-
-	ProcessWork::instance().initReceive();
-
-	printf("wait for server response ...\n");
-	NetSender::instance().initClient(PROJECT_LOGTEST, std::string("LogTestServer") + LOGTEST_SERVER_VERSION, loginName);
-
-	bool initResult = initResponseSemaphore.wait(1000);
-	if (!initResult)
-	{
-		printf("cannot find NetClientManager\n");
-	}
-	printf("ComputerName = %s, pid = %d\n", CSystem::getComputerName().c_str(), CSystem::currentProcessPid());
-
-	while (!g_exit)
-	{
-		CSystem::Sleep(1);
-	}
-
-	ProcessWork::instance().uninitReceive();
-
-	CTaskThreadManager::Instance().Uninit(g_screenThreadId);
-	CTaskThreadManager::Instance().Uninit(g_logDeleteThreadId);
-	CTaskThreadManager::Instance().Uninit(g_logThreadId);
-	CTaskThreadManager::Instance().Uninit(g_netThreadId);
-	return 0;
+int main()
+{
+    CDump::declareDumpFile();
+    std::signal(SIGTERM, RequestStop);
+    std::signal(SIGINT, RequestStop);
+#ifdef _WIN32
+    SetConsoleCtrlHandler(ConsoleStop, TRUE);
+#endif
+    LogManager::instance().set(true, false);
+    std::shared_ptr<ScreenTask> screen(new ScreenTask);
+    std::shared_ptr<LogTask> file(new LogTask);
+    NetExecution execution;
+    NetSenderExecutionScope scope(execution);
+    NetReceive network(*screen, *file);
+    LogReceive receive(*screen, *file, network, g_stopping);
+    ProcessWork& work = NetSenderDesktopBackend::processWork();
+    uint32_t screenId = 0;
+    uint32_t fileId = 0;
+    const bool outputs = StartOutput(screen, screenId) && StartOutput(file, fileId);
+    const bool external = outputs && NetSenderDesktopBackend::prepareExternalReceiver() == NI_OK;
+    const bool receiving = external && work.setReceiveName("LogTest1.2") &&
+        work.addProcessReceiveCallback(&receive) && work.initReceive();
+    const bool online = receiving && execution.status() == NI_OK && network.init();
+    if (!online)
+    {
+        std::fprintf(stderr, "LogTest %s unavailable\n", receiving ? "network forwarding" : "local receiver");
+    }
+    while (receiving && !g_stopping.load())
+    {
+        execution.begin();
+        if (online)
+        {
+            network.poll();
+        }
+        CSystem::Sleep(execution.remainingWaitMs(online ? 2 : 25));
+    }
+    g_stopping.store(true);
+    network.shutdown();
+    bool clean = true;
+    if (external)
+    {
+        work.uninitReceive();
+        clean = NetSenderDesktopBackend::externalReceiverStopped() == NI_OK;
+    }
+    if (screenId)
+    {
+        clean = CTaskThreadManager::instance().uninit(screenId).m_committed && clean;
+    }
+    if (fileId)
+    {
+        clean = CTaskThreadManager::instance().uninit(fileId).m_committed && clean;
+    }
+    LogManager::instance().uninitAll();
+#ifdef _WIN32
+    g_stopped.store(true);
+#endif
+    return receiving && clean ? 0 : 1;
 }

@@ -1,14 +1,16 @@
-"$CLOUD_REBUILD" NetSender 64 lib release same
-"$CLOUD_REBUILD" CDump 64 lib release same
-"$CLOUD_REBUILD" LogManager 64 lib release same
+"$CLOUD_REBUILD" NetSender "${1:-64}" lib release same || exit 1
+"$CLOUD_REBUILD" CDump "${1:-64}" lib release same || exit 1
+"$CLOUD_REBUILD" LogManager "${1:-64}" lib release same || exit 1
 
 #--------------------------------------------------------------------
-SHELL_FOLDER=$(cd $(dirname $0); pwd)
-xueyelingshuang=$SHELL_FOLDER/../..
-
-protocname="protoc.exe"
-
-if [[ "$OSTYPE" =~ ^linux ]]; then
-    protocname="protoc"
+bash "${XUEYELINGSHUANG}tools/thirdparty.sh" protobuf-3.3.0 "${1:-64}" lib release same || exit 1
+schema="${XUEYELINGSHUANG}src/LogTest/LogTest"
+if [[ -n ${PROTOC_EXECUTABLE:-} ]]; then
+    protoc=$PROTOC_EXECUTABLE
+    actual=$("$protoc" --version) || exit 1
+    [[ ${actual%$'\r'} == "libprotoc 3.3.0" ]] || { echo "Expected protoc 3.3.0, found $actual" >&2; exit 1; }
+else
+    tool=$(bash "${XUEYELINGSHUANG}tools/thirdparty.sh" --host-tool protobuf-3.3.0 protoc) || exit 1
+    protoc="${XUEYELINGSHUANG}tools/protobuf-3.3.0/$tool"
 fi
-$xueyelingshuang"/tools/protobuf/"$protocname -I=$xueyelingshuang"/src/LogTest/LogTest" --cpp_out=$xueyelingshuang"/src/LogTest/LogTest" $xueyelingshuang"/src/LogTest/LogTest/LogTestMessage.proto"
+"$protoc" -I="$schema" --cpp_out="$schema" "$schema/LogTestMessage.proto"

@@ -1,55 +1,49 @@
 ﻿#pragma once
 #include "NetSender/NetSenderAPI.h"
 #include "LockFreeQueue/LockFreeQueueAPI.h"
+#include <atomic>
+#include <set>
 
-class Semaphore;
+class LogOutput;
 
-class NetReceive : public ClientReceiveCallback
+struct LogSubmission
+{
+    uint64_t m_generation;
+    std::string m_bytes;
+};
+
+// The IPC callback may submit. Only the main executor drives or destroys the desktop client.
+class NetReceive : private NetSessionListener
 {
 public:
-	/** 构造函数
-	*/
-	NetReceive();
-
-public:
-	/** 初始化响应函数
-	@param [in] serverId 服务进程代号
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void clientInitResponse(int32_t serverId, const char* buffer, int32_t length);
-
-	/** 服务器消息
-	@param [in] serverId 服务进程代号
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void ServerMessage(int32_t serverId, const char* buffer, int32_t length);
-
-	/** 设置初始化信号量接收类
-	@param [in] semaphore 初始化信号量接收类
-	*/
-	void setInitResponseSemaphore(Semaphore* initResponseSemaphore);
-
-	/** 设置缓冲区
-	@param [in] spScreenThread 屏幕展示线程
-	@param [in] spScreenThread 日志线程
-	*/
-	void setArea(Semaphore* screenSemaphore,
-		LockFreeQueue<std::string>* screenQueue,
-		Semaphore* logSemaphore,
-		LockFreeQueue<std::string>* logQueue);
-
-	/** 设置最后一次日志时间接收值
-	@param [in] lastLogTime 最后一次日志时间接收值
-	*/
-	void setLastLogTime(std::atomic<int32_t>* lastLogTime);
+    NetReceive(LogOutput& screen, LogOutput& file);
+    bool init();
+    void submit(const std::string& bytes);
+    void poll();
+    void shutdown();
 
 private:
-	Semaphore* m_initResponseSemaphore;
-	Semaphore* m_screenSemaphore;
-	LockFreeQueue<std::string>* m_screenQueue;
-	Semaphore* m_logSemaphore;
-	LockFreeQueue<std::string>* m_logQueue;
-	std::atomic<int32_t>* m_lastLogTime;
+    void onSessionReady(uint64_t generation, uint32_t requests, uint32_t chunk) override;
+    void onSessionClosed(uint64_t generation, int32_t reason, int32_t detail) override;
+    void onSessionResult(uint64_t generation, uint64_t id, uint32_t product, uint32_t type,
+        uint32_t status, const uint8_t* data, uint32_t size) override;
+    bool onSessionFrame(uint64_t generation, const NetInterfaceFrame& frame) override;
+    void advance();
+
+    LogOutput& m_screen;
+    LogOutput& m_file;
+    NetSenderGatewayOptions m_options;
+    NetSenderClient* m_client;
+    LockFreeQueue<LogSubmission> m_queue;
+    std::string m_name;
+    LogSubmission m_next;
+    std::atomic<uint64_t> m_registered;
+    uint64_t m_generation;
+    uint64_t m_pending;
+    uint64_t m_retryAt;
+    std::set<uint64_t> m_requests;
+    uint32_t m_requestLimit;
+    std::atomic<uint32_t> m_dropped;
+    bool m_connecting;
+    bool m_reset;
 };

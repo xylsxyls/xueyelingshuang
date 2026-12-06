@@ -1,23 +1,11 @@
 ﻿#pragma once
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
-#include "LockFreeQueue/LockFreeQueueAPI.h"
+#include "LogOutput.h"
 #include "LogTestMessage.pb.h"
-#include <atomic>
-#include <string>
 
-class Semaphore;
-
-class LogTask : public CTask
+class LogTask : public LogOutput
 {
 public:
-	LogTask();
-
-public:
-	virtual void DoTask();
-
-	void StopTask();
-
-	void setParam(Semaphore* logSemaphore, LockFreeQueue<std::string>* logQueue);
+    void doTask() override;
 
 private:
 	/** 把旧版logName转换为新版LogManager使用的日志目录
@@ -33,9 +21,5 @@ private:
 	bool isAbsolutePath(const std::string& path) const;
 
 private:
-	Semaphore* m_logSemaphore;
-	LockFreeQueue<std::string>* m_logQueue;
-	std::string m_buffer;
-	logtest::LogTestMessage m_message;
-	std::atomic<bool> m_exit;
+    logtest::LogTestMessage m_message;
 };
