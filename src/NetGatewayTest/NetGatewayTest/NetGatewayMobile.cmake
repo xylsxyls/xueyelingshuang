@@ -2,7 +2,7 @@
 include("${CMAKE_CURRENT_LIST_DIR}/../../PlatformTest/PlatformTest/src/PlatformTest.cmake")
 add_executable(NetGatewayPortableTest ${gateway_portable_sources})
 target_compile_definitions(NetGatewayPortableTest PRIVATE NET_GATEWAY_PORTABLE_ONLY
-    MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+    MBEDTLS_CONFIG_FILE="mbedtls_sdk_config.h")
 set(DLLLIB "lib" CACHE STRING "Prepared SDK linkage (lib or dll)")
 if(NOT DLLLIB MATCHES "^(lib|dll)$")
     message(FATAL_ERROR "DLLLIB must be lib or dll")
@@ -11,7 +11,7 @@ if(DLLLIB STREQUAL "lib")
     target_compile_definitions(NetGatewayPortableTest PRIVATE STATIC_LIB)
 endif()
 target_include_directories(NetGatewayPortableTest PRIVATE
-    "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+    "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/protobuf" "${native_repository}/tools/mbedtls/include")
 # SDK contains a Semaphore module which must not shadow the standard <semaphore.h>.
 target_compile_options(NetGatewayPortableTest PRIVATE
     "-iquote${SDK_ROOT}/include" "-iquote${CMAKE_CURRENT_SOURCE_DIR}"

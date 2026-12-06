@@ -197,8 +197,8 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <PreprocessorDefinitions>STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(IntDir)NetSenderTestHeaders;$(ProjectDir)..\..\NetSenderTest\NetSenderTest;$(TestSdk)\include\libuv;$(TestSdk)\include\protobuf;$(TestSdk)\include\mbedtls;$(TestSdk)\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(IntDir)NetSenderTestHeaders;$(ProjectDir)..\..\NetSenderTest\NetSenderTest;$(ProjectDir)..\..\..\tools\libuv\include;$(TestSdk)\include\protobuf;$(ProjectDir)..\..\..\tools\mbedtls\include;$(TestSdk)\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>

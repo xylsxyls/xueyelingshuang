@@ -31,11 +31,10 @@ function(add_gateway_fixture role output_name)
     list(REMOVE_DUPLICATES sources)
     set(target "NetGatewayFixture${role}")
     add_executable(${target} ${sources})
-    target_compile_definitions(${target} PRIVATE STATIC_LIB MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+    target_compile_definitions(${target} PRIVATE STATIC_LIB MBEDTLS_CONFIG_FILE="mbedtls_sdk_config.h")
     target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-O2>")
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK_ROOT}/include"
-        "${SDK_ROOT}/include/libuv"
-        "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls"
+        "${SDK_ROOT}/include/protobuf" "${native_repository}/tools/mbedtls/include"
         "${native_repository}/src/NetInterface/NetInterface/src"
         "${native_repository}/src/NetClientManager/NetClientManager"
         "${native_repository}/src/NetServerManager/NetServerManager"

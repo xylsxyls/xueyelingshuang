@@ -68,7 +68,7 @@ if(BIT MATCHES "^wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten
     function(configure_wasm_test target)
         target_sources(${target} PRIVATE "${NET_GATEWAY_FIXTURE_DIR}/NetInterface.cpp")
         target_include_directories(${target} PRIVATE "${TEST_HEADERS}/NetInterface")
-        target_include_directories(${target} PRIVATE "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+        target_include_directories(${target} PRIVATE "${SDK_ROOT}/include/protobuf-3.3.0" "${SDK_ROOT}/include/protobuf" "${native_repository}/tools/mbedtls/include")
         target_compile_definitions(${target} PRIVATE STATIC_LIB)
         target_compile_options(${target} PRIVATE ${wasm_optimization} -g1 -fexceptions
             "-iquote${TEST_HEADERS}" "-iquote${SDK_ROOT}/include/wasm" "-iquote${SDK_ROOT}/include"
@@ -322,7 +322,7 @@ set_target_properties(NetGatewayTest PROPERTIES OUTPUT_NAME NetGatewayTest1.0 RU
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetGatewayTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
-target_include_directories(NetGatewayTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../NetSenderTest/NetSenderTest" "${SDK_ROOT}/include/libuv" "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+target_include_directories(NetGatewayTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../NetSenderTest/NetSenderTest" "${native_repository}/tools/libuv/include" "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf" "${native_repository}/tools/mbedtls/include")
 target_compile_options(NetGatewayTest PRIVATE "$<$<CONFIG:Release>:-O2>" "$<$<CONFIG:Release>:-g>")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(NetGatewayTest PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
@@ -374,9 +374,9 @@ if(APPLE)
         target_link_libraries(NetTestProcessSupervisor PRIVATE "${native_proc}")
     endif()
 endif()
-target_compile_definitions(NetGatewayTest PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+target_compile_definitions(NetGatewayTest PRIVATE MBEDTLS_CONFIG_FILE="mbedtls_sdk_config.h")
 
-if(NOT EXISTS "${SDK_ROOT}/lib/libmbedtls.a" OR NOT EXISTS "${SDK_ROOT}/include/mbedtls/mbedtls_sdk_config.h")
+if(NOT EXISTS "${SDK_ROOT}/lib/libmbedtls.a" OR NOT EXISTS "${native_repository}/tools/mbedtls/include/mbedtls_sdk_config.h")
     message(FATAL_ERROR "Missing target vendor SDK; run before/version with this platform's prepared SDK")
 endif()
 target_link_libraries(NetGatewayTest PUBLIC "${SDK_ROOT}/lib/libmbedtls.a")
@@ -404,8 +404,8 @@ function(add_native_test_module name)
     target_include_directories(${target} PRIVATE "${native_repository}/src/NetInterface/NetInterface/src")
 
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../NetSenderTest/NetSenderTest" "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf"
-        "${SDK_ROOT}/include/mbedtls" "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_compile_definitions(${target} PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+        "${native_repository}/tools/mbedtls/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(${target} PRIVATE MBEDTLS_CONFIG_FILE="mbedtls_sdk_config.h")
     target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-O2>")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(${target} PRIVATE "-Wl,--start-group" ${native_prepared_libraries}
@@ -459,5 +459,5 @@ add_native_test_module(sender "${sender_cases}/NetSenderGatewayModuleMain.cpp"
     NetInterfaceLinkAuthTest.cpp NetInterfaceLinkAuditTest.cpp NetSenderLinkAuditTest.cpp
     NetTestTlsCertificates.c NetTestProcess.cpp "${NET_GATEWAY_FIXTURE_DIR}/NetGatewayAuthority.cpp"
     ../../NetServerManager/NetServerManager/NetGatewayIdentity.cpp)
-target_include_directories(NetGatewayTest-sender PRIVATE "${SDK_ROOT}/include/libuv" "${native_repository}/src/NetServerManager/NetServerManager")
+target_include_directories(NetGatewayTest-sender PRIVATE "${native_repository}/src/NetServerManager/NetServerManager")
 include("${CMAKE_CURRENT_LIST_DIR}/NetGatewayNativeFixtures.cmake")

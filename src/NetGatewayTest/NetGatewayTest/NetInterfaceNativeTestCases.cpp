@@ -1,7 +1,7 @@
 ﻿#include "NetInterfaceNativeTestCases.h"
 #include "NetNativeFileTestCases.h"
 #include "NetGatewaySuiteCases.h"
-#include "libuv/uv.h"
+#include <uv.h>
 #include "NetInterfaceTcpProbe.h"
 #include "SharedMemory/SharedMemoryAPI.h"
 #include "CSystem/CSystemAPI.h"

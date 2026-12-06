@@ -2,7 +2,7 @@
 #include "NetInterfaceTlsTestCases.h"
 #include "NetGatewaySuiteCases.h"
 #include "NetInterfaceTcpProbe.h"
-#include "libuv/uv.h"
+#include <uv.h>
 #include <stdexcept>
 
 NetInterfaceTransportProbe::NetInterfaceTransportProbe() :
