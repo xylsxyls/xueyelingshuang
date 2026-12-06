@@ -1,54 +1,143 @@
 ﻿#include "LumaPlayerServer.h"
-#include <stdint.h>
-#include <stdio.h>
-#ifdef __unix__
-#include <signal.h>
-#include <stdlib.h>
-#endif
+#include "CSystem/CSystemAPI.h"
+#include "CStringManager/CStringManagerAPI.h"
+#include <chrono>
+#include <csignal>
+#include <cstdio>
 
-#ifdef _MSC_VER
-BOOL CALLBACK ConsoleHandler(DWORD eve)
+// 系统信号回调唯一允许的轻量停止通知。
+static volatile sig_atomic_t g_lumaServiceSignal = 0;
+/** 只记录系统停止信号，不调用非信号安全的线程或网络库
+@param [in] signal 操作系统信号编号
+*/
+static void LumaServiceSignal(int signal)
 {
-	if (eve == CTRL_CLOSE_EVENT)
-	{
-		//关闭退出事件
-		//RCSend("close LumaPlayerServer");
-	}
-	return FALSE;
+    (void)signal;
+    g_lumaServiceSignal = 1;
 }
 
-int32_t consoleCloseResult = ::SetConsoleCtrlHandler(ConsoleHandler, TRUE);
-
-#elif __unix__
-//ctrl+c消息捕获函数
-void CtrlCMessage(int eve)
+/** 解析有界无符号十进制参数，拒绝符号、尾随字符和溢出
+@param [in] text 输入字符串
+@param [in] maximum 允许上限
+@param [out] result 成功时写入数值，失败保持不变
+@return 参数是否合法
+*/
+static bool LumaServiceNumber(const std::string& text, uint32_t maximum, uint32_t& result)
 {
-	if (eve == 2)
-	{
-		//关闭退出事件
-		//RCSend("close LumaPlayerServer");
-		exit(0);
-	}	
+    if (text.empty() || text.size() > 10 || text.find_first_not_of("0123456789") != std::string::npos)
+    {
+        return false;
+    }
+    uint64_t value = 0;
+    for (char character : text)
+    {
+        value = value * 10 + character - '0';
+    }
+    if (value > maximum)
+    {
+        return false;
+    }
+    result = static_cast<uint32_t>(value);
+    return true;
 }
 
-struct CtrlC
+int main(int argc, char** argv)
 {
-	CtrlC()
-	{
-		struct sigaction sigIntHandler;
-		sigIntHandler.sa_handler = CtrlCMessage;
-		sigemptyset(&sigIntHandler.sa_mask);
-		sigIntHandler.sa_flags = 0;
-		sigaction(SIGINT, &sigIntHandler, nullptr);
-	}
-};
-
-CtrlC g_ctrlc;
-#endif
-
-int32_t main()
-{
-	
-	getchar();
-	return 0;
+    std::vector<std::string> arguments;
+    if (!CSystem::commandArguments(argc, argv, arguments))
+    {
+        return 2;
+    }
+    uint32_t pid = 0;
+    uint32_t runFor = 0;
+    std::string stopFile;
+    for (const std::string& argument : arguments)
+    {
+        if (argument == "--version")
+        {
+            std::puts("LumaPlayerServer 1.1");
+            return 0;
+        }
+        if (argument == "--help")
+        {
+            std::puts("LumaPlayerServer 1.1: --gateway-pid=N (default discover), --run-for-ms=N, --stop-file=UTF8_PATH; product=101, protocol=3");
+            return 0;
+        }
+        if (argument.compare(0, 14, "--gateway-pid=") == 0)
+        {
+            if (!LumaServiceNumber(argument.substr(14), INT32_MAX, pid))
+            {
+                return 2;
+            }
+        }
+        else if (argument.compare(0, 13, "--run-for-ms=") == 0)
+        {
+            if (!LumaServiceNumber(argument.substr(13), UINT32_MAX, runFor))
+            {
+                return 2;
+            }
+        }
+        else if (argument.compare(0, 12, "--stop-file=") == 0)
+        {
+            stopFile = argument.substr(12);
+        }
+        else
+        {
+            std::fputs("invalid LumaPlayerServer option; use --help\n", stderr);
+            return 2;
+        }
+    }
+    std::signal(SIGINT, LumaServiceSignal);
+    std::signal(SIGTERM, LumaServiceSignal);
+    std::shared_ptr<LumaPlayerServiceTask> task(new LumaPlayerServiceTask(static_cast<int32_t>(pid)));
+    const uint32_t thread = CTaskThreadManager::instance().init();
+    auto executor = CTaskThreadManager::instance().getThreadInterface(thread);
+    if (!executor)
+    {
+        return 3;
+    }
+    if (!executor->tryPostTaskResult(task).m_committed)
+    {
+        for (;;)
+        {
+            const CTaskThreadResult retired = CTaskThreadManager::instance().uninit(thread);
+            if (retired.m_status == CTaskThreadOk || retired.m_status == CTaskThreadNotFound ||
+                retired.m_status == CTaskThreadCallbackFailure)
+            {
+                break;
+            }
+            CSystem::sleepPrecise(1);
+        }
+        std::fputs("Luma service task was not accepted\n", stderr);
+        return 3;
+    }
+    executor.reset();
+    const auto start = std::chrono::steady_clock::now();
+    while (!task->done())
+    {
+        if (g_lumaServiceSignal != 0 || (runFor != 0 &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() >= runFor) ||
+            (!stopFile.empty() && CSystem::fileExists(CStringManager::Utf8ToUnicode(stopFile))))
+        {
+            task->stopTask();
+        }
+        CSystem::Sleep(10);
+    }
+    for (;;)
+    {
+        const CTaskThreadResult retired = CTaskThreadManager::instance().uninit(thread);
+        if (retired.m_status == CTaskThreadOk || retired.m_status == CTaskThreadNotFound ||
+                retired.m_status == CTaskThreadCallbackFailure)
+        {
+            break;
+        }
+        CSystem::sleepPrecise(1);
+    }
+    if (task->error() != NI_OK)
+    {
+        std::fprintf(stderr, "Luma service failed: %d\n", task->error());
+        return 1;
+    }
+    std::puts("LUMA_SERVICE_STOPPED");
+    return 0;
 }
