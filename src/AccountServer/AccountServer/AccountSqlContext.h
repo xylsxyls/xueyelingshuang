@@ -2,6 +2,8 @@
 #include "AccountServiceTypes.h"
 #include "MysqlCpp/MysqlCppAPI.h"
 #include <map>
+#include <memory>
+#include <string>
 
 // 当前工作执行者独占的连接及首个错误；失败后全部SQL短路，commit拒绝。
 struct AccountSqlContext

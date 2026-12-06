@@ -184,12 +184,10 @@
     <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
     <StandaloneBits Condition="'$(Platform)'=='x64'">64</StandaloneBits>
     <StandaloneBits Condition="'$(Platform)'=='Win32'">32</StandaloneBits>
-    <StandaloneZstdName>zstd$(StandaloneSuffix).lib</StandaloneZstdName>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <PreprocessorDefinitions>MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir);$(StandaloneHeaderDir)mysql-connector-cpp;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
@@ -216,8 +214,7 @@
   </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <PreprocessorDefinitions>MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir);$(ProjectDir)..\..\NetServerManager\NetServerManager\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -249,8 +246,11 @@
   <Target Name="CheckAccountServerDependencies" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(Configuration)'=='Debug' and (!Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).dll') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).dll'))" Text="Missing matching Debug DLL SDK. Run version_debug.sh before building." />
     <Error Condition="!Exists('$(StandaloneLibraryDir)libmysql.dll')" Text="Missing MySQL client runtime: $(StandaloneLibraryDir)libmysql.dll. Prepare the $(Configuration) $(Platform) SDK with the matching AccountServer version script (Release x64: src/AccountServer/version_release.sh, Debug Win32: src/AccountServer/version_debug.sh)." />
-    <ItemGroup><AccountPreparedLibrary Include="CStringManager;CSystem;Semaphore;SharedMemory;CTaskThreadManager;Compress;CorrespondParam;ProcessWork;CDump;NetChannel;NetInterface;Variant;ProtoMessageManager;CEncodeDecode;NetSender" /></ItemGroup>
-    <Error Condition="!Exists('$(StandaloneLibraryDir)%(AccountPreparedLibrary.Identity)$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)$(StandaloneZstdName)')" Text="Missing prepared dependency %(AccountPreparedLibrary.Identity). Run the matching version script before building; VS does not build dependencies." />
+    <ItemGroup>
+      <AccountPreparedLibrary Include="CStringManager;CSystem;Semaphore;SharedMemory;CTaskThreadManager;Compress;CorrespondParam;ProcessWork;CDump;NetChannel;NetInterface;Variant;ProtoMessageManager;CEncodeDecode;NetSender" />
+      <AccountPreparedLibrary Include="zstd" Condition="'$(StandaloneStatic)'=='true'" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(StandaloneLibraryDir)%(AccountPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="Missing prepared dependency %(AccountPreparedLibrary.Identity). Run the matching version script before building; VS does not build dependencies." />
     <Error Condition="!Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)Cini$(StandaloneSuffix).lib')" Text="Missing AccountServer storage dependencies. Run the matching version script before building this application." />
   </Target>
   <Target Name="CopyAccountServerRuntime" AfterTargets="Build">

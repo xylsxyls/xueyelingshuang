@@ -155,9 +155,7 @@ set(account_sources
 add_executable(AccountServer ${account_sources})
 set_target_properties(AccountServer PROPERTIES OUTPUT_NAME AccountServer1.1 OUTPUT_NAME_DEBUG AccountServerd1.1 DEBUG_POSTFIX "")
 target_include_directories(AccountServer PRIVATE "${SDK_ROOT}/include"
-    "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls"
-    "${SDK_ROOT}/include/mysql-connector-cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
-target_compile_definitions(AccountServer PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
 target_compile_options(AccountServer PRIVATE "$<$<CONFIG:Release>:-g>")
 set(account_libraries)
 foreach(dependency IN LISTS LIBRARIESRELY)
