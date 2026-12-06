@@ -20,6 +20,9 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="MysqlCppPublicHeaders.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="MysqlCppTest.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

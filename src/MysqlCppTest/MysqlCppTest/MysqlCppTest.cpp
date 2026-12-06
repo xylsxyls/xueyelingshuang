@@ -837,7 +837,7 @@ static int RunChecks(MysqlCppTestCase testCase, bool benchmark = false)
         types->setUInt(3, 4000000000U);
         types->setBoolean(4, true);
         types->setDateTime(5, "2026-01-02 03:04:05");
-        types->setNull(6, 0);
+        types->setNull(6);
         const auto typed = second.query(types, false);
         check(typed->next() && typed->getInt64(0) == -5000000000LL && typed->getUInt64(1) == 12000000000000000000ULL &&
             typed->getInt64(2) == 6000000000LL && typed->getUInt(3) == 4000000000U && typed->getBoolean(4) &&

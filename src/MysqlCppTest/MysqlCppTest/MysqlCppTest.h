@@ -36,8 +36,9 @@
 */
 
 /** 运行
+构建时单独编译 MysqlCppPublicHeaders.cpp，只提供公开 SDK 搜索路径。公开入口应能包含配套内联文件，并保持调用方的驱动构建宏未定义。
 Test 使用目标 SDK 中的 MysqlCpp 静态库、匹配 CRT 的 Connector/C++、C 客户端运行库和 PlatformTest。
-白盒用例的 Helper 声明由测试工程从同版本 MysqlCpp 源码暂存到构建目录，配置和驱动类型取自目标 SDK。
+白盒用例的 Helper 声明由测试工程从同版本 MysqlCpp 源码暂存到构建目录，配置类型取自公开 SDK。匹配目标的 Connector/C++ 头由测试工程的 version 脚本单独准备在 仓库的 src/temp/MysqlCppTest/driver/<平台和位宽>/<配置>/include。
 macOS 11 及以上分别传入 mac-intel64 或 mac-apple-silicon64。用同一目标准备依赖并配置测试 CMake，在各自的 SDK 和构建目录运行。空环境测试在 macOS 上用 posix_spawnp 启动不带环境变量的本程序，再验证工具收到独立密码。
 Windows 使用 VS2013。Linux x86 和 ARM 使用相同 C++ 用例。BIT 可指定 32、64、arm32、arm64，每种 ABI 使用单独的构建目录和匹配的 SDK。
 依赖准备脚本 version_debug.sh、version_release.sh 以首个参数指定上述目标，省略时沿用 32。脚本为同一目标准备 MysqlCpp 静态库与 PlatformTest 动态库。
@@ -47,6 +48,11 @@ MYSQLCPP_TEST_ACCOUNT、MYSQLCPP_TEST_PASSWORD、MYSQLCPP_TEST_DB 指定端点�
 测试入口缺省连接 127.0.0.1:33841。可用 MYSQLCPP_TEST_CONNECT_TIMEOUT_SECONDS、MYSQLCPP_TEST_READ_TIMEOUT_SECONDS、
 MYSQLCPP_TEST_WRITE_TIMEOUT_SECONDS 覆盖测试的建连、读、写期限（默认 3、5、5 秒）。CTest 全量入口超时为 180 秒。
 需要建表、临时表、读写、建删及执行存储过程权限。文件建在测试工作目录。先验证服务端版本，再操作测试数据。
+*/
+
+/** 2026-12-06 公开头文件与发布验证
+Windows x64 Release 的静态库与 DLL 经 CloudRebuild 发布。仅复制 include/MysqlCpp 后，两种模式下各 10 个公开头文件逐个编译通过，外部程序分别链接两种库，连接 MySQL 8.4.13，绑定整数 42 和 SQL NULL 并按列名读回预期结果。静态库的 8 项功能用例全部通过。Win32 Debug 的 3 项瞬时用例通过，Windows x64 Release 经 CMake 构建也通过这 3 项。
+Linux x86-64 使用目标标准库交叉编译全部公开头文件和外部调用的目标文件；未链接、未运行。Linux ARM 未编译运行。macOS Intel 和 Apple Silicon 在 Windows 上验证发布清理，两个目标的第三方头文件均已移除，连接器归档与客户端动态库的 SHA-256 在清理前后一致。
 */
 
 /** 2026-11-30 平台验证
