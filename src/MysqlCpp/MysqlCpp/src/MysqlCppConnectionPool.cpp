@@ -3,249 +3,377 @@
 #include "MysqlCppPoolLifetime.h"
 #include <chrono>
 #include <exception>
+#include <limits>
 
-MysqlCppConnectionPool::MysqlCppConnectionPool() :
-m_lifetime(std::make_shared<MysqlCppPoolLifetime>()),
-m_minimum(m_config.m_poolMinConnections),
-m_maximum(m_config.m_poolMaxConnections),
-m_total(0),
-m_pending(0),
-m_generation(0),
-m_isInit(false)
+MysqlCppPoolLifetime::MysqlCppPoolLifetime(const MysqlCppConfig& config, size_t minimum, size_t maximum) :
+m_config(config), m_minimum(minimum), m_maximum(maximum),
+m_slots(minimum ? new std::atomic<MysqlCpp*>[minimum] : nullptr),
+m_reserved(0), m_total(0), m_closed(false), m_demand(0)
 {
-    m_lifetime->m_pool = this;
+    for (size_t i = 0; i < m_minimum; ++i)
+    {
+        m_slots[i].store(nullptr);
+    }
+}
+
+MysqlCppPoolLifetime::~MysqlCppPoolLifetime()
+{
+    close();
+}
+
+bool MysqlCppPoolLifetime::supported() const
+{
+    std::atomic<MysqlCpp*> pointer(nullptr);
+    return pointer.is_lock_free() && m_reserved.is_lock_free() && m_demand.is_lock_free() && m_closed.is_lock_free() &&
+        m_wake.initializationResult().status == SEMAPHORE_OK;
+}
+
+size_t MysqlCppPoolLifetime::availableCount() const
+{
+    size_t count = 0;
+    for (size_t i = 0; i < m_minimum; ++i)
+    {
+        count += m_slots[i].load() != nullptr;
+    }
+    return count;
+}
+
+bool MysqlCppPoolLifetime::tryTake(MysqlCpp*& connection, std::string& error)
+{
+    for (size_t i = 0; i < m_minimum; ++i)
+    {
+        if (m_slots[i].load())
+        {
+            connection = m_slots[i].exchange(nullptr);
+            if (connection)
+            {
+                return true;
+            }
+        }
+    }
+    size_t occupied = m_reserved.load();
+    while (occupied < m_maximum)
+    {
+        if (m_reserved.compare_exchange_weak(occupied, occupied + 1))
+        {
+            try
+            {
+                std::unique_ptr<MysqlCpp> created(new MysqlCpp);
+                if (created->connect(m_config))
+                {
+                    ++m_total;
+                    connection = created.release();
+                    return true;
+                }
+                error = created->lastError();
+            }
+            catch (...)
+            {
+                --m_reserved;
+                notifyOne();
+                throw;
+            }
+            --m_reserved;
+            notifyOne();
+            return true;
+        }
+    }
+    return false;
+}
+
+void MysqlCppPoolLifetime::discard(MysqlCpp* connection)
+{
+    delete connection;
+    --m_total;
+    --m_reserved;
+}
+
+void MysqlCppPoolLifetime::release(MysqlCpp* connection, bool reusable)
+{
+    if (reusable && !m_closed.load())
+    {
+        for (size_t i = 0; i < m_minimum; ++i)
+        {
+            MysqlCpp* empty = nullptr;
+            if (m_slots[i].compare_exchange_strong(empty, connection))
+            {
+                // 若 close 已扫描过这个槽，由发布者补做清理。exchange 只交付一次所有权。
+                if (m_closed.load())
+                {
+                    MysqlCpp* late = m_slots[i].exchange(nullptr);
+                    if (late)
+                    {
+                        discard(late);
+                    }
+                }
+                notifyOne();
+                return;
+            }
+        }
+    }
+    discard(connection);
+    notifyOne();
+}
+
+bool MysqlCppPoolLifetime::notifyOne()
+{
+    ptrdiff_t demand = m_demand.load();
+    while (demand > 0)
+    {
+        if (m_demand.compare_exchange_weak(demand, demand - 1))
+        {
+            if (m_wake.signal())
+            {
+                return true;
+            }
+            ++m_demand;
+            return false;
+        }
+    }
+    return false;
+}
+
+void MysqlCppPoolLifetime::close()
+{
+    if (m_closed.exchange(true))
+    {
+        return;
+    }
+    while (notifyOne())
+    {
+        // 每次只为一项尚未得到许可的登记发布通知。
+    }
+    for (size_t i = 0; i < m_minimum; ++i)
+    {
+        MysqlCpp* idle = m_slots[i].exchange(nullptr);
+        if (idle)
+        {
+            discard(idle);
+        }
+    }
+}
+
+bool MysqlCppPoolLifetime::waitForChange(const std::chrono::steady_clock::time_point* deadline, std::string& error)
+{
+    ++m_demand;
+    const bool ready = m_closed.load() || m_reserved.load() < m_maximum || availableCount() != 0;
+    uint32_t remaining = 0;
+    if (deadline)
+    {
+        const auto left = *deadline - std::chrono::steady_clock::now();
+        if (left <= std::chrono::steady_clock::duration::zero())
+        {
+            --m_demand;
+            error = "mysql pool acquire timeout";
+            return false;
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left);
+        remaining = static_cast<uint32_t>(ms.count() + (ms < left ? 1 : 0));
+    }
+    if (ready)
+    {
+        --m_demand;
+        return true;
+    }
+    const SemaphoreResult result = deadline ? m_wake.waitResult(remaining) : m_wake.waitResult();
+    if (result.committed)
+    {
+        // 登记和对应许可一起消失，差值已经在通知时扣除。
+        return true;
+    }
+    --m_demand;
+    error = result.status == SEMAPHORE_TIMEOUT ? "mysql pool acquire timeout" : "mysql pool wait failed";
+    return false;
+}
+
+MysqlCppConnectionPool::MysqlCppConnectionPool()
+{
 }
 
 MysqlCppConnectionPool::~MysqlCppConnectionPool()
 {
-    std::lock_guard<std::mutex> guard(m_lifetime->m_mutex);
-    uninit();
-    m_lifetime->m_pool = nullptr;
+    close();
 }
 
 bool MysqlCppConnectionPool::init(const MysqlCppConfig& config)
 {
-    return initRange(config, static_cast<size_t>(config.m_poolMinConnections), config.m_poolMaxConnections);
+    std::string error;
+    return init(config, error);
+}
+
+bool MysqlCppConnectionPool::init(const MysqlCppConfig& config, std::string& error)
+{
+    if (m_lifetime && !m_lifetime->m_closed.load())
+    {
+        error.clear();
+        return true;
+    }
+    if (config.m_poolMinConnections < 0 || config.m_poolMaxConnections < -1)
+    {
+        error = "mysql invalid pool capacity";
+        return false;
+    }
+    return initRange(config, static_cast<size_t>(config.m_poolMinConnections),
+        static_cast<size_t>(config.m_poolMaxConnections), error);
 }
 
 bool MysqlCppConnectionPool::init(const MysqlCppConfig& config, size_t connectionCount)
 {
-    return initRange(config, connectionCount, static_cast<int64_t>(connectionCount));
+    std::string error;
+    return init(config, connectionCount, error);
 }
 
-bool MysqlCppConnectionPool::initRange(const MysqlCppConfig& config, size_t minimum, int64_t maximum)
+bool MysqlCppConnectionPool::init(const MysqlCppConfig& config, size_t connectionCount, std::string& error)
 {
-    std::unique_lock<std::mutex> lock(m_mutex);
-    if (m_isInit)
+    return initRange(config, connectionCount, connectionCount, error);
+}
+
+bool MysqlCppConnectionPool::initRange(const MysqlCppConfig& config, size_t minimum, size_t maximum, std::string& error)
+{
+    error.clear();
+    if (m_lifetime && !m_lifetime->m_closed.load())
     {
         return true;
     }
-    if (!config.validConnection())
+    if (!config.validConnection() || maximum == 0 || minimum > maximum ||
+        minimum > (std::numeric_limits<size_t>::max)() / sizeof(std::atomic<MysqlCpp*>))
     {
-        m_lastError = "invalid mysql connection parameters";
+        error = "invalid mysql connection parameters or pool capacity";
         return false;
     }
-    if (minimum > m_availableConnections.max_size() || maximum < -1 || maximum == 0 ||
-        (maximum > 0 && minimum > static_cast<uint64_t>(maximum)))
+    if (m_lifetime && m_lifetime->m_reserved.load() != 0)
     {
-        m_lastError = "mysql invalid pool capacity";
+        error = "mysql pool still has active connections";
         return false;
     }
-    if (m_total != 0 || m_pending != 0)
+    if (!MysqlCpp::initializeDriver())
     {
-        m_lastError = "mysql pool still has active connections";
+        error = "mysql driver unavailable or initialization in progress";
         return false;
     }
     try
     {
-        m_config = config;
-        std::vector<std::unique_ptr<MysqlCpp>> created;
-        created.reserve(minimum);
-        m_availableConnections.reserve(minimum);
+        auto state = std::make_shared<MysqlCppPoolLifetime>(config, minimum, maximum);
+        if (!state->supported())
+        {
+            error = "mysql pool requires lock-free atomics and a working wait backend";
+            return false;
+        }
         for (size_t i = 0; i < minimum; ++i)
         {
-            auto connection = createConnection(m_lastError);
-            if (!connection)
+            std::unique_ptr<MysqlCpp> item(new MysqlCpp);
+            if (!item->connect(config))
             {
+                error = item->lastError();
                 return false;
             }
-            created.push_back(std::move(connection));
+            ++state->m_total;
+            ++state->m_reserved;
+            state->m_slots[i].store(item.release());
         }
-        for (size_t i = 0; i < minimum; ++i)
-        {
-            m_availableConnections.push_back(created[i].release());
-        }
+        m_lifetime = state;
+        return true;
     }
-    catch (const std::exception& error)
+    catch (const std::exception& failure)
     {
-        m_lastError = error.what();
+        error = failure.what();
         return false;
     }
-    m_total = minimum;
-    m_minimum = minimum;
-    m_maximum = maximum;
-    m_lastError.clear();
-    ++m_generation;
-    m_isInit = true;
-    return true;
-}
-
-std::unique_ptr<MysqlCpp> MysqlCppConnectionPool::createConnection(std::string& error)
-{
-    std::unique_ptr<MysqlCpp> connection(new MysqlCpp);
-    if (!connection->connect(m_config))
-    {
-        error = connection->lastError();
-        connection.reset();
-    }
-    return connection;
 }
 
 void MysqlCppConnectionPool::uninit()
 {
-    std::unique_lock<std::mutex> lock(m_mutex);
-    m_isInit = false;
-    for (size_t i = 0; i < m_availableConnections.size(); ++i)
-    {
-        delete m_availableConnections[i];
-    }
-    m_total -= m_availableConnections.size();
-    m_availableConnections.clear();
-    m_lastError.clear();
-    m_condition.notify_all();
+    close();
 }
 
 void MysqlCppConnectionPool::close()
 {
-    uninit();
+    if (m_lifetime)
+    {
+        m_lifetime->close();
+    }
 }
 
 std::shared_ptr<MysqlCpp> MysqlCppConnectionPool::acquire()
 {
-    return acquireWithTimeout(nullptr);
+    std::string error;
+    return acquire(error);
+}
+
+std::shared_ptr<MysqlCpp> MysqlCppConnectionPool::acquire(std::string& error)
+{
+    return acquire(m_lifetime ? m_lifetime->m_config.m_poolAcquireTimeoutMs : 0, error);
 }
 
 std::shared_ptr<MysqlCpp> MysqlCppConnectionPool::acquire(int32_t timeoutMs)
 {
-    return acquireWithTimeout(&timeoutMs);
+    std::string error;
+    return acquire(timeoutMs, error);
 }
 
-std::shared_ptr<MysqlCpp> MysqlCppConnectionPool::acquireWithTimeout(const int32_t* requestedTimeout)
+std::shared_ptr<MysqlCpp> MysqlCppConnectionPool::acquire(int32_t timeoutMs, std::string& error)
 {
-    MysqlCpp* connection = nullptr;
+    error.clear();
+    const auto state = m_lifetime;
+    const auto deadline = timeoutMs > 0 ? std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs) :
+        std::chrono::steady_clock::time_point();
+    try
     {
-        std::unique_lock<std::mutex> lock(m_mutex);
-        // 同时统计已创建和正在创建的名额，锁外的建连操作也受上限约束。
-        const int32_t timeoutMs = requestedTimeout ? *requestedTimeout : m_config.m_poolAcquireTimeoutMs;
-        const uint64_t generation = m_generation;
-        const auto ready = [this, generation]() -> bool
+        while (state && !state->m_closed.load())
         {
-            return !m_isInit || m_generation != generation || !m_availableConnections.empty() || m_maximum < 0 ||
-                static_cast<uint64_t>(m_total) + m_pending < static_cast<uint64_t>(m_maximum);
-        };
-        if (timeoutMs < 0)
-        {
-            m_condition.wait(lock, ready);
-        }
-        else if (!m_condition.wait_for(lock, std::chrono::milliseconds(timeoutMs), ready))
-        {
-            m_lastError = "mysql pool acquire timeout";
-            return nullptr;
-        }
-        if (!m_isInit || m_generation != generation)
-        {
-            m_lastError = "mysql pool is not initialized";
-            return nullptr;
-        }
-        if (m_availableConnections.empty())
-        {
-            ++m_pending;
-            lock.unlock();
-            std::string error;
-            std::unique_ptr<MysqlCpp> created;
-            try
+            MysqlCpp* item = nullptr;
+            if (state->tryTake(item, error))
             {
-                created = createConnection(error);
+                if (!item)
+                {
+                    return nullptr;
+                }
+                // 先取得 RAII 所有权，再进行可能分配内存的健康检查及错误文本复制。
+                const auto discard = [state](MysqlCpp* failed) { state->release(failed, false); };
+                std::unique_ptr<MysqlCpp, decltype(discard)> guard(item, discard);
+                if (state->m_closed.load())
+                {
+                    break;
+                }
+                if (!item->ping() && !item->connect(state->m_config))
+                {
+                    error = item->lastError();
+                    return nullptr;
+                }
+                if (state->m_closed.load())
+                {
+                    break;
+                }
+                return std::shared_ptr<MysqlCpp>(guard.release(), [state](MysqlCpp* borrowed)
+                {
+                    state->release(borrowed, true);
+                });
             }
-            catch (const std::exception& failure)
+            if (timeoutMs == 0)
             {
-                error = failure.what();
-            }
-            lock.lock();
-            --m_pending;
-            m_condition.notify_all();
-            if (!m_isInit || !created)
-            {
-                m_lastError = error.empty() ? "mysql pool closed during connection" : error;
+                error = "mysql pool acquire timeout";
                 return nullptr;
             }
-            ++m_total;
-            connection = created.release();
+            if (!state->waitForChange(timeoutMs > 0 ? &deadline : nullptr, error))
+            {
+                return nullptr;
+            }
         }
-        else
-        {
-            connection = m_availableConnections.back();
-            m_availableConnections.pop_back();
-        }
-        m_lastError.clear();
+        error = "mysql pool is not initialized";
     }
-
-    // 外借者可以修改乃至清空连接自身的配置。名额归还后，重建必须使用本代池的配置。
-    if (!connection->ping() && !connection->connect(m_config))
+    catch (const std::exception& failure)
     {
-        const std::string error = connection->lastError();
-        releaseConnection(connection, false);
-        std::unique_lock<std::mutex> lock(m_mutex);
-        m_lastError = error.empty() ? "mysql pool reconnect failed" : error;
-        return nullptr;
+        error = failure.what();
     }
-
-    const auto lifetime = m_lifetime;
-    // 最后一次释放时接管 borrowed；持锁检查池的存活状态，析构完成后直接释放连接。
-    return std::shared_ptr<MysqlCpp>(connection, [lifetime](MysqlCpp* borrowed)
-    {
-        std::lock_guard<std::mutex> guard(lifetime->m_mutex);
-        if (lifetime->m_pool)
-        {
-            lifetime->m_pool->releaseConnection(borrowed);
-        }
-        else
-        {
-            delete borrowed;
-        }
-    });
+    return nullptr;
 }
 
 size_t MysqlCppConnectionPool::availableCount()
 {
-    std::unique_lock<std::mutex> lock(m_mutex);
-    return m_availableConnections.size();
+    return m_lifetime && !m_lifetime->m_closed.load() ? m_lifetime->availableCount() : 0;
 }
 
 size_t MysqlCppConnectionPool::totalCount()
 {
-    std::unique_lock<std::mutex> lock(m_mutex);
-    return m_total;
-}
-
-std::string MysqlCppConnectionPool::lastError()
-{
-    std::unique_lock<std::mutex> lock(m_mutex);
-    return m_lastError;
-}
-
-void MysqlCppConnectionPool::releaseConnection(MysqlCpp* connection, bool reusable)
-{
-    std::unique_lock<std::mutex> lock(m_mutex);
-    if (reusable && m_isInit && m_availableConnections.size() < m_minimum)
-    {
-        // 初始化时已预留空闲目标容量，归还到该范围不会再分配。
-        m_availableConnections.push_back(connection);
-    }
-    else
-    {
-        --m_total;
-        delete connection;
-    }
-    m_condition.notify_one();
+    return m_lifetime ? m_lifetime->m_total.load() : 0;
 }

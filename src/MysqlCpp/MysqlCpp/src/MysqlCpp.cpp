@@ -5,7 +5,7 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include <cstdlib>
 #include <memory>
-#include <mutex>
+#include <atomic>
 
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -24,8 +24,10 @@
 #pragma warning(pop)
 #endif
 
-// Connector/C++ 的驱动工厂共享进程级实例表，首次取驱动也需要串行。
-static std::mutex g_driverMutex;
+// 工厂按模块初始化一次。0 可尝试，1 正在进入驱动，2 表示指针已经发布。
+static std::atomic<int> g_driverState(0);
+// 仅成功初始化的线程写入，由驱动工厂拥有，发布后只读。
+static sql::Driver* g_driver = nullptr;
 
 /** 执行当前会话的控制语句，服务端拒绝时由驱动抛出 SQL 异常
 @param [in] connection 已连接的会话
@@ -71,7 +73,6 @@ static void ClosePreviousCursor(std::weak_ptr<MysqlCppResultSet>& cursor)
 }
 
 MysqlCpp::MysqlCpp() :
-m_driver(nullptr),
 m_con(nullptr),
 m_isInit(false)
 {
@@ -100,39 +101,53 @@ bool MysqlCpp::connect()
     return connect(m_config);
 }
 
+bool MysqlCpp::initializeDriver()
+{
+    if (!g_driverState.is_lock_free())
+    {
+        return false;
+    }
+    if (g_driverState.load() == 2)
+    {
+        return true;
+    }
+    int expected = 0;
+    if (!g_driverState.compare_exchange_strong(expected, 1))
+    {
+        return expected == 2;
+    }
+    try
+    {
+        g_driver = get_driver_instance();
+    }
+    catch (...)
+    {
+        g_driver = nullptr;
+    }
+    const bool ready = g_driver != nullptr;
+    g_driverState.store(ready ? 2 : 0);
+    return ready;
+}
+
 bool MysqlCpp::init()
 {
     if (m_isInit)
     {
         return true;
     }
-
-    try
+    if (!initializeDriver())
     {
-        std::lock_guard<std::mutex> guard(g_driverMutex);
-        m_driver = get_driver_instance();
-        if (m_driver == nullptr)
-        {
-            setLastError("mysql driver is null");
-            return false;
-        }
-        m_isInit = true;
-        setLastError("");
-        return true;
-    }
-    catch (...)
-    {
-        m_driver = nullptr;
-        m_isInit = false;
-        setLastError("get_driver_instance failed");
+        setLastError("mysql driver unavailable or initialization in progress");
         return false;
     }
+    m_isInit = true;
+    m_lastError.clear();
+    return true;
 }
 
 void MysqlCpp::uninit()
 {
     close();
-    m_driver = nullptr;
     m_config = MysqlCppConfig();
     m_lastError.clear();
     m_isInit = false;
@@ -173,7 +188,7 @@ bool MysqlCpp::connect(const MysqlCppConfig& config)
     {
         sql::ConnectOptionsMap connectionProperties;
         MysqlCppHelper::connectionOptions(config, connectionProperties);
-        sql::Connection* connection = static_cast<sql::Driver*>(m_driver)->connect(connectionProperties);
+        sql::Connection* connection = g_driver->connect(connectionProperties);
         m_con = connection;
         if (connection == nullptr)
         {
@@ -540,7 +555,7 @@ void MysqlCpp::setAutoCommit(bool autoCommit)
 
 bool MysqlCpp::check() const
 {
-    return m_isInit && m_driver != nullptr && m_con != nullptr;
+    return m_isInit && m_con != nullptr;
 }
 
 bool MysqlCpp::checkStatement(const std::shared_ptr<MysqlCppPrepareStatement>& statement)
@@ -633,6 +648,10 @@ uint64_t MysqlCpp::queryLastInsertId() const
 //    config.setTimeouts(3, 5, 7);
 //    config.setAutoCommit(false);
 //    config.setAutoReconnect(false);
+//    if (!MysqlCpp::initializeDriver())
+//    {
+//        return 1;
+//    }
 //    MysqlCpp mysql;
 //    if (!config.validConnection() || !mysql.configure(config) || !mysql.init() || !mysql.isInit() ||
 //        !mysql.connect() || !mysql.isConnected() || !mysql.ping() ||
@@ -713,9 +732,10 @@ uint64_t MysqlCpp::queryLastInsertId() const
 //        return 1;
 //    }
 //    config.setPoolAcquireTimeout(1000);
-//    if (!pool.init(config))
+//    std::string poolError;
+//    if (!pool.init(config, poolError))
 //    {
-//        std::cerr << pool.lastError() << std::endl;
+//        std::cerr << poolError << std::endl;
 //        return 1;
 //    }
 //    {

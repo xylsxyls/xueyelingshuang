@@ -31,6 +31,27 @@ case "$platform" in
     *) echo "MysqlCpp supports Windows, Linux and macOS" >&2; exit 1 ;;
 esac
 
+Semaphore_bit=$1
+Semaphore_dlllib=$2
+Semaphore_debugRelease=$3
+Semaphore_allSame=$4
+if [[ $4 != only ]]; then
+    "$CLOUD_REBUILD" Semaphore "$Semaphore_bit" "$Semaphore_dlllib" "$Semaphore_debugRelease" "$Semaphore_allSame" || exit 1
+    # Semaphore 的 v120 工程输出到源码根 lib；将刚构建的同配置制品交给独立 SDK。
+    if [[ $platform == windows && -n ${CLOUD_REBUILD_SDK_ROOT:-} ]]; then
+        source_lib="${XUEYELINGSHUANG}lib"
+        target_lib="$CLOUD_REBUILD_SDK_ROOT/lib"
+        mkdir -p -- "$target_lib" || exit 1
+        if [[ ! "$source_lib" -ef "$target_lib" ]]; then
+            name=Semaphore
+            if [[ $3 == debug ]]; then name=Semaphored; fi
+            cp -- "$source_lib/$name.lib" "$target_lib/" || exit 1
+            if [[ $2 == dll ]]; then cp -- "$source_lib/$name.dll" "$target_lib/" || exit 1; fi
+        fi
+    fi
+fi
+librariesrely+=($'project\tSemaphore\t'"$Semaphore_dlllib")
+
 records=$(THIRDPARTY_INCLUDE_NAME=mysql-connector-cpp bash "$thirdparty" --print-rely mysqlcpp "$1" lib "$3" "$4") || exit 1
 while IFS= read -r record; do
     if [[ -n $record ]]; then librariesrely+=("$record"); fi

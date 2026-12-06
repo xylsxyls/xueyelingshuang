@@ -33,6 +33,11 @@ public:
     */
     bool connect();
 
+    /** 在启动工作线程前取得并发布本模块的驱动，可重复调用
+    @return 驱动可用返回 true；其他线程正在首次初始化或驱动失败返回 false，可重试
+    */
+    static bool initializeDriver();
+
     /** 初始化MySQL驱动入口，可在connect前显式调用，也会在首次connect时自动触发
     @return 返回true表示底层驱动入口获取成功
     */
@@ -255,8 +260,6 @@ private:
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    // 借用的驱动句柄，所有权属于驱动工厂
-    void* m_driver;
     // 本类拥有的连接句柄，由 close 释放
     void* m_con;
     // 当前对象是否已经完成init
