@@ -280,10 +280,7 @@ int NetClientGuardCommand::run(const std::vector<std::string>& arguments, const 
         return result;
     }
     std::function<bool()> mayClaim;
-#ifdef _WIN32
-    // 携带业务登记的 Guard 必须脱离业务作业。手工启动没有业务所有者，可以在桌面作业内监督 Manager。
-    if (m_hasStartBinding && CSystem::windowsProcessJobState() != 0) { return 1; }
-#else
+#ifndef _WIN32
     // 仅在此全新、尚无线程的bootstrap进程fork；绝不从业务SDK进程fork。
     const pid_t bootstrapPid = getpid();
     const pid_t child = fork();
@@ -331,9 +328,9 @@ bool NetClientGuardCommand::spawn(uint64_t epoch)
     arguments.insert(arguments.end(), m_arguments.begin(), m_arguments.end());
 #ifdef _WIN32
     const uint32_t error = CSystem::startChildProcess(m_executable, arguments, m_childPid, m_monitor, true);
-    if (error == ERROR_ACCESS_DENIED && m_business == 0)
+    if (error == ERROR_ACCESS_DENIED)
     {
-        // 手工命令允许继承宿主作业，保留 Windows 对该作业的生命周期约束。
+        // 宿主拒绝脱离时按普通方式创建同一个 Guard，由 Windows 继续管理作业。
         return CSystem::startChildProcess(m_executable, arguments, m_childPid, m_monitor) == 0;
     }
     return error == 0;
