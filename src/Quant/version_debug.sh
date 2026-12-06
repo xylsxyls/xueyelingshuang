@@ -7,6 +7,7 @@ bit="${1:-32}"
 "$CLOUD_REBUILD" NetSender "$bit" dll debug same
 "$CLOUD_REBUILD" StockCharge "$bit" dll debug same
 "$CLOUD_REBUILD" SQLite "$bit" dll debug same
+"$CLOUD_REBUILD" HiRedis "$bit" dll debug same
 "$CLOUD_REBUILD" SqlString "$bit" dll debug same
 "$CLOUD_REBUILD" IntDateTime "$bit" dll debug same
 "$CLOUD_REBUILD" Cini "$bit" dll debug same

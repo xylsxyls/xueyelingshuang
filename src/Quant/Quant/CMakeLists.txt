@@ -22,18 +22,9 @@ set_target_properties(Quant PROPERTIES OUTPUT_NAME "Quant${PROJECT_VERSION}" OUT
 foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     set_target_properties(Quant PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${config} "${SDK_ROOT}/lib")
 endforeach()
-set(hiredis "${repository}/tools/hiredis")
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(arch x64)
-else()
-    set(arch x86)
-endif()
 target_compile_definitions(Quant PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_include_directories(Quant PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf"
-    "${SDK_ROOT}/include/mbedtls" "${hiredis}/include")
+target_include_directories(Quant PRIVATE "${SDK_ROOT}/include")
 target_compile_options(Quant PRIVATE "/FI${repository}/tools/DebugTest/SendToMessageTest.h"
     "/FI${repository}/common/LogSender/LogSenderAPI.h")
 target_link_directories(Quant PRIVATE "${SDK_ROOT}/lib")
-target_link_libraries(Quant PRIVATE Qt5::Widgets Qt5::WinMain ws2_32 crypt32
-    debug "${hiredis}/lib/windows/mdd/static/${arch}/hiredisstaticd.lib"
-    optimized "${hiredis}/lib/windows/md/static/${arch}/hiredisstatic.lib")
+target_link_libraries(Quant PRIVATE Qt5::Widgets Qt5::WinMain)

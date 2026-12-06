@@ -1,60 +1,24 @@
 #include "RedisManager.h"
+#include "HiRedis/HiRedisAPI.h"
 #include <QProcess>
-#include <cstdlib>
-#include <memory>
 #include <chrono>
 #include <thread>
-#ifdef _WIN32
-#include <winsock2.h> // timeval used by hiredis
-#else
-#include <sys/time.h>
-#endif
-#include <hiredis.h>
 
-namespace
+RedisManager::RedisManager() : m_connection(new HiRedis)
 {
-    typedef std::unique_ptr<redisReply, decltype(&freeReplyObject)> Reply;
-
-    Reply command(redisContext* context, const std::vector<std::string>& args)
-    {
-        if (context == nullptr || context->err || args.empty())
-        {
-            return Reply(nullptr, freeReplyObject);
-        }
-        std::vector<const char*> values;
-        std::vector<size_t> lengths;
-        for (const std::string& arg : args)
-        {
-            values.push_back(arg.data());
-            lengths.push_back(arg.size());
-        }
-        auto raw = redisCommandArgv(context, static_cast<int>(args.size()), values.data(), lengths.data());
-        return Reply(static_cast<redisReply*>(raw), freeReplyObject);
-    }
+    HiRedisConfig config;
+    config.setEndpoint("127.0.0.1", 6379);
+    config.setTimeouts(3000, 3000);
+    config.setDatabase(-1); // Use the server's initial database without issuing SELECT.
+    config.setKeepAlive(false);
+    m_connection->init(config);
 }
 
-RedisManager::RedisManager() : m_connection(nullptr)
-{
-    struct timeval timeout = {3, 0};
-    m_connection = redisConnectWithTimeout("127.0.0.1", 6379, timeout);
-    if (connected() && redisSetTimeout(m_connection, timeout) != REDIS_OK)
-    {
-        redisFree(m_connection);
-        m_connection = nullptr;
-    }
-}
-
-RedisManager::~RedisManager()
-{
-    if (m_connection)
-    {
-        redisFree(m_connection);
-    }
-}
+RedisManager::~RedisManager() = default;
 
 bool RedisManager::connected() const
 {
-    return m_connection && !m_connection->err;
+    return m_connection->isConnected();
 }
 
 bool RedisManager::startLocalServer()
@@ -80,33 +44,37 @@ bool RedisManager::startLocalServer()
 
 bool RedisManager::execute(const std::vector<std::string>& args)
 {
-    Reply reply = command(m_connection, args);
-    return reply && (reply->type == REDIS_REPLY_INTEGER || reply->type == REDIS_REPLY_STATUS);
+    const auto result = m_connection->command(args);
+    const auto type = result->reply().type();
+    return type == HiRedisReplyView::Integer || type == HiRedisReplyView::Status;
 }
 
 int64_t RedisManager::count(const std::vector<std::string>& args)
 {
-    Reply reply = command(m_connection, args);
-    return reply && reply->type == REDIS_REPLY_INTEGER ? reply->integer : -1;
+    const auto result = m_connection->command(args);
+    const auto reply = result->reply();
+    return reply.type() == HiRedisReplyView::Integer ? reply.integer() : -1;
 }
 
 std::vector<std::string> RedisManager::strings(const std::vector<std::string>& args)
 {
-    std::vector<std::string> result;
-    Reply reply = command(m_connection, args);
-    if (!reply || reply->type != REDIS_REPLY_ARRAY)
+    const auto result = m_connection->command(args);
+    const auto reply = result->reply();
+    if (reply.type() != HiRedisReplyView::Array)
     {
         RCSend("Redis query failed: %s", args.empty() ? "" : args.front().c_str());
-        return result;
+        return {};
     }
-    for (size_t i = 0; i < reply->elements; ++i)
+    std::vector<std::string> values;
+    values.reserve(reply.size());
+    for (size_t i = 0; i < reply.size(); ++i)
     {
-        const redisReply* item = reply->element[i];
-        if (item->type != REDIS_REPLY_STRING)
+        const auto item = reply.at(i);
+        if (item.type() != HiRedisReplyView::String)
         {
             return {};
         }
-        result.emplace_back(item->str, item->len);
+        values.push_back(item.text());
     }
-    return result;
+    return values;
 }

@@ -1,9 +1,10 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
-struct redisContext;
+class HiRedis;
 
 // A synchronous database operation owns its connection until its batch finishes.
 class RedisManager
@@ -21,5 +22,5 @@ public:
     int64_t count(const std::vector<std::string>& args);
 
 private:
-    redisContext* m_connection;
+    std::unique_ptr<HiRedis> m_connection;
 };
