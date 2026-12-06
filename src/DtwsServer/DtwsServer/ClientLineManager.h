@@ -1,21 +1,19 @@
-#pragma once
+﻿#pragma once
+#include <cstdint>
 #include <map>
-#include <mutex>
+#include <string>
 #include <vector>
 
+// Accessed exclusively by the service poll executor, for one gateway generation.
 class ClientLineManager
 {
-protected:
-	ClientLineManager();
-
 public:
-	static ClientLineManager& instance();
-
-	void addClient(const std::string& loginName, int32_t connectId, int32_t clientPid);
-
-	std::vector<std::pair<int32_t, int32_t>> allClient();
+    void registerClient(const std::string& name, uint64_t endpoint);
+    void remove(uint64_t endpoint);
+    bool contains(uint64_t endpoint) const;
+    std::vector<uint64_t> others(uint64_t sender) const;
+    void clear();
 
 private:
-	std::mutex m_clientMutex;
-	std::map<std::string, std::pair<int32_t, int32_t>> m_client;
+    std::map<std::string, uint64_t> m_clients;
 };

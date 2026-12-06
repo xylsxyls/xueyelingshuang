@@ -1,31 +1,29 @@
-#pragma once
+ï»¿#pragma once
+#include "ClientLineManager.h"
 #include "NetSender/NetSenderAPI.h"
+#include <chrono>
 
-class ServerReceive : public ServerReceiveCallback
+// One accepted request at a time preserves broadcast order during backpressure.
+class ServerReceive : public NetSenderServiceListener
 {
 public:
-	ServerReceive();
+    explicit ServerReceive(NetSenderService& service);
+    void advance();
+    bool closed() const;
+    void onServiceReady(uint64_t endpoint) override;
+    bool onServiceFrame(const NetInterfaceFrame& frame, const NetInterfaceOrigin& origin) override;
+    void onServiceClosed(int32_t reason) override;
 
-public:
-	/** ¿Í»§¶Ë³õÊ¼»¯º¯Êý
-	@param [in] connectId Á¬½ÓID
-	@param [in] clientPid ¿Í»§¶Ë½ø³ÌºÅ
-	@param [in] buffer Êý¾ÝÄÚ´æ
-	@param [in] length Êý¾Ý³¤¶È
-	*/
-	virtual void clientInit(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length);
-
-	/** ·þÎñ¶Ë³õÊ¼»¯ÏìÓ¦º¯Êý
-	@param [in] buffer Êý¾ÝÄÚ´æ
-	@param [in] length Êý¾Ý³¤¶È
-	*/
-	virtual void serverInitResponse(const char* buffer, int32_t length);
-
-	/** ¿Í»§¶ËÏûÏ¢
-	@param [in] connectId Á¬½ÓID
-	@param [in] clientPid ¿Í»§¶Ë½ø³ÌºÅ
-	@param [in] buffer Êý¾ÝÄÚ´æ
-	@param [in] length Êý¾Ý³¤¶È
-	*/
-	virtual void ClientMessage(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length);
+private:
+    NetSenderService& m_service;
+    ClientLineManager m_clients;
+    std::vector<uint64_t> m_targets;
+    size_t m_next;
+    uint64_t m_request;
+    uint64_t m_sender;
+    uint32_t m_type;
+    uint32_t m_status;
+    uint8_t m_stopFirst;
+    bool m_closed;
+    std::chrono::steady_clock::time_point m_deadline;
 };

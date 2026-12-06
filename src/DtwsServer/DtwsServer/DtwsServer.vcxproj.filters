@@ -29,6 +29,7 @@
     <ClCompile Include="DtwsServer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="ServerReceive.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

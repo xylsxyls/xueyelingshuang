@@ -1,30 +1,60 @@
-#include "ClientLineManager.h"
-#include <vector>
+﻿#include "ClientLineManager.h"
 
-ClientLineManager::ClientLineManager()
+void ClientLineManager::registerClient(const std::string& name, uint64_t endpoint)
 {
-
+    // Publish the replacement before dropping any previous alias for this endpoint.
+    m_clients[name] = endpoint;
+    for (auto it = m_clients.begin(); it != m_clients.end();)
+    {
+        if (it->second == endpoint && it->first != name)
+        {
+            it = m_clients.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
-ClientLineManager& ClientLineManager::instance()
+void ClientLineManager::remove(uint64_t endpoint)
 {
-	static ClientLineManager s_clientLineManager;
-	return s_clientLineManager;
+    for (auto it = m_clients.begin(); it != m_clients.end(); ++it)
+    {
+        if (it->second == endpoint)
+        {
+            m_clients.erase(it);
+            return;
+        }
+    }
 }
 
-void ClientLineManager::addClient(const std::string& loginName, int32_t connectId, int32_t clientPid)
+bool ClientLineManager::contains(uint64_t endpoint) const
 {
-	std::unique_lock<std::mutex> lock(m_clientMutex);
-	m_client[loginName] = std::pair<int32_t, int32_t>(connectId, clientPid);
+    for (const auto& client : m_clients)
+    {
+        if (client.second == endpoint)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
-std::vector<std::pair<int32_t, int32_t>> ClientLineManager::allClient()
+std::vector<uint64_t> ClientLineManager::others(uint64_t sender) const
 {
-	std::vector<std::pair<int32_t, int32_t>> result;
-	std::unique_lock<std::mutex> lock(m_clientMutex);
-	for (auto it = m_client.begin(); it != m_client.end(); ++it)
-	{
-		result.push_back(std::pair<int32_t, int32_t>(it->second.first, it->second.second));
-	}
-	return result;
+    std::vector<uint64_t> targets;
+    for (const auto& client : m_clients)
+    {
+        if (client.second != sender)
+        {
+            targets.push_back(client.second);
+        }
+    }
+    return targets;
+}
+
+void ClientLineManager::clear()
+{
+    m_clients.clear();
 }

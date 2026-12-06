@@ -1,72 +1,61 @@
-#include "DtwsServer.h"
-#include <stdint.h>
-#include <stdio.h>
-#ifdef __unix__
-#include <signal.h>
-#include <stdlib.h>
-#endif
-#include "NetSender/NetSenderAPI.h"
-#include "ServerReceive.h"
-#include "CSystem/CSystemAPI.h"
+ï»¿#include "ServerReceive.h"
+#include "NetServerEnrollment.h"
+#include "CorrespondParam/CorrespondParamAPI.h"
+#include <chrono>
+#include <csignal>
+#include <thread>
 
-bool g_exit = false;
+static volatile std::sig_atomic_t g_stop = 0;
 
-#ifdef _MSC_VER
-BOOL CALLBACK ConsoleHandler(DWORD eve)
+/** Publish shutdown intent. IPC cleanup runs on the main executor. */
+static void requestStop(int)
 {
-	if (eve == CTRL_CLOSE_EVENT)
-	{
-		//¹Ø±ÕÍË³öÊÂ¼þ
-		//RCSend("close DtwsServer");
-		ProcessWork::instance().uninitReceive();
-		g_exit = true;
-	}
-	return FALSE;
+    g_stop = 1;
 }
 
-int32_t consoleCloseResult = ::SetConsoleCtrlHandler(ConsoleHandler, TRUE);
-
-#elif __unix__
-//ctrl+cÏûÏ¢²¶»ñº¯Êý
-void CtrlCMessage(int eve)
+int main()
 {
-	if (eve == 2)
-	{
-		//¹Ø±ÕÍË³öÊÂ¼þ
-		//RCSend("close DtwsServer");
-		ProcessWork::instance().uninitReceive();
-		g_exit = true;
-		exit(0);
-	}	
-}
-
-struct CtrlC
-{
-	CtrlC()
-	{
-		struct sigaction sigIntHandler;
-		sigIntHandler.sa_handler = CtrlCMessage;
-		sigemptyset(&sigIntHandler.sa_mask);
-		sigIntHandler.sa_flags = 0;
-		sigaction(SIGINT, &sigIntHandler, nullptr);
-	}
-};
-
-CtrlC g_ctrlc;
-#endif
-
-#define DTWS_SERVER_VERSION "1.0"
-
-int32_t main()
-{
-	ServerReceive receive;
-	NetSender::instance().initServerReceive(&receive);
-	ProcessWork::instance().initReceive();
-	NetSender::instance().initServer(std::string("DtwsServer") + DTWS_SERVER_VERSION + " init");
-	
-	while (!g_exit)
-	{
-		CSystem::Sleep(1);
-	}
-	return 0;
+    std::signal(SIGINT, requestStop);
+    std::signal(SIGTERM, requestStop);
+    NetExecution execution;
+    NetSenderExecutionScope scope(execution);
+    NetSenderLocalInbox inbox;
+    ProcessWork& work = ProcessWork::instance();
+    if (execution.status() != NI_OK || !work.canStartExclusiveReceive() || !work.addProcessReceiveCallback(&inbox))
+    {
+        return 1;
+    }
+    const bool receiving = work.initReceive(kNetSenderLocalReceiveBytes, 64);
+    while (receiving && !g_stop)
+    {
+        int32_t pid = 0;
+        if (NetSenderService::findGateway(0, pid) == NI_OK)
+        {
+            NetSenderService service(inbox);
+            ServerReceive receiver(service);
+            if (service.connectManaged(pid, PROJECT_DTWS_GATEWAY, NetServerEnrollment::proof, nullptr, &receiver) == NI_OK)
+            {
+                while (!g_stop && !receiver.closed())
+                {
+                    execution.begin();
+                    if (!service.poll())
+                    {
+                        break;
+                    }
+                    receiver.advance();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(execution.remainingWaitMs(2)));
+                }
+                service.shutdown();
+            }
+        }
+        if (!g_stop)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+    }
+    while (!work.uninitReceiveCallback(&inbox))
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return receiving ? 0 : 1;
 }
