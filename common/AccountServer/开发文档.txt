@@ -1,0 +1,356 @@
+﻿AccountServer开发文档
+
+当前构建与测试入口：依赖由本工程version脚本通过CloudRebuild准备，Windows应用由VS/MSBuild编译，其他原生平台使用本工程CMakeLists。网关测试入口及参数见src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。以下带日期的旧记录中出现的build_standalone_gateway.py、build_gateway_test_hosts.py及publish_gateway.py属于当时的工具记录，目前已删除，不能再作为执行命令；没有同名的新位置。部署仍须核对同批SDK、运行依赖、符号与摘要，并保留配置、身份和用户数据。
+版本：3.31
+更新日期：2026-12-06
+2026-12-06 14:13 重新发布 Windows x64 Release。AccountServer1.1.exe 的 SHA-256 为 6a8138c1a0be085236d005dd5f7ed46854853d2a2d7f09275f8514daa2c82641。同一份 PDB 的 .7z 为 2344840 字节，.tar.xz 为 2346652 字节，发布 symbols-AccountServer-1.1-x64-20261206.7z，解压内容与 EXE 的 GUID/Age 匹配。发布目录程序通过隔离 MySQL 8.4.13 初始化核验，schema 6、11 张表。配套测试程序在同一实例执行用例 1、2、3、4、5、7、12、130，8 项通过。
+当前发布版本为 AccountServer 1.1（Windows x64 Release）。启动文件为 AccountServer1.1.exe，数据库客户端为同目录的 libmysql.dll 5.7.44。测试工程主头为 src/AccountServerTest/AccountServerTest/AccountServerTest.h，接入和部署说明见 common/AI文档/使用说明/Account使用说明.txt。
+发布前的源码验证记录：固定十万轮增量已编译并完成56项回归（46瞬时、10压力），全部通过。本机真实登录样本29、31毫秒；上层调用接口不变，未发布common程序。详细结果见测试文档第二十七节。
+2026-12-06密码规则增量（用户确认）：所有账号密码统一固定PBKDF2-HMAC-SHA256 100000轮；不选择旧轮数、不兼容或迁移旧密码校验值。新注册、登录、短信/第三方自动开户及改密使用同一计算函数，数据库iterations记录100000。下文60万轮及旧凭据升级属于历史记录，已被本条覆盖；本增量只改源码和测试，尚未发布common程序。
+网关1.2阶段记录（本次固定十万轮改动前）：2026-12-06已按网关1.2接口整改Account、AccountServer及两个测试工程；Windows x64编译通过，AccountTest在Windows、Node Wasm32和Memory64各6项通过，AccountServerTest本机完整57项通过（46瞬时、11压力）。独立Account Wasm32/64生成包也已检查。仅为本机开发回归，不代表Linux、Linux ARM、macOS、Android、iOS或微信实机验收。本轮没有发布common中的EXE/DLL或符号，现有二进制仍是2026-10-26历史交付；当前源码结果见测试文档第二十六节。
+历史说明：2026-11-08仅静态检查的限制属于上一批次，本轮已实际编译并执行上述测试。后文带旧日期的交付、临时目录和测试数量均为历史记录，不作本轮结果。
+启动失败与异常退出：宿主配置位于线程回收作用域之外，借用它的数据库/网络任务全部uninit确认回收后才析构；不能在try块退出时先销毁配置、再停止仍运行的任务。
+历史发布状态：2026-10-26网络依赖更新已完成：自行重编src/NetSender及配套静态依赖，重新链接并发布64位AccountServer/AccountServerTest；45项功能、7项正式压力及实际common的5项回归通过。本轮未重编或发布Account客户端SDK、NetSender独立程序或其他网关产品；既有账号工作流仍已结束。最新交付见测试文档第二十四节。
+2026-10-26历史网络依赖更新收尾状态：已结束。两处本批临时目录已全部删除；正式源码、可复用测试、common产物和公共SDK校验通过，正式文档及最新完整符号保留。
+
+2026-10-23 前一阶段实现记录（当前接入见第五、六节，构建交付及设计评估见第十三、十四节）：
+Account仍仅四个客户端cpp；AccountWire.cpp在独立运行时依赖分支用EM_JS生成NI消息ABI绑定，调用者AccountRuntime提供accountNetworkCall，双堆只复制明确长度字节。静态分支直接链接真实NI，两个位宽均已实际最终链接运行；独立模块各27项消息和15项真实网络/故障检查通过。AccountWasm.js及四份VS/filters的失效登记已经删除，未增加并行JS源码或wx目录。
+AccountStorage.cmake已删除，八个服务存储源和Cini/MysqlCpp依赖回到AccountServer及AccountServerTest既有CMake。两应用VS配置直接持有SDK依赖和运行库复制，不再导入自建属性表；MSBuild只消费version准备好的匹配SDK。CMake直接入口在project前选择CRT/3.15策略，按真实SDK根查找Cini，Test通过既有NetWork/LibuvTcp入口补齐真实宿主；Windows CMake配置及实际编译链接已通过，不代表Linux实编。MysqlCpp DLL隔离连接器自带zlib，其他网络库静态消费，不屏蔽默认库。
+AccountServerTest新增101至114稳定编号；请求均用Account公开C++或C接口，NetSender/NetWork/Peer提供方分开翻译单元，不混用句柄。回调只复制有界邮箱，唯一业务owner应用账号结果；上下文先于Post/send登记，Begin预留不取得发送顺序，重复/旧代次不能恢复账号状态。进程夹具以新的随机INI、MySQL数据库、日志及stop文件启动独占真实网关、账号和业务服务，先用QUERY_CHANNELS只读探针确认完整路由，不重放注册等写操作。CSystem原.h/.cpp提供通用进程捕获、资源采样及独占且可观察的输出文件，没有新增AccountServer/Test scripts。
+负载在测试C++内产生，指标按产品/接口记录全部终态、固定窗口有效成功和所有终态含结算的延迟，资源逐秒采样；服务内部队列未公开时明确不观测。正式参数及阈值执行前固定在测试文档。只有正常窗口成功且独立SQL副作用、四产品进展、资源及关闭均成立才通过；本轮首批40/42，107/110不可用仍需修复，临时诊断构建不发布。
+
+一、模块分工和依赖
+Account公开入口：src/Account/Account/src/AccountAPI.h；C++使用Account类，纯C定义ACCOUNT_USE_C后使用AccountC.h的accountClient*函数。调用方向固定为C包装→Account公开C++主类→AccountClientState；Account.h不包含AccountC.h，Account.cpp/AccountWire.cpp不调用本库C导出。共享回调表及参数类型归AccountTypes.h，不复制账号状态。
+客户端源文件只有Account.cpp、AccountC.cpp、AccountWire.cpp、AccountClientState.cpp，不引用Qt、数据库、平台socket或业务UI。NetInterface承担动态消息编码/解析，NetSender契约承担请求提交，两者职责不同。桌面默认通过独立NetSender/NetClientManager走网关，原生移动端选择NetWork的NetSender，Wasm选择NetPeer的NetSender和调用者原始socket宿主；NetWork不作为Wasm目标。公共网络生命周期见common/AI文档/网关体系接入规范.txt当前版本；当前接入方式见第五、六节，不再沿用旧NetWork.wasm说明。
+Account所有入口均为纯客户端，ACCOUNT_ENABLE_SERVER/AccountEnableServer服务端选项已移除，不存在“服务端版Account”。AccountServiceAPI.h、AccountServiceTypes.h及数据库/认证实现归src/AccountServer/AccountServer；AccountServer和AccountServerTest的白盒用例各自编入同一组服务源，服务进程不链接Account客户端库来取得服务能力。AccountServerTest另链接纯客户端Account，拥有经正式产品代理访问独立服务进程的真实网络及压力用例，不以同进程accountServiceExecute替代；当前批次见测试文档第十四节。AccountServer默认4个数据库CTask分别使用独立accountService*连接，网络CTask只转发可信RPC上下文，不执行KDF/SQL。服务回调依次执行，不在GUI线程操作Account实例，也不多线程同时调用同一个实例。
+Account不拥有UI。手机号文字和提示标志是供UI读取的业务状态，弹窗/按钮由业务工程最外层实现。Windows跨DLL使用C ABI和宿主缓冲区，不跨模块释放STL内存。
+
+2026-11-08源码自查边界：客户端普通查询失败和参数拒绝不撤销有效登录；VIP_REQUIRED仅清显示权益，真正断线、UNAUTHORIZED及匹配撤权事件仍失效。非换token身份响应还核对既有会话代次；begin/prepared回调改变连接或身份修订时不继续post，旧代失败不取消新代同号。AccountWire用8192字节上限缓冲一次编码，含秘密临时缓冲及服务最后原始响应按生命周期擦除。
+没有为了“无锁”将单owner的map换成并发map；它们没有跨线程读写，复合请求状态和顺序应由同一个owner提交。跨线程邮箱使用LockFreeQueue，启动用Semaphore/原子发布，共享认证预算用LockFreeHashMap条件提交。没有需跨线程排序访问的容器，因此本批不新增LockFreeMap使用；SQL事务和提供商单许可排他仍保留，不承诺整个服务无锁。
+仍需实测的性能约束：600000轮密码派生、全服务60次/分钟/每根5次认证、last_utc跨进程事务串行、数据库单次I/O/锁等待上限及提供商外部耗时。没有容量数据不放宽防暴力预算，也不删除事务锁冒充提升。本轮不保证已消除用户观察到的1秒卡顿；底层库改版稳定并配套重编后须测真实登录、刷新和压力。
+
+二、公共状态和显示规则
+所有消息使用已有ProtoMessage，字段组固定0，最大8192字节。type1为小端int32，type2为非负小端int64，type4为UTF8字符串。常量以CorrespondParam/CorrespondParamAPI.h公开的AccountProtocol.h、CorrespondParam.h为准；AccountTypes.h保留为客户端兼容包含入口；不要硬编码另一份业务枚举。
+copyState/accountClientCopyState输出：
+USER_ID、LOGIN：统一UID和账户名；PHONE：规范E164号码，未绑定为空。
+PHONE_BOUND(50035)：是否存在绑定手机。PHONE_DISPLAY(50039)：号码或UTF8“未绑定”。
+AUTHENTICATED(50038)：当前连接下是否已成功校验身份。初始/断线/会话失效为0；不能用“缓存的USER_ID非空”替代它。
+BIND_PHONE_REQUIRED(50040)：已验证身份但没有手机时为1。
+PASSWORD_CHANGE_REQUIRED(50034)：自动创建账号且尚未设置用户密码时为1；自设密码注册为0；短信改密成功后持久变为0。
+PASSWORD_VERIFIED(50036)：SDK当前持有改密凭据，VERIFICATION_EXPIRES(50037)是服务端UTC秒截止。该标志不代替服务端期限判断，UI应根据截止时间提示重新验证。
+CONNECTED只表示连接存在，不表示身份已通过。VIP_LEVEL/VIP_UNTIL只是显示快照，服务端每次保护操作重新验证；断线不能继续使用VIP。
+copyResponse返回最近可展示业务响应，移除token、改密凭据、密码和验证码。不要打印/持久化原始响应、请求体或buildAuthorization输出。
+
+三、四种登录与手机绑定的调用顺序
+先ACCOUNT_QUERY_CHANNELS(40016)，读取SMS_ENABLED、WECHAT_ENABLED、QQ_ENABLED、MATH_ENABLED。未配置的按钮应显示未开放，不循环重试CHANNEL_DISABLED。
+账号注册：ACCOUNT_REGISTER_PASSWORD(40000)，LOGIN和PASSWORD；账号登录：ACCOUNT_LOGIN_PASSWORD(40001)，同样两个字段。登录名3至64字节合法UTF8，去首尾ASCII空格、ASCII大写转小写，数据库唯一索引保证唯一；不做Unicode大小写合并。新密码8至128字节，不接受控制字符。
+手机登录：ACCOUNT_SEND_SMS(40011)，PHONE和PURPOSE=ACCOUNT_SMS_LOGIN(1)；记录返回的CHALLENGE及QUESTION_EXPIRES；再ACCOUNT_LOGIN_SMS(40012)，CHALLENGE和CODE。六位验证码由服务端生成，经真实提供商发送；首次成功自动注册，重复使用原账号。
+绑定手机：在当前登录态发送短信，PURPOSE=ACCOUNT_SMS_BIND_PHONE(2)；收到后ACCOUNT_BIND_PHONE(40013)，CHALLENGE和CODE。Account自动附当前token。已被其他用户绑定的手机号冲突，不合并账号；本入口不支持更换为另一个手机或解绑。
+微信：ACCOUNT_LOGIN_WECHAT(40014)，AUTHORIZATION为官方登录拿到的授权材料；QQ：ACCOUNT_LOGIN_QQ(40015)，同一字段。服务端回调验证成功后才查找/创建账号。授权材料具体格式由该平台官方适配定义，不把OpenID本身当登录凭据。
+手机登录新账号：PHONE_BOUND=1、PASSWORD_CHANGE_REQUIRED=1。微信/QQ新账号：PHONE_BOUND=0、BIND_PHONE_REQUIRED=1、PASSWORD_CHANGE_REQUIRED=1。账号名和随机初始密码的产生均在服务端，业务工程不能自己补注册或配置通用初始密码。
+QUERY_STATE(40002)查询、LOGOUT(40003)退出、REFRESH_SESSION(40004)旋转会话。刷新/退出必须也走Account库，不能只清UI。
+
+四、独立短信验证后设置新密码
+步骤A：ACCOUNT_SEND_SMS，PHONE为绑定手机号、PURPOSE=ACCOUNT_SMS_RESET_PASSWORD(3)。未登录时通过手机查已有账号；已登录时必须和当前用户绑定手机一致。未绑定先完成第三节绑定。
+步骤B：ACCOUNT_VERIFY_PASSWORD_SMS(40018)，只提交CHALLENGE和CODE，不提交新密码。成功后服务端返回VERIFICATION(50032)和VERIFICATION_EXPIRES；Account在applyResponse内部保管凭据。此步不修改密码、不登录账号。
+步骤C：ACCOUNT_RESET_PASSWORD(40019)，只向Account传NEW_PASSWORD(50033)。buildRequest从内部补入凭据，覆盖外部伪造的VERIFICATION；未完成步骤B则返回NI_INVALID_STATE。服务端再次核验凭据、产品、设备类别/设备、手机号归属、用户启用状态和到期时间。
+步骤C成功后SDK清空登录身份、token及改密凭据，copyResponse为空是正常结果，NetAccountClient.js已处理此情况。提示用户用账户名和新密码重新登录。不返回原密码或系统随机密码。
+用途1/2短信不能改密，用途3短信不能登录或绑定。短信300秒、5次失败、一次消费；凭据为256位随机值，MySQL只存SHA256，有效300秒，一次提交后该用户其他凭据及未消费改密短信一起失效。
+发送短信每手机号60秒间隔、每小时5条、全服务每小时1000条，先持久预留发送次数，发送失败或结果未知也保留计数；刚绑定/手机登录后立即再次发改密短信会返回BUSY，应显示倒计时。验证/设置密码也受每来源每分钟5次、服务每分钟60次认证限额约束。
+断线、换账号、退出、取消改密等待会擦除SDK凭据，须重新验证。新密码格式不合法、凭据过期/错误或提交响应超时时，SDK不继续复用凭据。提交超时可能已成功落库，不声称已回滚；可尝试用新密码登录，否则重新走短信验证。
+服务端成功事务同时更新PBKDF2验证器、清除初始密码标志、删除该用户全部会话及改密凭据。旧token下一次服务端校验立即失败；本实现不承诺瞬时关闭每个已建立的TCP连接或撤回此前已返回的数据。
+
+五、原生Account接入和使用
+
+1. 构建时选择唯一NetSender提供方。
+规则：桌面IPC使用src/NetSender，原生移动端/进程内通信使用NetWork，单执行者原生通信可选择NetPeer。调用者包含NetSender/NetSenderAPI.h，由构建输出的转发头选定真实类型和库；Account核心只接收通用回调表，不包含NetSender实现；原目录、二进制名称及导出符号保留。不能在同一业务接入中同时包含多个提供方的同名门面。
+AccountAPI.h默认C++分支只提供Account业务入口，不自动包含网关适配。纯C或显式ACCOUNT_USE_C提供accountClient*；二者共用同一C++核心。需要原生接线工具时，上层另包含Account/AccountNetSender.h，其模板定义在AccountNetSender.inl。网络的纯C入口由所选统一头按NET_SENDER_USE_C选择。
+检查：网络、Account和消费者的位数、配置、头、库及CRT一致。第十三节给出构建顺序，不能只换头文件而继续加载另一提供方的旧Account DLL。
+
+2. 统一初始化，明确实际发送器。
+步骤：调用者一次配置并准备实际网络发送器、listener和平台宿主 → 创建Account并init(productId) → 绑定实际发送器 → 真实业务连接ready后setConnection(generation)。
+Account::init/accountClientCreate都不自动绑定网络。NetSender::instance()为无状态入口，调用者创建并持有实际NetSenderClient*，不能将单例入口当作已连接的client。
+可选原生接线：AccountNetSenderAdapter<NetSender, NetSenderClient> binding(NetSender::instance(), client); 然后检查binding.bind(account, prepared, context)返回NI_OK。三种提供方都经这一个模板向beginRequest/postRequest/cancelRequest传入同一个client；删除旧的accountBindNetSender(account, sender, ...)无client形式，避免默选连接。
+binding、client和preparedContext均为借用，必须存活至停止新请求、网络回调和Account等待全部收敛并解除绑定。binding不复制/移动，也不关闭client。两个client分别建立各自绑定对象，不能共享一个可变上下文临时切换。
+C/Wasm调用方仍通过原有AccountSenderCallbacks的begin/post/cancel/prepared接线，C函数名及回调表v1布局不变；context是调用方自己拥有的上下文，跨Wasm仍按字节复制，不传另一模块的指针。
+检查：Account请求与同目标的其他业务使用同一个实际发送器；Account不替换应用listener，也不拥有或关闭共享网络。静态网络库分别链接进多个DLL可能各有单例，跨模块共享应使用同一提供方DLL或显式绑定实际发送器。
+
+3. 常规账号操作调用request，不由上层重复发送。
+接口：
+    int32_t Account::request(uint32_t operation, const uint8_t* parameters, uint32_t size,
+        uint32_t timeoutMs, uint64_t* requestId);
+    int32_t accountClientRequest(AccountClientHandle handle, uint32_t operation,
+        const uint8_t* parameters, uint32_t size, uint32_t timeoutMs, uint64_t* requestId);
+parameters是通过动态ProtoMessage或NetInterface消息C接口生成的账号业务参数，长度0至8192，空长度可传null；operation使用CorrespondParam公开账号常量，timeoutMs为1至60000毫秒。
+内部顺序为begin预留原号及原总期限 → prepared登记原号/操作/代次 → 构造账号消息并登记等待 → post → 失败取消本次预留和本地等待。不重新实现TLS、压缩、发现或socket，也不自动重放写入。
+示意（省略应用自己的账目容器和网络初始化，所有返回值均须检查）：
+    #include "NetSender/NetSenderAPI.h"
+    #include "Account/AccountAPI.h"
+    #include "Account/AccountNetSender.h"
+    Account account;
+    int32_t initialized = account.init(productId); // ACCOUNT_OK才继续
+    AccountNetSenderAdapter<NetSender, NetSenderClient> binding(NetSender::instance(), client);
+    int32_t bound = binding.bind(account, prepared, context); // NI_OK才继续；client由上层创建并持有。
+    // 真实ready事件在所属owner上执行：account.setConnection(generation)。
+    uint64_t id = 0;
+    int32_t submitted = account.request(operation, parameters, parameterSize, 10000, &id);
+    // submitted == NI_OK仅表示post复制入队，之后等待真实响应；不再调用postRequest重发。
+详细说明：prepared先于任何可能产生结果的提交。Account request返回前，NetWork内部执行者可能已产生网络结果；listener只复制有界邮箱，业务owner之后应用，避免重入正在提交的Account。不能在prepared中递归request、换绑或销毁对象。
+
+4. 结果、状态、取消和恢复形成闭环。
+步骤：listener按发送器、原号、产品、操作和接收代次分派 → 将有界响应交Account所属owner → 调applyResponse(receiveGeneration, id, operation, transportOk, body, size) → 检查AccountResult → copyState/copyResponse供上层使用。
+transportOk仅表示网关/RPC成功；返回的AccountResult才表示账号业务结果，二者不混用。超时、主动取消或本地提交失败须结算所属网络预留及Account等待，避免对同一原号重复终态；迟到响应不能改变当前状态。40017事件经applyEvent进入同一owner。
+连接代次为宿主维护的严格递增非零uint64，断开传0，同代次重复通知幂等；重建网络对象也不能在同一Account上重复旧代次。断线立即撤回在线证明，合法保留凭据只用于重连后在线刷新/核验。
+一个Account最多16条等待，改变会话/验证改密的请求串行；实例不保证线程安全。底层NetWork支持多生产者，Account仍由单一owner顺序调用。GUI只提交业务意图，不阻塞等待网络。
+停止先拒绝新业务和重入、结算所属等待、停止生产者，再关闭并持续推进/观察至回调和I/O收敛；由非回调owner释放账号及网络资源。销毁Account只清理账号内存，不关闭共享sender。
+
+5. 保留低层接口和在线授权边界。
+规则：buildRequest/applyResponse仍兼容已有集成。采用这条路径时，调用者先begin预留原号，再构造账号消息、登记账目并post；不能为同一次请求同时再调用request。短缓冲探测不登记等待，同一原号只成功提交一次。
+迁移到request时，只把“预留、组包、post”交回Account；原有网络生命周期、真实句柄绑定、listener分派、代次、取消和响应应用仍须接齐，不能删掉后者。
+copyState/copyResponse提供脱敏显示和订单/渠道信息，成功退出/改密可有空response。buildAuthorization生成含秘密的授权正文，发送后擦除；服务端仍按可信来源实时核验。通用客户端不能直连内部服务0，也不按UI缓存VIP授权。
+账号请求允许范围覆盖至40019，40017只作事件；业务服务转发须保留账号字段，使用可信父RPC中的产品/平台/设备/根来源，不能用body自报值覆盖。
+
+六、独立Wasm Account接入和使用（2026-12-06）
+
+1. 分别加载独立Account和NetPeer模块。
+AccountAPI.js是生成工厂及_accountClient*公开C接口，Account.wasm包含账号逻辑及必要编解码，不包含NetPeer运行时、socket或网关进程控制。NetSenderAPI.js指向实际NetPeer入口；应用自行加载网络模块、接入宿主能力和创建实际发送器。Account初始化不要求网络模块已存在。
+
+2. 准备同ABI SDK。
+上层先准备所需NetPeer Wasm及Account完整静态协议依赖，再only编译Account。首次可执行：
+    "$CLOUD_REBUILD" NetPeer wasm32 dll release librely
+    "$CLOUD_REBUILD" Account wasm32 dll release librely
+后续完整依赖已准备时将第二条改为only；Memory64使用wasm64和独立SDK根。dll same不适用于Account当前C++协议依赖，不能采用旧文档的same引导方法。构建细则见第十三节。
+输出include/Account/AccountAPI.js、AccountProtocol.js、lib/Account.wasm；Debug名称从factory.sdk.wasm取得。生成头/JS、协议常量、Wasm和摘要记录必须来自同一批次。上层打包时复制实际依赖到应用交付目录，库不包含wx或产品接线脚本。
+
+3. 上层接线，两模块之间只复制字节。
+当前没有accountNetworkCall、accountClientBindRuntimeSender或隐藏Account→Peer导入；旧EM_JS跨模块桥描述已失效。JS调用方可以使用现有低层路径：网络begin取得原号→Account的buildRequest编码并登记→复制正文到网络模块并提交→按终态回到Account的applyResponse/cancel，事件交applyEvent。C/C++常规调用可以绑定AccountSenderCallbacks或AccountNetSenderAdapter，再直接request；若JS采用回调表，同样由宿主保管函数表/context和回收时序，不传另一个Wasm堆的函数指针。
+大小探测及短缓冲返回NI_BUFFER_TOO_SMALL，不占用请求槽；真正成功build后最多16条等待。提交拒绝要结算该原号，已取消或已用过的请求号不能重用，不自动重放写入。连接代次、产品、命令、原号都须匹配；早到响应先登记再交回账号owner。
+Account与普通业务网络请求可以使用同一个已建立的sender和同一个NetPeer模块，由调用方按原号分派响应。每个模块自己的地址只能在自身堆使用；uint64业务编号在wasm32使用精确双32位参数，在Memory64使用BigInt，不能用不安全Number表示。Memory64指针与业务uint64不是一回事；具体转换以生成接口为准。
+
+4. 状态和验证边界。
+加载、网络ready、账号认证及VIP授权分别判断。断线清除在线证明，重连后重新核验；Account不会为此启动/关闭NetClientManager。临时凭据副本用后擦除，copyState仅展示，服务端才作权威授权。
+AccountModuleTest.js检查同一SDK的JS/Wasm摘要、两个位宽的C接口和高位请求号、容量探测、取消及旧代次；它不测试真实socket。AccountTest的Wasm核心用例也不代表微信运行时或手机实机通过，当前真实网关链路结果来自Windows原生测试。
+
+七、真实短信、微信、QQ提供商适配
+官方配置尚未提供，默认关闭三个外部渠道。本次完成账号逻辑和适配契约，测试夹具不是可以部署的短信平台。各业务工程无需各自接厂商，统一在AccountServer配置一次。
+AccountServiceTypes.h中的AccountProviderOptions包含structSize=sizeof(AccountProviderOptions)、version=1、context、sendSms、verifyExternal、wechatEnabled、qqEnabled。AccountServerConfiguration.m_providers在启动工作线程前设置，AccountDatabaseTask打开库后调用accountServiceSetProviders；独立宿主也可直接调用同一C API。默认构造全关闭，不能仅置enabled而不提供验证回调。
+sendSms(context,phone,code,expiresSeconds)发送服务端已生成的验证码，返回ACCOUNT_OK只表示厂商接受。不得把验证码回传客户端、写日志或暴露固定测试万能码。
+verifyExternal(context,provider,platform,authorization,identity)：provider1微信、2QQ；platform来自可信网关，1桌面/2App/3小程序。适配必须向对应官方服务核验票据，验证应用归属/期限；返回身份issuer、subject，以及确实获得可信Union身份时的unionIssuer、unionSubject。失败返回UNAUTHORIZED或UNAVAILABLE；未通过验证不得填身份冒充成功。
+回调不抛异常、不重入账号服务、不持有UI对象，上下文覆盖服务生命周期；外部请求必须有短超时。当前回调在数据库执行者上、事务之外调用，通过共享Semaphore的单许可非阻塞借用顺序使用既有context，占用立即返回ACCOUNT_BUSY；不会持有last_utc行锁等待提供商。停止/超时在回调返回后继续收敛，不强行中断任意回调；高吞吐及任意提供商无阻塞不在本轮承诺内。
+当前没有仅填写AppID就自动接通厂商的通用INI项，也没有模拟生产渠道。真正上线还需服务端厂商适配、短信签名/模板、微信/QQ应用和密钥配置及真实联调；密钥只留在服务端，不能编入Account客户端或Wasm。
+
+八、MySQL与独立部署
+AccountServer与CookServer分开部署；AccountServer.exe、AccountServerTest.exe、原厂libmysql.dll在本目录。默认读EXE旁AccountServer.ini的[MySQL] Host/Port/User/Password/Database；--database=<UTF8绝对INI路径>可覆盖，配置上限16KiB，不把密码写启动参数。AccountServer不依赖Redis进程。
+先启动MySQL，再NetServerManager、AccountServer及业务服务；默认protocol3，内部服务产品0，自动查找本机NetServerManager1.2.exe，正式环境每机唯一网关，自动选择已就绪实例；--gateway-pid仅用于明确固定目标的诊断，固定旧PID不会跟随替换。先仅核验/升级数据库可运行AccountServer.exe --initialize-only --database=<INI>。
+schema6，application_id=0x41434332，共11张account_表且全为InnoDB。schema4自动新增account_users.password_change_required与account_password_verifications，不重建用户表、不清空密码/UID/手机/VIP/会话。已有schema4账号的提示默认0；旧版没有初始密码标志，不能仅凭账号名推断并改写旧用户密码。本轮新自动账号均明确记录为1。
+DDL持有MySQL命名锁、先完成结构再写版本，已新增列但中断也能重启恢复；未知版本/未知数据库/非InnoDB拒绝。升级前备份MySQL，停止同库旧版本AccountServer；schema6后不能直接退回只认识schema4/5的旧exe；5→6的会话升级与回退见下文。不会运行本机正式3306数据库来验证升级。
+innodb_flush_log_at_trx_commit必须为1。每次事务锁last_utc行维持多进程提交一致性，锁等待2秒、数据库连接/读写各2秒；队列64，主网络线程不运行KDF。持久UTC高水位回拨时拒绝权益授权。驱动自动重连继续关闭。AccountDatabase::beginOperation在无在途事务和语句借用时检查取消，再SELECT 1探测；坏连接最多显式重建一次，连接配置冻结为原库，恢复字符集、严格模式、autocommit和锁等待，并核验application_id/schema6/11张InnoDB表/持久性。运行时不创建数据库、迁移表、调全局配置或写INI；缺库/元表/版本不符即失败。
+每个连接250至2000毫秒指数退避，不sleep、不循环重试。恢复前后检查取消，底层单次I/O仍有2秒界限，不能保证任意毫秒硬中断；网络请求保持原总期限。恢复保持原AccountService、产品配置与共享认证预算。
+AccountSqlContext统计仍存活的语句，断连先标不可复用，最后一个语句/结果释放后关闭；不在旧事务中重连。事务通过可检查回执的START TRANSACTION、COMMIT/ROLLBACK执行，会话autocommit始终为1，成功路径省去恢复autocommit的额外SQL往返；last_utc行锁仍覆盖完整事务。语句构造失败退还借用计数，事务构造中失败丢弃连接；回滚析构隔离异常并保留首个错误。整数参数直接setInt64，不再先转换十进制字符串。COMMIT回执丢失可能已经落库：原请求失败并丢弃连接，不自动重放；调用者应查询原订单或使用原幂等键明确核实。ROLLBACK失败同样丢弃，保存原业务错误。连接恢复不代表旧失败请求已回滚或应自动重做。
+ACCOUNT_DATABASE_WORKER记录worker索引与线程编号；ACCOUNT_DATABASE记录worker/operation/phase/code/outcome，不记录SQL、绑定值、账号密码/摘要、token或验证码。多worker同时恢复仍各自使用独立连接，不占网络回调或全局恢复锁。
+PBKDF2-HMAC-SHA256固定100000次并随机盐；不执行旧密码轮数选择或校验值迁移。令牌256位随机、库中存摘要，默认7天；桌面slot1与手机slot2，主键(user_id,slot,product)；各产品device独立，新设备只替换同产品同类别旧会话。新密码设置撤销全部类别与产品旧会话。
+账号已完成迁入MySQL，现行工程不再维护或调用SQLite/Cook离线账号导入工具；AccountServer运行只连接MySQL，不重新读取旧SQLite或导入旧Cook凭据。MySQL内已存在账号的PBKDF2/FNV验证器首次登录升级、schema4到schema5结构升级仍保留，它们服务于现有数据，不能随离线工具一起删除。
+
+九、VIP和接口边界
+共享账号不等于共享VIP。40005创建演示订单，40006换题，40007答题，40008查询，40009要求在线VIP，40010取消。临时数学题成功只加180秒，无月卡；仍有效的高等级保留max(原等级,1)，已到期历史高级套餐不复活、使用VIP1；用户/产品/幂等键约束、确认与权益同事务。数学题测试仅做现有基本回归，真实二维码支付尚需经服务端验签后的渠道确认。
+结果：0成功、1参数错误、2身份/验证码/凭据不通过、3冲突、4到期、5不可用、6繁忙/限流、9未找到、10渠道关闭、11无VIP、12存储失败、13时钟错误、14取消。以AccountTypes.h完整枚举为准，过期短信/凭据统一返回2，不泄漏不存在用户的资料。
+不提供手机解绑/换绑、账号自动合并、修改账号名、后台找回原密码；这些不是通过本次接口偷偷实现的行为。小程序与App共用账号需要官方已验证Union关联或用户已有手机/账号密码登录，不能仅凭同昵称匹配。
+
+受保护业务在线核验：Account::buildAuthorization/accountClientBuildAuthorization生成含秘密正文；真实业务服务在活父RPC中转发ACCOUNT_QUERY_STATE(40002)或ACCOUNT_REQUIRE_VIP(40009)。40002返回权威UID、GENERATION、SESSION_EXPIRES、VIP_LEVEL、VIP_UNTIL、SERVER_UTC；40009要求当前产品有效正等级VIP，具体等级由业务对权威VIP_LEVEL判断。字段/类型按AccountProtocol.h及现有动态消息，不另造接口或DTO。
+旧设备/代次、过期/撤销会话为UNAUTHORIZED，权益不足为VIP_REQUIRED，存储不可用为STORAGE_FAILED；不能把网关传输成功、copyState或授权正文当成离线证明。原A07独立媒体委托已取消，不新增对应接口；业务在签发播放租约时复用本节核验，租约边界及多实例补验见第十五节。
+
+十、服务构建和复核入口
+Windows先运行src/AccountServer或src/AccountServerTest的version_release.sh [x64|Win32]准备匹配静态SDK，再编译对应sln/工程；version_debug.sh准备Debug。VS工程不自动编译依赖，缺少SDK时明确报错。隔离完整入口：python src/CookServer/scripts/build_standalone_gateway.py --scope account --output <私有SDK目录>。八个存储/服务cpp直接登记在服务与测试的vcxproj中，已删除AccountStorageTest.props，不新增自建.props；共用网络应用既有属性表和VS标准配置继续使用。
+CMake保留Account的scripts/CMakeLists.txt、AccountServer和AccountServerTest各自既有入口。AccountStorage.cmake已删除，八个服务源及存储依赖分别归回两个应用原CMake；不生成对外服务SDK。直接工具链入口复用NetSender/NetInterface实际目标和MysqlCpp；Cini使用调用者已准备的目标或匹配预编译库。原BIT/DEBUGRELEASE分支保留32/64/arm32/arm64，不拿Windows库给Linux链接。测试额外使用纯客户端Account、NetWork/Peer及实际宿主；具体实编平台和组合见测试文档。
+Account的before原生默认准备CorrespondParam和桌面NetSender，Wasm准备私有协议头及NetPeer；外层选择其他原生提供方时先编译该提供方，再Account only，不能执行默认before把选择覆盖回桌面。服务存储依赖归服务应用自己的version及构建。公开协议定义在src/CorrespondParam/CorrespondParam/src/AccountProtocol.h，包含字段号、结果码和固定文案，没有服务端句柄或业务struct；CorrespondParamAPI.h可由C及C++使用。常量生成器也读取该源头。
+AccountServer的AccountService直接解析和构造ProtoMessage，使用Variant表达动态字段；std::string默认构造Variant表示BLOB，因此协议字符串必须显式使用Variant(value, Variant::STRING, true)，保持原STRING类型、完整字节与长度。接收继续检查类型、长度、必填和内嵌NUL，时间保持UINT64。没有新增一套通信DTO。Account客户端仍通过NetInterface消息C ABI使用同一个ProtoMessage实现，Wasm间只传句柄或有界字节，不传C++对象地址。
+客户端自测：在现有原生工具链和匹配NetInterface/CorrespondParam SDK配置下，通过src/Account/scripts/CMakeLists.txt启用-DACCOUNT_BUILD_SELF_TEST=ON -DBUILD_SHARED_LIBS=OFF，编译并运行AccountSdkSelfTest。预编译SDK须像其他原生调用方一样提供匹配头、库及链接搜索路径；不把本轮验证fixture或历史temp SDK作为正式构建依赖。
+账号构建与测试归属（2026-10-20）：src/Account/scripts仍只保留四个标准构建文件；src/AccountServer和src/AccountServerTest均无scripts目录。AccountServerTest保留原生C/C++测试、工程及version入口。Node跨进程网络联调统一归现有src/NetWorkTest/scripts：account_service_process_test.js负责协议2服务注册重启及共享账号夹具；account_recovery_process_test.js负责协议3、生产双Wasm、真实TCP/MySQL及SplitViewer102恢复场景。单独的mysql_fault_proxy.js已删除，原回环MySQL故障代理实现原样合入恢复场景。createMysqlTestConfig/probePasswordRoute由本地服务联调入口导出，NetWorkTest与CookWxTest调用方均已更新。require该入口不会执行CLI，只用INI夹具时不加载生成SDK。原协议、参数、断言、敏感缓冲擦除和退出要求不变，未删减测试覆盖。
+历史工具清理（2026-10-19）：删除AccountServer的三个离线账号迁移脚本及空scripts目录，删除AccountServerTest的mysql_migration_test.py。旧Cook run_local_gateway.py、run_server_gateway.py及CookWxTest gateway_integration.js依赖已淘汰的SQLite迁移流程，随调用链一并移除；现行CookWxTest/scripts/gateway_v3_smoke.js、各服务原生启动入口和账号实际进程测试保留。Cook的reconcile_cook_redis.py直接拥有它实际使用的MySQL读取与标识符校验代码，不再从AccountServer迁移脚本导入；没有新增辅助脚本或替代迁移入口。本次不删除数据库内已保存的迁移标记、用户、密码、订单、会话或权益，也不改变正式INI。
+跨进程服务联调：node src/NetGatewayTest/NetGatewayTest/account_service_process_test.js --gateway=<NetWorkTestNode.exe绝对路径> --account=<AccountServer.exe绝对路径> --instant --mysql-config=<独占回环MySQL INI绝对路径> --report=<新JSON绝对路径>。恢复联调使用同目录account_recovery_process_test.js，完整参数见测试文档。
+服务回归入口：AccountServerTest.exe --instant --mysql-config=<独立本地MySQL配置绝对路径> --data=<预建独占目录> --report=<新CSV>。当前登记1至27及100至114，完整瞬时/压力划分、网络夹具参数和执行范围见测试文档第十四节；100为真实180秒VIP到期，不随文档修改重复执行。
+Wasm生产构建和接入使用第六节的wasm32/wasm64、dll/lib参数，删除旧的“32 wasm”和-DDLLLIB=wasm示例。Account/scripts仍只保留四个标准文件；Windows由既有rebuild直接调用Emscripten，其他平台由既有CMakeLists编译，输入校验/发布只调用同目录rebuild。AccountWasm.js已删除，必要绑定由正式C++中的EM_JS生成；不恢复tools/wasm或增加编译助手。
+跨模块检查复用src/NetGatewayTest/NetGatewayTest/run_wasm_test.js的account-bridge模式，消费匹配的NetSenderAPI.js和AccountAPI.js；具体参数及两ABI既有证据见测试文档。宿主接线和交付组装归调用者工程，正式运行不能依赖测试temp或其他产品目录；本次文档更新没有发布或覆盖任何调用者交付。
+
+十一、需求申请补齐：产品渠道、执行者与客户端默认构建（2026-10-17）
+配置：新版AccountServer支持--workers=1..8（默认4）和--math-vip-disabled=101,103（正产品号逗号列表，最多64项；重复、0、负数、尾逗号及非法数值拒绝）。--math-vip=0全局关闭优先，不被产品覆盖重新打开。产品策略启动时冻结，不接收客户端动态配置。
+接口：accountServiceSetMathProduct(handle,product,enabled)在开始接纳前调用；accountServiceCreateWorker(owner,&worker)复制配置及提供商并共享同一认证预算，打开独立MySQL连接。worker可在owner关闭后存活；每个句柄仍只由其唯一执行者顺序调用，禁止并发调用同一句柄或在创建worker期间修改owner配置。默认最多64项覆盖。
+渠道：QUERY_CHANNELS查询当前可信根产品；创建/换题/未完成答题均检查该产品策略，已完成订单保留幂等查询及已发权益。产品从网关帧覆盖正文取得，不能从客户端自报产品绕过。高等级保留和续时在fulfill原事务内完成，不改schema5。
+
+状态和任务协议：
+1. 唯一网络执行者拥有NetSenderService、m_jobs、观察者和事件队列；onServiceFrame只做预算判断、复制并PostTask。入口最多64个普通工作及16个控制预留位置，Task不持网络对象。容量不足或PostTask未接纳时返回无副作用背压；以m_committed判断接纳，不能只看状态码或忽略返回值。超限正文只排短描述，不复制超限数据，有限入口校验失败后在网络owner答复，避免持续背压同一坏帧。
+2. 专用入口线程顺序执行AccountFrameTask，解析RPC/命令/可信产品与取消控制，使用接收时刻加原剩余期限，直接在拥有的RPC缓冲内移去信封并擦除尾部，不再分配第二份正文，随后放入有界MPSC m_frames邮箱。网络循环在回调外消费，处理取消/拒绝、维护请求表，再投有界数据库队列。旧服务代次的入口和完成都丢弃；完成回报还校验相同请求对象，不能按相同数字ID误配新代请求。
+3. 固定数据库执行者各有独立AccountService/MySQL连接；网络owner独占m_requests、m_completed、m_running、m_activeEndpoints，维护排队/执行/完成合计64项预算。dispatch收取m_results并仅向空闲worker投递，每个worker一个MPSC工作邮箱、一个m_ready工作Semaphore和一个独立m_started根发布Semaphore；一个已发布工作对应一个工作许可，停止许可醒后先查停止标记。队列池预配置并封顶，size快照不作为接纳计数；worker及入口不再抢同一热路径mutex、扫描公共队列或notify_all惊群。入口邮箱暂时不可用/容量竞争只在未接纳时有限重试（最多32次、间隔1ms，实际时长受调度影响），每次检查停止；持续无进展明确报错，不能丢弃已接纳请求或无限占住有限任务执行者。启动也不再使用mutex/CV：worker0发布不可变根句柄后逐一signal，其他worker取得发布许可且未停止才读根；ready/done原子计数仅由最后一位发布true，网络等待独立m_networkWake。配置和state初始构造异常在启动线程前返回错误；二者owner覆盖所有线程join。
+同根FIFO在统一调度中检查正在执行和更早待分派项，最后一个worker优先短查询且不越过同根写操作。取消在途仍占额度直到完成。断线清除待分派及旧响应，但保留仍在执行的根占位，直到旧worker交回；不能在新网络代次复用它并与旧写入并发。
+4. AccountAuthenticationBudget以LockFreeHashMap<uint32_t, AccountAuthenticationWindow>固定键0保存最多60条来源/steady_clock毫秒记录。find取得独立版本快照，剔除满60000ms记录，核对全池60及每来源5上限，compareExchange一次提交完整窗口。VersionMismatch/ReservationBusy最多16次重取重算；资源失败或持续竞争拒绝，不执行认证。不能拆成两个键分别扣全局和来源预算。池初始64/上限256、4块目录、32个保护记录、关闭整数值缓存；worker共享预算而不再各分配后丢弃一份。
+提供商使用共享Semaphore一个许可，waitResult(0)只看committed判定实际取得，RAII归还一次；占用或无法取得立即ACCOUNT_BUSY。仍顺序使用原context，不把认证表操作跨KDF/SQL/外部回调持有。配置根在worker0发布，宿主在所有线程回收后最后关闭根连接。
+dispatch每轮先前来源集合改为固定64项栈数组，避免轮询中临时set反复分配；总在途预算和同来源顺序不变。AccountService::discardResponse只擦除响应/取消回调，保留本次已记录的提交效果；下一次execute入口resetResponse才重置效果。C入口捕获响应构造异常时调用discardResponse，避免撤权通知被一并清空；不宣称覆盖SQL提交后到效果记录前所有潜在资源异常。
+5. 在线数据库操作取得事务锁后重新读取服务端UTC，避免独立慢KDF期间其他查询推进last_utc后，被旧的请求开始时间误判为系统时钟回拨。直接数据库用例保留显式时间，真实回拨仍拒绝。
+6. onServiceClosed只置重连标志，不在send/poll嵌套回调中清空正在迭代的请求/事件表；回调外统一abandon和重建，发送故障不再直接停止整个账号进程。观察者key以UID加冒号为前缀，撤权用lower_bound限定当前用户范围。事件背压时仍推进请求期限。
+7. 停止先置状态并停止网络生产；网络执行者shutdown并停止IPC；宿主依次Uninit网络、有限入口和所有数据库线程，检查已回收或NotFound后再释放配置根；尚未回收时保留借用资源并有界间隔重试。启动PostTask未接纳立即收尾，不等待从未提交的任务完成。入口投递不会与入口Uninit并发。已提交副作用如实保留，取消只阻止尚未提交的事务。
+事务边界：sendSms先在last_utc短事务中核验来源/归属并检查手机号和全服务额度，插入used=2的不可验证预留后提交；事务外发送并擦除验证码，再开短事务刷新UTC、核验预留期限、当前会话/手机归属及取消，更新used=0后才返回challenge。失败或取消保留used=2和额度，verifySms/verifyPasswordSms均只接受used=0；进程中断不会自动激活预留。不增加表或schema版本，旧版也拒绝非零used，重启无需补发。
+resetPassword先预读合法凭据，事务外生成盐和600000次摘要，再在短事务重查凭据、手机号、启用状态、产品、设备和当前期限；更新密码、撤销全部会话/改密材料仍原子提交。短信与第三方自动开户先预读是否需要候选，事务外准备随机用户名与密码摘要，短事务重新核验并插入；并发另一请求先创建时使用重新查到的同一身份。若预读已有身份却在提交前被删除，返回BUSY重试，不转为锁内推导。入口及昂贵运算前后检查取消，所有最终commit仍检查取消。
+限制：同根保序与跨根提交顺序不同，跨根关联动作由宿主按公开接口协调，不承诺全网收包顺序。last_utc短事务仍有SQL竞争和原有2秒锁等待界限；该锁不再跨短信提供商或改密/自动开户KDF持有。外部发送及已经提交的预留/激活无法被后来的取消撤销。共享提供商context、同根请求仍顺序执行；没有实现任意回调硬中断或多机高吞吐队列。
+
+纯客户端构建（2026-10-19更新）：Account只有四个客户端源和客户端API，旧的服务模式、环境开关及服务类型均已移除。AccountServer的服务代码由其自身工程拥有；不修改受保护rebuild_Account.py原生正文。
+依赖归属（2026-10-23更新）：Account before默认准备对应目标的网络提供方及协议头，外层选定提供方后Account only；NetInterface为消息协议依赖，MySQL/Cini等存储依赖归服务应用准备。AccountServerTest的服务测试编入服务端源码，客户端集成测试另外调用纯客户端库。
+历史验证（2026-10-17）：当时23/23瞬时及生产双Wasm/TCP往返通过；该记录保留历史边界，本次2026-10-19实际构建、25项回归和发布以测试文档第一节为准。
+上一批验证产物位于src/temp/AccountRequests-20261017/sdk/bin，当时未覆盖common。2026-10-17本轮已按用户授权发布common/AccountServer的服务、测试程序及匹配符号包；正式INI与数据库不动。新构建/备份/审核在src/temp/AccountFollowup-20261017，实际common服务进程往返和新增用例复测通过；其他产品及远端运行实例未替换。当前连接恢复批次已使用今天发布的公共网络静态SDK重新构建和发布，结果24/24、102实际代理12项及CookWx正式双模块8项通过；发布身份和原始报告见测试文档。
+
+十二、schema6产品会话及本轮交付（2026-10-21）
+5→6由AccountDatabase::upgradeProductSessions在启动命名锁内完成：增product默认0；移除旧两列token FK，扩父槽主键(user_id,slot,product)，临时去token_hash唯一索引；按旧token.product复制product0父槽并取父/子较短期限；核对全部token的对应父槽后删除旧占位；恢复唯一索引和三列ON DELETE CASCADE外键，最后写schema6。每个已落盘DDL可重入，不靠事务回滚DDL。有效token原值、device、generation、UID和权益保留，旧过期/旧代次不复活。11张InnoDB表不变；未知或损坏升级布局失败，不猜测修复；删除旧父槽前核对剩余FK名称/列，未知旧FK提前拒绝，不能任其级联删除全部token。
+先备份并停同库全部旧版，再以新程序--initialize-only --database=<绝对INI>执行；新旧不能同库并行。只换回旧EXE无法回退schema6，须停全部新进程并恢复完整升级前备份。本轮仅验证随机隔离库，无正式升级、SQLite/Cook账号迁移工具或新增迁移脚本。
+identity同时约束t.product=s.product=可信product；issueSession读/删/写和logout均限定该产品。logout返回内部已提交旧身份供通知，重复旧token退出无新撤权效果。resetPassword返回已提交UID供账户级通知；这些类型仅属AccountServer，不是新客户端SDK结构体或远程协议。
+AccountServiceEffect新增product/revokeOnly；普通观察按user/product/slot/generation，账户级效果product=slot=0且revokeOnly=1。网络观察者键含product；40017路由和正文含ACCOUNT_FIELD_PRODUCT(int32)，FILE_REVOKE_SCOPE也使用真实产品。发起根依赖自己的RPC响应更新，避免提前互踢清除待收响应；其他根按旧generation收到事件。事件有界1024、每轮发64条，背压时保留未处理观察者；重复文件scope撤销允许，通知仅加速。多实例/重启可能没有本地观察者，权威核验必须保底。
+AccountServer内部0仍只接受受认证SERVICE的活父RPC子调用，公开origin不是独立后台服务身份；取消原A07不改变这一接口限制，也不新增后台入口。40002返回权威状态，40009要求当前有效VIP；具体等级由业务根据该次权威VIP_LEVEL判断。媒体改在申请地址的当前父RPC内核验，后续HTTP按业务租约处理；Cook资源、票据、HTTP接纳及HTTPS不迁入AccountServer或网关。
+熵源统一CSystem::secureRandomBytesCallback；服务及测试移除对NetWork的include/链接/准备，注册明确requestLimit=32、weight=1、channels=32。Windows新SDK使用MysqlCpp.dll隔离连接器内置zlib，与EXE匹配；既有publish_gateway.py的AccountServer闭包同步纳入该DLL并校验允许导入/PDB。未新增.props或AccountServer/AccountServerTest/scripts。
+本轮构建：python src/CookServer/scripts/build_standalone_gateway.py --scope account --output <已准备的新SDK副本> --applications-only --projects AccountServer AccountServerTest --configuration Release --platform x64。完整依赖准备仍用原version或同builder入口；不得将本轮temp目录写为正式依赖。
+当前是隔离候选交付，位于src/temp/AccountGatewayIntegration-20261021/delivery；服务/测试及MysqlCpp匹配PDB、原厂libmysql.dll均已审核。common旧EXE与正式INI/数据库未动。该历史批次原生27项、新网关15项及Wasm身份见测试文档第一/十一节和delivery/manifest.json；当前交付见第十三节及测试文档第十五节，其他平台和跨节点HA不冒充已验证。
+
+十三、统一NetSender构建、SDK入口和交付职责（2026-12-06）
+
+1. 上层选择唯一网络提供方。
+桌面应用准备src/NetSender，移动原生应用准备NetWork的NetSender，Wasm应用准备NetPeer；Account仅使用上层显式提供的发送接口。公共入口为NetSender/NetSenderAPI.h或生成的NetSenderAPI.js，不能清空/改名整个NetPeer或NetWork目录。相同模块内复用真实client和请求号分配器，不将“单例入口”理解成所有DLL/Wasm天然共享一个连接。
+
+2. Account自身依赖编解码和协议，不依赖网络进程。
+before_Account仅声明CorrespondParam及NetInterface，不构建或选择NetSender、NetWork、NetPeer。上层version准备网络和Account完整协议依赖后，Account使用only编译。only可以执行before收集依赖，但不会在before中编译依赖；缺少同ABI库或准备记录时明确失败，不从其他SDK根凑头文件。
+原生按所需lib/dll类型准备；直接CMake通过SDK_ROOT和完整LIBRARIESRELY消费现成SDK，不add_subdirectory临时编译其他库。位数、OS、CPU、CRT、配置和宏头必须配套，切换提供方时同步重编应用使用的适配器；不承诺不同C++提供方的二进制互换。
+
+3. Wasm构建。
+Account自己的version_debug.sh和version_release.sh分别只执行"$CLOUD_REBUILD" Account 32 dll debug same及"$CLOUD_REBUILD" Account 32 dll release same。使用Account的上层工程可以按目标选择librely；例如首次构建Wasm使用CloudRebuild Account wasm32 dll release librely；librely由构建框架将依赖类型传为lib。已有同ABI的CorrespondParam、NetInterface及其全部静态闭包后，可以CloudRebuild Account wasm32 dll release only。
+Account的协议代码使用C++ ABI，当前dll same不能跨独立模块链接这些C++对象，before会明确拒绝；不能暗中把same改成lib。only仅复用准备好的静态协议依赖，不再构建依赖。Wasm64同理，使用独立SDK根防止同名产物覆盖。Account不静态链接NetPeer/NetSender，网络运行时仍由上层单独加载；静态协议代码不等于另建网络实例。
+使用当前rebuild_Account.py及CMakeLists入口；不恢复tools/wasm、AccountWasm.js、自定义props或库内wx目录。正式构建后发布对应头或JS及库文件，不能手改include生成物代替源码。
+
+4. 原生多平台与发布。
+Windows使用version准备SDK再VS2013/MSBuild；Linux及Linux ARM通过本工程CMake和对应交叉工具链；macOS按x86_64或arm64单独准备依赖。Account的Android/iOS入口需NDK/Apple目标工具链、系统SDK及同目标依赖，不能以Linux arm64库冒充手机库。上游CloudRebuild不提供这些手机目标的一键原生构建时，使用已准备依赖加CMake，不声称仅传arm64就完成手机适配。
+AccountServer不链接客户端Account；生产服务静态消费src/NetSender，使用MysqlCpp动态库及原厂MySQL运行库。Account是二次开发库，由上层构建，不作为common/AccountServer常规发布物；发布服务必须重编实际静态依赖并重新链接、回归。发布符号只保留最新匹配集合。
+本轮2026-12-06仅更新源码、测试和文档；测试二进制及独立SDK保留在src/temp/Account/modernization-20261206与src/temp/AccountServer/modernization-20261206。common的2026-10-26程序尚未替换。
+
+十四、Account接入设计评估与验证边界（2026-10-23）
+
+1. 当前分层可支持桌面、原生移动端和独立Wasm。
+依据：Account只有一份账号核心；NetInterface承担动态消息，统一NetSender契约承担预留/投递/取消。原生在构建时选择真实提供方，Wasm在运行时绑定已有sender；Account不判断socket、IPC或具体宿主。无需为不同平台复制Account业务代码，也无需在C++中包含JS。
+无状态NetSender入口和独立client分开；显式调用表使不同提供方/C句柄复用同一账号核心。入口、实际client和回调owner必须由宿主接线明确，不存在Account默认全局连接。生成底层C接口仍需宿主封装异步结果，不能把工厂当成自动完成初始化的高级账号对象。
+
+2. 原生已有调用方可保留低层路径，迁移时绑定真实对象。
+规则：已有独立C网络句柄按begin/buildRequest/post/applyResponse工作的集成仍受支持；低层组包路径不自动绑定任何网络。改用accountClientRequest时必须accountClientBindSender到该真实句柄；采用NetSender::instance()的应用则统一初始化同一提供方的单例。
+原生移动端使用NetWork时，由上层适配向NetWork的NetSender入口及实际client调用；AccountC.cpp仅调用Account主类，不直接绑定NetWorkNetSender符号。转发头与网络库仍须配套。平台号/设备、原始socket宿主和线程执行者由移动应用按网络契约提供；NetWork回调跨执行者只投递有界数据，Account在业务owner处理。
+
+3. 已有证据不扩大为整机或全部调用方通过。
+2026-10-23三种原生提供方分别构建Account DLL及同源C++/纯C消费者，运行通过并核对实际导入，证据为〈本流程临时记录，已清理〉<提供方>/result.log及imports.txt。原生AccountServerTest真实NetWork、桌面IPC、Peer和四产品链路及压力已纳入正式42/42；Wasm两ABI各57项绑定及15项账号网络检查，静态组合亦已实际最终链接。具体平台/产物身份见测试文档第十四节。
+原生移动端设计和Windows NetWork消费验证成立；Android/iOS工具链、设备socket宿主、前后台和真机尚未验证。桌面实际产品GUI及其安装/资源与底层账号客户端链路也应分别验收，不能以测试产品号相同代替产品本身运行。
+调用者自定义业务包装还须独立核对实际builder/submitter参数、原号/操作、信封及取消语义。本次确已发现一处组合包装仍只提供旧builder接口，而账号封装调用submitter接口；无网络最小复现得到TypeError，具体产品位置及整改验收归对应接入交接。该发现不要求复制或重写Account核心，修复并验证调用者组合后才能声称完整业务接入。前一文档交接阶段仅做接口复现，未修改实现；随后本批已重新编译并完成账号范围测试/发布，仍未修改调用者业务包装。
+
+十五、网关协同需求的实施索引与剩余边界
+确认：原申请中已完成文字按用户要求移除，长期要求归需求文档第七节，实际验收归测试文档第十六节；本节不改变接口或增加已通过的测试数量。
+已实现索引：A01共享身份/产品权益、A02/A03产品设备会话及登录刷新退出、A04产品token作用域、A05产品与账户撤权见第二/三/四/九/十二节；A06活父RPC核验见第九节；A08可信事件/文件scope及限额见第十二节；A09纯客户端/动态消息/熵源和三提供方/独立Wasm见第一/五/六/十二/十三节；A10保留旧数据、schema升级/回退见第八/十二节；A11正式程序/SDK、符号和验证清单见第十三节与测试文档第十五节。不另提供隐式跨产品换证或账号禁用管理后台。
+A07已取消：2026-10-23用户决定不实现独立后台媒体委托、逐HTTP请求在线查询及对应即时撤权保证。媒体业务在申请播放地址时复用现有40002/40009，签发绑定用户/产品/会话/资源及期限的业务租约，HTTP宿主本地逐请求检查有效期和资源绑定；不新增Account HTTP服务、VIP查询或网络后台SERVICE能力。租约不能超过业务上限、会话及所需VIP期限，无法完成在线核验不得新发/延长；退出、换机等不保证提前撤销未到期租约。当前账号接口不变，业务适配尚未完成，详见需求文档第七节及CookWx接入Account.txt第十节。
+A12恢复契约已有实现、证据按部署范围补验：有效凭据不绑定PID/TCP/旧endpoint，合法新业务实例重新向共享MySQL权威核验；已撤销/过期/旧设备在新的账号核验中仍拒绝。发现/均衡归网关，AccountServer只按正式容量注册。T03竞争/禁用核验、T08多账号进程、T09真实跨节点、数据库HA及目标平台分别说明，不将单机恢复、多进程或数据库集群混为一项必做新功能；本机已按第十六节实施补验，真实多机和实机仍缺环境。通知只加速，不因此新增持久事件总线或跨节点即时推送。已签发媒体租约按其期限处理。
+业务交接见CookWx接入Account.txt第十节，未测环境见使用说明文档第九节；账号侧本机补验和必要修复已按第十六节完成，最新结果见测试文档第十八节。原有42/42及600秒记录保留其原批次范围，不覆盖业务媒体或真实多机/实机。
+
+十六、账号侧补验与旧会话交错修复（2026-10-23）
+
+1. 真实缺陷和最小修改。
+118真实网络竞争复现：新设备登录已提交后，旧会话替换事件先到，AccountClientState::event原先清空所有pending，使随后真实成功的新登录变成无匹配请求。119用真实服务核心和随机MySQL固定顺序，旧SDK先失败；Wasm32/Memory64旧模块也复现相同失败。
+发布前进一步检查旧查询UNAUTHORIZED先到的顺序：原apply分支清除旧身份并提升revision，未同步保留独立登录，导致后续登录被判CANCELLED。119追加该顺序后，当前仅修通知的版本实际失败；两ABI也独立复现。两种失败都归账号客户端状态机，不要求改AccountServer或网关。
+当前AccountClientState.cpp用StartsAccountSession识别不依赖旧token的注册/密码/短信/微信/QQ认证，旧事件和旧会话UNAUTHORIZED两分支统一调用PreserveNewAccountLogins：先清旧身份并提升revision，再只保留上述认证请求并更新其等待版本，清除其他旧会话等待。build仍限制单实例同一时刻一个会话变更，apply仍核对原请求号、operation、连接代次和真实结果，未绕过权威或扩充并发预算。状态字段/类布局、公开C/C++/Wasm接口和线上协议不变。
+
+2. 测试工程的真实路径。
+新增AccountNetworkSessionCases.h/.cpp并加入既有vcxproj/filters，用稳定115/116/118/120登记网络场景；117复用压力发生器，119在AccountApiTestCases中控制回调顺序。没有AccountServerTest/scripts、公共wx或.props。
+AccountNetworkFixture增加私有实例标签，允许多组独立测试网关/业务/AccountServer连接同一随机库；每条路径只有该组的账号进程。AccountNetworkClient关闭/重建底层网络时保留原Account对象，映射递增连接代次，通过setConnection(0)/新代次使缓存身份失去在线验证，再由真实查询恢复；不将SQL读出的token注入SDK。设备类别来自实际连接参数，产品隔离检查用真实101/103路径。
+115只有测试准备阶段修改一次性库enabled，随后全部拒绝由真实网络返回；SQL变更不自动产生应用通知，不新增管理员命令。116按单产品/类别只有一个有效token的实际约定设计，不能假定同设备重复登录允许多个token并存。120正常关闭一整组本轮自有进程，再由应用显式选幸存回环入口，不宣称自动跨节点切换。
+117统计刷新真实成功、原总期限/唯一终态和逐秒资源；118记录实际原始服务结果与SDK结算，刷新因竞争允许UNAUTHORIZED，退出幂等，独立新登录需成功，另产品/设备类别不受影响。保持每根5次/全局60次每分钟的生产认证预算，未用限流放宽掩盖失败。
+
+3. 网关维护方复查说明已消费，账号无需适配。
+当时核对的网关复查说明已归入网络通信开发规范和NetWorkTest测试文档零E，阶段工作副本现已备份删除。对应NetPeer/NetWork CMake：它们分别生成目标私有sender-include/NetSender/NetSenderAPI.h，并用PUBLIC路径传递，修复依赖增量重链覆盖共享转发头、让NetWork消费者误选Peer的问题。公开NetSender接口、协议及JS工厂关系未变。
+Account直接CMake入口原已按所选目标生成自己私有转发头，并链接对应目标，不需要跟随修改账号源码或业务调用。消费者不能手工将共享构建树的兼容转发头排在目标专属头前。CloudRebuild共享SDK与直接CMake目标按各自规则消费；不能凭这次源码修复推断正式CloudRebuild EXE已经具备新发布逻辑。
+原生切换提供方必须重编Account及消费者，多个DLL各自静态单例并不会自动共享；Account始终要求显式绑定实际client；不存在默认全局client。纯C使用所选NetSenderC.h的共同映射，Account自身C封装由C++正文编译；Wasm仍由调用方创建/驱动同一个NetPeer模块，Account借用同一发送器。既有三提供方/两ABI验证与这些约束一致。
+按用户要求已删除common/NetWorkTest/网关复查问题改动.txt，原文备份为本批gateway-review-original.txt。该说明只消费和核对，本任务没有修改或发布网关代码/工具。收尾期间其他工作流发布了新公共网络SDK/程序，首次保护摘要审计因此按预期失败；原始输入及观察记录保留，没有回滚对方文件。随后重新读取网络规范4.24，使用已完成且身份校验通过的新SDK，只重编Account三提供方和两ABI，完成最终配对和消费者/真实网络复核。无需改上层调用源码，但构建、依赖摘要及应用组装仍必须同批，不将“接口无感”解释为可混用任意旧产物。
+
+4. 无环境平台源码检查与限制。
+本次客户端修复位于共用C++11核心，没有新增平台条件，Wasm32/Memory64和三原生提供方实际重编。AccountServer入口已有SIGINT/SIGTERM及条件Windows控制台处理，SQL权威和事务不是按PID保存；CMake有原生工具链/32/64/arm分支。上述检查只说明阅读到的实现，不等于Linux/Android/iOS/微信已构建运行。
+明确发现测试宿主依赖的CSystem::startOwnedProcess在非_WIN32返回50，queryProcessResources返回false，进程monitor也返回不支持；因此现有自动拉起多进程和资源曲线的用例不能原样在Linux通过。该通用依赖不属本轮账号修改范围，没有绕过失败或改网络体系。将来Linux验收需由通用设施维护方补齐/提供等价宿主后再实际验证，不能将此限制说成AccountServer服务本体不能运行。
+真实多机、数据库复制/故障切换及手机/微信实机没有可用环境，本轮按用户要求仅检查代码、记录未测。数据库不可达有界失败/恢复沿用已有真实和受控故障证据，不因此宣称HA。
+
+5. 发布与使用。
+本轮更新原生x64 Account.dll/导入lib/PDB、两ABI AccountAPI.js/Account.wasm及common/AccountServer/AccountServerTest.exe和匹配符号包；公开接口头和协议常量未改，AccountServer服务端逻辑未改，原服务EXE及运行依赖保留。Peer/Work/Sender/网关生产程序、Cook代码和正式INI/数据库不写入。发布前备份、文件摘要、PDB身份、依赖配对及发布后真实客户端证据见测试文档第十八节。
+部署及调用者的操作步骤集中在common/AI文档/使用说明/Account使用说明.txt。原A07取消，业务媒体方案仅建议，不能据账号测试宣称业务HTTP播放器已经可用。
+
+十七、申请删除与符号整理（2026-10-26）
+
+确认：用户确认删除原网关协同申请。账号长期要求、实际结果及未测边界继续分别由需求/开发/测试/使用说明维护；Cook业务建议归现有CookWx接入Account.txt第十节，已修正正式文档引用。没有新增业务实现或网关改动。
+发布规则：以后common/AccountServer仅保留当前发布版本的符号集合；原有历史包名/哈希在旧批次文字中只作历史记录，不再表示这些包仍随当前交付提供。当时四模块匹配PDB合并为symbols-AccountServer-20261026-current.tar.xz（当前符号集合见第十九节及测试文档最新批次），核对实际PE/PDB身份及归档回读后删除旧包；未重编模块仍保留其匹配符号，不使用日期代替身份匹配。
+
+十七、2026-10-26性能与正确性实现
+
+本轮按普通任务的直接修复授权开展，未开启新工作流，未改变网关、其他业务源码或正式数据。逐文件复核Account的C/C++公开包装、默认发送器/运行时桥、组包/解析、请求登记、状态版本、断线及撤权；服务端的配置/生命周期、入口及工作者、有界队列/取消、服务分发/认证预算、SQL/重连/schema、会话/登录/第三方、订单/履约及时间控制。Test复核并补充对应独立预期及真实接口压力，不以检索关键词替代实现检查，也不声称已经证明不存在任何其他bug。
+1. AccountClientState在任何业务结果处理前严格检查PRODUCT；event同时检查产品、UID及会话代次。修复了其他产品UNAUTHORIZED响应/撤权清除本产品身份的问题，保留旧会话事件不吞新登录的原语义。AccountWire直接将有界字符串读入最终string，省去临时vector及第二次复制；类型、长度、NUL和失败检查保留。Account.cpp仅补齐库内自测的合法产品字段，不增加生产导出。
+2. AccountSqlContext每连接最多缓存32条无绑定参数语句；被借用时另建临时语句。带?的SQL仍新建，原因是现有MysqlCpp绑定setter没有成功返回和清绑定接口，不能冒险让绑定失败后沿用上一账号参数。结果集先释放，再归还语句；丢弃/重连/析构先清缓存，再在借用数归零后关闭连接。没有缓存用户、token、VIP或鉴权结论。
+3. AccountTransaction保存本事务已持FOR UPDATE锁的last_utc，checkClock不重复SELECT，同一秒不重复UPDATE；事务结束即失效，跨事务/连接不复用该数值。全库权威串行锁保留，提交、回滚、取消和回拨拒绝语义不改。
+4. 当前600000成本密码登录不再重写相同盐/摘要；旧验证器继续升级。在锁内重新核对当前hash及enabled的步骤保留，避免密码计算期间发生重置/禁用后仍登录。密码派生仍在事务外的数据库执行者运行；本机正常登录主要耗时仍在KDF，未以降成本换速度。
+5. refresh先核对身份，再用含user/slot/product/generation/旧摘要的条件分别更新父会话和子token，检查两次影响行均为1。一次事务旋转令牌，保留UID/代次，旧token提交后失效；删除重插及再次联表查询省去。125使用真实MySQL约束验证子写失败时父记录/时间均回滚，再测预热连接被关闭后的重建。
+6. AccountNetworkTask已连接轮询从condition_variable的2ms短超时改为CSystem::sleepPrecise(2)，避免Windows计时粒度放大循环等待；等待不持业务队列锁，不新增线程或自旋。断网/启动的50ms条件等待及既有重连退避保留。短时改进要连同CPU和长测资源判断，不把2ms当硬实时保证。
+7. MySQL单表UPDATE按赋值顺序生效。答题原SQL先增attempts、再用attempts+1判断，造成第四次便耗尽；现先计算state再增加attempts，123按五次边界独立验证。
+工程变更：7个实现/内部头、1个库内自测夹具及8个Test源/头；未新增正式源文件、脚本、props或构建框架。新增稳定ID121至126，既有VS/CMake源码登记无需变化。私有rebuild/CMake/MSBuild输入和全部失败材料归src/temp各自任务目录；具体命令/产物身份与测试结论见第二十一节。
+
+十八、2026-10-26性能修复发布
+
+用户在完成54项全量及两ABI验证后明确要求发布到common。本次无新增源码或协议/schema修改，直接发布已验证的同一AccountServer.exe/AccountServerTest.exe。现有MysqlCpp.dll、libmysql.dll和network-third-party.txt不重复替换，先用它们与新EXE组成私有副本执行21项兼容回归，再从实际common执行7/101/123/125四项复测。
+Account桌面DLL/导入库/PDB同步至根lib；x64 Release静态Account.lib/PDB同步至lib/StandaloneNetwork/x64/Release/libs。独立AccountAPI.js/Account.wasm按32位根include/lib、64位lib/Wasm64SDK分别更新，公开头和协议常量没有变化。NetPeer及统一NetSender入口保留原字节，无需发布网关或其他业务进程。已发布的原生DLL纯C/C++消费及两ABI各57项桥接通过。
+符号合并本次服务/Test、Account DLL和仍在使用的MysqlCpp原PDB，逐一核对PE RSDS/PDB GUID与Age，以最高XZ压缩和归档读回核验后保留symbols-AccountServer-20261026-performance.tar.xz唯一包。libmysql为原厂无PDB模块，沿用既有明确缺项，不伪造。
+发布计划、改前备份、保留文件摘要、依赖审核、实际common回归和SDK消费结果均在性能专项目录release子目录。只更新精确变化文件，AccountServer.ini、正式数据库/Redis、网关、其他业务EXE/DLL及源码未动；未启动或替换远端实例。
+
+十九、工作流结束与后续维护（2026-10-26）
+本轮已发布的实现和稳定测试继续保留，工作流过程目录及本流程其他一次性材料按用户结束指令清理。正式源码/工程不依赖已删除的私有SDK或脚本；标准构建仍使用工程既有version、rebuild、CMakeLists及MSBuild入口，SDK继续取公共include/lib，匹配符号保留在当前发布包。
+原始失败/测试/构建报告已按授权清理，已验证结论、性能数据、版本/范围及当前发布身份已归测试文档第二十一至二十三节。后续工作按新任务授权及现行规范进行，不从旧笔记恢复阶段或继承已结束流程的口令。
+
+十九、2026-10-26网络依赖更新和服务端重新链接
+
+原因与边界：网络规范4.29、工程规范2.29及仓库说明2.25已核对。共同NetSender接口、v1 POD和协议不变；服务端NetSenderService仍经src/NetSender的托管实现和ProcessWork接入网关，新的等待唤醒、背压队列等内部修复由重新链接进入EXE。Account、AccountServer及AccountServerTest业务/接口源码本批没有改动，上层调用方无需为本批更改账号请求、回调或连接代码。账号代码没有自定义原生文件后端，复查说明中的非零文件号PUBLISH要求不产生账号接入修改。
+构建：使用既有src/NetWorkTest/scripts/build_standalone_gateway.py的--scope=account、--dependencies-only、--libraries和新的--output，在私有SDK中全新编译CORE网络依赖及Cini，明确排除Account；src/NetSender不是复用common产物。MysqlCpp导入库及既有Account静态库/PDB仅复制消费；前者配套原common数据库DLL，后者仅供Test客户端。再用同一builder的--applications-only --projects AccountServer AccountServerTest --configuration=Release --platform=x64重新编译链接两应用，build_gateway_test_hosts.py在同一SDK上编译测试专用宿主。未运行Account编译器或改写根include/lib。
+生产服务只需桌面src/NetSender、NetInterface/NetChannel、ProcessWork及其基础库、Cini和MysqlCpp；Test另外使用NetWork/NetPeer/LibuvTcp模拟不同客户端，不应因此给生产服务增加这些依赖。从零单独准备服务端可用上述builder的--libraries显式列出CStringManager CSystem AtomicMath Semaphore SharedMemory ReadWriteMutex CTaskThreadManager Compress CorrespondParam CRandom ProcessWork CDump Variant ProtoMessage NetChannel NetInterface NetSender Cini MysqlCpp；随后--applications-only --projects AccountServer。若保留旧MysqlCpp运行库，先验证新程序与实际保留组合，不能仅凭头文件一致跳过回归。
+发布：复用publish_gateway.py --products=AccountServer作只读审核，确认x64、运行依赖闭包、PE/PDB身份及原厂libmysql。52项发布前回归通过后只替换common两个EXE及符号；发布后使用实际common EXE再测5项。AccountServer.ini、MysqlCpp.dll、libmysql.dll和许可正文逐字节保留。当前完整符号包为symbols-AccountServer-20261026-network-refresh.tar.xz，新服务/Test的PDB与保留MysqlCpp、原有Account客户端匹配PDB一同回读验证后替换旧包。Account.pdb只是保留旧模块符号，不表示本轮重编/交付客户端库。仅保留最新完整符号集合。当前哈希、测试范围和原始材料位置见测试文档第二十四节。
+
+二十、网络依赖更新任务结束（2026-10-26）
+用户要求结束本批，既有账号工作流仍保持结束。发布和验证结果保留在测试文档第二十四节；src/temp/AccountServer及AccountServerTest各自native/exe/release/network-refresh-20261026内的私有SDK、EXE/PDB、宿主、隔离数据库、原始报告、一次性脚本及before备份纳入本次删除。正式构建继续使用既有version/rebuild/CMake/MSBuild和NetWorkTest脚本，不依赖这些临时目录。原始记录清理后不再提供，不新建恢复笔记或过程归档；精确结束状态见测试文档第二十五节。
+
+2026-11-08二次源码复核补充
+客户端invalidateProof会增加状态修订：清在线/权益/改密证明，保留token供明确的新在线核验，并使旧查询回包以CANCELLED结算；独立认证材料的新登录可继续。覆盖会话变更传输失败、本地取消、STORAGE_FAILED/UNAVAILABLE、损坏结果码/产品/身份、响应处理资源失败。结果码顶层code与RESULT不一致是协议异常，合法业务ACCOUNT_INVALID仍是业务拒绝。旧修订取消不能清掉新改密凭据。
+request区分明确未接纳和结果不明：begin/prepared/build失败、post正常返回非OK仅删除本次等待并取消预留，不清既有在线证明；post抛异常无法确定是否已接纳，按结果不明处理，禁止自动重放。此契约要求绑定的发送器遵守post非OK代表未接纳。
+本次没有改变公开函数签名；上一轮已经要求显式绑定实际client，仍按第五、六节接入。适配器仅借用Sender和Client指针，不取得销毁责任。
+AccountServer和AccountServerTest既有DEBUGRELEASE CMake分支Release从-O0改为-O2；Debug保留-O0，Windows既有MaxSpeed配置不变。本批未执行编译，不能由选项推断实际加速幅度。
+
+二十一、网关1.2整改实现与性能边界（2026-12-06）
+
+1. SDK所有权。
+AccountAPI.h统一汇总C++客户端和适配器，纯C选择AccountC.h；AccountC.h可独立包含并获得公开错误码。AccountNetSenderAdapter的两参数构造只实例化post分派，兼容没有send的提供方；三参数useSend为true时调用sendRequest，false仍为post。适配器不调用prepare/connect/controlGateway，Account源码无NetClientManager启动逻辑。
+一个Account实例由一个owner使用；借用的sender、client、适配器及prepared上下文至少活到所属等待结算和回调收敛。post/send返回接纳不代表业务成功；异常提交可能已经产生外部效果，应清在线证明并核验，不能自动重发写入。AccountTest包含返回前同步完成和重复拒绝/异常后的容量恢复断言。
+
+2. 服务事件等待及任务责任。
+AccountServerExecution实现NetExecution完整六回调宿主，主程序在任何工作者启动前配置。Semaphore保存早到通知，原子代次覆盖检查工作与进入等待之间的事件；通知合并减少重复signal。begin先消费旧提示，再检查邮箱和服务工作；wait结合最早业务期限及重试期限，生产者发布后唤醒网络owner。配置上下文比所有任务及IPC回调活得更久。
+AccountServerState持有等待对象和有界邮箱；Frame/Database/Network任务使用新版CTask接口，核对status及committed，避免“已提交但状态报告错误”时重复释放。完成队列拥塞时保留已接纳结果，按原期限重试或随停止回收；不再因为固定32次尝试失败终止整个服务。预提交容量拒绝与提交后的取消责任分开。
+共享认证窗口以LockFreeHashMap单键版本条件提交，外层最多16次尝试，禁用内部无限重试。提供商由一个原子占用标志保护，上层CAS失败立即ACCOUNT_BUSY；这是必要的独占合同，不把提供商或数据库描述成无等待保证。
+
+3. MySQL 8.4.13 与密码推导。
+开发和发布回归使用 MySQL 8.4.13 的隔离实例，以有密码的 caching_sha2_password 用户验证实际连接。下文早期批次的数据库版本用于追溯当时结果。
+原先通过prepared statement发送START TRANSACTION，在MySQL8.4返回1295。现在使用MysqlCpp正式beginTransaction/commit/rollback，保留真实回执；开始/提交结果未知或回滚失败时丢弃连接，不重放写事务。嵌套开始失败的临时guard不得回滚外层事务。参数化语句不复用有陈旧绑定的缓存；只缓存适合的无参数SELECT。
+Windows改用系统BCrypt的PBKDF2-HMAC-SHA256，密码/盐仍是原始字节，结果32字节、120000/600000轮、持久化十六进制格式均未降低或改变；每次调用独占算法句柄。与原NetInterface实现及独立已知向量（含内嵌NUL字节）核对一致。其他平台仍用现有便携实现，不能套用Windows的耗时结论。
+
+4. 测试工程及共享改动。
+AccountTest承接原库内36项检查，并增加纯C公开头、适配器分派、早到完成、异常/背压、八owner八万请求及独立Wasm模块测试；生产Account不再内置测试实现。
+AccountServerTest的真实网关夹具使用网关1.2隔离身份/租约和现有Guard/Manager启动宿主，四产品使用测试专用AccountGatewayRelay，经正式NetSenderServiceProxy转发。测试监听对象析构时先shutdown服务，保证异常路径也在回调收敛后释放代理。多个夹具拥有独立scope和短控制路径，不共享租约，报告只写新文件。
+网关生产NetSender/NetWork/NetPeer/ProcessWork算法未在本轮改动。共享修改是CorrespondParam.h的纯C枚举声明兼容（C++仍保持int32底层类型）及CorrespondParam构建入口适配已发布SDK头；另外NetGatewayTest的Account夹具工程加入等待宿主源码、服务重启测试用BigInt检查uint64身份非零且不重复，不再错误要求新身份数值递增。
+当前CSystem的进程捕获/资源观测接口只提供Windows版本，AccountTestPlatform将能力边界显式暴露；非Windows拒绝这些进程网络用例，不以零值指标伪装通过。SQL/worker用例及生产目标的CMake入口保留，真实跨平台验收仍待对应环境。
+
+二十二、固定十万轮实现（2026-12-06增量）
+AccountCrypto::password仅接受password和salt两个参数，内部唯一轮数为100000，Windows BCrypt和其他平台NetInterface调用都使用该值。删除legacyPassword及登录时的旧哈希升级分支；不按数据库值选择轮数。
+AccountDatabase注册、AccountDatabaseProviders自动开户/改密均写入iterations=100000；登录只接受该格式，并在事务中再次核对当前hash、enabled及轮数后签发会话。当前密码和随机盐的长度限制、32字节结果、随机盐以及常量时间内容比较保持。
+AccountServerTest用例1对照独立OpenSSL已知向量及便携实现；退役用例11的旧迁移职责，新增130验证四种开户结果和完整短信改密流程。该增量不修改Account客户端、网关算法或数据库schema，不处理旧账号。
+
+2026-12-06 09:52 version与导出宏格式整理：Account三个Macro头按预处理层级使用4空格缩进，空AccountAPI宏后保留一个半角空格；Account的两个version各只有一条固定32 dll same命令。AccountServer作为应用，其version只直接列出NetSender、CDump、Cini及MysqlCpp依赖命令，去掉参数解析；Debug固定32 dll，Release固定64 lib，四条依赖均使用same。其他目标由上层按实际目标准备，不再把Account或AccountServer的version当带参数分派器。
+
+2026-12-06 09:58 AccountServer依赖类型确认：version_debug.sh的NetSender/CDump/Cini/MysqlCpp全部为32 dll debug same，version_release.sh全部为64 lib release same。AccountServer.vcxproj只在Release定义STATIC_LIB，Debug使用DLL导入及/MDd，Release使用静态库及/MT；不再要求Release必须存在MysqlCpp.dll。原厂libmysql.dll是MysqlCpp内部使用的第三方客户端运行时，仍按其正式before规则准备。Debug从当前匹配SDK复制运行时DLL，Release仅复制libmysql.dll；使用独立且位数/配置匹配的SDK目录。Account二次开发库自身的version仍遵照此前用户指定的32 dll debug/release same，不受应用版本规则影响。
+
+2026-12-06 10:13 MySQL连接器C4251修复：MysqlCpp的DLL/LIB工程均静态链接mysqlcppconnstatic，但公开入口此前没有向消费者声明CPPCONN_LIB_BUILD，导致连接器头按DLL导入声明SQLException等类型。已在src/MysqlCpp/MysqlCpp/src/MysqlCppAPI.h首次包含第三方类型之前设置该正式静态依赖宏，与库自身的构建方式保持一致。没有改第三方exception.h，没有关闭C4251或更改类布局。通过CloudRebuild重建MysqlCpp并更新公共SDK头，AccountServer Release x64重新链接成功。
+
+2026-12-06 程序版本调整为1.1：VS四种配置的输出分别为AccountServer1.1.exe（Release）和AccountServerd1.1.exe（Debug）；Linux/Linux ARM/macOS的CMake使用相同命名顺序，Debug标记d位于版本号之前。配置文件仍为AccountServer.ini，服务身份及账号协议保持不变；测试调用方使用新程序名或显式传入--account-server路径。本次只调整版本和命名，未重新编译或发布common程序。
