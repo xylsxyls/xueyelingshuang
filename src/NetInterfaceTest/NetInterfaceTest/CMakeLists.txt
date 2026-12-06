@@ -66,7 +66,7 @@ if(NOT SDK_ROOT)
 endif()
 build_sdk_test(NetInterfaceTest PROJECTS NetInterface NetChannel CStringManager Compress ProtoMessageManager Variant CEncodeDecode LockFreeQueue LockFreeHashMap
     ARCHIVES ${vendors} SYSTEM_LIBRARIES ${system_libraries})
-target_include_directories(NetInterfaceTest PRIVATE "${SDK_ROOT}/include/mbedtls")
+target_include_directories(NetInterfaceTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/mbedtls/include")
 if(EMSCRIPTEN)
     # 仅测试可执行文件模拟单调时间，避免同步用例阻塞单线程宿主。
     target_link_options(NetInterfaceTest PRIVATE "-Wl,--wrap=clock_gettime"
