@@ -1,9 +1,13 @@
 ﻿#pragma once
+#include <atomic>
+#include <cstdint>
+#include <vector>
 
 class StockManager
 {
 private:
 	StockManager();
+	~StockManager();
 
 public:
 	static StockManager& instance();
@@ -20,5 +24,5 @@ public:
 
 private:
 	// 交易日列表
-	std::vector<int32_t> m_tradingDays;
+	std::atomic<std::vector<int32_t>*> m_tradingDays;
 };

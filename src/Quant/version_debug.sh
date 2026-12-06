@@ -1,16 +1,14 @@
-"$CLOUD_REBUILD" CStopWatch 32 dll debug same
-"$CLOUD_REBUILD" ScreenScript 32 dll debug same
-"$CLOUD_REBUILD" CKeyboard 32 dll debug only
-"$CLOUD_REBUILD" CMouseConfig 32 dll debug same
-"$CLOUD_REBUILD" CKeyboardConfig 32 dll debug only
-"$CLOUD_REBUILD" DialogManager 32 dll debug same
-"$CLOUD_REBUILD" NetSender 32 dll debug same
-"$CLOUD_REBUILD" StockCharge 32 dll debug same
-"$CLOUD_REBUILD" SQLite 32 dll debug same
-"$CLOUD_REBUILD" SqlString 32 dll debug same
-"$CLOUD_REBUILD" HiRedis 32 dll debug same
-"$CLOUD_REBUILD" IntDateTime 32 dll debug same
-"$CLOUD_REBUILD" Cini 32 dll debug same
-"$CLOUD_REBUILD" Ctxt 32 dll debug same
-"$CLOUD_REBUILD" CStopWatch 32 dll debug same
-"$CLOUD_REBUILD" Timer 32 dll debug same
+set -e
+bit="${1:-32}"
+"$CLOUD_REBUILD" ScreenScript "$bit" dll debug same
+"$CLOUD_REBUILD" CKeyboard "$bit" dll debug only
+"$CLOUD_REBUILD" CMouseConfig "$bit" dll debug same
+"$CLOUD_REBUILD" CKeyboardConfig "$bit" dll debug only
+"$CLOUD_REBUILD" NetSender "$bit" dll debug same
+"$CLOUD_REBUILD" StockCharge "$bit" dll debug same
+"$CLOUD_REBUILD" SQLite "$bit" dll debug same
+"$CLOUD_REBUILD" SqlString "$bit" dll debug same
+"$CLOUD_REBUILD" IntDateTime "$bit" dll debug same
+"$CLOUD_REBUILD" Cini "$bit" dll debug same
+"$CLOUD_REBUILD" Ctxt "$bit" dll debug same
+"$CLOUD_REBUILD" QtControls "$bit" dll debug same

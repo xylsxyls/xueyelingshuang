@@ -27,11 +27,11 @@ public:
 public:
 	/** 执行采集任务
 	*/
-	void DoTask();
+	void doTask() override;
 
 	/** 停止采集任务
 	*/
-	void StopTask();
+	void stopTask() override;
 
 	/** 设置采集模式
 	@param [in] mode 采集模式
@@ -76,13 +76,6 @@ private:
 	*/
 	std::map<std::string, int32_t> missingStockCollectCount(
 		const std::map<int32_t, std::vector<std::string>>& strategyStockMap, int32_t count);
-
-	/** 检查股票指定日期数据是否已存在
-	@param [in] stock 股票代码
-	@param [in] date 日期
-	@return 返回是否已存在
-	*/
-	bool hasStockDateData(const std::string& stock, int32_t date);
 
 	/** 切换采集股票
 	@param [in] fromStock 当前股票代码

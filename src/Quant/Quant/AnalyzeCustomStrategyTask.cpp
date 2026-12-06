@@ -2,21 +2,21 @@
 #include "CustomStrategyManager.h"
 
 AnalyzeCustomStrategyTask::AnalyzeCustomStrategyTask():
-m_exit(false)
+m_exit(false), m_saved(false)
 {
 
 }
 
-void AnalyzeCustomStrategyTask::DoTask()
+void AnalyzeCustomStrategyTask::doTask()
 {
 	if (m_exit || m_strategyName.empty())
 	{
 		return;
 	}
-	CustomStrategyManager::instance().saveStrategyStocksToRedis(m_strategyName);
+	m_saved = CustomStrategyManager::instance().saveStrategyStocksToRedis(m_strategyName);
 }
 
-void AnalyzeCustomStrategyTask::StopTask()
+void AnalyzeCustomStrategyTask::stopTask()
 {
 	m_exit = true;
 }

@@ -7,7 +7,7 @@ public:
 	RunTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(uint32_t beginTime, uint32_t endTime, std::vector<std::string> stocks, int32_t initialFund);
 

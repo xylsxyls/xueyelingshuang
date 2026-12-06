@@ -20,14 +20,14 @@ RunManager& RunManager::instance()
 
 void RunManager::init()
 {
-	m_threadId = CTaskThreadManager::Instance().Init();
+	m_threadId = CTaskThreadManager::instance().init();
 }
 
 void RunManager::uninit()
 {
 	if (m_threadId != 0)
 	{
-		CTaskThreadManager::Instance().Uninit(m_threadId);
+		CTaskThreadManager::instance().uninit(m_threadId);
 		m_threadId = 0;
 	}
 }
@@ -37,5 +37,6 @@ void RunManager::simulateRun(uint32_t beginTime, uint32_t endTime, const std::ve
 {
 	std::shared_ptr<RunTask> spRunTask(new RunTask);
 	spRunTask->setParam(beginTime, endTime, stocks, initialFund);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spRunTask);
+	auto worker = CTaskThreadManager::instance().getThreadInterface(m_threadId);
+	if (!worker || !worker->postTask(spRunTask)) RCSend("Run task rejected");
 }

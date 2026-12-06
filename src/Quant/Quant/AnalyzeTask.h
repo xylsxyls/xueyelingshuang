@@ -22,9 +22,9 @@ public:
 	AnalyzeTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
-	void StopTask();
+	void stopTask() override;
 
 	void setParam(const std::string& path, LockFreeQueue<std::vector<int>>* queue);
 

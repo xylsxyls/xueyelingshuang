@@ -10,7 +10,7 @@ public:
 	VerifyTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(Quant* client, uint32_t beginTime, uint32_t endTime, uint32_t historyTimes, uint32_t futureTimes,
 		StrategyMode mode, const CompetitionConfig& config, bool showRank, bool showAvg, bool showChart);

@@ -1,92 +1,39 @@
-﻿#设置CMAKE最低版本
-CMAKE_MINIMUM_REQUIRED(VERSION 3.10.1)
-SET(CMAKE_CXX_STANDARD 11)
-
-SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
-
-#SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -finput-charset='gb2312'")
-#SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -finput-charset='gb2312'")
-
-if(${DEBUGRELEASE} STREQUAL "debug")
-#设置项目名称
-SET(PROJECT_NAME Quantd)
-SET(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
-SET(CMAKE_BUILD_TYPE "Debug")
-elseif(${DEBUGRELEASE} STREQUAL "release")
-#设置项目名称
-SET(PROJECT_NAME Quant)
-SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O0")
-SET(CMAKE_BUILD_TYPE "Release")
+cmake_minimum_required(VERSION 3.15)
+project(Quant VERSION 1.1 LANGUAGES CXX)
+if(NOT WIN32 OR NOT MSVC)
+    message(FATAL_ERROR "Quant requires the Windows MSVC and Qt 5 SDKs")
 endif()
 
-if(${BIT} STREQUAL "32")
-MESSAGE(STATUS "using 32bits")
-SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
-SET(QT5_GCC "$ENV{QT5GCC32}")
-elseif(${BIT} STREQUAL "64")
-SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m64")
-SET(QT5_GCC "$ENV{QT5GCC64}")
+get_filename_component(repository "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+set(default_sdk "${repository}")
+if(DEFINED ENV{CLOUD_REBUILD_SDK_ROOT} AND NOT "$ENV{CLOUD_REBUILD_SDK_ROOT}" STREQUAL "")
+    set(default_sdk "$ENV{CLOUD_REBUILD_SDK_ROOT}")
 endif()
+set(SDK_ROOT "${default_sdk}" CACHE PATH "SDK prepared for the selected MSVC ABI and configuration")
+list(APPEND CMAKE_PREFIX_PATH "$ENV{QTDIR}")
+find_package(Qt5 REQUIRED COMPONENTS Widgets)
 
-#建立项目
-PROJECT(${PROJECT_NAME})
-
-#MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
-#${PROJECT_SOURCE_DIR}="xueyelingshuang/src/Quant/Quant"
-SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-#SET(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-
-#添加包含目录
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../include/)
-
-#添加库目录
-LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
-
-SET(CMAKE_INCLUDE_CURRENT_DIR ON) 
-
-#添加QT库
-SET(CMAKE_AUTOMOC ON)
-SET(CMAKE_AUTORCC ON)
-SET(CMAKE_AUTOUIC ON)
-
-SET(Qt5_DIR "${QT5_GCC}/lib/cmake/Qt5")
-
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
-
-#添加Qt依赖库
-SET(QTRELY Widgets;Core;Gui;Qml;Quick)
-
-list(APPEND QTRELYLIST ${QTRELY})
-foreach (EVERYQTRELY ${QTRELYLIST})
-SET(Qt5${EVERYQTRELY}_DIR "${QT5_GCC}/lib/cmake/Qt5${EVERYQTRELY}")
-FIND_PACKAGE(Qt5${EVERYQTRELY})
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/Qt${EVERYQTRELY}/")
-endforeach ()
-
-#查找当前文件夹中的所有源代码文件，也可以通过Set命令将所有文件设置为一个变量
-AUX_SOURCE_DIRECTORY("${PROJECT_SOURCE_DIR}/" DIR_SRCS)
-#查找当前文件夹中所有的ui文件
-FILE(GLOB UI_FILES "${PROJECT_SOURCE_DIR}/*.ui")
-#转换UI文件
-QT5_WRAP_UI(WRAP_FILES ${UI_FILES})
-#设置qrc
-SET(RCC_FILES "${PROJECT_SOURCE_DIR}/Quant.qrc")
-
-#编译可执行程序
-ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES})
-##如果要生成静态链接库
-##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-##如果要生成动态链接库
-##ADD_LIBRARY(${PROJECT_NAME} SHARED ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-foreach (EVERYQTRELY ${QTRELYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${QT5_GCC}/lib/libQt5${EVERYQTRELY}.so")
-endforeach ()
-
-#添加库
-list(APPEND LIBRARYLIST ${LIBRARIESRELY})
-foreach (EVERYLIBRARY ${LIBRARYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
-endforeach ()
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+file(GLOB sources CONFIGURE_DEPENDS "*.cpp" "*.h")
+add_executable(Quant WIN32 ${sources} Quant.ui Quant.qrc)
+set_target_properties(Quant PROPERTIES OUTPUT_NAME "Quant${PROJECT_VERSION}" OUTPUT_NAME_DEBUG Quantd)
+foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set_target_properties(Quant PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${config} "${SDK_ROOT}/lib")
+endforeach()
+set(hiredis "${repository}/tools/hiredis")
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(arch x64)
+else()
+    set(arch x86)
+endif()
+target_compile_definitions(Quant PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_include_directories(Quant PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf"
+    "${SDK_ROOT}/include/mbedtls" "${hiredis}/include")
+target_compile_options(Quant PRIVATE "/FI${repository}/tools/DebugTest/SendToMessageTest.h"
+    "/FI${repository}/common/LogSender/LogSenderAPI.h")
+target_link_directories(Quant PRIVATE "${SDK_ROOT}/lib")
+target_link_libraries(Quant PRIVATE Qt5::Widgets Qt5::WinMain ws2_32 crypt32
+    debug "${hiredis}/lib/windows/mdd/static/${arch}/hiredisstaticd.lib"
+    optimized "${hiredis}/lib/windows/md/static/${arch}/hiredisstatic.lib")

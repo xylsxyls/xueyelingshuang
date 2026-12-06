@@ -3,9 +3,10 @@
 
 #include <QtWidgets/QMainWindow>
 #include "ui_Quant.h"
-#include "HiRedis/HiRedisAPI.h"
+#include <memory>
+#include <cstdint>
 
-class COriginalButton;
+class PushButton;
 class ClientReceive;
 class Display;
 class CompetitionManager;
@@ -23,10 +24,6 @@ protected:
 
 protected:
 	void resizeEvent(QResizeEvent* eve);
-	void closeEvent(QCloseEvent* eve);
-
-Q_SIGNALS:
-	void historyFutureSignal();
 
 private slots:
 	void onButtonClicked();
@@ -39,7 +36,6 @@ private slots:
 	void onAnalyzeClicked();
 	void onCollectClicked();
 	void onVerifyClicked();
-	void onHistoryFutureSignal();
 	void onRunClicked();
 
 private:
@@ -55,18 +51,19 @@ private:
 
 private:
 	Ui::QuantClass ui;
-	ClientReceive* m_clientReceive;
-	COriginalButton* m_button;
-	COriginalButton* m_calc;
-	COriginalButton* m_createFile;
-	COriginalButton* m_saveFile;
-	COriginalButton* m_initRedis;
-	COriginalButton* m_profit;
-	COriginalButton* m_displayResult;
-	COriginalButton* m_analyze;
-	COriginalButton* m_collect;
-	COriginalButton* m_verify;
-	COriginalButton* m_run;
+	std::shared_ptr<ClientReceive> m_clientReceive;
+	uint32_t m_networkThread;
+	PushButton* m_button;
+	PushButton* m_calc;
+	PushButton* m_createFile;
+	PushButton* m_saveFile;
+	PushButton* m_initRedis;
+	PushButton* m_profit;
+	PushButton* m_displayResult;
+	PushButton* m_analyze;
+	PushButton* m_collect;
+	PushButton* m_verify;
+	PushButton* m_run;
 	// 新增：竞赛和展示相关成员
 	std::shared_ptr<Display> m_display;
 	uint32_t m_threadId;

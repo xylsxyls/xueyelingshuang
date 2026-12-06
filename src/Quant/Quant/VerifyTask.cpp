@@ -2,6 +2,8 @@
 #include "CompetitionManager.h"
 #include "VerifyManager.h"
 #include "Quant.h"
+#include "StrategyPlotWidget.h"
+#include <QTimer>
 
 VerifyTask::VerifyTask() :
 m_showRank(false),
@@ -11,7 +13,7 @@ m_showChart(false)
 
 }
 
-void VerifyTask::DoTask()
+void VerifyTask::doTask()
 {
 	if (m_historyTimes != -1 && m_futureTimes == -1)
 	{
@@ -39,7 +41,16 @@ void VerifyTask::DoTask()
 			RCSend("开始打印未来验证");
 			VerifyManager::instance().printDetectMap(detectMap.second, m_showRank, m_showAvg);
 		}
-		emit m_client->historyFutureSignal();
+        if (m_showChart)
+        {
+            auto snapshot = std::make_shared<decltype(detectMap)>(std::move(detectMap));
+            QTimer::singleShot(0, m_client, [snapshot]() {
+                auto widget = new StrategyPlotWidget();
+                widget->setAttribute(Qt::WA_DeleteOnClose);
+                widget->setStrategyData(*snapshot);
+                widget->show();
+            });
+        }
 	}
 }
 

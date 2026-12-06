@@ -17,7 +17,7 @@ m_exit(false)
 
 }
 
-void CollectTask::DoTask()
+void CollectTask::doTask()
 {
 	if (m_mode == CollectMode::CURRENT_STOCK)
 	{
@@ -155,6 +155,7 @@ std::map<std::string, int32_t> CollectTask::missingStockCollectCount(
 		return stockCollectCount;
 	}
 
+	RedisManager redis;
 	for (auto itStock = stockDateMap.begin(); itStock != stockDateMap.end(); ++itStock)
 	{
 		int32_t missingCount = 0;
@@ -163,7 +164,14 @@ std::map<std::string, int32_t> CollectTask::missingStockCollectCount(
 		for (auto itDate = dateSet.rbegin(); itDate != dateSet.rend() && checkCount < count; ++itDate)
 		{
 			++checkCount;
-			if (hasStockDateData(itStock->first, *itDate))
+			const auto date = std::to_string(*itDate);
+			const auto entries = redis.count({"ZCOUNT", itStock->first + ":overall_0", date, date});
+			if (entries < 0 || m_exit)
+			{
+				RCSend("Stock date scan interrupted");
+				return {};
+			}
+			if (entries > 0)
 			{
 				break;
 			}
@@ -177,16 +185,6 @@ std::map<std::string, int32_t> CollectTask::missingStockCollectCount(
 		}
 	}
 	return stockCollectCount;
-}
-
-bool CollectTask::hasStockDateData(const std::string& stock, int32_t date)
-{
-	if (stock.empty() || date <= 0)
-	{
-		return false;
-	}
-	std::string groupName = stock + ":overall_0";
-	return RedisManager::instance().m_redis.getOrderGroupCountByScore(groupName, date, date) > 0;
 }
 
 void CollectTask::switchStock(const std::string& fromStock, const std::string& toStock)
@@ -210,7 +208,7 @@ void CollectTask::switchStock(const std::string& fromStock, const std::string& t
 #endif
 }
 
-void CollectTask::StopTask()
+void CollectTask::stopTask()
 {
 	m_exit = true;
 	m_sleep.signal();

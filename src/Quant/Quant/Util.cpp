@@ -1,4 +1,5 @@
 ﻿#include "Util.h"
+#include <algorithm>
 #include "Config.h"
 #include <algorithm>
 #include "CStringManager/CStringManagerAPI.h"
@@ -118,51 +119,31 @@ std::vector<std::string> Util::allField(bool isCreate)
 
 std::vector<std::vector<int32_t>> Util::getAllStockData(const std::string& stock, uint32_t beginTime, uint32_t endTime)
 {
-	HiRedis& redis = RedisManager::instance().m_redis;
-	std::vector<std::vector<int32_t>> stockPrice;
-	for (uint32_t overallIndex = 0; overallIndex < (uint32_t)Overall::COUNT; ++overallIndex)
-	{
-		std::string groupName = stock + ":overall_" + std::to_string(overallIndex);
-		std::vector<std::string> group = redis.getOrderGroupByScore(groupName, beginTime, endTime)->toGroup();
-		std::vector<int32_t> vecGroup = Util::groupToInt(group, 8);
-		stockPrice.push_back(vecGroup);
-	}
-	for (uint32_t observeIndex = 0; observeIndex < (uint32_t)ObserveTime::COUNT; ++observeIndex)
-	{
-		std::string groupName = stock + ":observe_" + std::to_string(observeIndex);
-		std::vector<std::string> group = redis.getOrderGroupByScore(groupName, beginTime, endTime)->toGroup();
-		std::vector<int32_t> vecGroup = Util::groupToInt(group, 8);
-		stockPrice.push_back(vecGroup);
-	}
-	for (uint32_t observeIndex = 0; observeIndex < (uint32_t)ObserveTime::COUNT; ++observeIndex)
-	{
-		for (uint32_t rangeIndex = 0; rangeIndex < (uint32_t)RangeTime::COUNT; ++rangeIndex)
-		{
-			for (uint32_t transIndex = 0; transIndex < (uint32_t)TransType::COUNT; ++transIndex)
-			{
-				std::string groupName = CStringManager::Format("%s:price_%d_%d_%d",
-					stock.c_str(), observeIndex, rangeIndex, transIndex);
-				std::vector<std::string> group = redis.getOrderGroupByScore(groupName, beginTime, endTime)->toGroup();
-				std::vector<int32_t> vecGroup = Util::groupToInt(group, 8);
-				stockPrice.push_back(vecGroup);
-			}
-		}
-	}
-	std::vector<std::vector<int32_t>> vecResult;
-	if (stockPrice.empty())
-	{
-		return vecResult;
-	}
-	for (uint32_t index = 0; index < stockPrice[0].size(); ++index)
-	{
-		std::vector<int32_t> dateInfo;
-		for (uint32_t stockPriceIndex = 0; stockPriceIndex < stockPrice.size(); ++stockPriceIndex)
-		{
-			dateInfo.push_back(stockPrice[stockPriceIndex][index]);
-		}
-		vecResult.push_back(dateInfo);
-	}
-	return vecResult;
+    // Fetch all columns from one database snapshot and check their legacy date prefixes.
+    const char* snapshot =
+        "local out={} local dates={} "
+        "for col,k in ipairs(KEYS) do "
+        "local values=redis.call('ZRANGEBYSCORE',k,ARGV[1],ARGV[2]) "
+        "if col>1 and #values~=#dates then return redis.error_reply('Incomplete stock') end "
+        "for i,v in ipairs(values) do local d=string.sub(v,1,8) "
+        "if col==1 then dates[i]=d elseif d~=dates[i] then return redis.error_reply('Mismatched dates') end "
+        "out[#out+1]=string.sub(v,9) end end return out";
+    const auto fields = allField(false);
+    std::vector<std::string> args = {"EVAL", snapshot, std::to_string(fields.size())};
+    for (const auto& field : fields) args.push_back(stock + ":" + field);
+    args.push_back(std::to_string(beginTime));
+    args.push_back(std::to_string(endTime));
+    const auto cells = RedisManager().strings(args);
+    const size_t days = cells.size() / fields.size();
+    std::vector<std::vector<int32_t>> rows(days, std::vector<int32_t>(fields.size()));
+    for (size_t field = 0; field < fields.size(); ++field)
+    {
+        for (size_t day = 0; day < days; ++day)
+        {
+            rows[day][field] = std::atoi(cells[field * days + day].c_str());
+        }
+    }
+    return rows;
 }
 
 std::string Util::observeTimeToString(ObserveTime time)

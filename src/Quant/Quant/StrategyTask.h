@@ -2,13 +2,26 @@
 #include "Strategy.h"
 #include "Market.h"
 #include "Fund.h"
-#include "LockFreeQueue/LockFreeQueueAPI.h"
+#include <chrono>
 #include "BigNumber/BigNumberAPI.h"
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include <atomic>
 #include <memory>
 #include <vector>
 #include <string>
+
+struct CompetitionProgress
+{
+    std::atomic<uint32_t> completed;
+    std::atomic<uint32_t> ignored;
+    std::atomic<int64_t> reportedSecond;
+    std::chrono::steady_clock::time_point start;
+    size_t total;
+
+    CompetitionProgress() : completed(0), ignored(0), reportedSecond(0),
+        start(std::chrono::steady_clock::now()), total(0) {}
+    void record(bool accepted);
+};
 
 /** 策略任务类
 * 继承CTask，用于在线程池中执行策略回测
@@ -26,11 +39,11 @@ public:
 
 	/** 执行任务
 	*/
-	virtual void DoTask();
+	virtual void doTask() override;
 
 	/** 停止任务
 	*/
-	virtual void StopTask();
+	virtual void stopTask() override;
 
 	/** 设置参数
 	@param [in] beginTime 开始时间
@@ -39,12 +52,12 @@ public:
 	@param [in] spStrategy 策略实例
 	@param [in] spFund 账户信息
 	@param [in] forceEnd 是否强制平仓未完成交易
-	@param [in] resultQueue 结果队列
-	@param [in] resultSemaphore 收到结果发送的信号
 	*/
 	void setParam(uint32_t beginTime, uint32_t endTime, const std::vector<std::string>& vecStock,
 		const std::shared_ptr<Strategy>& spStrategy, const std::shared_ptr<Fund>& spFund, bool forceEnd,
-		LockFreeQueue<std::shared_ptr<StrategyResult>>* resultQueue, Semaphore* resultSemaphore);
+		CompetitionProgress* progress = nullptr);
+
+	std::shared_ptr<StrategyResult> result() const { return m_result; }
 
 	/** 参数是否有效
 	@return 返回参数是否有效
@@ -100,9 +113,8 @@ private:
 	// 是否强制平仓未完成交易
 	bool m_forceEnd;
 	// 结果队列
-	LockFreeQueue<std::shared_ptr<StrategyResult>>* m_resultQueue;
-	// 收到结果发送的信号
-	Semaphore* m_resultSemaphore;
+	std::shared_ptr<StrategyResult> m_result;
+	CompetitionProgress* m_progress;
 	// 退出标志
 	std::atomic<bool> m_exit;
 };

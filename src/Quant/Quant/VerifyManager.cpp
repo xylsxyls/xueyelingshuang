@@ -20,21 +20,21 @@ std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>> Ver
 	StrategyMode mode, uint32_t times, const CompetitionConfig& originalConfig)
 {
 	RCSend("开始策略竞赛...");
-	g_config.m_completeTaskCount = 0;
-	g_config.m_ignoreTaskCount = 0;
 
+	CompetitionManager competition;
 	CompetitionConfig config = originalConfig;
-	CompetitionManager::instance().addCompetition(mode, config);
-	CompetitionManager::instance().setParam(false, false);
+	competition.addCompetition(mode, config);
+	competition.setParam(false, false);
 
 	// 开始竞赛
-	if (!CompetitionManager::instance().startCompetition())
+	if (!competition.startCompetition())
 	{
 		RCSend("策略竞赛启动失败");
 		return std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>();
 	}
 	RCSend("策略竞赛已开始");
-	std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+	std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+	if (!spCompetitionTask) return {};
 	std::map<int32_t, std::vector<std::shared_ptr<StrategyResult>>> detectResultMap = spCompetitionTask->getResultMap();
 	std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>> detectMap;
 
@@ -62,24 +62,25 @@ std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>> Ver
 		for (auto itParam = paramMap.begin(); itParam != paramMap.end(); ++itParam)
 		{
 			config.allParam = itParam->second;
-			CompetitionManager::instance().addCompetition(itParam->first, config);
+			competition.addCompetition(itParam->first, config);
 		}
-		CompetitionManager::instance().setParam(false, false);
+		competition.setParam(false, false);
 		
-		if (!CompetitionManager::instance().startCompetition())
+		if (!competition.startCompetition())
 		{
 			RCSend("策略竞赛启动失败");
 			continue;
 		}
 		RCSend("前%d名进行历史验证，第%u轮，开始时间：%u，结束时间：%u",
 			rank, timesIndex + 1, config.beginTime, config.endTime);
-		std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+		std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+		if (!spCompetitionTask) return {};
 		RCSend("第%u轮历史验证结束，正在合并map...", timesIndex + 1);
 		detectMap = Util::synthesisMap(detectMap, spCompetitionTask->getResultMap());
 		RCSend("第%u轮历史验证结束，合并map完成", timesIndex + 1);
 	}
-	m_result.first = detectMap;
-	m_result.second.clear();
+
+
 	return detectMap;
 }
 
@@ -87,21 +88,21 @@ std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>> Ver
 	StrategyMode mode, uint32_t times, const CompetitionConfig& originalConfig)
 {
 	RCSend("开始策略竞赛...");
-	g_config.m_completeTaskCount = 0;
-	g_config.m_ignoreTaskCount = 0;
 
+	CompetitionManager competition;
 	CompetitionConfig config = originalConfig;
-	CompetitionManager::instance().addCompetition(mode, config);
-	CompetitionManager::instance().setParam(true, false);
+	competition.addCompetition(mode, config);
+	competition.setParam(true, false);
 
 	// 开始竞赛
-	if (!CompetitionManager::instance().startCompetition())
+	if (!competition.startCompetition())
 	{
 		RCSend("策略竞赛启动失败");
 		return std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>();
 	}
 	RCSend("策略竞赛已开始");
-	std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+	std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+	if (!spCompetitionTask) return {};
 	std::map<int32_t, std::vector<std::shared_ptr<StrategyResult>>> detectResultMap = spCompetitionTask->getResultMap();
 	std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>> detectMap;
 
@@ -129,24 +130,25 @@ std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>> Ver
 		for (auto itParam = paramMap.begin(); itParam != paramMap.end(); ++itParam)
 		{
 			config.allParam = itParam->second;
-			CompetitionManager::instance().addCompetition(itParam->first, config);
+			competition.addCompetition(itParam->first, config);
 		}
-		CompetitionManager::instance().setParam(false, false);
+		competition.setParam(false, false);
 
-		if (!CompetitionManager::instance().startCompetition())
+		if (!competition.startCompetition())
 		{
 			RCSend("策略竞赛启动失败");
 			continue;
 		}
 		RCSend("前%d名进行未来验证，第%u轮，开始时间：%u，结束时间：%u",
 			rank, timesIndex + 1, config.beginTime, config.endTime);
-		std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+		std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+		if (!spCompetitionTask) return {};
 		RCSend("第%u轮未来验证结束，正在合并map...", timesIndex + 1);
 		detectMap = Util::synthesisMap(detectMap, spCompetitionTask->getResultMap());
 		RCSend("第%u轮未来验证结束，合并map完成", timesIndex + 1);
 	}
-	m_result.first.clear();
-	m_result.second = detectMap;
+
+
 	return detectMap;
 }
 
@@ -155,26 +157,26 @@ std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResu
 	StrategyMode mode, uint32_t historyTimes, uint32_t futureTimes, const CompetitionConfig& originalConfig)
 {
 	RCSend("开始策略竞赛...");
-	g_config.m_completeTaskCount = 0;
-	g_config.m_ignoreTaskCount = 0;
 
+	CompetitionManager competition;
 	CompetitionConfig config = originalConfig;
 	int32_t profitBeginTime = config.beginTime;
 	int32_t profitEndTime = config.endTime;
-	CompetitionManager::instance().addCompetition(mode, config);
-	CompetitionManager::instance().setParam(false, false);
+	competition.addCompetition(mode, config);
+	competition.setParam(false, false);
 
 	std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>,
 		std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>> result;
 
 	// 开始竞赛
-	if (!CompetitionManager::instance().startCompetition())
+	if (!competition.startCompetition())
 	{
 		RCSend("策略竞赛启动失败");
 		return result;
 	}
 	RCSend("策略竞赛已开始");
-	std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+	std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+	if (!spCompetitionTask) return {};
 	std::map<int32_t, std::vector<std::shared_ptr<StrategyResult>>> detectResultMap = spCompetitionTask->getResultMap();
 
 	config.allParam.clear();
@@ -196,8 +198,6 @@ std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResu
 
 	for (uint32_t timesIndex = 0; timesIndex < historyTimes; ++timesIndex)
 	{
-		g_config.m_completeTaskCount = 0;
-		g_config.m_ignoreTaskCount = 0;
 
 		int32_t historyBeginTime = Util::calcHistoryBeginTime(config.beginTime, config.endTime);
 		config.endTime = config.beginTime;
@@ -205,18 +205,19 @@ std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResu
 		for (auto itParam = paramMap.begin(); itParam != paramMap.end(); ++itParam)
 		{
 			config.allParam = itParam->second;
-			CompetitionManager::instance().addCompetition(itParam->first, config);
+			competition.addCompetition(itParam->first, config);
 		}
-		CompetitionManager::instance().setParam(false, false);
+		competition.setParam(false, false);
 
-		if (!CompetitionManager::instance().startCompetition())
+		if (!competition.startCompetition())
 		{
 			RCSend("策略竞赛启动失败");
 			continue;
 		}
 		RCSend("前%d名进行历史验证，第%u轮，开始时间：%u，结束时间：%u",
 			rank, timesIndex + 1, config.beginTime, config.endTime);
-		std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+		std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+		if (!spCompetitionTask) return {};
 		RCSend("第%u轮历史验证结束，正在合并map...", timesIndex + 1);
 		result.first = Util::synthesisMap(result.first, spCompetitionTask->getResultMap());
 		RCSend("第%u轮历史验证结束，合并map完成", timesIndex + 1);
@@ -226,8 +227,6 @@ std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResu
 	config.endTime = profitEndTime;
 	for (uint32_t timesIndex = 0; timesIndex < futureTimes; ++timesIndex)
 	{
-		g_config.m_completeTaskCount = 0;
-		g_config.m_ignoreTaskCount = 0;
 
 		int32_t futureEndTime = Util::calcFutureEndTime(config.beginTime, config.endTime);
 		config.beginTime = config.endTime;
@@ -235,23 +234,24 @@ std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResu
 		for (auto itParam = paramMap.begin(); itParam != paramMap.end(); ++itParam)
 		{
 			config.allParam = itParam->second;
-			CompetitionManager::instance().addCompetition(itParam->first, config);
+			competition.addCompetition(itParam->first, config);
 		}
-		CompetitionManager::instance().setParam(false, false);
+		competition.setParam(false, false);
 
-		if (!CompetitionManager::instance().startCompetition())
+		if (!competition.startCompetition())
 		{
 			RCSend("策略竞赛启动失败");
 			continue;
 		}
 		RCSend("前%d名进行未来验证，第%u轮，开始时间：%u，结束时间：%u",
 			rank, timesIndex + 1, config.beginTime, config.endTime);
-		std::shared_ptr<CompetitionTask> spCompetitionTask = CompetitionManager::instance().waitForEnd();
+		std::shared_ptr<CompetitionTask> spCompetitionTask = competition.waitForEnd();
+		if (!spCompetitionTask) return {};
 		RCSend("第%u轮未来验证结束，正在合并map...", timesIndex + 1);
 		result.second = Util::synthesisMap(result.second, spCompetitionTask->getResultMap());
 		RCSend("第%u轮未来验证结束，合并map完成", timesIndex + 1);
 	}
-	m_result = result;
+
 	return result;
 }
 
@@ -323,12 +323,12 @@ void VerifyManager::printDetectMap(
 		}
 	}
 
-	if (showAvg)
+	if (showAvg && timeSize > 1 && g_config.m_avgCount > 0)
 	{
 		std::vector<std::vector<std::pair<BigNumber, uint32_t>>> vecAllTReturn = calcAvgMap(avgAnnualTReturnMap);
 		std::vector<std::vector<std::pair<BigNumber, uint32_t>>> vecAllReturn = calcAvgMap(avgAnnualReturnMap);
 
-		uint32_t avgSize = (uint32_t)avgAnnualReturnMap.size() / g_config.m_avgCount;
+		uint32_t avgSize = (std::max)(1u, (uint32_t)avgAnnualReturnMap.size() / g_config.m_avgCount);
 		for (size_t timeIndex = 0; timeIndex < timeSize - 1; ++timeIndex)
 		{
 			for (size_t rankIndex = 0; rankIndex < vecAllReturn.size(); ++rankIndex)
@@ -347,24 +347,17 @@ void VerifyManager::printDetectMap(
 	}
 }
 
-const std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>,
-	std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>>& VerifyManager::getResult()
-{
-	return m_result;
-}
-
 std::vector<std::vector<std::pair<BigNumber, uint32_t>>> VerifyManager::calcAvgMap(
 	const std::map<uint32_t, std::vector<std::pair<BigNumber, uint32_t>>>& avgAnnualReturnMap)
 {
 	std::vector<std::vector<std::pair<BigNumber, uint32_t>>> vecAllReturn;
 	std::vector<std::pair<BigNumber, uint32_t>> vecReturn;
 	uint32_t timeSize = 0;
-	uint32_t avgSize = (uint32_t)avgAnnualReturnMap.size() / g_config.m_avgCount;
+	uint32_t avgSize = (std::max)(1u, (uint32_t)avgAnnualReturnMap.size() / g_config.m_avgCount);
 	uint32_t currentSize = 0;
 	for (auto it = avgAnnualReturnMap.begin(); it != avgAnnualReturnMap.end(); ++it)
 	{
 		++currentSize;
-		uint32_t currentIndex = currentSize / avgSize;
 		const std::vector<std::pair<BigNumber, uint32_t>>& vecAvgAnnualReturn = it->second;
 		if (currentSize == 1)
 		{

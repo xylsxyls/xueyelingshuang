@@ -1,28 +1,14 @@
 ﻿#pragma once
-#include "CTaskThreadManager/CTaskThreadManagerAPI.h"
-#include "LockFreeQueue/LockFreeQueueAPI.h"
-#include "Strategy.h"
-#include "Market.h"
-#include "Semaphore/SemaphoreAPI.h"
-#include "BigNumber/BigNumberAPI.h"
-#include <vector>
-#include <atomic>
-#include <thread>
-#include <functional>
-#include <mutex>
-#include <memory>
-#include <string>
 #include "CompetitionTask.h"
-
-// 前向声明
-class StrategyTask;
+#include <map>
+#include <memory>
 
 /** 竞赛管理器类
 * 负责管理策略竞赛的整个生命周期，单一实例
 */
 class CompetitionManager
 {
-private:
+public:
 	/** 构造函数
 	*/
 	CompetitionManager();
@@ -93,6 +79,6 @@ private:
 	std::map<int32_t, CompetitionConfig> m_competitionConfigMap;
 	// 竞赛类
 	std::shared_ptr<CompetitionTask> m_spCompetitionTask;
-	// 是否已经初始化
-	std::atomic<bool> m_isInit;
+	CompetitionManager(const CompetitionManager&) = delete;
+	CompetitionManager& operator=(const CompetitionManager&) = delete;
 };

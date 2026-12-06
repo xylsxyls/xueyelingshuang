@@ -2,20 +2,16 @@
 #include <stdint.h>
 #include <string>
 #include <vector>
-#include <atomic>
-#include "CStopWatch/CStopWatchAPI.h"
 
 #define g_config CConfig::instance()
 
 struct CConfig
 {
-	int32_t m_screenPixel = 1920 * 1080;
 	std::string m_currentExePath;
 	std::string m_computerName;
 	std::string m_iniDbPath;
 	std::string m_dbPath;
 	std::string m_customStrategyFileName;
-	int32_t m_cpuCoreCount;
 	int32_t m_normalShares;
 	int32_t m_ignoreTrans;
 	std::string m_stock;
@@ -23,9 +19,6 @@ struct CConfig
 	uint32_t m_allBeginTime;
 	uint32_t m_allEndTime;
 	uint32_t m_initialFund;
-	CStopWatch m_time;
-	std::atomic<uint32_t> m_completeTaskCount;
-	std::atomic<uint32_t> m_ignoreTaskCount;
 	uint32_t m_showCount;
 	// 入围名次
 	uint32_t m_selectCount;

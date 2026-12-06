@@ -1,15 +1,19 @@
-﻿#include "Quant.h"
+﻿#include <QTimer>
+#include "Quant.h"
 #include "QuantParam.h"
 #include "CSystem/CSystemAPI.h"
 #include "NetSender/NetSenderAPI.h"
 #include "ClientReceive.h"
-#include "QtControls/COriginalButton.h"
+#include "QtControls/PushButton.h"
 #include "Config.h"
-#include "DialogManager/DialogManagerAPI.h"
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <limits>
 #include "StockCharge/StockChargeAPI.h"
 #include "SQLite/SQLiteAPI.h"
 #include "SqlString/SqlStringAPI.h"
-#include "HiRedis/HiRedisAPI.h"
+
 #include "IntDateTime/IntDateTimeAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "Util.h"
@@ -26,48 +30,62 @@
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QLabel>
-#include <QMessageBox>
 #include "Display.h"
-#include "CSystem/CSystemAPI.h"
 #include "Ctxt/CtxtAPI.h"
 #include "AnalyzeTask.h"
+#include "QuantTaskBatch.h"
 #include "AnalyzeCustomStrategyTask.h"
 #include "StockManager.h"
-#include "StockCharge/StockChargeAPI.h"
 #include "CollectTask.h"
 #include "VerifyTask.h"
 #include "VerifyManager.h"
 #include "StrategyPlotWidget.h"
 #include "RunManager.h"
-#include "DialogManager/InputDialog.h"
+
 #include <algorithm>
 #include <map>
 #include <set>
 
 Quant::Quant(QWidget* parent):
 	QMainWindow(parent),
+	m_networkThread(0),
+	m_button(nullptr),
 	m_threadId(0)
 {
+    m_clientReceive = std::make_shared<ClientReceive>(g_config.m_computerName);
+    m_networkThread = CTaskThreadManager::instance().init();
+    auto network = CTaskThreadManager::instance().getThreadInterface(m_networkThread);
+    if (!network || !network->postTask(m_clientReceive))
+    {
+        RCSend("Quant network worker could not start");
+        m_clientReceive.reset();
+    }
+
 	ui.setupUi(this);
-	m_button = new COriginalButton(this);
-	m_calc = new COriginalButton(this);
-	m_createFile = new COriginalButton(this);
-	m_saveFile = new COriginalButton(this);
-	m_initRedis = new COriginalButton(this);
-	m_profit = new COriginalButton(this);
-	m_displayResult = new COriginalButton(this);
-	m_analyze = new COriginalButton(this);
-	m_collect = new COriginalButton(this);
-	m_verify = new COriginalButton(this);
-	m_run = new COriginalButton(this);
+	m_button = new PushButton(this);
+	m_calc = new PushButton(this);
+	m_createFile = new PushButton(this);
+	m_saveFile = new PushButton(this);
+	m_initRedis = new PushButton(this);
+	m_profit = new PushButton(this);
+	m_displayResult = new PushButton(this);
+	m_analyze = new PushButton(this);
+	m_collect = new PushButton(this);
+	m_verify = new PushButton(this);
+	m_run = new PushButton(this);
 	init();
 }
 
 Quant::~Quant()
 {
 	// 清理资源
-	CompetitionManager::instance().uninit();
-	CTaskThreadManager::Instance().Uninit(m_threadId);
+    if (m_networkThread)
+    {
+        CTaskThreadManager::instance().uninit(m_networkThread);
+    }
+    CTaskThreadManager::instance().uninit(m_threadId);
+    RunManager::instance().uninit();
+    CompetitionManager::instance().uninit();
 }
 
 void Quant::init()
@@ -77,27 +95,12 @@ void Quant::init()
 		return;
 	}
 
-	m_threadId = CTaskThreadManager::Instance().Init();
+    m_threadId = CTaskThreadManager::instance().init();
 
-	m_clientReceive = new ClientReceive;
-	NetSender::instance().initClientReceive(m_clientReceive);
-	ProcessWork::instance().initReceive();
-	NetSender::instance().initClient(PROJECT_QUANT, std::string("QuantServer") + QUANT_SERVER_VERSION, g_config.m_computerName);
-
-	HiRedis& redis = RedisManager::instance().m_redis;
-
-	bool connect = redis.connect("127.0.0.1");
-	if (!connect)
-	{
-		int result = system("start D:\\redis7.4.2\\redis-server.exe");
-		connect = redis.connect("127.0.0.1");
-		//TipDialogParam tipDialogParam;
-		//tipDialogParam.m_tip = QStringLiteral("redis not start");
-		//tipDialogParam.m_parent = windowHandle();
-		//DialogManager::instance().makeDialog(tipDialogParam);
-		//return;
-	}
-	redis.selectDbIndex(0);
+	if (!RedisManager::startLocalServer())
+    {
+        RCSend("Local Redis is unavailable");
+    }
 
 	QPalette pattle;
 	pattle.setColor(QPalette::Background, QColor(50, 0, 0, 255));
@@ -106,7 +109,7 @@ void Quant::init()
 #ifdef _DEBUG
 	setWindowTitle("Quantd");
 #else
-	setWindowTitle("Quant1.0");
+	setWindowTitle("Quant" QUANT_VERSION);
 #endif
 
 	QColor normal(180, 0, 0, 255);
@@ -116,49 +119,54 @@ void Quant::init()
 
 	m_button->setText(QStringLiteral("send_test"));
 	m_button->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_button, &COriginalButton::clicked, this, &Quant::onButtonClicked);
+	QObject::connect(m_button, &PushButton::clicked, this, &Quant::onButtonClicked);
+    m_button->setEnabled(false);
+    auto readyTimer = new QTimer(this);
+    connect(readyTimer, &QTimer::timeout, this, [this]() {
+        m_button->setEnabled(m_clientReceive && m_clientReceive->generation() != 0);
+    });
+    readyTimer->start(150);
 
 	m_calc->setText(QStringLiteral("calc"));
 	m_calc->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_calc, &COriginalButton::clicked, this, &Quant::onCalcClicked);
+	QObject::connect(m_calc, &PushButton::clicked, this, &Quant::onCalcClicked);
 
 	m_createFile->setText(QStringLiteral("create_file"));
 	m_createFile->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_createFile, &COriginalButton::clicked, this, &Quant::onCreateFileClicked);
+	QObject::connect(m_createFile, &PushButton::clicked, this, &Quant::onCreateFileClicked);
 
 	m_saveFile->setText(QStringLiteral("save_file"));
 	m_saveFile->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_saveFile, &COriginalButton::clicked, this, &Quant::onSaveFileClicked);
+	QObject::connect(m_saveFile, &PushButton::clicked, this, &Quant::onSaveFileClicked);
 
 	m_initRedis->setText(QStringLiteral("init_redis"));
 	m_initRedis->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_initRedis, &COriginalButton::clicked, this, &Quant::onInitRedisClicked);
+	QObject::connect(m_initRedis, &PushButton::clicked, this, &Quant::onInitRedisClicked);
 
 	m_profit->setText(QStringLiteral("profit"));
 	m_profit->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_profit, &COriginalButton::clicked, this, &Quant::onProfitClicked);
+	QObject::connect(m_profit, &PushButton::clicked, this, &Quant::onProfitClicked);
 
 	m_displayResult->setText(QStringLiteral("display_result"));
 	m_displayResult->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_displayResult, &COriginalButton::clicked, this, &Quant::onDisplayResultClicked);
+	QObject::connect(m_displayResult, &PushButton::clicked, this, &Quant::onDisplayResultClicked);
 
 	m_analyze->setText(QStringLiteral("analyze"));
 	m_analyze->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_analyze, &COriginalButton::clicked, this, &Quant::onAnalyzeClicked);
+	QObject::connect(m_analyze, &PushButton::clicked, this, &Quant::onAnalyzeClicked);
 
 	m_collect->setText(QStringLiteral("collect"));
 	m_collect->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_collect, &COriginalButton::clicked, this, &Quant::onCollectClicked);
+	QObject::connect(m_collect, &PushButton::clicked, this, &Quant::onCollectClicked);
 
 	m_verify->setText(QStringLiteral("verify"));
 	m_verify->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_verify, &COriginalButton::clicked, this, &Quant::onVerifyClicked);
+	QObject::connect(m_verify, &PushButton::clicked, this, &Quant::onVerifyClicked);
 
 	m_run->setText(QStringLiteral("run"));
 	m_run->setBkgColor(normal, hover, passed, disable);
-	QObject::connect(m_run, &COriginalButton::clicked, this, &Quant::onRunClicked);
+	QObject::connect(m_run, &PushButton::clicked, this, &Quant::onRunClicked);
 
-	QObject::connect(this, &Quant::historyFutureSignal, this, &Quant::onHistoryFutureSignal, Qt::QueuedConnection);
 
 	StockCharge::instance().init("0.00016", 5);
 
@@ -179,7 +187,6 @@ void Quant::init()
 
 bool Quant::check()
 {
-	return true;
 	return m_button != nullptr;
 }
 
@@ -192,7 +199,7 @@ void Quant::resizeEvent(QResizeEvent* eve)
 		return;
 	}
 
-	std::vector<COriginalButton*> vecButton;
+	std::vector<PushButton*> vecButton;
 	vecButton.push_back(m_button);
 	vecButton.push_back(m_calc);
 	vecButton.push_back(m_createFile);
@@ -217,16 +224,12 @@ void Quant::resizeEvent(QResizeEvent* eve)
 	}
 }
 
-void Quant::closeEvent(QCloseEvent* eve)
-{
-	ProcessWork::instance().uninitReceive();
-	delete m_clientReceive;
-	m_clientReceive = nullptr;
-}
-
 void Quant::onButtonClicked()
 {
-	NetSender::instance().sendServer(PROJECT_QUANT, std::to_string(QUANT_PRINT));
+	if (!m_clientReceive || !m_clientReceive->submitPrint())
+	{
+		RCSend("Quant print request was not queued");
+	}
 }
 
 void Quant::onCalcClicked()
@@ -264,10 +267,7 @@ void Quant::onCalcClicked()
 		}
 		all = ((((all + money + buy * position * 100) / (buy * 100000)).toPrec(4) - 1) * 100).toPrec(2);
 	}
-	TipDialogParam tipDialogParam;
-	tipDialogParam.m_tip = QString::fromStdString(all.toString());
-	tipDialogParam.m_parent = windowHandle();
-	DialogManager::instance().makeDialog(tipDialogParam);
+	QMessageBox::information(this, windowTitle(), QString::fromStdString(all.toString()));
 }
 
 void Quant::onCreateFileClicked()
@@ -371,95 +371,59 @@ void Quant::onSaveFileClicked()
 
 void Quant::onInitRedisClicked()
 {
-	HiRedis& redis = RedisManager::instance().m_redis;
-	std::vector<std::string> vecDb = CSystem::findFilePath(g_config.m_dbPath, 2, "db");
-	int32_t index = -1;
-	while (index++ != vecDb.size() - 1)
-	{
-		const std::string& dbPath = vecDb[index];
-		std::string dbName = CSystem::GetName(dbPath, 3);
-		SQLite lite(dbPath);
-		lite.open();
-		std::string field;
-		for (uint32_t overallIndex = 0; overallIndex < (uint32_t)Overall::COUNT; ++overallIndex)
-		{
-			std::string fieldName = "overall_" + std::to_string(overallIndex);
-			field += fieldName + ",";
-			redis.deleteOrderGroupElementsByScore(dbName + ":" + fieldName, g_config.m_allBeginTime, g_config.m_allEndTime);
-		}
-		for (uint32_t observeIndex = 0; observeIndex < (uint32_t)ObserveTime::COUNT; ++observeIndex)
-		{
-			std::string fieldName = "observe_" + std::to_string(observeIndex);
-			field += "observe_" + std::to_string(observeIndex) + ",";
-			redis.deleteOrderGroupElementsByScore(dbName + ":" + fieldName, g_config.m_allBeginTime, g_config.m_allEndTime);
-		}
-		for (uint32_t observeIndex = 0; observeIndex < (uint32_t)ObserveTime::COUNT; ++observeIndex)
-		{
-			for (uint32_t rangeIndex = 0; rangeIndex < (uint32_t)RangeTime::COUNT; ++rangeIndex)
-			{
-				for (uint32_t transIndex = 0; transIndex < (uint32_t)TransType::COUNT; ++transIndex)
-				{
-					std::string fieldName = CStringManager::Format("price_%d_%d_%d", observeIndex, rangeIndex, transIndex);
-					field += fieldName + ",";
-					redis.deleteOrderGroupElementsByScore(dbName + ":" + fieldName, g_config.m_allBeginTime, g_config.m_allEndTime);
-				}
-			}
-		}
-		field.pop_back();
-		std::string sqlString = SqlString::selectString(dbName, field, "overall_0>" + std::to_string(g_config.m_allBeginTime));
-		auto prepare = lite.preparedCreator(sqlString);
-		SQLiteResultSet result = lite.execute(prepare);
-		if (result.empty())
-		{
-			continue;
-		}
-		std::vector<std::vector<std::string>> vecResult = result.toVector();
-		int32_t dateIndex = -1;
-		while (dateIndex++ != vecResult.size() - 1)
-		{
-			const std::vector<std::string>& dateInfo = vecResult[dateIndex];
-			if (dateInfo.empty())
-			{
-				continue;
-			}
-			int32_t dateScore = std::atoi(dateInfo[0].c_str());
-			int32_t infoIndex = -1;
-			while (infoIndex++ != dateInfo.size() - 1)
-			{
-				if (infoIndex < (uint32_t)Overall::COUNT)
-				{
-					std::string groupName = dbName + ":overall_" + std::to_string(infoIndex);
-					bool res = redis.setOrderGroup(groupName, dateScore, dateInfo[0] + dateInfo[infoIndex]);
-				}
-				else if (infoIndex < (uint32_t)Overall::COUNT + (uint32_t)ObserveTime::COUNT)
-				{
-					std::string groupName = dbName + ":observe_" +
-						std::to_string(infoIndex - (uint32_t)Overall::COUNT);
-					bool res = redis.setOrderGroup(groupName, dateScore, dateInfo[0] + dateInfo[infoIndex]);
-				}
-				else
-				{
-					uint32_t observeIndex = 0;
-					uint32_t rangeIndex = 0;
-					uint32_t transIndex = 0;
-					Util::getAllIndex(infoIndex, observeIndex, rangeIndex, transIndex,
-						(uint32_t)Overall::COUNT + (uint32_t)ObserveTime::COUNT);
-					std::string groupName = CStringManager::Format("%s:price_%d_%d_%d",
-						dbName.c_str(), observeIndex, rangeIndex, transIndex);
-					bool res = redis.setOrderGroup(groupName, dateScore, dateInfo[0] + dateInfo[infoIndex]);
-				}
-			}
-		}
-	}
+	RedisManager redis;
+	if (!redis.connected()) return;
+    const auto fields = Util::allField(false);
+    std::string selectFields;
+    for (const auto& field : fields)
+    {
+        if (!selectFields.empty()) selectFields += ",";
+        selectFields += field;
+    }
+    const auto begin = std::to_string(g_config.m_allBeginTime);
+    const auto end = std::to_string(g_config.m_allEndTime);
+    // Validate the legacy keys and all rows before replacing the selected range.
+    const char* replace =
+        "for _,k in ipairs(KEYS) do local t=redis.call('TYPE',k).ok "
+        "if t~='none' and t~='zset' then return redis.error_reply('Invalid stock column') end end "
+        "for i=3,#ARGV do local row=cjson.decode(ARGV[i]) "
+        "if #row~=#KEYS or not string.match(row[1],'^%d%d%d%d%d%d%d%d$') then "
+        "return redis.error_reply('Invalid stock row') end end "
+        "for _,k in ipairs(KEYS) do redis.call('ZREMRANGEBYSCORE',k,ARGV[1],ARGV[2]) end "
+        "for i=3,#ARGV do local row=cjson.decode(ARGV[i]) for col,k in ipairs(KEYS) do "
+        "redis.call('ZADD',k,row[1],row[1]..row[col]) end end return 1";
+
+    for (const auto& path : CSystem::findFilePath(g_config.m_dbPath, 2, "db"))
+    {
+        const auto stock = CSystem::GetName(path, 3);
+        SQLite db(path);
+        db.open();
+        if (!db.isOpen()) return;
+        auto query = db.preparedCreator(SqlString::selectString(stock, selectFields, "overall_0>" + begin));
+        auto result = db.execute(query);
+        if (result.empty()) continue;
+        std::vector<std::string> args = {"EVAL", replace, std::to_string(fields.size())};
+        for (const auto& field : fields) args.push_back(stock + ":" + field);
+        args.push_back(begin);
+        args.push_back(end);
+        for (const auto& row : result.toVector())
+        {
+            QJsonArray values;
+            for (const auto& value : row) values.append(QString::fromStdString(value));
+            args.push_back(QJsonDocument(values).toJson(QJsonDocument::Compact).toStdString());
+        }
+        if (!redis.execute(args))
+        {
+            RCSend("Failed to import stock %s", stock.c_str());
+            return;
+        }
+    }
 	RCSend("init redis success");
 }
 
 void Quant::onProfitClicked()
 {
 	RCSend("开始策略竞赛...");
-	g_config.m_time.SetWatchTime(0);
-	g_config.m_completeTaskCount = 0;
-	g_config.m_ignoreTaskCount = 0;
 
 	int32_t profitBeginTime = 20250307;
 	int32_t profitEndTime = 20250321;
@@ -653,36 +617,59 @@ void Quant::onDisplayResultClicked()
 
 void Quant::onAnalyzeClicked()
 {
-	std::vector<std::string> vecStock = g_config.m_allStock;
-	for (size_t stockIndex = 0; stockIndex < vecStock.size(); ++stockIndex)
+	std::string stockDir = "D:\\stock";
+	std::map<std::string, std::vector<std::string>> stockFilePathMap;
+	if (CSystem::DirOrFileExist(stockDir))
 	{
-		std::vector<uint32_t> vecThreadIds;
-		int32_t threadIdIndex = -1;
-		while (threadIdIndex++ != g_config.m_cpuCoreCount * 2 - 1)
+		std::string stockDirPath = stockDir + "\\";
+		std::vector<std::string> vecFilePath = CSystem::findFilePath(stockDir, 2, "txt");
+		std::sort(vecFilePath.begin(), vecFilePath.end());
+		for (size_t fileIndex = 0; fileIndex < vecFilePath.size(); ++fileIndex)
 		{
-			vecThreadIds.push_back(CTaskThreadManager::Instance().Init());
-		}
-		threadIdIndex = -1;
-		LockFreeQueue<std::vector<int>> queue;
+			const std::string& filePath = vecFilePath[fileIndex];
+			if (CSystem::GetName(filePath, 4) != stockDirPath)
+			{
+				continue;
+			}
 
-		const std::string& stock = vecStock[stockIndex];
-		std::vector<std::string> vecFilePath = CSystem::findFilePath("D:\\stock\\" + stock, 2, "txt");
-		for (size_t index = 0; index < vecFilePath.size(); ++index)
+			std::string fileName = CSystem::GetName(filePath, 3);
+			size_t underlineIndex = fileName.find('_');
+			if (underlineIndex != 8 || underlineIndex + 1 >= fileName.size())
+			{
+				RCSend("analyze file name error, file = %s", filePath.c_str());
+				continue;
+			}
+			std::string stock = fileName.substr(underlineIndex + 1);
+			stockFilePathMap[stock].push_back(filePath);
+		}
+	}
+	else
+	{
+		RCSend("stock dir not exist, skip stock txt analyze");
+	}
+
+	for (auto itStockFile = stockFilePathMap.begin(); itStockFile != stockFilePathMap.end(); ++itStockFile)
+	{
+		const std::string& stock = itStockFile->first;
+		const std::vector<std::string>& vecFilePath = itStockFile->second;
+		if (stock.empty() || vecFilePath.empty())
 		{
-			RCSend("index = %d", index);
-			const std::string& filePath = vecFilePath[index];
-			std::shared_ptr<AnalyzeTask> spTask(new AnalyzeTask);
-			spTask->setParam(filePath, &queue);
-			++threadIdIndex;
-			uint32_t threadId = vecThreadIds[threadIdIndex % vecThreadIds.size()];
-			CTaskThreadManager::Instance().GetThreadInterface(threadId)->PostTask(spTask);
+			continue;
 		}
 
-		threadIdIndex = -1;
-		while (threadIdIndex++ != vecThreadIds.size() - 1)
-		{
-			CTaskThreadManager::Instance().WaitForEnd(vecThreadIds[threadIdIndex]);
-		}
+        LockFreeQueue<std::vector<int>> queue;
+        std::vector<std::shared_ptr<AnalyzeTask>> tasks;
+        for (const auto& path : vecFilePath)
+        {
+            auto task = std::make_shared<AnalyzeTask>();
+            task->setParam(path, &queue);
+            tasks.push_back(task);
+        }
+        if (!runQuantBatch(tasks) || queue.size() != tasks.size())
+        {
+            RCSend("Stock analysis batch failed");
+            return;
+        }
 
 		Cini ini(g_config.m_currentExePath + stock + ".ini", true);
 		std::vector<std::string> strAllDay = ini.getAllSection();
@@ -737,34 +724,33 @@ void Quant::onAnalyzeClicked()
 	Cini customStrategyIni(g_config.m_currentExePath + g_config.m_customStrategyFileName, true);
 	std::vector<std::string> vecCustomStrategy = CStringManager::split(customStrategyIni.readIni("strategy"), ",");
 
-	std::vector<uint32_t> vecCustomStrategyThreadIds;
-	for (auto itStrategy = vecCustomStrategy.begin(); itStrategy != vecCustomStrategy.end(); ++itStrategy)
-	{
-		uint32_t customStrategyThreadId = CTaskThreadManager::Instance().Init();
-		std::shared_ptr<AnalyzeCustomStrategyTask> spCustomStrategyTask(new AnalyzeCustomStrategyTask);
-		spCustomStrategyTask->setParam(*itStrategy);
-		CTaskThreadManager::Instance().GetThreadInterface(customStrategyThreadId)->PostTask(spCustomStrategyTask);
-		vecCustomStrategyThreadIds.push_back(customStrategyThreadId);
-	}
-
-	for (uint32_t threadIndex = 0; threadIndex < vecCustomStrategyThreadIds.size(); ++threadIndex)
-	{
-		CTaskThreadManager::Instance().WaitForEnd(vecCustomStrategyThreadIds[threadIndex]);
-	}
+    std::vector<std::shared_ptr<AnalyzeCustomStrategyTask>> tasks;
+    for (const auto& name : vecCustomStrategy)
+    {
+        if (name.empty()) continue;
+        auto task = std::make_shared<AnalyzeCustomStrategyTask>();
+        task->setParam(name);
+        tasks.push_back(task);
+    }
+    if (!runQuantBatch(tasks) || std::any_of(tasks.begin(), tasks.end(),
+        [](const std::shared_ptr<AnalyzeCustomStrategyTask>& task) { return !task->saved(); }))
+    {
+        RCSend("Custom strategy batch failed");
+        return;
+    }
 	RCSend("analyze success");
 }
 
 void Quant::onCollectClicked()
 {
-	InputDialogParam input;
-	input.m_editTip = QStringLiteral("请输入循环次数");
-	DialogManager::instance().makeDialog(input);
-	showMinimized();
-
-	std::string strategyName = "rise9097";
-	CollectMode collectMode = CollectMode::STRATEGY_ALL;
-	int32_t count = std::atoi(input.m_editText.toStdString().c_str());
-	auto spThread = CTaskThreadManager::Instance().GetThreadInterface(m_threadId);
+    bool accepted = false;
+    const int count = QInputDialog::getInt(this, windowTitle(), QStringLiteral("请输入循环次数"), 1, 1,
+        (std::numeric_limits<int>::max)(), 1, &accepted);
+    if (!accepted) return;
+    showMinimized();
+    std::string strategyName = "rise9097";
+    CollectMode collectMode = CollectMode::STRATEGY_ALL;
+	auto spThread = CTaskThreadManager::instance().getThreadInterface(m_threadId);
 	if (spThread == nullptr)
 	{
 		return;
@@ -772,7 +758,7 @@ void Quant::onCollectClicked()
 	std::shared_ptr<CollectTask> spCollectTask(new CollectTask);
 	spCollectTask->setMode(collectMode);
 	spCollectTask->setParam(count, strategyName);
-	spThread->PostTask(spCollectTask);
+	if (!spThread->postTask(spCollectTask)) RCSend("Collect task rejected");
 }
 
 void Quant::onVerifyClicked()
@@ -857,16 +843,8 @@ void Quant::onVerifyClicked()
 
 	std::shared_ptr<VerifyTask> spVerifyTask(new VerifyTask);
 	spVerifyTask->setParam(this, profitBeginTime, profitEndTime, 2, 1, StrategyMode::WAVE, config, false, true, true);
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spVerifyTask);
-}
-
-void Quant::onHistoryFutureSignal()
-{
-	RCSend("onHistoryFutureSignal");
-	auto detectMap = VerifyManager::instance().getResult();
-	StrategyPlotWidget* widget = new StrategyPlotWidget(nullptr);
-	widget->setStrategyData(detectMap);
-	widget->show();
+	auto thread = CTaskThreadManager::instance().getThreadInterface(m_threadId);
+	if (!thread || !thread->postTask(spVerifyTask)) RCSend("Verify task rejected");
 }
 
 void Quant::onRunClicked()

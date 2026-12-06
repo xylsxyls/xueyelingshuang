@@ -4,7 +4,7 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include "RedisManager.h"
 #include <algorithm>
-#include <mutex>
+#include <cstdlib>
 #include <set>
 
 CustomStrategyManager::CustomStrategyManager()
@@ -53,36 +53,35 @@ CustomStrategyManager::StrategyStockMap CustomStrategyManager::getStrategyStockM
 
 	std::string beginDateString = std::to_string(beginDate);
 	std::string endDateString = std::to_string(endDate);
-	HiRedis& redis = RedisManager::instance().m_redis;
-	std::shared_ptr<HiRedisResultSet> spKeySet = redis.command("keys " + strategyDateKeyPattern(strategyName));
-	std::vector<std::string> vecKey = (spKeySet == nullptr) ? std::vector<std::string>() : spKeySet->toKeys();
-	std::sort(vecKey.begin(), vecKey.end());
-	for (uint32_t keyIndex = 0; keyIndex < vecKey.size(); ++keyIndex)
-	{
-		const std::string& key = vecKey[keyIndex];
-		std::string dateString = dateFromStrategyDateKey(strategyName, key);
-		if (dateString.empty() || dateString < beginDateString || dateString > endDateString)
-		{
-			continue;
-		}
-
-		std::shared_ptr<HiRedisResultSet> spStockSet = redis.getGroup(key);
-		std::vector<std::string> vecStock = (spStockSet == nullptr) ?
-			std::vector<std::string>() : spStockSet->toGroup();
-		std::sort(vecStock.begin(), vecStock.end());
-		vecStock.erase(std::unique(vecStock.begin(), vecStock.end()), vecStock.end());
-		strategyStockMap[std::atoi(dateString.c_str())] = vecStock;
-	}
+    RedisManager redis;
+    // Read the membership and the date keys in one Redis operation.
+    const char* script =
+        "local out={} "
+        "for _,k in ipairs(redis.call('KEYS',ARGV[1])) do "
+        "local d=string.sub(k,string.len(ARGV[2])+1) "
+        "if string.match(d,'^%d+$') and tonumber(d)>=tonumber(ARGV[3]) and tonumber(d)<=tonumber(ARGV[4]) then "
+        "for _,stock in ipairs(redis.call('SMEMBERS',k)) do "
+        "out[#out+1]=d out[#out+1]=stock end end end return out";
+    const auto rows = redis.strings({"EVAL", script, "0", strategyDateKeyPattern(strategyName),
+        strategyName + "_", beginDateString, endDateString});
+    for (size_t i = 0; i + 1 < rows.size(); i += 2)
+    {
+        strategyStockMap[std::atoi(rows[i].c_str())].push_back(rows[i + 1]);
+    }
+    for (auto& date : strategyStockMap)
+    {
+        std::sort(date.second.begin(), date.second.end());
+    }
 	return strategyStockMap;
 }
 
-void CustomStrategyManager::saveStrategyStocksToRedis(const std::string& strategyName)
+bool CustomStrategyManager::saveStrategyStocksToRedis(const std::string& strategyName)
 {
 	if (strategyName.empty())
 	{
-		return;
+		return false;
 	}
-	saveStrategyStocksToRedis(strategyName, readStrategyStockFile(strategyName));
+	return saveStrategyStocksToRedis(strategyName, readStrategyStockFile(strategyName));
 }
 
 CustomStrategyManager::StrategyStockMap CustomStrategyManager::readStrategyStockFile(const std::string& strategyName)
@@ -110,30 +109,34 @@ CustomStrategyManager::StrategyStockMap CustomStrategyManager::readStrategyStock
 	return strategyStockMap;
 }
 
-void CustomStrategyManager::saveStrategyStocksToRedis(const std::string& strategyName, const StrategyStockMap& strategyStockMap)
+bool CustomStrategyManager::saveStrategyStocksToRedis(const std::string& strategyName, const StrategyStockMap& strategyStockMap)
 {
-	static std::mutex redisMutex;
-	std::lock_guard<std::mutex> lock(redisMutex);
-	HiRedis& redis = RedisManager::instance().m_redis;
-	std::shared_ptr<HiRedisResultSet> spOldKeySet = redis.command("keys " + strategyDateKeyPattern(strategyName));
-	std::vector<std::string> oldKeys = (spOldKeySet == nullptr) ? std::vector<std::string>() : spOldKeySet->toKeys();
-	if (!oldKeys.empty())
-	{
-		redis.deleteKeys(oldKeys);
-	}
-
-	for (auto itDate = strategyStockMap.begin(); itDate != strategyStockMap.end(); ++itDate)
-	{
-		std::string date = std::to_string(itDate->first);
-		std::set<std::string> dateStocks(itDate->second.begin(), itDate->second.end());
-		for (auto itStock = dateStocks.begin(); itStock != dateStocks.end(); ++itStock)
-		{
-			if (!itStock->empty())
-			{
-				redis.setGroup(strategyDateKey(strategyName, date), *itStock);
-			}
-		}
-	}
+    // Redis serializes this replacement with readers and other publishers.
+    const char* script =
+        "local prefix=ARGV[2] "
+        "for _,k in ipairs(redis.call('KEYS',ARGV[1])) do "
+        "if string.match(string.sub(k,string.len(prefix)+1),'^%d+$') then "
+        "redis.call('DEL',k) end end "
+        "for i=3,#ARGV,2 do redis.call('SADD',prefix..ARGV[i],ARGV[i+1]) end return 1";
+    std::vector<std::string> args = {"EVAL", script, "0", strategyDateKeyPattern(strategyName), strategyName + "_"};
+    for (const auto& date : strategyStockMap)
+    {
+        for (const auto& stock : date.second)
+        {
+            if (!stock.empty())
+            {
+                args.push_back(std::to_string(date.first));
+                args.push_back(stock);
+            }
+        }
+    }
+    RedisManager redis;
+    if (!redis.execute(args))
+    {
+        RCSend("Failed to save strategy stocks: %s", strategyName.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::string CustomStrategyManager::strategyConfigPath(const std::string& strategyName) const
@@ -141,27 +144,16 @@ std::string CustomStrategyManager::strategyConfigPath(const std::string& strateg
 	return g_config.m_currentExePath + strategyName + ".ini";
 }
 
-std::string CustomStrategyManager::strategyDateKey(const std::string& strategyName, const std::string& date) const
-{
-	return strategyName + "_" + date;
-}
-
 std::string CustomStrategyManager::strategyDateKeyPattern(const std::string& strategyName) const
 {
-	return strategyName + "_*";
-}
-
-std::string CustomStrategyManager::dateFromStrategyDateKey(const std::string& strategyName, const std::string& key) const
-{
-	std::string prefix = strategyName + "_";
-	if (key.size() <= prefix.size() || key.substr(0, prefix.size()) != prefix)
-	{
-		return "";
-	}
-	std::vector<std::string> vecKey = CStringManager::split(key, "_");
-	if (vecKey.empty())
-	{
-		return "";
-	}
-	return vecKey.back();
+    std::string pattern;
+    for (char c : strategyName)
+    {
+        if (c == '*' || c == '?' || c == '[' || c == ']' || c == '\\')
+        {
+            pattern.push_back('\\');
+        }
+        pattern.push_back(c);
+    }
+    return pattern + "_*";
 }

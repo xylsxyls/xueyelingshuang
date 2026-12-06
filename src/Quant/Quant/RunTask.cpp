@@ -2,8 +2,6 @@
 #include "ScoreManager.h"
 #include "StrategyTask.h"
 #include "QuantStrategyManager.h"
-#include "LockFreeQueue/LockFreeQueue.inl"
-#include "Semaphore/SemaphoreAPI.h"
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "Util.h"
 
@@ -12,8 +10,9 @@ RunTask::RunTask()
 
 }
 
-void RunTask::DoTask()
+void RunTask::doTask()
 {
+	if (m_stocks.empty()) return;
 	// 创建市场数据
 	auto marketData = std::make_shared<Market>();
 	marketData->init(g_config.m_allBeginTime, g_config.m_allEndTime);
@@ -28,7 +27,7 @@ void RunTask::DoTask()
 	spFund->setMarket(marketData);
 
 	ImportParam import;
-	LockFreeQueue<std::shared_ptr<StrategyResult>> resultQueue;
+	std::shared_ptr<StrategyResult> lastResult;
 
 	uint32_t currentTime = m_beginTime;
 
@@ -54,7 +53,6 @@ void RunTask::DoTask()
 
 			RCSend("%u-%u best use %s", currentTime, endTime, spStrategy->describeParam(best.second).c_str());
 
-			uint32_t threadId = CTaskThreadManager::Instance().Init();
 
 			// 设置导入参数
 			spStrategy->setImportParam(import);
@@ -75,45 +73,32 @@ void RunTask::DoTask()
 			spStrategy->setStrategyParam(best.second);
 
 			// 填入参数并检查是否合理
-			if (!spStrategy->fillCheckParam())
-			{
-				continue;
-			}
-
-			Semaphore resultSemaphore;
-
-			std::shared_ptr<StrategyTask> spStrategyTask(new StrategyTask);
-			spStrategyTask->setParam(currentTime, endTime, m_stocks, spStrategy, spFund, endTime == m_endTime,
-				&resultQueue, &resultSemaphore);
-
-			CTaskThreadManager::Instance().GetThreadInterface(threadId)->PostTask(spStrategyTask);
-
-			CTaskThreadManager::Instance().WaitForEnd(threadId);
-
-			import = spStrategy->getImportParam();
+            if (spStrategy->fillCheckParam())
+            {
+                StrategyTask task;
+                task.setParam(currentTime, endTime, m_stocks, spStrategy, spFund, endTime == m_endTime);
+                task.doTask();
+                if (task.result()) lastResult = task.result();
+                import = spStrategy->getImportParam();
+            }
 		}
 		else
 		{
 			const std::vector<int32_t>& dayInfo = marketData->getStockData(m_stocks[0], currentTime);
-			spFund->buyAll(m_stocks[0], dayInfo[(int32_t)Overall::CLOSE], currentTime, ObserveTime::COUNT);
+			if (dayInfo.size() > (size_t)Overall::CLOSE) spFund->buyAll(m_stocks[0], dayInfo[(int32_t)Overall::CLOSE], currentTime, ObserveTime::COUNT);
 		}
 
-		if (endTime == m_endTime)
+		if (endTime == m_endTime || endTime <= currentTime)
 		{
 			break;
 		}
 		currentTime = endTime;
 	}
 
-	std::shared_ptr<StrategyResult> spStrategyResult;
-	while (!resultQueue.empty())
-	{
-		resultQueue.pop(&spStrategyResult);
-	}
-	for (size_t lineIndex = 0; lineIndex < spStrategyResult->m_tradeLog.size(); ++lineIndex)
-	{
-		RCSend("%s", spStrategyResult->m_tradeLog[lineIndex].c_str());
-	}
+    if (lastResult)
+    {
+        for (const auto& line : lastResult->m_tradeLog) RCSend("%s", line.c_str());
+    }
 
 	RCSend("all = %s", (BigNumber(spFund->getAvailableFund()) / 100).toPrec(2).toString().c_str());
 }

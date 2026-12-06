@@ -1,18 +1,25 @@
-﻿#pragma once
-#include "HiRedis/HiRedisAPI.h"
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
 
+struct redisContext;
+
+// A synchronous database operation owns its connection until its batch finishes.
 class RedisManager
 {
-protected:
-	RedisManager();
-
 public:
-	static RedisManager& instance();
+    RedisManager();
+    ~RedisManager();
+    RedisManager(const RedisManager&) = delete;
+    RedisManager& operator=(const RedisManager&) = delete;
 
-	bool init();
+    static bool startLocalServer();
+    bool connected() const;
+    bool execute(const std::vector<std::string>& args);
+    std::vector<std::string> strings(const std::vector<std::string>& args);
+    int64_t count(const std::vector<std::string>& args);
 
-	void uninit();
-
-public:
-	HiRedis m_redis;
+private:
+    redisContext* m_connection;
 };

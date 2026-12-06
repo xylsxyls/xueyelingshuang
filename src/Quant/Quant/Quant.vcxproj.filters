@@ -137,9 +137,6 @@
     <ClCompile Include="CollectTask.cpp">
       <Filter>Task</Filter>
     </ClCompile>
-    <ClCompile Include="StrategyResultTask.cpp">
-      <Filter>Task</Filter>
-    </ClCompile>
     <ClCompile Include="StrategyPlotWidget.cpp">
       <Filter>Widget</Filter>
     </ClCompile>
@@ -258,7 +255,7 @@
     <ClInclude Include="CollectTask.h">
       <Filter>Task</Filter>
     </ClInclude>
-    <ClInclude Include="StrategyResultTask.h">
+    <ClInclude Include="QuantTaskBatch.h">
       <Filter>Task</Filter>
     </ClInclude>
     <ClInclude Include="VerifyTask.h">

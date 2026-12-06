@@ -5,15 +5,26 @@
 #include "Cini/CiniAPI.h"
 #include "Util.h"
 #include "StockManager.h"
-#include "Semaphore/SemaphoreAPI.h"
+void CompetitionProgress::record(bool accepted)
+{
+    if (accepted) ++completed;
+    else ++ignored;
+    const int64_t elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - start).count();
+    int64_t last = reportedSecond.load();
+    if (elapsed > last && reportedSecond.compare_exchange_strong(last, elapsed))
+    {
+        const uint32_t done = completed.load() + ignored.load();
+        RCSend("execute = %u, remain = %.1fs", done, double(total - done) * elapsed / done);
+    }
+}
 
 StrategyTask::StrategyTask():
 m_beginTime(0),
 m_endTime(0),
 m_spStrategy(nullptr),
 m_spFund(nullptr),
-m_resultQueue(nullptr),
-m_resultSemaphore(nullptr),
+m_progress(nullptr),
 m_forceEnd(false),
 m_exit(false)
 {
@@ -25,7 +36,7 @@ StrategyTask::~StrategyTask()
 
 }
 
-void StrategyTask::DoTask()
+void StrategyTask::doTask()
 {
 	if (!isParamValid())
 	{
@@ -103,7 +114,7 @@ void StrategyTask::DoTask()
 	{
 		// 强制平仓所有未完成交易
 		m_spFund->closeAllTrades(date, !m_forceEnd);
-		if (!tradingDays.empty() && m_forceEnd)
+		if (!dailyValues.empty() && m_forceEnd)
 		{
 			int32_t currentValue = m_spFund->getTotalValue((uint32_t)tradingDays.back());
 			dailyValues.pop_back();
@@ -120,28 +131,23 @@ void StrategyTask::DoTask()
 		result.m_tradeLog = m_spStrategy->getFund()->exportTradeRecords();
 		result.m_strategyLog = m_spStrategy->strategyLog();
 		result.m_tradeCount = m_spStrategy->tradeCount();
-		m_resultQueue->push(std::make_shared<StrategyResult>(result));
+		m_result = std::make_shared<StrategyResult>(std::move(result));
 	}
 
-	if (isParamPass)
-	{
-		++g_config.m_completeTaskCount;
-		m_resultSemaphore->signal();
-	}
-	else
-	{
-		++g_config.m_ignoreTaskCount;
-	}
+    if (m_progress)
+    {
+        m_progress->record(isParamPass);
+    }
 }
 
-void StrategyTask::StopTask()
+void StrategyTask::stopTask()
 {
 	m_exit = true;
 }
 
 void StrategyTask::setParam(uint32_t beginTime, uint32_t endTime, const std::vector<std::string>& vecStock,
 	const std::shared_ptr<Strategy>& spStrategy, const std::shared_ptr<Fund>& spFund, bool forceEnd,
-	LockFreeQueue<std::shared_ptr<StrategyResult>>* resultQueue, Semaphore* resultSemaphore)
+	CompetitionProgress* progress)
 {
 	m_beginTime = beginTime;
 	m_endTime = endTime;
@@ -149,8 +155,7 @@ void StrategyTask::setParam(uint32_t beginTime, uint32_t endTime, const std::vec
 	m_spStrategy = spStrategy;
 	m_spFund = spFund;
 	m_forceEnd = forceEnd;
-	m_resultQueue = resultQueue;
-	m_resultSemaphore = resultSemaphore;
+	m_progress = progress;
 }
 
 bool StrategyTask::isParamValid()
@@ -162,8 +167,7 @@ bool StrategyTask::isParamValid()
 		m_spStrategy == nullptr ||
 		m_spFund == nullptr ||
 		m_spFund->getMarket() == nullptr ||
-		!m_spFund->getMarket()->hasStock(m_vecStock[0]) ||
-		m_resultQueue == nullptr)
+		!m_spFund->getMarket()->hasStock(m_vecStock[0]))
 	{
 		return false;
 	}

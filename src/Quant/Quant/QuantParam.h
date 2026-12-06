@@ -1,6 +1,6 @@
 ﻿#pragma once
 
-#define QUANT_SERVER_VERSION "1.0"
+#define QUANT_VERSION "1.1"
 
 #define FIRST_COMPUTER "PC-202506070047"
 #define WORK_COMPUTER "CN0614001185W"

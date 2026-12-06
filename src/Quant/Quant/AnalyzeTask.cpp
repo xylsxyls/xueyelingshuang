@@ -12,7 +12,7 @@ m_queue(nullptr)
 
 }
 
-void AnalyzeTask::DoTask()
+void AnalyzeTask::doTask()
 {
 	if (m_queue == nullptr)
 	{
@@ -21,7 +21,7 @@ void AnalyzeTask::DoTask()
 	std::map<int, std::vector<PriceInfo>> mapPriceInfo;
 	Ctxt txt(m_path);
 	txt.LoadTxt(Ctxt::Load::SPLIT, "\t");
-	for (size_t lineIndex = 0; lineIndex < txt.m_vectxt.size(); ++lineIndex)
+	for (size_t lineIndex = 0; !m_exit && lineIndex < txt.m_vectxt.size(); ++lineIndex)
 	{
 		if (lineIndex <= 1)
 		{
@@ -54,11 +54,15 @@ void AnalyzeTask::DoTask()
 		}
 	}
 	std::vector<int> dayInfo = toDayInfo(m_path, mapPriceInfo);
-	m_queue->push(dayInfo);
+	if (m_exit || !m_queue->push(dayInfo))
+	{
+		RCSend("Analysis result was not queued: %s", m_path.c_str());
+		return;
+	}
 	RCSend("end = %s", m_path.c_str());
 }
 
-void AnalyzeTask::StopTask()
+void AnalyzeTask::stopTask()
 {
 	m_exit = true;
 }

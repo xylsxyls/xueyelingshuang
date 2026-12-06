@@ -12,8 +12,7 @@ CompetitionManager::CompetitionManager() :
 m_competitionThreadId(0),
 m_isShowResult(false),
 m_isShowTradeLog(false),
-m_spCompetitionTask(nullptr),
-m_isInit(false)
+m_spCompetitionTask(nullptr)
 {
 
 }
@@ -31,19 +30,18 @@ CompetitionManager::~CompetitionManager()
 
 void CompetitionManager::init()
 {
-	if (m_isInit)
+	if (m_competitionThreadId)
 	{
 		return;
 	}
-	m_competitionThreadId = CTaskThreadManager::Instance().Init();
+	m_competitionThreadId = CTaskThreadManager::instance().init();
 }
 
 void CompetitionManager::uninit()
 {
 	if (m_competitionThreadId != 0)
 	{
-		stopCompetition();
-		CTaskThreadManager::Instance().Uninit(m_competitionThreadId);
+		CTaskThreadManager::instance().uninit(m_competitionThreadId);
 		m_competitionThreadId = 0;
 		RCSend("CompetitionManager uninitialized");
 	}
@@ -64,7 +62,7 @@ bool CompetitionManager::startCompetition()
 {
 	if (m_competitionThreadId == 0)
 	{
-		m_competitionThreadId = CTaskThreadManager::Instance().Init();
+		m_competitionThreadId = CTaskThreadManager::instance().init();
 	}
 	int32_t allStrategyCount = 0;
 	m_spCompetitionTask.reset(new CompetitionTask);
@@ -79,7 +77,8 @@ bool CompetitionManager::startCompetition()
 		++allStrategyCount;
 	}
 	m_spCompetitionTask->setParam(m_isShowResult, m_isShowTradeLog);
-	CTaskThreadManager::Instance().GetThreadInterface(m_competitionThreadId)->PostTask(m_spCompetitionTask);
+    auto worker = CTaskThreadManager::instance().getThreadInterface(m_competitionThreadId);
+    if (!worker || !worker->postTask(m_spCompetitionTask)) return false;
 
 	RCSend("Competition started with %d strategies", allStrategyCount);
 	return true;
@@ -87,12 +86,18 @@ bool CompetitionManager::startCompetition()
 
 void CompetitionManager::stopCompetition()
 {
-	CTaskThreadManager::Instance().GetThreadInterface(m_competitionThreadId)->StopAllTask();
+	auto worker = CTaskThreadManager::instance().getThreadInterface(m_competitionThreadId);
+	if (worker) worker->stopAllTask();
 }
 
 std::shared_ptr<CompetitionTask> CompetitionManager::waitForEnd()
 {
-	CTaskThreadManager::Instance().GetThreadInterface(m_competitionThreadId)->WaitForEnd();
+	auto joined = CTaskThreadManager::instance().waitForEnd(m_competitionThreadId);
+	if (joined.m_status != CTaskThreadOk)
+	{
+		RCSend("Competition worker failed to join (%d)", (int)joined.m_status);
+		return nullptr;
+	}
 	m_competitionThreadId = 0;
 	return m_spCompetitionTask;
 }

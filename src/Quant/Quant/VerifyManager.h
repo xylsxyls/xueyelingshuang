@@ -54,12 +54,6 @@ public:
 	void printDetectMap(const std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>& detectMap,
 		bool showRank = false, bool showAvg = false);
 
-	/** 获取验证结果
-	@return 返回验证结果
-	*/
-	const std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>,
-		std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>>& getResult();
-
 	/** 计算平均收益
 	@param [in] avgAnnualReturnMap 平均收益map，排名，内部为一大类的收益总和和次数
 	@return 一列为一次验证，内部为一大类的收益总和和次数
@@ -67,7 +61,4 @@ public:
 	std::vector<std::vector<std::pair<BigNumber, uint32_t>>> calcAvgMap(
 		const std::map<uint32_t, std::vector<std::pair<BigNumber, uint32_t>>>& avgAnnualReturnMap);
 
-private:
-	std::pair<std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>,
-		std::map<int32_t, std::vector<std::vector<std::shared_ptr<StrategyResult>>>>> m_result;
 };
