@@ -43,7 +43,7 @@ fi
 librariesrely+=($'project\tLockFreeHashMap\t'"$LockFreeHashMap_dlllib")
 
 thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
-records=$(bash "$thirdparty" --print-rely libuv "$1" lib "$3" "$4") || exit 1
+records=$(bash "$thirdparty" --print-rely --libraries-only libuv "$1" lib "$3" "$4") || exit 1
 while IFS= read -r record; do
     if [[ -n $record ]]; then librariesrely+=("$record"); fi
 done <<< "$records"

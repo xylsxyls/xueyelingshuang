@@ -1,5 +1,5 @@
 ﻿#include "LibuvBase.h"
-#include "libuv/uv.h"
+#include <uv.h>
 #include "LockFreeQueue/LockFreeQueueAPI.h"
 #include "LibuvTcp.h"
 #include "LibuvClient.h"

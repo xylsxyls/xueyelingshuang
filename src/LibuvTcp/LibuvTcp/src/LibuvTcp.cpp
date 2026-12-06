@@ -834,6 +834,27 @@ int32_t LibuvTcp::hostConnect(void* instance, const char* address, uint32_t port
     }
 }
 
+bool LibuvTcp::hostIsRetryableConnectError(int32_t status)
+{
+    switch (status)
+    {
+    case UV_ECONNREFUSED:
+    case UV_ETIMEDOUT:
+    case UV_ENETUNREACH:
+    case UV_EHOSTUNREACH:
+    case UV_ENETDOWN:
+    case UV_ECONNRESET:
+        return true;
+    default:
+        return false;
+    }
+}
+
+int32_t LibuvTcp::hostUnknownError()
+{
+    return UV_UNKNOWN;
+}
+
 int32_t LibuvTcp::hostPoll(void* instance)
 {
     LibuvHostState* state = static_cast<LibuvHostState*>(instance);

@@ -117,6 +117,17 @@ public:
     */
     static int32_t hostConnect(void* instance, const char* address, uint32_t port, uint64_t* peer);
 
+    /** 判断原始建连错误是否允许按调用方的重试策略再次拨号
+    @param [in] status 建连操作的原始运输状态码
+    @return 连接被拒、超时、网络或主机不可达、网络中断或连接重置时为 true
+    */
+    static bool hostIsRetryableConnectError(int32_t status);
+
+    /** 返回宿主无法提供具体错误时的运输状态码
+    @return 当前运输实现的未知错误码，不可重试
+    */
+    static int32_t hostUnknownError();
+
     /** 非阻塞驱动；所属循环任一宿主的回调内调用均返回负值
     @param [in] instance 有效实例
     @return 1仍有资源，0已经收敛，负数非法状态

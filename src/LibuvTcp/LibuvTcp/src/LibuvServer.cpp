@@ -1,5 +1,5 @@
 ﻿#include "LibuvServer.h"
-#include "libuv/uv.h"
+#include <uv.h>
 
 LibuvServer::LibuvServer(const LibuvPoolSettings& settings) :
 LibuvBase(settings),

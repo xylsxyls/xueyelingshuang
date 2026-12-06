@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "libuv/uv.h"
+#include <uv.h>
 #include <atomic>
 
 /** 原始字节宿主的共同执行循环；连接由一个执行者拥有，外部线程只允许wake

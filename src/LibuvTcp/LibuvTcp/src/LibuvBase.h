@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "libuv/uv.h"
+#include <uv.h>
 #include "LibuvPoolSettings.h"
 #include "LockFreeHashMap/LockFreeHashMapAPI.h"
 #include "LockFreeQueue/LockFreeQueueAPI.h"
