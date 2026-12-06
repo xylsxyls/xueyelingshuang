@@ -8,6 +8,12 @@
 class PlayerEngineHelper
 {
 public:
+    /** 生命周期owner停止并回收线程，管理器暂忙时保留借用对象直到真实完成
+    只在后台生命周期线程或事件循环结束后的最终析构调用；不得在目标线程自身调用。
+    @param [in] threadId 管理器线程编号，0无需处理
+    */
+    static void retireTaskThread(uint32_t threadId);
+
     /** 将整数限制在闭区间内
     @param [in] value 待裁剪的值
     @param [in] minValue 允许的最小值

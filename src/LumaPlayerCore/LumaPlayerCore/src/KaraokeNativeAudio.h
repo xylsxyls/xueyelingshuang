@@ -8,6 +8,7 @@
 #include "KaraokeMicrophoneControls.h"
 
 struct KaraokeNativeBackend;
+struct ma_device;
 
 /** Owns native duplex audio; one lifecycle owner and one PCM consumer
 Device callbacks only process bounded PCM and atomic state, never Core timeline locks
@@ -18,6 +19,14 @@ public:
     /** Construct a stopped, muted device
     */
     KaraokeNativeAudio();
+
+    /** 仅为K歌设备转发实时PCM；设备观察钩子按此回调身份辨别上下文
+    @param [in] device pUserData借用KaraokeNativeAudio
+    @param [out] output 单声道S16监听输出
+    @param [in] input 单声道S16采集输入
+    @param [in] frames 采样帧数
+    */
+    static void deviceCallback(ma_device* device, void* output, const void* input, uint32_t frames);
 
     /** Stop callbacks before freeing their buffers
     */

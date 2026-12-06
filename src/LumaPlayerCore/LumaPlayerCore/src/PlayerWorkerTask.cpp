@@ -17,7 +17,7 @@ PlayerWorkerTask::~PlayerWorkerTask()
 
 }
 
-void PlayerWorkerTask::DoTask()
+void PlayerWorkerTask::doTask()
 {
     if (m_exit.load())
     {
@@ -29,7 +29,7 @@ void PlayerWorkerTask::DoTask()
     }
 }
 
-void PlayerWorkerTask::StopTask()
+void PlayerWorkerTask::stopTask()
 {
     m_exit = true;
     wake();

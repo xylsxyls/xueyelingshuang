@@ -27,11 +27,11 @@ public:
 public:
     /** 在线程中执行播放引擎循环
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 请求任务退出，并唤醒等待中的工作循环
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
     /** 唤醒工作循环，用于新命令入队或退出
     */

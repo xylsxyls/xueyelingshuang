@@ -28,11 +28,11 @@ public:
 
     /** 在独立任务线程准备视频及音频，发布完成后不再修改缓存
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 请求协作取消，在每次解码返回后检查
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
     /** 判断已准备数据是否属于当前媒体和循环边界
     @param [in] media 当前媒体信息

@@ -5,6 +5,7 @@
 #include "IVideoRender.h"
 #include "LumaPlayerCoreMacro.h"
 #include "LumaPlayerCoreTypes.h"
+#include "LumaPlayerCaptureTypes.h"
 #include <atomic>
 #include <memory>
 
@@ -16,6 +17,36 @@ struct KaraokeBacking;
 class LumaPlayerCoreAPI LumaPlayerCore
 {
 public:
+    /** 枚举录屏音频设备，独立工作线程同步执行，不依赖播放器实例
+    @param [in] callback 同步接收设备名称和标识，不可空，返回后不借用字符串
+    @param [in] userData 借用上下文，存活至返回
+    @return Core结果码；当前录屏音频后端为Windows WASAPI
+    */
+    static int32_t captureDevices(LumaPlayerCoreCCaptureDeviceCallback callback, void* userData);
+
+    /** 从原文件裁剪并重新编码指定时间段及矩形，不影响播放会话
+    @param [in] source UTF-8原始路径，不可空
+    @param [in] output 新建临时MP4路径，不能覆盖输入，完成后由调用方提交
+    @param [in] options 偶数原像素矩形和源文件100纳秒时间范围
+    @param [in] progress 同步进度和取消回调，可空
+    @param [in] userData 回调借用上下文
+    @param [out] error 失败说明
+    @return Core结果码；独立工作线程调用，失败后调用方删除临时文件
+    */
+    static int32_t cropVideo(const char* source, const char* output, const LumaPlayerCoreCCropOptions& options,
+        LumaPlayerCoreCaptureProgress progress, void* userData, std::string& error);
+
+    /** 录制屏幕和选择的设备音频，停止后完成MP4封装
+    @param [in] output 新建临时MP4路径，不可空
+    @param [in] options 物理像素矩形、帧率、播放设备和可选麦克风
+    @param [in] keepRecording 同步回调，不可空，返回零正常结束
+    @param [in] userData 回调借用上下文
+    @param [out] error 失败说明
+    @return Core结果码；工作线程同步调用，未实现的平台明确失败
+    */
+    static int32_t recordScreen(const char* output, const LumaPlayerCoreCScreenOptions& options,
+        LumaPlayerCoreCaptureProgress keepRecording, void* userData, std::string& error);
+
     /** Install immutable backing for the currently opened source; no decode runs here
     @param [in] source 原媒体来源或PCM存储，借用期覆盖整个调用
     @param [in] backing 伴奏句柄或共享数据，空值选择原唱，非空时借用至调用返回

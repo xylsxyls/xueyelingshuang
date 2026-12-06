@@ -48,7 +48,7 @@ void KaraokeSeparationTask::analyze()
     }
 }
 
-void KaraokeSeparationTask::DoTask()
+void KaraokeSeparationTask::doTask()
 {
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     try
@@ -89,7 +89,7 @@ void KaraokeSeparationTask::DoTask()
     m_done.store(true);
 }
 
-void KaraokeSeparationTask::StopTask()
+void KaraokeSeparationTask::stopTask()
 {
     m_cancel.store(true);
 }

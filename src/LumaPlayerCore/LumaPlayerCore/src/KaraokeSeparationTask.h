@@ -23,11 +23,11 @@ public:
 
     /** 执行当前任务的处理步骤，完成状态由实现发布
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 发布任务取消或退出请求，不代表执行线程已退出
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
     /** 将分离窗口切换为重建阶段
     */

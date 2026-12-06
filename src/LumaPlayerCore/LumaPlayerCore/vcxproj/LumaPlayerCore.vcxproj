@@ -274,4 +274,21 @@
     <ClInclude Include="..\src\KaraokeMicrophoneControls.h" />
     <ClInclude Include="..\src\KaraokeExport.h" />
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\MediaCapture.h" />
+    <ClCompile Include="..\src\MediaCapture.cpp" />
+    <ClCompile Include="..\src\MediaCaptureC.cpp" />
+    <ClInclude Include="..\src\ScreenAudioBuffer.h" />
+    <ClCompile Include="..\src\ScreenAudioBuffer.cpp" />
+    <ClInclude Include="..\src\ScreenAudio.h" />
+    <ClCompile Include="..\src\ScreenAudio.cpp" />
+    <ClInclude Include="..\src\ScreenRecorder.h" />
+    <ClInclude Include="..\src\ScreenCaptureSource.h" />
+    <ClCompile Include="..\src\ScreenCaptureSource.cpp" />
+    <ClCompile Include="..\src\ScreenRecorder.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\LumaPlayerCoreCapture.cpp" />
+    <ClInclude Include="..\src\LumaPlayerCaptureTypes.h" />
+  </ItemGroup>
 </Project>

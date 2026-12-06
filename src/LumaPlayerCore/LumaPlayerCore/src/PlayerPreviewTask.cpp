@@ -1,18 +1,27 @@
-﻿#ifdef _MSC_VER
-#pragma execution_character_set("utf-8")
-#endif
-#include "PlayerPreviewTask.h"
+﻿#include "PlayerPreviewTask.h"
 #include "PlayerEngine.h"
+
+PlayerPreviewRequest::PlayerPreviewRequest() :
+m_position100ns(0),
+m_serial(0)
+{
+
+}
 
 PlayerPreviewTask::PlayerPreviewTask(PlayerEngine* engine) :
 CTask(PlayerPreviewTask::kTaskId),
 m_engine(engine),
-m_pending(false),
-m_position100ns(0),
+m_requests(false),
+m_initialized(false),
 m_requestSerial(0),
 m_exit(false)
 {
-
+    LockFreeQueuePoolConfig config;
+    config.initialCapacity = 128;
+    config.maximumCapacity = 128;
+    config.maximumProducers = 16;
+    m_initialized = m_requests.configurePool(config) == LockFreeQueueSuccess &&
+        m_requests.tryInit() == LockFreeQueueSuccess;
 }
 
 PlayerPreviewTask::~PlayerPreviewTask()
@@ -20,69 +29,63 @@ PlayerPreviewTask::~PlayerPreviewTask()
 
 }
 
-void PlayerPreviewTask::request(int64_t position100ns, uint64_t requestSerial,
+bool PlayerPreviewTask::request(int64_t position100ns, uint64_t requestSerial,
     const std::shared_ptr<PlayerRequestCompletion>& completion)
 {
+    if (!m_initialized || m_exit.load(std::memory_order_acquire))
     {
-        std::lock_guard<std::mutex> lock(m_requestMutex);
-        if (m_exit.load() || requestSerial <= m_requestSerial)
-        {
-            return;
-        }
-        m_position100ns = position100ns;
-        m_requestSerial = requestSerial;
-        m_completion = completion;
-        m_pending = true;
+        return false;
     }
-    m_requestReady.notify_one();
+    PlayerPreviewRequest value;
+    value.m_position100ns = position100ns;
+    value.m_serial = requestSerial;
+    value.m_completion = completion;
+    if (m_requests.tryPush(value) != LockFreeQueueSuccess)
+    {
+        return false;
+    }
+    m_requestReady.trySignal();
+    return true;
 }
 
-void PlayerPreviewTask::DoTask()
+void PlayerPreviewTask::doTask()
 {
-    if (m_exit.load())
+    while (m_engine && !m_exit.load(std::memory_order_acquire))
     {
-        return;
-    }
-    if (m_engine == nullptr)
-    {
-        return;
-    }
-    while (!m_exit.load())
-    {
-        std::shared_ptr<PlayerRequestCompletion> completion;
-        int64_t position100ns = 0;
-        uint64_t requestSerial = 0;
+        PlayerPreviewRequest latest;
+        PlayerPreviewRequest value;
+        bool pending = false;
+        for (size_t index = 0; index < 128 && m_requests.pop(&value); ++index)
         {
-            std::unique_lock<std::mutex> lock(m_requestMutex);
-            while (!m_pending && !m_exit.load())
+            if (value.m_serial > m_requestSerial)
             {
-                m_requestReady.wait(lock);
+                latest = value;
+                m_requestSerial = value.m_serial;
+                pending = true;
             }
-            if (m_exit.load())
-            {
-                return;
-            }
-            position100ns = m_position100ns;
-            requestSerial = m_requestSerial;
-            completion.swap(m_completion);
-            m_pending = false;
         }
-        const LumaPlayerCoreResult result = m_engine->previewFrameFromTask(position100ns, requestSerial, &m_exit);
-        if (completion != nullptr)
+        if (pending && !m_exit.load(std::memory_order_acquire))
         {
-            completion->m_delivery->m_completion.m_result = result;
-            completion->m_delivery->m_completion.m_snapshot = m_engine->snapshot();
+            const LumaPlayerCoreResult result = m_engine->previewFrameFromTask(
+                latest.m_position100ns, latest.m_serial, &m_exit);
+            if (latest.m_completion)
+            {
+                latest.m_completion->m_delivery->m_completion.m_result = result;
+                latest.m_completion->m_delivery->m_completion.m_snapshot = m_engine->snapshot();
+            }
+        }
+        else
+        {
+            // 通知积存避免检查与睡眠之间丢唤醒；提示失败时10ms内复查。
+            m_requestReady.waitResult(10);
         }
     }
+    // 停止路径仍由唯一消费者回收，取消终态经完成派发器通知宿主。
+    m_requests.clear();
 }
 
-void PlayerPreviewTask::StopTask()
+void PlayerPreviewTask::stopTask()
 {
-    {
-        std::lock_guard<std::mutex> lock(m_requestMutex);
-        m_exit = true;
-        m_pending = false;
-        m_completion.reset();
-    }
-    m_requestReady.notify_one();
+    m_exit.store(true, std::memory_order_release);
+    m_requestReady.trySignal();
 }

@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "LumaPlayerCaptureTypes.h"
 #include <stddef.h>
 #include <stdint.h>
 #include "LumaPlayerCoreMacro.h"
@@ -974,6 +975,40 @@ typedef enum LumaPlayerCoreCOperation
     */
     LumaPlayerCoreAPI int32_t lumaPlayerCoreMicrophoneStats(LumaPlayerCoreCMicrophone microphone,
         LumaPlayerCoreCMicrophoneStats* value);
+
+    /** 在后台枚举录屏音频设备
+    @param [in] callback 同步接收设备名称，不能为空
+    @param [in] userData 回调上下文
+    @return Core结果码，不打开采集
+    */
+    LumaPlayerCoreAPI int32_t lumaPlayerCoreCaptureDevices(LumaPlayerCoreCCaptureDeviceCallback callback, void* userData);
+
+    /** 从源文件导出视频区域；只能由独立工作线程同步调用
+    @param [in] source 原始视频UTF-8路径
+    @param [in] output 独占临时MP4路径，不得指向源文件
+    @param [in] options 原像素矩形和源时间范围，不可空
+    @param [in] progress 0至99进度回调，返回0取消，可空
+    @param [in] userData 回调上下文
+    @param [out] error 诊断缓冲区，可空
+    @param [in] errorCapacity 缓冲区大小，含终止符
+    @return 成功后外层提交临时文件；失败外层删除未完成文件
+    */
+    LumaPlayerCoreAPI int32_t lumaPlayerCoreCropVideo(const char* source, const char* output,
+        const LumaPlayerCoreCCropOptions* options, LumaPlayerCoreCaptureProgress progress,
+        void* userData, char* error, size_t errorCapacity);
+
+    /** 在独立工作线程采集屏幕和音频，回调要求停止后正常封装MP4
+    @param [in] output 独占临时MP4路径
+    @param [in] options 桌面物理像素范围和设备标识，不可空
+    @param [in] keepRecording 收到已录制秒数，返回0结束录制，不可空
+    @param [in] userData 回调上下文
+    @param [out] error 诊断缓冲区，可空
+    @param [in] errorCapacity 缓冲区大小，含终止符
+    @return Core结果码；本平台没有采集后端时明确失败
+    */
+    LumaPlayerCoreAPI int32_t lumaPlayerCoreRecordScreen(const char* output,
+        const LumaPlayerCoreCScreenOptions* options, LumaPlayerCoreCaptureProgress keepRecording,
+        void* userData, char* error, size_t errorCapacity);
 
 #ifdef __cplusplus
 }

@@ -11,7 +11,7 @@ m_prepareLoop(prepareLoop)
 
 }
 
-void PlayerCommandTask::DoTask()
+void PlayerCommandTask::doTask()
 {
     if (m_exit.load())
     {
@@ -35,7 +35,7 @@ void PlayerCommandTask::DoTask()
     }
 }
 
-void PlayerCommandTask::StopTask()
+void PlayerCommandTask::stopTask()
 {
     m_exit.store(true);
 }

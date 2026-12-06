@@ -199,7 +199,7 @@ std::shared_ptr<const KaraokeBacking> KaraokeSeparation::run(const char* source,
             return fail("Vocal separation canceled");
         }
         KaraokeSeparationTask window(&mix, frames, start, total, step, border);
-        window.DoTask();
+        window.doTask();
         if (!window.m_error.empty())
         {
             return fail(window.m_error.c_str());
@@ -217,7 +217,7 @@ std::shared_ptr<const KaraokeBacking> KaraokeSeparation::run(const char* source,
                            .count();
 
         window.reconstruct();
-        window.DoTask();
+        window.doTask();
         if (!window.m_error.empty())
         {
             return fail(window.m_error.c_str());

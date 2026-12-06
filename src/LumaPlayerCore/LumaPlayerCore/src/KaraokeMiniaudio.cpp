@@ -7,6 +7,7 @@
 #define MA_WASAPI_USE_RAW_MODE
 #include "KaraokeNativeAudio.h"
 #define MA_WASAPI_CAPTURE_PACKET_OBSERVER(user, timestamp, flags, padding, rate) \
-    static_cast<KaraokeNativeAudio*>(user)->observeCapturePacket(timestamp, flags, padding, rate)
+    do { if (pDevice->onData == &KaraokeNativeAudio::deviceCallback) { \
+        static_cast<KaraokeNativeAudio*>(user)->observeCapturePacket(timestamp, flags, padding, rate); } } while (0)
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio/miniaudio.h"

@@ -144,23 +144,23 @@ LumaPlayerCoreResult PlayerEngine::init(const LumaPlayerCoreConfig& config)
 
     try
     {
-        threadId = CTaskThreadManager::Instance().Init();
-        previewThreadId = CTaskThreadManager::Instance().Init();
-        loopThreadId = CTaskThreadManager::Instance().Init();
+        threadId = CTaskThreadManager::instance().init();
+        previewThreadId = CTaskThreadManager::instance().init();
+        loopThreadId = CTaskThreadManager::instance().init();
     }
     catch (...)
     {
         if (threadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(threadId);
+            PlayerEngineHelper::retireTaskThread(threadId);
         }
         if (previewThreadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(previewThreadId);
+            PlayerEngineHelper::retireTaskThread(previewThreadId);
         }
         if (loopThreadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(loopThreadId);
+            PlayerEngineHelper::retireTaskThread(loopThreadId);
         }
         setLastError(LumaPlayerCoreResultThreadInitException);
         return LumaPlayerCoreResultThreadInitException;
@@ -169,27 +169,27 @@ LumaPlayerCoreResult PlayerEngine::init(const LumaPlayerCoreConfig& config)
     {
         if (threadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(threadId);
+            PlayerEngineHelper::retireTaskThread(threadId);
         }
         if (previewThreadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(previewThreadId);
+            PlayerEngineHelper::retireTaskThread(previewThreadId);
         }
         if (loopThreadId != 0)
         {
-            CTaskThreadManager::Instance().Uninit(loopThreadId);
+            PlayerEngineHelper::retireTaskThread(loopThreadId);
         }
         setLastError(LumaPlayerCoreResultThreadInitFailed);
         return LumaPlayerCoreResultThreadInitFailed;
     }
 
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
-    std::shared_ptr<CTaskThread> previewThread = CTaskThreadManager::Instance().GetThreadInterface(previewThreadId);
+    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
+    std::shared_ptr<CTaskThread> previewThread = CTaskThreadManager::instance().getThreadInterface(previewThreadId);
     if (thread == nullptr || previewThread == nullptr)
     {
-        CTaskThreadManager::Instance().Uninit(loopThreadId);
-        CTaskThreadManager::Instance().Uninit(previewThreadId);
-        CTaskThreadManager::Instance().Uninit(threadId);
+        PlayerEngineHelper::retireTaskThread(loopThreadId);
+        PlayerEngineHelper::retireTaskThread(previewThreadId);
+        PlayerEngineHelper::retireTaskThread(threadId);
         setLastError(LumaPlayerCoreResultThreadUnavailable);
         return LumaPlayerCoreResultThreadUnavailable;
     }
@@ -210,8 +210,13 @@ LumaPlayerCoreResult PlayerEngine::init(const LumaPlayerCoreConfig& config)
     }
     try
     {
-        previewThread->PostTask(previewTask, 1);
-        thread->PostTask(workerTask, 1);
+        if (!previewThread->tryPostTaskResult(previewTask, 1).m_committed ||
+            !thread->tryPostTaskResult(workerTask, 1).m_committed)
+        {
+            uninit();
+            setLastError(LumaPlayerCoreResultCommandQueueFailed);
+            return LumaPlayerCoreResultCommandQueueFailed;
+        }
     }
     catch (...)
     {
@@ -222,20 +227,24 @@ LumaPlayerCoreResult PlayerEngine::init(const LumaPlayerCoreConfig& config)
     try
     {
         m_completionTask = std::make_shared<PlayerCompletionTask>();
-        m_loopPointThreadId = CTaskThreadManager::Instance().Init();
+        m_loopPointThreadId = CTaskThreadManager::instance().init();
         if (m_loopPointThreadId == 0)
         {
             uninit();
             return LumaPlayerCoreResultThreadInitFailed;
         }
-        m_completionThreadId = CTaskThreadManager::Instance().Init();
-        std::shared_ptr<CTaskThread> completionThread = CTaskThreadManager::Instance().GetThreadInterface(m_completionThreadId);
+        m_completionThreadId = CTaskThreadManager::instance().init();
+        std::shared_ptr<CTaskThread> completionThread = CTaskThreadManager::instance().getThreadInterface(m_completionThreadId);
         if (completionThread == nullptr)
         {
             uninit();
             return LumaPlayerCoreResultThreadUnavailable;
         }
-        completionThread->PostTask(m_completionTask, 1);
+        if (!completionThread->tryPostTaskResult(m_completionTask, 1).m_committed)
+        {
+            uninit();
+            return LumaPlayerCoreResultCommandQueueFailed;
+        }
     }
     catch (...)
     {
@@ -274,24 +283,24 @@ void PlayerEngine::uninit()
     ++m_loopRevision;
     if (workerTask != nullptr)
     {
-        workerTask->StopTask();
+        workerTask->stopTask();
     }
     if (threadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(threadId);
+        PlayerEngineHelper::retireTaskThread(threadId);
     }
     if (m_loopPointThreadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(m_loopPointThreadId);
+        PlayerEngineHelper::retireTaskThread(m_loopPointThreadId);
         m_loopPointThreadId = 0;
     }
     if (previewThreadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(previewThreadId);
+        PlayerEngineHelper::retireTaskThread(previewThreadId);
     }
     if (loopThreadId != 0)
     {
-        CTaskThreadManager::Instance().Uninit(loopThreadId);
+        PlayerEngineHelper::retireTaskThread(loopThreadId);
     }
     closeMediaInternal();
     {
@@ -303,11 +312,11 @@ void PlayerEngine::uninit()
     }
     if (m_completionThreadId != 0)
     {
-        m_completionTask->StopTask();
-        CTaskThreadManager::Instance().Uninit(m_completionThreadId);
+        m_completionTask->stopTask();
+        PlayerEngineHelper::retireTaskThread(m_completionThreadId);
         m_completionThreadId = 0;
         // 处理线程尚未运行就被回收的极快关闭，所有生产者已结束
-        m_completionTask->DoTask();
+        m_completionTask->doTask();
     }
     m_completionTask.reset();
 }
@@ -600,7 +609,7 @@ LumaPlayerCoreResult PlayerEngine::setPlaybackRatePermille(int32_t ratePermille)
     PlayerCommand command;
     command.m_type = PlayerCommandSetRate;
     command.m_ratePermille = ratePermille;
-    nextPreviewSerial();
+    // 调速按队列顺序执行，不淘汰此前的定位；与submitAsyncEx使用同一语义。
     return postSyncCommand(command, m_config.m_controlCommandTimeoutMs);
 }
 
@@ -609,7 +618,6 @@ LumaPlayerCoreResult PlayerEngine::setPlaybackRatePermilleAsync(int32_t ratePerm
     PlayerCommand command;
     command.m_type = PlayerCommandSetRate;
     command.m_ratePermille = ratePermille;
-    nextPreviewSerial();
     return postCommand(command);
 }
 
@@ -721,27 +729,27 @@ LumaPlayerCoreResult PlayerEngine::postCommand(const PlayerCommand& command)
     }
     try
     {
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
         if (thread == nullptr)
         {
             return LumaPlayerCoreResultThreadUnavailable;
         }
-        if (thread->GetWaitTaskCount() >= PlayerCommandTask::kMaxPendingCommands)
+        if (thread->getWaitTaskCount() >= PlayerCommandTask::kMaxPendingCommands)
         {
             return LumaPlayerCoreResultCommandQueueFailed;
         }
         std::shared_ptr<PlayerCommandTask> task = std::make_shared<PlayerCommandTask>(this, command);
         if (command.m_syncResult == nullptr && (command.m_type == PlayerCommandMoveLoopPoint || command.m_type == PlayerCommandSeek || command.m_type == PlayerCommandPreview))
         {
-            thread->StopTask(static_cast<int32_t>(command.m_type) + PlayerCommandTask::kTaskIdBase);
+            thread->stopTask(static_cast<int32_t>(command.m_type) + PlayerCommandTask::kTaskIdBase);
         }
         if (command.m_type != PlayerCommandMoveLoopPoint)
         {
-            thread->StopTask(static_cast<int32_t>(PlayerCommandMoveLoopPoint) + PlayerCommandTask::kTaskIdBase);
+            thread->stopTask(static_cast<int32_t>(PlayerCommandMoveLoopPoint) + PlayerCommandTask::kTaskIdBase);
         }
-        thread->StopTask(PlayerWorkerTask::kTaskId);
-        thread->PostTask(task, PlayerCommandTask::kPriority);
-        return LumaPlayerCoreResultSuccess;
+        // 高优先级投递成功后管理器合作打断播放任务；投递失败不能先停掉播放器。
+        return thread->tryPostTaskResult(task, PlayerCommandTask::kPriority).m_committed ?
+            LumaPlayerCoreResultSuccess : LumaPlayerCoreResultCommandQueueFailed;
     }
     catch (...)
     {
@@ -758,10 +766,10 @@ void PlayerEngine::cancelLoopPointMove()
             std::lock_guard<std::mutex> lock(*m_mutex);
             threadId = m_threadId;
         }
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
         if (thread != nullptr)
         {
-            thread->StopTask(static_cast<int32_t>(PlayerCommandMoveLoopPoint) + PlayerCommandTask::kTaskIdBase);
+            thread->stopTask(static_cast<int32_t>(PlayerCommandMoveLoopPoint) + PlayerCommandTask::kTaskIdBase);
         }
     }
     // 即使移动尚未进入DoTask就被取消，也通过控制线程恢复原来的播放调度
@@ -813,16 +821,22 @@ void PlayerEngine::resumePlaybackTask()
         }
         threadId = m_threadId;
     }
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
     if (thread != nullptr)
     {
         std::shared_ptr<PlayerWorkerTask> task = std::make_shared<PlayerWorkerTask>(this);
-        thread->StopTask(PlayerWorkerTask::kTaskId);
+        thread->stopTask(PlayerWorkerTask::kTaskId);
         {
             std::lock_guard<std::mutex> lock(*m_mutex);
             m_workerTask = task;
         }
-        thread->PostTask(task, 1);
+        if (!thread->tryPostTaskResult(task, 1).m_committed)
+        {
+            m_clock.pause();
+            m_state = LumaPlayerCoreStateError;
+            updateSnapshot(m_state, m_position100ns);
+            setLastError(LumaPlayerCoreResultCommandQueueFailed);
+        }
     }
 }
 
@@ -837,8 +851,8 @@ LumaPlayerCoreResult PlayerEngine::postPreviewTask(int64_t position100ns, uint64
         }
         previewTask = m_previewTask;
     }
-    previewTask->request(position100ns, requestSerial);
-    return LumaPlayerCoreResultSuccess;
+    return previewTask->request(position100ns, requestSerial) ?
+        LumaPlayerCoreResultSuccess : LumaPlayerCoreResultCommandQueueFailed;
 }
 
 uint64_t PlayerEngine::nextPreviewSerial()
@@ -927,13 +941,16 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
             }
         }
         pending.m_usePosition = true;
-        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_loopPointThreadId);
-        if (thread == nullptr || thread->GetWaitTaskCount() >= PlayerCommandTask::kMaxPendingCommands)
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_loopPointThreadId);
+        if (thread == nullptr || thread->getWaitTaskCount() >= PlayerCommandTask::kMaxPendingCommands)
         {
             completeSyncCommand(command, LumaPlayerCoreResultCommandQueueFailed);
             return;
         }
-        thread->PostTask(std::make_shared<PlayerCommandTask>(this, pending, true), PlayerCommandTask::kPriority);
+        if (!thread->tryPostTaskResult(std::make_shared<PlayerCommandTask>(this, pending, true), PlayerCommandTask::kPriority).m_committed)
+        {
+            completeSyncCommand(command, LumaPlayerCoreResultCommandQueueFailed);
+        }
         return;
     }
     switch (command.m_type)
@@ -1452,6 +1469,8 @@ LumaPlayerCoreResult PlayerEngine::openMediaInternal(const std::string& filePath
     m_mediaInfo.m_hasAudio = infoReader.hasAudio();
     infoReader.getVideoSize(&m_mediaInfo.m_videoFormat.m_width, &m_mediaInfo.m_videoFormat.m_height);
     infoReader.getAudioFormat(&m_mediaInfo.m_audioFormat.m_sampleRate, &m_mediaInfo.m_audioFormat.m_channels, &m_mediaInfo.m_audioFormat.m_bitsPerSample);
+    // 元数据已复制，先释放探测解码器，避免与4K播放和预览解码器同时占用内存。
+    infoReader.close();
 
     if (m_mediaInfo.m_duration100ns <= 0)
     {
@@ -1690,8 +1709,75 @@ void PlayerEngine::playbackStep(PlayerWorkerTask* task, const std::atomic<bool>*
         return;
     }
 
+    bool didWork = false;
+    // 有界预写音频；每轮最多8个PCM包，输入命令可在每个安全点合作中断。
+    for (int packet = 0; packet < 8 && !(exitFlag && exitFlag->load()); ++packet)
+    {
+        if (!m_hasPendingAudioFrame && !m_audioEnded && m_audioReader != nullptr)
+        {
+            LumaPlayerCoreResult result = readNextAudioFrame(&m_pendingAudioFrame);
+            if (result == LumaPlayerCoreResultSuccess)
+            {
+                m_hasPendingAudioFrame = true;
+            }
+            else if (isReadEnd(result))
+            {
+                m_audioEnded = true;
+            }
+            else
+            {
+                m_state = LumaPlayerCoreStateError;
+                updateSnapshot(m_state, m_position100ns);
+                return;
+            }
+        }
+
+        const int64_t leadUnits = m_config.m_audioLead100ns / 1000;
+        const int64_t audioLead = leadUnits > (std::numeric_limits<int64_t>::max)() / m_ratePermille ? (std::numeric_limits<int64_t>::max)() : leadUnits * m_ratePermille;
+        if (m_hasPendingAudioFrame)
+        {
+            if (m_pendingAudioFrame.m_timestamp100ns >= segmentEnd)
+            {
+                // 保留边界外PCM，修改范围后重新裁剪，避免为编辑端点清空声卡。
+                m_audioEnded = true;
+            }
+            else if (m_pendingAudioFrame.endTime100ns() <= m_decodeFloor100ns || m_pendingAudioFrame.endTime100ns() <= segmentStart)
+            {
+                m_hasPendingAudioFrame = false;
+                didWork = true;
+            }
+            else if (m_pendingAudioFrame.m_timestamp100ns <= m_position100ns ||
+                m_pendingAudioFrame.m_timestamp100ns - m_position100ns <=
+                    audioLead)
+            {
+                LumaPlayerAudioFrame clipped;
+                int64_t clipStart = (std::max<int64_t>)(segmentStart, m_decodeFloor100ns);
+                if (clipAudioFrame(m_pendingAudioFrame, clipStart, segmentEnd, &clipped))
+                {
+                    if (renderAudioFrame(clipped) != LumaPlayerCoreResultSuccess)
+                    {
+                        m_state = LumaPlayerCoreStateError;
+                        updateSnapshot(m_state, m_position100ns);
+                        return;
+                    }
+                }
+                m_hasPendingAudioFrame = false;
+                didWork = true;
+            }
+        }
+
+        if (m_hasPendingAudioFrame || m_audioEnded || m_audioReader == nullptr)
+        {
+            break;
+        }
+    }
+    if (exitFlag && exitFlag->load())
+    {
+        return;
+    }
     if (!m_hasPendingVideoFrame && !m_videoEnded && m_videoReader != nullptr)
     {
+        m_videoReader->setVideoPresentationFloor(clampPosition(m_clock.position100ns()));
         LumaPlayerCoreResult result = readNextVideoFrame(&m_pendingVideoFrame);
         if (result == LumaPlayerCoreResultSuccess)
         {
@@ -1708,60 +1794,8 @@ void PlayerEngine::playbackStep(PlayerWorkerTask* task, const std::atomic<bool>*
             return;
         }
     }
-    if (!m_hasPendingAudioFrame && !m_audioEnded && m_audioReader != nullptr)
-    {
-        LumaPlayerCoreResult result = readNextAudioFrame(&m_pendingAudioFrame);
-        if (result == LumaPlayerCoreResultSuccess)
-        {
-            m_hasPendingAudioFrame = true;
-        }
-        else if (isReadEnd(result))
-        {
-            m_audioEnded = true;
-        }
-        else
-        {
-            m_state = LumaPlayerCoreStateError;
-            updateSnapshot(m_state, m_position100ns);
-            return;
-        }
-    }
-
-    bool didWork = false;
-    const int64_t leadUnits = m_config.m_audioLead100ns / 1000;
-    const int64_t audioLead = leadUnits > (std::numeric_limits<int64_t>::max)() / m_ratePermille ? (std::numeric_limits<int64_t>::max)() : leadUnits * m_ratePermille;
-    if (m_hasPendingAudioFrame)
-    {
-        if (m_pendingAudioFrame.m_timestamp100ns >= segmentEnd)
-        {
-            // 保留边界外PCM，修改范围后重新裁剪，避免为编辑端点清空声卡。
-            m_audioEnded = true;
-        }
-        else if (m_pendingAudioFrame.endTime100ns() <= m_decodeFloor100ns || m_pendingAudioFrame.endTime100ns() <= segmentStart)
-        {
-            m_hasPendingAudioFrame = false;
-            didWork = true;
-        }
-        else if (m_pendingAudioFrame.m_timestamp100ns <= m_position100ns ||
-            m_pendingAudioFrame.m_timestamp100ns - m_position100ns <=
-                audioLead)
-        {
-            LumaPlayerAudioFrame clipped;
-            int64_t clipStart = (std::max<int64_t>)(segmentStart, m_decodeFloor100ns);
-            if (clipAudioFrame(m_pendingAudioFrame, clipStart, segmentEnd, &clipped))
-            {
-                if (renderAudioFrame(clipped) != LumaPlayerCoreResultSuccess)
-                {
-                    m_state = LumaPlayerCoreStateError;
-                    updateSnapshot(m_state, m_position100ns);
-                    return;
-                }
-            }
-            m_hasPendingAudioFrame = false;
-            didWork = true;
-        }
-    }
-
+    // 解码4K帧可能耗时，不能继续用解码前的旧时钟排期。
+    m_position100ns = clampPosition(m_clock.position100ns());
     if (m_hasPendingVideoFrame)
     {
         if (m_pendingVideoFrame.m_timestamp100ns >= segmentEnd)
@@ -2566,7 +2600,7 @@ void PlayerEngine::clearLoopBuffers()
 {
     if (m_preparedLoopBuffer != nullptr)
     {
-        m_preparedLoopBuffer->StopTask();
+        m_preparedLoopBuffer->stopTask();
         m_preparedLoopBuffer.reset();
     }
     m_activeLoopBuffer.reset();
@@ -2600,7 +2634,7 @@ void PlayerEngine::refreshLoopBuffer()
         {
             return;
         }
-        m_preparedLoopBuffer->StopTask();
+        m_preparedLoopBuffer->stopTask();
         m_preparedLoopBuffer.reset();
     }
     uint32_t threadId = 0;
@@ -2612,7 +2646,7 @@ void PlayerEngine::refreshLoopBuffer()
         }
         threadId = m_loopThreadId;
     }
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
     if (thread == nullptr)
     {
         return;
@@ -2620,8 +2654,11 @@ void PlayerEngine::refreshLoopBuffer()
     try
     {
         m_preparedLoopBuffer.reset(new PlayerLoopBuffer(m_mediaInfo, start, end, m_config.m_loopBufferMaxBytes));
-        thread->StopTask(PlayerLoopBuffer::kTaskId);
-        thread->PostTask(m_preparedLoopBuffer, 1);
+        thread->stopTask(PlayerLoopBuffer::kTaskId);
+        if (!thread->tryPostTaskResult(m_preparedLoopBuffer, 1).m_committed)
+        {
+            m_preparedLoopBuffer.reset();
+        }
     }
     catch (...)
     {
@@ -2786,8 +2823,8 @@ LumaPlayerCoreResult PlayerEngine::submitAsyncEx(const LumaPlayerCoreRequest& re
         }
         if (task != nullptr)
         {
-            task->request(command.m_position100ns, command.m_serial, command.m_completion);
-            result = LumaPlayerCoreResultSuccess;
+            result = task->request(command.m_position100ns, command.m_serial, command.m_completion) ?
+                LumaPlayerCoreResultSuccess : LumaPlayerCoreResultCommandQueueFailed;
         }
     }
     else

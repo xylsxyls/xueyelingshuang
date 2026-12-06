@@ -28,7 +28,7 @@ PlayerLoopBuffer::~PlayerLoopBuffer()
     delete m_audioReader;
 }
 
-void PlayerLoopBuffer::DoTask()
+void PlayerLoopBuffer::doTask()
 {
     if (m_exit.load())
     {
@@ -55,7 +55,7 @@ void PlayerLoopBuffer::DoTask()
     m_ready.store(true);
 }
 
-void PlayerLoopBuffer::StopTask()
+void PlayerLoopBuffer::stopTask()
 {
     m_exit.store(true);
 }

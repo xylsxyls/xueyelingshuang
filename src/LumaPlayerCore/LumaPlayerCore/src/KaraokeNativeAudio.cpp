@@ -24,7 +24,7 @@ static void NativeInitializationLog(void* userData, ma_uint32 level, const char*
 @param [in] input 借用的PCM输入，长度由采样数或帧数乘声道数决定
 @param [in] frames 单声道PCM帧数
 */
-static void NativeMicrophoneCallback(ma_device* device, void* output, const void* input, ma_uint32 frames)
+void KaraokeNativeAudio::deviceCallback(ma_device* device, void* output, const void* input, ma_uint32 frames)
 {
     static_cast<KaraokeNativeAudio*>(device->pUserData)->process(static_cast<const int16_t*>(input), static_cast<int16_t*>(output), frames);
 }
@@ -184,7 +184,7 @@ int32_t KaraokeNativeAudio::start()
     config.wasapi.usage = ma_wasapi_usage_pro_audio;
     config.wasapi.noHardwareOffloading = MA_TRUE;
     config.performanceProfile = ma_performance_profile_low_latency;
-    config.dataCallback = NativeMicrophoneCallback;
+    config.dataCallback = &KaraokeNativeAudio::deviceCallback;
     config.notificationCallback = NativeMicrophoneNotification;
     config.pUserData = this;
     const ma_log_callback diagnostic = ma_log_callback_init(NativeInitializationLog, nullptr);

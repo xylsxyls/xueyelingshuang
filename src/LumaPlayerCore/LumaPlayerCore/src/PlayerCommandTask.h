@@ -26,11 +26,11 @@ public:
 
     /** 已取消时只通知结果，否则执行控制命令
     */
-    virtual void DoTask();
+    virtual void doTask();
 
     /** 设置协作退出标记，不阻塞调用线程
     */
-    virtual void StopTask();
+    virtual void stopTask();
 
 private:
     // 引擎指针，不负责释放
