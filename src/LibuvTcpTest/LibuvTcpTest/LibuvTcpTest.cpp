@@ -378,6 +378,17 @@ static bool ConnectHosts(LibuvTestHost& server, LibuvTestHost& client)
 */
 static bool TestHostContracts()
 {
+    const int32_t retryable[] = { UV_ECONNREFUSED, UV_ETIMEDOUT, UV_ENETUNREACH, UV_EHOSTUNREACH, UV_ENETDOWN, UV_ECONNRESET };
+    for (int32_t status : retryable)
+    {
+        if (!LibuvTcp::hostIsRetryableConnectError(status)) { return false; }
+    }
+    if (LibuvTcp::hostUnknownError() != UV_UNKNOWN || LibuvTcp::hostIsRetryableConnectError(UV_UNKNOWN) ||
+        LibuvTcp::hostIsRetryableConnectError(0) || LibuvTcp::hostIsRetryableConnectError(UV_ENOMEM) ||
+        LibuvTcp::hostIsRetryableConnectError(UV_EINVAL))
+    {
+        return false;
+    }
     LibuvTestHost server;
     LibuvTestHost client;
     void* invalid = reinterpret_cast<void*>(1);

@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "libuv/uv.h"
+#include <uv.h>
 #include "LibuvTcp/LibuvTcpAPI.h"
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include <atomic>

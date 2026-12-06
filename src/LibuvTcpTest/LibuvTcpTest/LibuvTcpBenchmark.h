@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include <stdint.h>
-#include "libuv/uv.h"
+#include <uv.h>
 #include "LibuvTcp/LibuvTcpAPI.h"
 #include <atomic>
 

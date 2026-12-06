@@ -54,7 +54,7 @@ if(LIBUV_TEST_BENCHMARK)
 endif()
 set_target_properties(LibuvTcpTest PROPERTIES DEBUG_POSTFIX d)
 target_compile_definitions(LibuvTcpTest PRIVATE STATIC_LIB WIN32_LEAN_AND_MEAN)
-target_include_directories(LibuvTcpTest PRIVATE "${SDK_ROOT}/include/libuv" "${SDK_ROOT}/include")
+target_include_directories(LibuvTcpTest PRIVATE "${test_repository}/tools/libuv/include" "${SDK_ROOT}/include")
 
 # 白盒测试链接静态库。这里仅链接 version 已编译的目标依赖，不触发二次构建。
 if(NOT LIBRARIESRELY)
