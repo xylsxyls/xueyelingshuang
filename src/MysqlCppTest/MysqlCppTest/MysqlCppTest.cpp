@@ -213,6 +213,95 @@ static int CheckConcurrentGrowth(const MysqlCppConfig& config)
     return next && next->ping() ? 0 : 1;
 }
 
+/** 多个线程同时尝试发布驱动。完成后所有独立对象应能直接取得同一个可用驱动
+@return 至少一个首次调用成功，且随后每个线程上的初始化均成功
+*/
+static bool CheckDriverPublication()
+{
+    const size_t workers = 8;
+    std::future<bool> attempts[workers];
+    std::promise<void> start;
+    const auto ready = start.get_future().share();
+    for (size_t i = 0; i < workers; ++i)
+    {
+        attempts[i] = std::async(std::launch::async, [ready]()
+        {
+            ready.wait();
+            return MysqlCpp::initializeDriver();
+        });
+    }
+    start.set_value();
+    bool published = false;
+    for (size_t i = 0; i < workers; ++i)
+    {
+        published = attempts[i].get() || published;
+    }
+    for (size_t i = 0; i < workers; ++i)
+    {
+        attempts[i] = std::async(std::launch::async, []()
+        {
+            MysqlCpp connection;
+            return connection.init() && connection.isInit();
+        });
+    }
+    for (size_t i = 0; i < workers; ++i)
+    {
+        published = attempts[i].get() && published;
+    }
+    return published;
+}
+
+/** 在满池上同时登记多个借用。归还会话时应依次交接，关闭时每个调用应取得独立诊断
+@param [in] config 可连接的数据库配置
+@param [in] closePool 为 true 时关闭池，否则归还占用的会话
+@return 各请求在期限内得到预期结果，归还后数量正确
+*/
+static bool CheckPoolWaiters(const MysqlCppConfig& config, bool closePool)
+{
+    MysqlCppConnectionPool pool;
+    if (!pool.init(config, 1))
+    {
+        return false;
+    }
+    auto held = pool.acquire(0);
+    if (!held)
+    {
+        return false;
+    }
+    const size_t workers = 8;
+    std::promise<void> entered[workers];
+    std::future<bool> pending[workers];
+    for (size_t i = 0; i < workers; ++i)
+    {
+        auto ready = entered[i].get_future();
+        pending[i] = std::async(std::launch::async, [&, i]()
+        {
+            std::string error("not cleared");
+            entered[i].set_value();
+            const auto lease = pool.acquire(5000, error);
+            return closePool ? !lease && error == "mysql pool is not initialized" :
+                lease && lease->ping() && error.empty();
+        });
+        ready.wait();
+    }
+    bool passed = true;
+    for (size_t i = 0; i < workers; ++i)
+    {
+        passed = (pending[i].wait_for(std::chrono::milliseconds(5)) == std::future_status::timeout) && passed;
+    }
+    if (closePool)
+    {
+        pool.close();
+    }
+    held.reset();
+    for (size_t i = 0; i < workers; ++i)
+    {
+        passed = pending[i].get() && passed;
+    }
+    const size_t remaining = closePool ? 0 : 1;
+    return passed && pool.totalCount() == remaining && pool.availableCount() == remaining;
+}
+
 /** 按选定用例核对离线接口或连接隔离的数据库服务
 @param [in] testCase 离线、在线集成或独立会话用例编号
 @param [in] benchmark 连接成功后执行数据库计时
@@ -268,6 +357,7 @@ static int RunChecks(MysqlCppTestCase testCase, bool benchmark = false)
 
     if (testCase == MysqlCppOffline)
     {
+        check(CheckDriverPublication(), "concurrent driver publication and independent connection initialization");
         check(MysqlCppHelper::firstSqlWord("  select * from t") == "SELECT", "MysqlCppHelper first word whitespace");
         check(MysqlCppHelper::firstSqlWord("-- comment\r\nshow tables") == "SHOW", "MysqlCppHelper first word line comment");
         check(MysqlCppHelper::firstSqlWord("# comment\nexplain select 1") == "EXPLAIN", "MysqlCppHelper first word sharp comment");
@@ -492,7 +582,8 @@ static int RunChecks(MysqlCppTestCase testCase, bool benchmark = false)
     }
     if (testCase == MysqlCppConcurrentGrowth)
     {
-        return CheckConcurrentGrowth(mysqlConfig);
+        return CheckConcurrentGrowth(mysqlConfig) == 0 && CheckPoolWaiters(mysqlConfig, false) &&
+            CheckPoolWaiters(mysqlConfig, true) ? 0 : 1;
     }
     if (testCase == MysqlCppPoolAuthentication)
     {
@@ -510,13 +601,14 @@ static int RunChecks(MysqlCppTestCase testCase, bool benchmark = false)
             return 1;
         }
         MysqlCppConnectionPool pool;
-        const bool refused = !pool.init(options, 1);
-        check(refused && pool.lastError().find("code=1045") != std::string::npos &&
+        std::string poolError;
+        const bool refused = !pool.init(options, 1, poolError);
+        check(refused && poolError.find("code=1045") != std::string::npos &&
             pool.totalCount() == 0 && pool.availableCount() == 0, "failed prewarm leaves no session or slot");
         options.setPoolLimits(0, 1);
         check(pool.init(options), "zero prewarm defers authentication");
-        const auto lease = pool.acquire(0);
-        check(!lease && pool.lastError().find("code=1045") != std::string::npos &&
+        const auto lease = pool.acquire(0, poolError);
+        check(!lease && poolError.find("code=1045") != std::string::npos &&
             pool.totalCount() == 0 && pool.availableCount() == 0, "failed lazy authentication releases its reservation");
         pool.close();
         options.setCredentials(mysqlConfig.m_account, mysqlConfig.m_password);
@@ -525,8 +617,8 @@ static int RunChecks(MysqlCppTestCase testCase, bool benchmark = false)
         options.setCredentials("unused", "unused");
         options.setDatabase("information_schema");
         options.setAutoCommit(false);
-        auto recovered = pool.acquire(0);
-        check(saved && recovered && pool.lastError().empty() && pool.totalCount() == 1,
+        auto recovered = pool.acquire(0, poolError);
+        check(saved && recovered && poolError.empty() && pool.totalCount() == 1,
             "corrected credentials reopen the pool after authentication failure");
         if (recovered)
         {
@@ -1148,7 +1240,8 @@ static int RunChecks(MysqlCppTestCase testCase, bool benchmark = false)
         check(first && second && first != second && elastic.totalCount() == 2, "pool growth to limit");
         check(!elastic.acquire(0), "pool limit immediate timeout");
         const auto waitStart = std::chrono::steady_clock::now();
-        const bool timedOut = !elastic.acquire() && !elastic.lastError().empty();
+        std::string timeoutError;
+        const bool timedOut = !elastic.acquire(timeoutError) && !timeoutError.empty();
         const auto waited = std::chrono::steady_clock::now() - waitStart;
         check(timedOut && waited >= std::chrono::milliseconds(35) && waited < std::chrono::seconds(2),
             "configured default pool wait applies at capacity");
@@ -1554,7 +1647,8 @@ static int RunConfigurationChecks()
         capacity.m_poolMinConnections = bounds[i][0];
         capacity.m_poolMaxConnections = bounds[i][1];
         MysqlCppConnectionPool pool;
-        if (pool.init(capacity) || pool.lastError().empty() || pool.totalCount() != 0 || pool.availableCount() != 0)
+        std::string error;
+        if (pool.init(capacity, error) || error.empty() || pool.totalCount() != 0 || pool.availableCount() != 0)
         {
             std::cerr << "Invalid raw pool limits accepted" << std::endl;
             return 1;
