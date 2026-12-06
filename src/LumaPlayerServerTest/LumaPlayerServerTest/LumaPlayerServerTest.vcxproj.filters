@@ -23,5 +23,8 @@
     <ClCompile Include="LumaPlayerServerTest.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\LumaPlayerServer\LumaPlayerServer\LumaPlayerServiceTask.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
 </Project>
