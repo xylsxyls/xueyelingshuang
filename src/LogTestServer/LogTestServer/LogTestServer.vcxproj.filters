@@ -32,6 +32,7 @@
     <ClCompile Include="LogTestServerReceive.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
     <ClCompile Include="NetLineManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

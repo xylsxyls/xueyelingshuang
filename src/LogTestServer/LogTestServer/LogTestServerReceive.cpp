@@ -1,48 +1,142 @@
 ﻿#include "LogTestServerReceive.h"
-#include "NetSender/NetSenderAPI.h"
-#include "NetLineManager.h"
 #include "Cini/CiniAPI.h"
-#include "CStringManager/CStringManagerAPI.h"
+#include "CorrespondParam/CorrespondParamAPI.h"
 #include "CSystem/CSystemAPI.h"
+#include <cstdio>
+#include <cstring>
 
-LogTestServerReceive::LogTestServerReceive()
+LogTestServerReceive::LogTestServerReceive(NetSenderServiceGateway& service) :
+    m_service(service), m_iniPath(CSystem::GetCurrentExePath() + "LogTestServerConfig.ini"),
+    m_next(0), m_request(0), m_source(0), m_deadline(0), m_type(0), m_status(0), m_closed(false)
 {
-	m_iniPath = CSystem::GetCurrentExePath() + "LogTestServerConfig.ini";
 }
 
-void LogTestServerReceive::clientInit(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length)
+void LogTestServerReceive::onGatewayServiceReady()
 {
-	printf("CLIENT_INIT, connectId = %d, clientPid = %d, buffer = %s\n", connectId, clientPid, buffer);
-	std::string loginName = buffer;
-
-	NetLineManager::instance().addConnect(loginName, connectId, clientPid);
-
-	NetSender::instance().sendClientInitResponse(connectId, clientPid, "LogTestServer has received");
+    std::puts("LogTestServer ready");
+    std::fflush(stdout);
 }
 
-void LogTestServerReceive::serverInitResponse(const char* buffer, int32_t length)
+void LogTestServerReceive::onGatewayClientReady(uint64_t, uint32_t, const NetInterfaceOrigin&)
 {
-	printf("SERVER_INIT LogTestServer, buffer = %s\n", buffer);
 }
 
-void LogTestServerReceive::ClientMessage(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length)
+bool LogTestServerReceive::onGatewayClientFrame(uint64_t channel, uint32_t role,
+    const NetInterfaceFrame& frame, const NetInterfaceOrigin&)
 {
-	std::string loginName = NetLineManager::instance().findLoginName(connectId, clientPid);
-	Cini ini(m_iniPath);
-	std::string collectComputerName = ini.readIni("CollectComputerName");
-	std::vector<std::string> vecComputerName = CStringManager::split(collectComputerName, ",");
-	int32_t index = -1;
-	while (index++ != vecComputerName.size() - 1)
-	{
-		auto& computerName = vecComputerName[index];
-		std::vector<std::pair<int32_t, int32_t>> vecClient = NetLineManager::instance().findConnect(computerName);
-		//因为没有断线机制，只发送最后一个同登录名用户
-		if (vecClient.empty())
-		{
-			continue;
-		}
-		int32_t connectId = vecClient.back().first;
-		int32_t clientPid = vecClient.back().second;
-		NetSender::instance().postClient(connectId, clientPid, buffer, length);
-	}
+    if (frame.m_kind == NI_CANCEL)
+    {
+        if (m_source == channel && frame.m_requestId == m_request)
+        {
+            m_request = 0;
+        }
+        return true;
+    }
+    if (frame.m_kind != NI_REQUEST || role != NI_LINK_CLIENT || frame.m_productId != PROJECT_LOGTEST)
+    {
+        return true;
+    }
+    if (m_request)
+    {
+        return false;
+    }
+    NetInterfaceRpcView body = {};
+    if (!frame.m_requestId || NetInterfaceRpc::parse(frame, body) != NI_OK || body.m_parent != 0)
+    {
+        m_service.close(channel, NI_PROTOCOL_ERROR);
+        return true;
+    }
+    m_targets.clear();
+    m_payload.clear();
+    m_status = NI_RPC_FAILED;
+    if (frame.m_messageType == LOGTEST_REGISTER && body.m_size && body.m_size <= 255 &&
+        !std::memchr(body.m_data, 0, body.m_size))
+    {
+        const std::string name(reinterpret_cast<const char*>(body.m_data), body.m_size);
+        m_clients.add(name, channel);
+        m_status = NI_RPC_SUCCESS;
+    }
+    else if (frame.m_messageType == LOGTEST_SEND_MESSAGE && body.m_size)
+    {
+        m_status = NI_RPC_UNAUTHORIZED;
+        if (m_clients.registered(channel))
+        {
+            Cini config(m_iniPath);
+            m_targets = m_clients.collectors(config.readIni("CollectComputerName"));
+            m_payload.assign(reinterpret_cast<const char*>(body.m_data), body.m_size);
+            m_status = NI_RPC_SUCCESS;
+        }
+    }
+    m_source = channel;
+    m_type = frame.m_messageType;
+    m_next = 0;
+    m_request = frame.m_requestId;
+    m_deadline = NetInterface::monotonicMilliseconds() + body.m_value;
+    return true;
+}
+
+void LogTestServerReceive::advance()
+{
+    if (!m_request || NetInterface::monotonicMilliseconds() >= m_deadline)
+    {
+        m_request = 0;
+        return;
+    }
+    NetInterfaceFrame frame = {};
+    frame.m_productId = PROJECT_LOGTEST;
+    frame.m_messageType = m_type;
+    frame.m_requestId = m_request;
+    frame.m_kind = NI_EVENT;
+    frame.m_payload = reinterpret_cast<const uint8_t*>(m_payload.data());
+    frame.m_payloadSize = static_cast<uint32_t>(m_payload.size());
+    for (size_t budget = 32; m_next < m_targets.size() && budget; --budget)
+    {
+        const int32_t sent = m_service.send(m_targets[m_next], frame);
+        if (sent == NI_LIMIT_EXCEEDED)
+        {
+            return;
+        }
+        if (sent != NI_OK)
+        {
+            m_status = NI_RPC_FAILED;
+        }
+        ++m_next;
+    }
+    if (m_next == m_targets.size())
+    {
+        uint8_t response[16];
+        frame.m_kind = NI_RESPONSE;
+        frame.m_payload = response;
+        if (NetInterfaceRpc::encode(NI_RESPONSE, m_status, 0, nullptr, 0, response, sizeof(response),
+            frame.m_payloadSize) != NI_OK)
+        {
+            m_service.close(m_source, NI_PROTOCOL_ERROR);
+            m_request = 0;
+            return;
+        }
+        if (m_service.send(m_source, frame) != NI_LIMIT_EXCEEDED)
+        {
+            m_request = 0;
+        }
+    }
+}
+
+void LogTestServerReceive::onGatewayClientClosed(uint64_t channel, int32_t)
+{
+    m_clients.remove(channel);
+    if (m_source == channel)
+    {
+        m_request = 0;
+    }
+}
+
+void LogTestServerReceive::onGatewayServiceClosed(int32_t)
+{
+    m_closed = true;
+    m_request = 0;
+}
+
+bool LogTestServerReceive::closed() const
+{
+    return m_closed;
 }

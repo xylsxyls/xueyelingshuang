@@ -1,41 +1,31 @@
 ﻿#pragma once
+#include "NetLineManager.h"
 #include "NetSender/NetSenderAPI.h"
-#include "ProtoMessage/ProtoMessageAPI.h"
-#include "CorrespondParam/CorrespondParamAPI.h"
-#include <memory>
 
-class CTaskThread;
-
-class LogTestServerReceive : public ServerReceiveCallback
+class LogTestServerReceive : public NetSenderServiceGatewayListener
 {
 public:
-	/** 构造函数
-	*/
-	LogTestServerReceive();
-
-public:
-	/** 客户端初始化函数
-	@param [in] connectId 连接ID
-	@param [in] clientPid 客户端进程号
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void clientInit(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length);
-
-	/** 服务端初始化响应函数
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void serverInitResponse(const char* buffer, int32_t length);
-
-	/** 客户端消息
-	@param [in] connectId 连接ID
-	@param [in] clientPid 客户端进程号
-	@param [in] buffer 数据内存
-	@param [in] length 数据长度
-	*/
-	virtual void ClientMessage(int32_t connectId, int32_t clientPid, const char* buffer, int32_t length);
+    explicit LogTestServerReceive(NetSenderServiceGateway& service);
+    void advance();
+    bool closed() const;
+    void onGatewayServiceReady() override;
+    void onGatewayClientReady(uint64_t channel, uint32_t role, const NetInterfaceOrigin& origin) override;
+    bool onGatewayClientFrame(uint64_t channel, uint32_t role, const NetInterfaceFrame& frame,
+        const NetInterfaceOrigin& origin) override;
+    void onGatewayClientClosed(uint64_t channel, int32_t reason) override;
+    void onGatewayServiceClosed(int32_t reason) override;
 
 private:
-	std::string m_iniPath;
+    NetSenderServiceGateway& m_service;
+    NetLineManager m_clients;
+    std::string m_iniPath;
+    std::vector<uint64_t> m_targets;
+    std::string m_payload;
+    size_t m_next;
+    uint64_t m_request;
+    uint64_t m_source;
+    uint64_t m_deadline;
+    uint32_t m_type;
+    uint32_t m_status;
+    bool m_closed;
 };

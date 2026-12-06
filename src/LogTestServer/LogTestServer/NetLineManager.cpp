@@ -1,46 +1,42 @@
 ﻿#include "NetLineManager.h"
+#include "CStringManager/CStringManagerAPI.h"
 
-NetLineManager::NetLineManager()
+void NetLineManager::add(const std::string& name, uint64_t channel)
 {
-
+    remove(channel);
+    m_names[channel] = name;
+    m_latest[name] = channel;
 }
 
-NetLineManager& NetLineManager::instance()
+void NetLineManager::remove(uint64_t channel)
 {
-	static NetLineManager s_netLineManager;
-	return s_netLineManager;
+    const auto entry = m_names.find(channel);
+    if (entry != m_names.end())
+    {
+        const auto latest = m_latest.find(entry->second);
+        if (latest != m_latest.end() && latest->second == channel)
+        {
+            m_latest.erase(latest);
+        }
+        m_names.erase(entry);
+    }
 }
 
-void NetLineManager::addConnect(const std::string& loginName, int32_t connectId, int32_t clientPid)
+bool NetLineManager::registered(uint64_t channel) const
 {
-	std::unique_lock<std::mutex> lock(m_mutex);
-	m_loginNameMap[loginName].push_back(std::pair<int32_t, int32_t>(connectId, clientPid));
+    return m_names.count(channel) != 0;
 }
 
-std::vector<std::pair<int32_t, int32_t>> NetLineManager::findConnect(const std::string& loginName)
+std::vector<uint64_t> NetLineManager::collectors(const std::string& list) const
 {
-	std::unique_lock<std::mutex> lock(m_mutex);
-	auto it = m_loginNameMap.find(loginName);
-	if (it == m_loginNameMap.end())
-	{
-		return std::vector<std::pair<int32_t, int32_t>>();
-	}
-	return it->second;
-}
-
-std::string NetLineManager::findLoginName(int32_t connectId, int32_t clientPid)
-{
-	std::unique_lock<std::mutex> lock(m_mutex);
-	for (auto it = m_loginNameMap.begin(); it != m_loginNameMap.end(); ++it)
-	{
-		if (it->second.empty())
-		{
-			continue;
-		}
-		if (it->second.back().first == connectId && it->second.back().second == clientPid)
-		{
-			return it->first;
-		}
-	}
-	return "";
+    std::vector<uint64_t> result;
+    for (const auto& name : CStringManager::split(list, ","))
+    {
+        const auto it = m_latest.find(name);
+        if (it != m_latest.end())
+        {
+            result.push_back(it->second);
+        }
+    }
+    return result;
 }
