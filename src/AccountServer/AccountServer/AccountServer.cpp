@@ -281,9 +281,9 @@ int32_t main(int32_t argc, char** argv)
         }
         if (arguments.size() == 1 && arguments[0] == "--help")
         {
-            std::puts("Initialize MySQL only: AccountServer --initialize-only --database=<absolute-mysql-ini>");
-            std::puts("NTW3: AccountServer --protocol=3 --database=<absolute-mysql-ini> [--gateway-pid=<pid>] [--math-vip=0|1] [--math-vip-disabled=101,103] [--workers=1..8]");
-            std::puts("Compatibility: AccountServer --database=<absolute-mysql-ini> --authority=<CA-PEM> --secret-file=<32-byte-hex-file> "
+            std::puts("Initialize MySQL only: AccountServer1.1 --initialize-only --database=<absolute-mysql-ini>");
+            std::puts("NTW3: AccountServer1.1 --protocol=3 --database=<absolute-mysql-ini> [--gateway-pid=<pid>] [--math-vip=0|1] [--math-vip-disabled=101,103] [--workers=1..8]");
+            std::puts("Compatibility: AccountServer1.1 --database=<absolute-mysql-ini> --authority=<CA-PEM> --secret-file=<32-byte-hex-file> "
                       "[--hostname=localhost] [--gateway-pid=<pid>|--gateway-process=NetServerManager1.2] "
                       "[--math-vip=0|1] [--run-for-ms=0..86400000] [--stop-file=<fresh-owned-path>]");
             return 0;

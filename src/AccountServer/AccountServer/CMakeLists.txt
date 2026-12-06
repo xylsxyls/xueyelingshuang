@@ -62,7 +62,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT DEFINED CMAKE_TRY_COMPILE_TARGET_TYPE)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 endif()
-project(AccountServer LANGUAGES C CXX)
+project(AccountServer VERSION 1.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -153,7 +153,7 @@ set(account_sources
     AccountDatabaseProviders.cpp AccountService.cpp AccountServiceC.cpp
     ../../NetServerManager/NetServerManager/NetServerEnrollment.cpp)
 add_executable(AccountServer ${account_sources})
-set_target_properties(AccountServer PROPERTIES OUTPUT_NAME AccountServer DEBUG_POSTFIX d)
+set_target_properties(AccountServer PROPERTIES OUTPUT_NAME AccountServer1.1 OUTPUT_NAME_DEBUG AccountServerd1.1 DEBUG_POSTFIX "")
 target_include_directories(AccountServer PRIVATE "${SDK_ROOT}/include"
     "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls"
     "${SDK_ROOT}/include/mysql-connector-cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
