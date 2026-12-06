@@ -63,13 +63,6 @@ public:
     */
     static std::string joinPath(const std::string& base, const std::string& name);
 
-#ifdef _WIN32
-    /** 模拟手工 Guard 子进程仍属于桌面作业；实际系统作业隔离由独立边界用例验证
-    @return 手工 Guard 子夹具返回1，其他隔离夹具返回0
-    */
-    static int32_t windowsProcessJobState();
-#endif
-
 public:
     /** 只在手工命令子夹具的最终回执前暂停，事务仍由真实生产命令执行
     @param [in] text,stream 原回执和标准输出
