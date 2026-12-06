@@ -1,5 +1,5 @@
 ﻿MysqlCpp 使用说明
-更新日期 2026-11-23
+更新日期 2026-12-06
 
 一、从配置到可用会话
 
@@ -23,6 +23,10 @@ MysqlCppConfig::validConnection() 可在建连前检查端口范围、上述主�
 也可直接填写配置的 m_ 字段。零预建的池也会在 init 时检查连接参数；
 认证、选库和真实可达性则要到实际建连时才能验证。固定池 init(config, count) 要求 count 为正，覆盖两个容量参数。
 
+并发接入先在启动线程调用 MysqlCpp::initializeDriver()，返回 true 后再启动使用数据库的工作线程。每个加载的 MysqlCpp 模块共用一个驱动实例。单线程程序也可直接 init 或 connect。多个线程同时发起首次初始化时，获得初始化资格的线程进入驱动工厂，其他线程若观察到初始化尚在进行会立即返回 false。驱动工厂失败后可再次尝试。池的 init 也会准备驱动，预建数为零时仍不会连接数据库。
+
+    if (!MysqlCpp::initializeDriver())
+        return false;
     MysqlCppConfig config;
     if (!config.setEndpoint(host, port) || !config.setCredentials(user, password) || !config.setDatabase(db))
         return false;
@@ -72,15 +76,36 @@ rollback。作用域事务未完成时析构尝试回滚；服务端拒绝回滚
 需要自动提交时显式开启。同一连接不要嵌套事务。连接丢失时会话状态可能消失，依赖事务一致性时应关闭驱动自动重连，
 自行判断整笔事务的结果再决定是否重试。作用域内的语句应传 false，事务边界交给同一个 MysqlCppTransaction。直接在连接上提交、回滚或执行隐式提交的 DDL，都会改变服务端事务状态；作用域对象的 isActive() 只跟踪自身完成状态和会话有效性。作用域对象的 rollback() 返回 void，调用后可检查 isActive() 及连接的 lastError()；单连接的 rollback() 直接返回是否成功。
 
-MysqlCppConnectionPool::init(config) 建立初始连接，init() 使用默认配置。已初始化的池再次 init 会保留原池。
-acquire() 用池配置；acquire(ms) 只覆盖本次等待。等待期限只管名额，实际建连、ping 和重连还取决于驱动与网络。
-固定池预建时就检查认证。零预建池在首次借用时才认证。认证失败会释放预占名额，池不会自动采用调用方后来改写的配置。更新凭据后应关闭池，在旧借用结束后重新初始化。
-MysqlCpp 管理数据库连接池，封装层没有另设可配置的内存池。容量上限 -1 允许连接数按需增长；超时和等待参数各按上表解释。
-例如 setPoolLimits(0, 2) 不预建连接，六个调用方同时 acquire(0) 并持有成功的借用时，最多可借出两个。归还后空闲保留数为零，两条连接都关闭。频繁短请求若要复用连接，应设置正的预建数。总量上限包含正在建连的预占名额。availableCount 是空闲数，totalCount 是已创建数。获取失败时返回空指针，
-池的 lastError 为池级最近错误，并发调用可能覆盖它。-1 不限制配置总量，仍受数据库和系统资源限制。
-复制同一个借用的 shared_ptr 不会多占名额。释放其中一个副本后，连接仍属外借；最后一个引用释放时才归还或关闭。池关闭后 availableCount 为零，totalCount 仍包含未归还的外借会话。先释放语句和结果、结束事务、恢复改过的库和会话选项，再归还；
-健康连接再次外借时会携带保留的会话状态。若借用时发现连接已关闭或不可用，池使用初始化时保存的地址、凭据、库名、超时及自动提交设置重建。恢复失败时返回空指针并释放这个名额，下次可重新建连。池 close/uninit 唤醒等待者，关闭空闲会话；旧外借或正在建连的请求收敛后才可重建。
-析构前保证其他池成员调用已结束。已借出的连接可在池析构后释放；连接归还与池析构使用同一把锁，池已销毁时由最后一个借用者释放连接。
+单条 MysqlCpp 连接、它的预编译语句、结果和事务，任一时刻均由一个执行线程独占。跨线程移交时，先结束原线程对整组对象的访问。多个工作线程并发执行 SQL，应各自借用连接。
+
+连接池的 init、重新初始化和析构由生命周期管理线程负责。调用 init 前保证其他线程已退出该池的成员函数。在启动线程配置池，再向工作线程发布池对象。init(config) 按上下限建池，init(config, count) 创建正数容量的固定池。对已打开的池重复初始化会保留当前配置。初始化失败可读取该次调用的错误并重试。
+
+    // 启动线程；config 已设置本服务的端点和凭据。
+    MysqlCppConnectionPool pool;
+    std::string startupError;
+    if (!config.setPoolLimits(2, 8) || !pool.init(config, startupError))
+        return false;
+
+    // 每个工作线程分别执行，error 和 lease 为该线程的局部变量。
+    std::string error;
+    auto lease = pool.acquire(500, error);
+    if (!lease)
+        return false;  // 在这里记录 error
+    auto statement = lease->prepare("SELECT 1");
+    auto rows = lease->query(statement, false);
+    if (!rows || !rows->next() || rows->getInt(0) != 1)
+        return false;
+    // 先销毁 rows、statement，完成事务并恢复会话设置，再释放 lease。
+
+错误直接写入调用者传入的字符串，成功时清空。按配置初始化用 init(config, error)，固定池用 init(config, count, error)。按默认等待时间借用用 acquire(error)，指定毫秒数用 acquire(ms, error)。无需诊断时可以省略错误参数。每个并发调用使用独立字符串。单连接和语句仍可通过各自的 lastError() 取错。升级接入须重新编译所有包含公开类的模块，并将先借用再读取池级 lastError 的代码改为在借用当次传入错误参数。
+
+acquire(0) 只尝试借用，池满时立即返回空指针；正数设置等待名额的毫秒期限，负数持续等待直到可以借用、池关闭或等待后端报告错误。实际建连、认证、ping、重连和 SQL 执行的时间不在名额等待期限内。竞争同一名额的线程没有 FIFO 顺序保证。等待名额时使用 Semaphore 的本进程计数通知，线程可以睡眠。MysqlCpp 自身的共享状态通过无锁原子操作协调。驱动和系统调用仍可能阻塞。初始化会检查目标机的原子能力与等待后端，无法满足时返回失败。
+
+预建数同时是空闲缓存上限。总上限同时约束已创建和正在建连的名额；-1 表示可按需增长，仍受数据库和系统资源限制。例如 setPoolLimits(0, 2) 允许最多两个并发会话，归还后关闭。需要复用会话时设置正的预建数。池使用初始化时复制的凭据和配置，失效会话恢复失败会归还名额。正常归还的会话保留会话状态。复制 lease 不会多占名额，最后一个副本释放时才归还。
+
+管理线程可在工作线程等待或持有连接时调用 close/uninit。关闭阻止新的借用、通知所有等待者并释放空闲会话；已取得的会话可以继续用到最后一次归还。关闭和一次借用同时发生时，已经获准的借用可以正常完成。停止流程为先停止提交新工作，调用 close，等待工作线程退出池成员函数，再析构池。外借连接可晚于池对象销毁，它只持有原池这一代的状态。重用同一池对象时，还须等旧借用全部归还，再由管理线程调用 init。卸载库前释放所有对象和外借连接。
+
+availableCount() 逐槽采样，适合监控；totalCount() 读取已创建且尚未释放的会话数，包括关闭后仍外借的连接，排除正在建连的预占名额。并发时两次读数可以变化，业务直接用 acquire 的返回值判断是否借到连接。
 
 四、导入与导出
 
@@ -92,7 +117,7 @@ MysqlSqlString::importString / exportString 只生成含密码的命令展示文
 
 五、成本与调优
 
-启动时准备好配置和池；按实际并发预建，峰值用有限上限约束。初始与最大都很小时会出现争用；
+启动时准备好配置和池。空闲缓存占用与预建数成正比；借用、归还最坏需扫描全部预建槽，totalCount 为常数时间。预建数很大时应同时实测借还成本和数据库容量。按实际并发预建，峰值用有限上限约束。初始与最大都很小时会出现争用；
 预建为零可缩小闲置期开销，但每次突发需建连认证。复用连接和预编译语句，读取大结果优先逐行处理。
 对已经经过业务确认可以放在同一事务的多次操作，逐次传 false 并在边界提交。将提交、取自增 ID、借用时的 ping
 及导入导出启动子进程的成本计入端到端场景。远程网络、服务器负载和持久化策略都会影响往返耗时。
@@ -109,6 +134,8 @@ MysqlSqlString::importString / exportString 只生成含密码的命令展示文
 
 六、依赖与部署
 
+CloudRebuild 的 MysqlCpp before 会构建匹配位宽、配置及链接方式的 CStringManager 和 Semaphore。Windows 静态接入的 SDK/lib 需要对应的 Semaphore.lib（Debug 为 Semaphored.lib）；使用 MysqlCpp DLL 时将同配置的 Semaphore.dll 或 Semaphored.dll 一同部署。业务头文件搜索路径仍只需 SDK/include。Linux 静态链接时将 Semaphore 归档置于 MysqlCpp 之后，并链接线程库、rt 及工具链需要的 atomic。Linux 动态部署同时提供匹配的 libSemaphore.so。
+
 Windows 封装使用 Oracle Connector/C++ 1.1.13（VS2013）和独立运行时加载的 Oracle C 客户端 libmysql.dll 5.7.44。验收服务端仅为 MySQL 8.4.13 LTS，使用 caching_sha2_password 与有密码的测试用户。5.7.44 是已结束常规支持的 5.7 最终版，选用它以兼容本工程的 Windows x86/x64 与 VS2013。Linux SDK 待补，before 遇到缺包会报错。
 
 tools/mysqlcpp 放置 C++ 静态库和头；tools/mysqlclient 放置 C 运行库、导入库、公开头。CloudRebuild 的 before 按目标准备两套驱动头和库，after 从 SDK/include 清理这两套驱动头。链接库和运行库保存在 SDK/lib。MysqlCppTest 的 version 脚本将白盒测试需要的驱动头单独准备在仓库的 src/temp/MysqlCppTest/driver，按目标和配置隔离。部署时将此 DLL 放到使用方 EXE 所在目录，已携带私有副本的业务需独立更新。x86 文件 SHA-256 为 9e3238d94b43a0f90e98f7db0e1fad85e0ff27d261fa9f4939f991708de31273，x64 为 f861eec380c8d76e24df6565981b24db1845a732d60d4090eaf316a8ac4b72b4。
@@ -121,8 +148,8 @@ Windows 静态封装以 STATIC_LIB 和 CPPCONN_LIB_BUILD 编译，按位宽取�
 
 重新分发时须携带 tools/mysqlcpp 和 tools/mysqlclient 对应的许可证。Windows 客户端 DLL、Connector/C++ 归档、MysqlCpp 和业务程序应来自同一套目标 SDK，并匹配位宽与 CRT。Linux 构建使用目标 ABI 的原生库。
 
-Linux x86、Linux ARM 需分别准备目标位宽的 Connector/C++ 静态归档、libmysqlclient.so 以及本库、CStringManager 和
-PlatformTest（仅测试）。准备测试依赖时给 version_debug.sh 或 version_release.sh 传入目标（如 arm64），随后用相同的 BIT 和 SDK_ROOT 配置 MysqlCppTest 的 CMake 工程。仓内缺少这两端的匹配三方二进制。Linux x86-64 的公开头文件和外部调用代码已交叉编译为目标文件；Linux x86、Linux ARM 及 Linux 下的链接和运行均未实测。功能用例和实测配置见 MysqlCppTest.h。
+Linux x86、Linux ARM 需分别准备目标位宽的 Connector/C++ 静态归档、libmysqlclient.so 以及本库、CStringManager、Semaphore 和
+PlatformTest（仅测试）。准备测试依赖时给 version_debug.sh 或 version_release.sh 传入目标（如 arm64），随后用相同的 BIT 和 SDK_ROOT 配置 MysqlCppTest 的 CMake 工程。仓内缺少这两端的匹配三方二进制。Linux x86、x86-64、ARMv7 hard-float、AArch64 均已交叉编译 MysqlCpp 全部源文件和功能测试目标文件；本次未在 Linux 链接或运行测试。功能用例和实测配置见 MysqlCppTest.h。
 
 七、macOS 11 及以上的构建与部署
 
@@ -144,7 +171,7 @@ Intel 使用 mac-intel64，Apple Silicon 使用 mac-apple-silicon64。两者分�
     export CLOUD_REBUILD="$out/bin/CloudRebuild1.2"
     "$CLOUD_REBUILD" MysqlCpp "$target" lib release same
 
-动态库将 lib 换成 dll，并使用独立的 CLOUD_REBUILD_SDK_ROOT。静态接入链接 libMysqlCpp.a、libCStringManager.a、libmysqlcppconn-static.a 和 libmysqlclient.dylib。采用动态封装时，把 libMysqlCpp.dylib、libCStringManager.dylib、libmysqlclient.dylib 一起部署。两种方式都需随程序分发目标架构的 libmysqlclient.dylib。应用包可放到 Contents/Frameworks，并给可执行程序设置 -Wl,-rpath,@executable_path/../Frameworks。导入导出另需 mysql、mysqldump，通过 MYSQL_ROOT 或 PATH 指定工具。
+动态库将 lib 换成 dll，并使用独立的 CLOUD_REBUILD_SDK_ROOT。静态接入链接 libMysqlCpp.a、libCStringManager.a、libSemaphore.a、libmysqlcppconn-static.a 和 libmysqlclient.dylib。采用动态封装时，把 libMysqlCpp.dylib、libCStringManager.dylib、libSemaphore.dylib、libmysqlclient.dylib 一起部署。两种方式都需随程序分发目标架构的 libmysqlclient.dylib。应用包可放到 Contents/Frameworks，并给可执行程序设置 -Wl,-rpath,@executable_path/../Frameworks。导入导出另需 mysql、mysqldump，通过 MYSQL_ROOT 或 PATH 指定工具。
 
 在同一终端验证静态 SDK，依赖和测试程序使用同一个 SDK 目录。
     bash src/MysqlCppTest/version_release.sh "$target"
@@ -166,11 +193,4 @@ SHA-256（原包、发布的 Connector/C++ 归档、发布的 C 动态库）
                          c9d524f4c875d50f330eaef61c142d06ce9c5ef19747c73fbc5ab0de69d29293
                          efeac3f2c79de61cd3ac67b5ef6b961a7684f35867e665726ffd61e6a25974f4
 
-两种 macOS 架构均已交叉编译并链接静态库、动态库及功能测试程序。尚未在 macOS 上运行功能用例及真实数据库连接，缺少 macOS 性能测试数据。
-
-2026-11-22 验证范围
-Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
-MySQL 8.4.13 四配置各 205/205。连接和选库配置含 NUL 时拒绝并保留有效会话，SQL 绑定参数按原长传递。
-该批次缺少 Linux 数据库 SDK，Linux 验证范围见本说明中各次实测记录。
-Windows i9-14900HX，VS2013 v120，x64 Release。括号内是各独立进程中位数的最小值和最大值。
-MysqlCpp.PreparedSelect 141.159（107.049 至 157.409） µs/操作。
+macOS 两种架构的第三方制品见上表。本次无锁实现与功能测试已分别交叉编译为 x86_64、arm64 目标并链接为 Mach-O 测试程序；未在 macOS 实机运行，缺少当前版本的 macOS 性能测试数据。各目标本次验证范围见 MysqlCppTest.h。

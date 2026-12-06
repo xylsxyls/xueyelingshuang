@@ -1,6 +1,7 @@
 ﻿Account 使用说明
-版本：1.10
+版本：1.11
 更新日期：2026-12-06
+当前源码接入新版 MysqlCpp 时，AccountServer 在启动数据库工作线程前初始化驱动。每个工作线程独占自己的 MySQL 连接，使用同一个可写数据库；账号服务无 Redis 启动依赖。调用方继续用 QUERY_STATE 查询当前状态、REQUIRE_VIP 核验产品权益，REFRESH_SESSION 会轮换令牌。每次状态核验均访问数据库；同一秒的只读优化不会在 Account 客户端缓存授权。性能实测见 src/AccountServerTest/AccountServerTest/AccountServerTest.h。
 当前发布版本为 AccountServer 1.1（Windows x64 Release）。启动文件为 AccountServer1.1.exe，数据库客户端为同目录的 libmysql.dll 5.7.44。服务端与测试程序独立构建。
 发布前的源码验证记录：固定十万轮增量已编译并完成56项回归（46瞬时、10压力），全部通过。本机真实登录样本29、31毫秒；上层调用接口不变，未发布common程序。详细结果见 src/AccountServerTest/AccountServerTest/AccountServerTest.h 中的原测试文档第二十七节。
 2026-12-06密码规则增量（用户确认）：所有账号密码统一固定PBKDF2-HMAC-SHA256 100000轮；不选择旧轮数、不兼容或迁移旧密码校验值。新注册、登录、短信/第三方自动开户及改密使用同一计算函数，数据库iterations记录100000。下文60万轮及旧凭据升级属于历史记录，已被本条覆盖；本增量只改源码和测试，尚未发布common程序。

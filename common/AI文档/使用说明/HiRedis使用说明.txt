@@ -34,8 +34,38 @@
 
 连接、并发与释放
 init(ip, port) 和 connect(ip, port) 使用其余默认值，包含空密码和 DB 0。服务要求认证时，这两个简写入口会在选库时收到 NOAUTH，应改用设置了密码的配置对象。init(config) 和 connect(config) 完成连接、超时设置、可选保活、认证及选库后才返回成功。auth、selectDb、selectDbIndex 成功后更新该连接的重连配置。选库或认证失败不会覆盖先前保存的成功值。客户端若以空密码并跳过 SELECT 建连，init 可以成功，此时受保护的业务命令仍会返回 NOAUTH。随后通过 auth 设置正确密码，后续重连也会使用它。通过通用 command 直接执行 SELECT 或 AUTH 只改变服务端会话。reconnect 按最近配置新建会话。close 与 uninit 均可重复调用，析构会关闭连接。isConnected 反映本地上下文状态；ping 检查一次实际往返。
-同一个 HiRedis 的命令在互斥锁内串行执行，业务上的多次独立调用可以被其他线程穿插。需要原子事务时使用 execTransaction。lastError 保存该对象最近记录的诊断。某些便捷接口直接拒绝空容器，此时可能仍读到前一次错误。先检查本次返回值，多线程共享时优先读取本次调用返回的结果对象。简单计数接口失败时可能返回 0，而 0 也可能是有效业务值。
-HiRedisConnectionPool 的 init(config, count) 以正数 count 同时指定预建和总量。acquire 返回 shared_ptr，最后一份引用释放时自动归还。availableCount 只计空闲连接，totalCount 等于空闲数加已借出数。它们分别加锁取瞬时值。锁外正在新建的连接已经占用名额，成功交付前不计入 totalCount。复制借用的 shared_ptr 不增加连接数，最后一份引用释放时才归还。关闭会唤醒等候者，旧代次不进入重新打开的池。关闭时直接释放所有空闲连接，花费与空闲数成正比。已借出的连接仍可使用，归还后释放。对同一池对象，在旧借用全部归还和在途建连结束前，重新 init 会返回 false。析构前结束所有调用池方法的线程。
+同一个 HiRedis 在任一时刻只交给一个使用者。这个约定覆盖 command、pipeline、execTransaction、ping、lastError、isConnected、重连、关闭和析构。单线程服务可长期持有一个连接。跨线程移交时，先在前一线程结束所有访问，再通过有同步保证的队列、future 或线程启动参数交给下一线程。复制 shared_ptr 只延长同一会话的寿命。需要 Redis 原子提交时使用 execTransaction；整个事务或管线均在同一份借用内完成。
+
+多线程接入示例
+共享 HiRedisConnectionPool，每个同时运行的任务在自己的栈上保存借用及错误字符串。原先把同一 HiRedis& 或 shared_ptr<HiRedis> 分发给多个工作线程的调用方，将工作入口改为接收池引用。在任务内部一次借用覆盖完整业务操作。下例的 readValue 可由多个工作线程同时调用。
+
+    // 启动工作线程之前，由管理线程初始化。
+    HiRedisConnectionPool pool;
+    config.setPoolBounds(2, 8);
+    config.setPoolAcquireTimeout(250);
+    std::string initError;
+    if (!pool.init(config, initError)) { std::cerr << initError; return 1; }
+
+    auto readValue = [&pool](const std::string& key, std::string& error)
+        -> std::shared_ptr<HiRedisResultSet>
+    {
+        auto session = pool.acquire(error);    // 每个调用者传入自己的 error
+        if (!session) { return nullptr; }
+        return session->get(key);             // 离开作用域归还连接，回复可带出
+    };
+
+    std::string error;
+    auto value = readValue("name", error);
+    if (!value) { std::cerr << error; }
+    else if (value->isError()) { std::cerr << value->error(); }
+    else if (!value->isNull()) { std::cout << value->toString(); }
+
+init(config, error) 使用配置的弹性范围；init(config, count, error) 以正数 count 同时指定预建数和总上限。acquire(error) 使用配置的等待期限，acquire(ms, error) 可覆盖单次期限。诊断输出成功时清空，失败时写入本次错误。把先调用池方法、再调用 pool.lastError() 的代码改成这组带输出参数的重载。只关心是否成功时可省略 error。连接自身仍有 HiRedis::lastError()，应在同一使用者的下一次操作前读取。命令优先检查本次结果；便捷计数返回的 0 也可能是业务值。
+
+池的 init、close、uninit 由管理方串行调用。多个线程可同时借还或观察计数，管理方可与这些操作并发执行 close。停止时先停止提交新工作，调用 close 唤醒等待者，再等待调用池方法的线程退出，最后析构池。已取得的借用可继续使用到最后一份引用释放，也可晚于池析构释放。已开始的同步 Redis 操作受套接字超时控制。重新打开会发布新的一代，旧等待者返回关闭错误。关闭立即释放空闲会话；等待用的系统资源随所属代次引用释放。更换配置前归还所有旧借用并结束在途建连；重新 init 若报告仍有活动连接或读者，可在这些操作结束后重试。
+
+HiRedis 对独占上下文调用 hiredis 1.4.1 的 redisCommandArgv、redisAppendCommandArgv 和 redisGetReply。这组同步接口没有加锁与无锁两个版本，网络收发仍可能阻塞调用线程。每一代有自己的配置、空闲槽和等待通知。竞争线程通过原子操作接管空闲会话或预占新建名额，连接与管线读写全程由借用者独占。名额用尽时，有限或无限等待会进入操作系统等待；Windows 使用事件，Linux、Linux-arm 和 macOS 使用非阻塞管道配合 poll。归还提示其他线程重新竞争，关闭唤醒本代所有等待者；借用顺序不保证 FIFO。acquire(0) 只免去等待名额，有空名额时建连、认证或恢复仍会同步执行。availableCount() 扫描预建数量对应的槽位，totalCount() 读取已建会话数，两者在高并发时只适合监控。正在建连的名额占用容量，连接成功后才计入 totalCount()。
+
 池复用同一 Redis 会话。若归还的连接已经关闭，下次借用按池初始化时保存的端点、密码、逻辑库、超时、保活及读取器配置重新连接。预建时认证失败会导致 init 返回 false，可修正配置后直接重试。零预建时，init 成功只表示池已就绪；认证发生在 acquire，失败返回空指针并释放所占名额。要更换密码，须关闭池并以新配置初始化。借用期间通过 SELECT、AUTH、WATCH、MULTI 或订阅等命令改变会话状态会影响下一位使用者。需要独立会话状态的业务使用专用连接，或在归还前恢复状态。Redis 回复对象独立持有回复，可比连接活得久。reply() 返回 HiRedisReplyView，只读借用该结果对象的回复。根视图及所有子视图使用完毕前，调用方须一直持有结果对象。
 
 命令与结果
@@ -54,19 +84,15 @@ HiRedisConnectionPool 的 init(config, count) 以正数 count 同时指定预建
     if (value.type() == HiRedisReplyView::Integer) { std::cout << value.integer(); }
 
 成本与调优
-短小、独立的命令优先复用已认证连接。单条同步命令承担一次网络往返；相关数据可用 MGET、HMGET 等一次取得。不能合并的独立命令可预组为适度大小的 pipeline，以批大小分摊往返。管线越大，占用连接锁、请求缓冲和等待整批回复的时间越长；在实际网络和数据大小下确定批量。事务提供原子执行，逐条排队确认会增加往返。
+短小、独立的命令优先复用已认证连接。单条同步命令承担一次网络往返；相关数据可用 MGET、HMGET 等一次取得。不能合并的独立命令可预组为适度大小的 pipeline，以批大小分摊往返。管线越大，占用独占会话和等待整批回复的时间越长，请求缓冲也越大；在实际网络和数据大小下确定批量。事务提供原子执行，逐条排队确认会增加往返。
 高并发可用有限大小的池。按同时在途的操作估算上限；预建覆盖稳定并发可避免首次请求建连。零预建且零空闲保留时，每次归还都会断开。批量读响应尽量只取所需字段；toMap、toTable 包含分配、复制和解析成本。读取器缓冲按连接保留，连接数多而大回复偶发时可降低空闲保留阈值。持续读取大回复时，保留容量可减少重复分配，要同时考虑池中连接数和内存预算。在线程内先完成输入准备，取到连接后尽快完成 I/O 并归还。
 
 性能与测量范围
-本次仅做功能验证。现存同场景参考数据来自 Windows x64、VS2013 Release /MT。每次先预热、校准批量，再取九轮单位耗时的中位数。五个独立进程顺序测量，以下列出五个中位数的中位数及最小～最大值。解析固定在逻辑处理器 4，数据库测试将客户端和隔离服务分别固定在处理器 4、12。
-  文本 SET key <256 个 a> EX 60 拆成五个参数，527.318 ns/次（483.603～623.070）。计入字符串解析及参数容器写入。
-  本机回环、复用已认证连接，单条带 1 字节回显的 PING，159.788 μs/条（125.369～167.125）。计入收发和核对响应。
-  同一连接一次提交 16 条上述 PING，13.979 μs/条（11.421～15.785），折算约 223.7 μs/批。各批核对全部回复的数量、顺序和内容。该数值是每条摊销成本；批返回时才能取得结果。
-上述数据未在本次构建上复测，当前二进制缺少性能测试数据，连接池的借用、归还及关闭也没有本次耗时数据。远程网络、不同值大小、读取器阈值设置对内存和吞吐的影响、事务、结果转换、大批量命令、连接池竞争与扩缩、Linux、Linux-arm 及 macOS 两种架构均缺少性能测试数据。配置赋值、状态查询、关闭及析构用于准备、观测或收尾，无需单列吞吐指标。
+当前无锁实现缺少性能测试数据。本次只做功能及并发回归，不能据此给出去锁前后的吞吐或延迟变化。同步单条命令承担一次往返，管线可分摊往返成本；满池等待、建立新 TCP 会话、认证及选库应和已预热连接的命令耗时分别测量。空闲槽的借用、归还和计数扫描最坏随预建数线性增长。配置赋值、关闭和析构用于启动和收尾，无需单列吞吐数据。复测入口及采样方式见 HiRedisTest.h。
 
 构建与验证范围
-2026-12-06 验证了仅含 HiRedis 公开头的独立调用方。Windows x86、x64 的 Debug、Release 静态构建和 x64 Release DLL 构建均在没有第三方头和 hiredis 归档的调用方目录中完成链接，并读到了实际 Redis 返回的嵌套整数和 NIL。Linux x86、x64、ARM32、ARM64 与 macOS Intel、Apple Silicon 的同类静态调用方已交叉链接，未在目标系统运行。本次仅验证功能及 SDK 交付边界，缺少本次性能测试数据。
-Windows 使用与目标位宽、Debug/Release 及 CRT 匹配的 SDK。测试使用 HiRedis 静态库、PlatformTest 动态库；Windows x86/x64 的 Debug 与 Release 均通过 9 个瞬时和 3 个压力用例。x64 Release 另用只包含公开 API 头的调用方链接 DLL 并执行示例。Linux x86、x64、ARM32 硬浮点和 ARM64 的库及测试程序已从 Windows 交叉编译链接。此次在临时 SDK 中从源包构建对应 ELF 依赖，并用独立文件名显式传入 LIBRARIESRELY，以适配 Windows 文件名大小写规则。未执行 Linux 目标程序。Linux 上交叉编译测试工程时用 BIT=arm32 或 BIT=arm64 选择对应编译器，也可显式传入目标 CMAKE_TOOLCHAIN_FILE。构建 HiRedis 本身时，由 before 准备匹配的 hiredis 静态归档，编译从 tools/hiredis/include 私有读取配套头，链接时使用同架构的 CStringManager。白盒测试另用 PlatformTest 和仓内 tools/hiredis/include 的匹配头。仓内 tools/hiredis 尚缺 Linux、ARM 的预编译归档。完整测试前提与用例见 HiRedisTest.h。
+Windows 使用与目标位宽、Debug/Release 及 CRT 匹配的 SDK。测试工程使用 HiRedis 静态库和 PlatformTest 动态库。当前实现的平台验证结果见 HiRedisTest.h。
+Linux 上交叉编译测试工程时用 BIT=arm32 或 BIT=arm64 选择对应编译器，也可显式传入目标 CMAKE_TOOLCHAIN_FILE。构建 HiRedis 本身时，由 before 准备匹配的 hiredis 静态归档，编译从 tools/hiredis/include 私有读取配套头，链接时使用同架构的 CStringManager。白盒测试另用 PlatformTest 和仓内 tools/hiredis/include 的匹配头。仓内 tools/hiredis 尚缺 Linux、ARM 的预编译归档。完整测试前提与用例见 HiRedisTest.h。
 
 macOS 构建、接入与验证
 支持 Intel x86_64 和 Apple Silicon arm64。每个架构、Debug/Release、静态/动态组合使用独立的构建目录和 SDK。两个架构的第三方归档都叫 libhiredis_vendor.a，与封装库 libHiRedis.a 在默认不区分大小写的 APFS 卷上也能共存。准备依赖的 BIT 使用 mac-intel64 或 mac-apple-silicon64，CMake 的 BIT 分别使用 64 或 arm64。
@@ -100,13 +126,8 @@ macOS 构建、接入与验证
     cmake -S src/HiRedisTest/HiRedisTest -B "$out/HiRedisTest" "${args[@]}"
     cmake --build "$out/HiRedisTest" --config Release
     (cd "$out/HiRedisTest" && ctest -C Release --output-on-failure)
-CTest 登记一个 HiRedisTest，默认执行内部 12 个功能用例，全部成功时退出码为 0。仅检查离线入口可直接执行 HiRedisTest --cases 1。2026-11-30 从 Windows 用 Zig 0.13.0 的 Darwin 交叉工具链、CMake 3.31.6 和 Ninja 构建了两种架构的 Debug、Release 静态库、动态库和测试程序，并用 Release 公开头链接独立动态库调用方。已核对 Mach-O 架构、部署目标和动态库加载路径。macOS 原生 AppleClang 构建、真机运行和性能数据待验证。
+CTest 登记一个 HiRedisTest，默认执行内部 13 个功能用例，全部成功时退出码为 0。仅检查离线入口可直接执行 HiRedisTest --cases 1。macOS 真机运行及性能数据待验证。
 
 上游与构建材料
 hiredis 1.4.1，来源 https://github.com/redis/hiredis/releases/tag/v1.4.1 。原始 tar.gz SHA-256 为 1a6b3e5cd8d127bf1c6b7a9a5d42d7acd89cdd31ea35e316e0595b008204c8d2，仓内 tools/hiredis/hiredis-1.4.1.tar.xz 为 52077fb5e0ffab1ae6e9ba0c4e39caccadeccf386bcc23f8af6cd2ba251427f1。官方标签的 HIREDIS_PATCH 为 0。Windows 归档使用原生 clang、VS2013 CRT 和 Windows SDK 8.1 编译 alloc.c、async.c、hiredis.c、net.c、read.c、sds.c、sockcompat.c，链接 ws2_32、crypt32。Release 按调用方使用 MT 或 MD，Debug 使用 MDd。before 使用 --libraries-only 向 SDK 准备上游归档。上层静态工程再次运行 before 时也只准备归档。CloudRebuild 在 HiRedis 发布末尾调用 after，逐个移除 SDK/include/hiredisinclude 中已有的上游公共头和适配器头，保留 SDK/lib 中的归档。手工按上述 CMake 步骤构建时，在交付 SDK 前执行同一 after；下次重编 HiRedis 前先重新运行 before。macOS 归档用同一批七个 C 源文件，Zig 0.13.0 的 zig cc 配置为 -std=gnu99 -O2 -g0 -fPIC -DNDEBUG，目标为 x86_64-macos.10.15 或 aarch64-macos.11.0，使用 zig ar --format=darwin rcs 打包。Intel 归档 SHA-256 为 57b71ea5d2db4e39184862fb1ea4a996c69a7e28d41a702b4e064d05699e343d，Apple Silicon 归档为 0ed6cecc8a5f909999421d5c48a732ee14d36645efb6955888ee114dde5ea9b1。
 功能测试环境使用 Redis 8.10.3，Windows 移植包 Redis-8.10.3-Windows-x64-msys2.zip 的 SHA-256 为 af16df340525b431e9ec8dabfd625d5e7a233f82805b5418819904ea909c447f。来源 https://github.com/redis-windows/redis-windows/releases/tag/8.10.3 。
-
-2026-11-22 验证范围
-Windows x86、x64 的 Debug、Release 均实跑，并运行了该库的 main 使用示例。
-Redis 8.10.3 四配置各 179/179。主机名含 NUL 时拒绝并保留有效会话，二进制命令值按原长传递。
-该批次缺少 Linux 数据库 SDK，Linux 验证范围见本说明中各次实测记录。
