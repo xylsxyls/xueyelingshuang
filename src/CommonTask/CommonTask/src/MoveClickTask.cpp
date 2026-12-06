@@ -1,3 +1,5 @@
+﻿#include <chrono>
+#include <thread>
 #include "MoveClickTask.h"
 #include "CMouse/CMouseAPI.h"
 
@@ -10,7 +12,7 @@ m_sleepTime(0)
 
 }
 
-void MoveClickTask::DoTask()
+void MoveClickTask::doTask()
 {
 	CMouse::MoveAbsolute(m_pos, m_moveTime);
 
@@ -69,7 +71,7 @@ void MoveClickTask::DoTask()
 		else if (m_clickType == MOUSE_DOUBLECLICK)
 		{
 			CMouse::MiddleClick();
-			::Sleep(m_sleepTime);
+			std::this_thread::sleep_for(std::chrono::milliseconds(m_sleepTime));
 			CMouse::MiddleClick();
 		}
 	}

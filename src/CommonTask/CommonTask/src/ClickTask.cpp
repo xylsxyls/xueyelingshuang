@@ -1,3 +1,5 @@
+﻿#include <chrono>
+#include <thread>
 #include "ClickTask.h"
 #include "CMouse/CMouseAPI.h"
 
@@ -8,7 +10,7 @@ m_clickType(CLICK_TYPE_INIT)
 
 }
 
-void ClickTask::DoTask()
+void ClickTask::doTask()
 {
 	if (m_mouseType == MOUSE_LEFT)
 	{
@@ -65,7 +67,7 @@ void ClickTask::DoTask()
 		else if (m_clickType == MOUSE_DOUBLECLICK)
 		{
 			CMouse::MiddleClick();
-			::Sleep(m_sleepTime);
+			std::this_thread::sleep_for(std::chrono::milliseconds(m_sleepTime));
 			CMouse::MiddleClick();
 		}
 	}

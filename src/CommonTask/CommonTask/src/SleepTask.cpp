@@ -1,4 +1,4 @@
-#include "SleepTask.h"
+﻿#include "SleepTask.h"
 
 SleepTask::SleepTask():
 m_time(0)
@@ -6,7 +6,7 @@ m_time(0)
 
 }
 
-void SleepTask::DoTask()
+void SleepTask::doTask()
 {
 	Sleep(m_time);
 }

@@ -1,4 +1,4 @@
-#include "SleepBaseTask.h"
+﻿#include "SleepBaseTask.h"
 #include "CommonTaskMacro.h"
 
 class CommonTaskAPI SleepTask : public SleepBaseTask
@@ -7,7 +7,7 @@ public:
 	SleepTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(int32_t time);
 

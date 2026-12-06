@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "Semaphore/SemaphoreAPI.h"
 #include "CommonTaskMacro.h"
@@ -9,11 +9,12 @@ public:
 	SleepBaseTask();
 
 public:
-	void StopTask();
+	void stopTask() override;
 
 	void Sleep(int32_t time);
 
 protected:
+    bool waitWhileRunning(int32_t milliseconds);
 	Semaphore m_sleep;
 #ifdef _MSC_VER
 #pragma warning(push)

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "CommonType.h"
 #include "CommonTaskMacro.h"
@@ -9,7 +9,7 @@ public:
 	ClickTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(MouseType mouseType, ClickType clickType, int32_t sleepTime = -1);
 

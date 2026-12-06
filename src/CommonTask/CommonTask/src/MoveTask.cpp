@@ -1,4 +1,4 @@
-#include "MoveTask.h"
+﻿#include "MoveTask.h"
 #include "CMouse/CMouseAPI.h"
 
 MoveTask::MoveTask():
@@ -7,7 +7,7 @@ m_moveTime(0)
 
 }
 
-void MoveTask::DoTask()
+void MoveTask::doTask()
 {
 	CMouse::MoveAbsolute(m_pos, m_moveTime);
 }

@@ -1,4 +1,4 @@
-#include "KeyTask.h"
+﻿#include "KeyTask.h"
 #include "CKeyBoard/CKeyboardAPI.h"
 
 KeyTask::KeyTask():
@@ -8,7 +8,7 @@ m_type(0)
 
 }
 
-void KeyTask::DoTask()
+void KeyTask::doTask()
 {
 	switch (m_type)
 	{

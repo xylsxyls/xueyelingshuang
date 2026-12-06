@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "Rect/RectAPI.h"
 #include "CommonType.h"
@@ -10,7 +10,7 @@ public:
 	MoveClickTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(const xyls::Rect& pos, int32_t moveTime = 0);
 

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "CommonTaskMacro.h"
 
@@ -8,7 +8,7 @@ public:
 	KeyTask();
 
 public:
-	void DoTask();
+	void doTask() override;
 
 	void setParam(int32_t vkCode);
 
