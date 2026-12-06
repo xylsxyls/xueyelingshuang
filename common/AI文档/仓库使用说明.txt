@@ -365,7 +365,7 @@ PowerShell示例：分别展示库构建、应用依赖准备和应用构建，�
 1) Release保持优化，并用/Zi与/DEBUG分别生成源码调试信息、链接PDB。
 2) 核对部署EXE/DLL的PE RSDS与PDB GUID/Age，记录哈希。
 3) 解压旧包到本轮临时目录，按当前实际部署EXE/DLL合并匹配PDB；只换EXE时仅替换其PDB，未变DLL的匹配PDB原字节保留，移除已不再部署模块的PDB。
-4) 默认用7z -t7z -mx=9 -m0=lzma2 -ms=on压缩；已有专项规范明确其他格式时按其格式和最高压缩级别。执行完整性、解压原字节及全部模块GUID/Age检查。
+4) 默认用 7z -t7z -mx=9 -m0=lzma2 -ms=on 生成 .7z 符号包。用同一组符号文件按最高压缩级别生成的 .tar.xz 实际字节数更小时，可选用 .tar.xz；同大小时选 .7z。执行完整性、解压原字节及全部模块GUID/Age检查。
 5) 新包全部核验通过后，common/产品名仅保留这一份最新完整符号包，删除该目录全部旧符号包，不继续让新包关联旧包。App/Test共用产品目录时一并包含其当前符号；确有多个当前平台/架构/配置时在包内分目录隔离。
 完成：每个实际部署模块能定位到自身匹配符号；缺失项如实列出，不用同名新PDB冒充。
 详细说明：运行文件可以增量发布，最新符号包不能只含变化模块而丢失未变模块的匹配PDB；先合并和核验，再删旧包，执行器不得沿用只打增量包后直接清理的旧路径。同名、较新、接口兼容均不证明匹配；“同批”指模块与自身PDB匹配，不要求未变库重编。缺旧符号须找实际版本并明确缺口，不能用本次其他DLL的新PDB冒充。第三方原本没有符号时如实记录，不伪造完整。旧版本dump所需旧符号不再默认留在common；用户另有归档要求时才按明确目标处理。LNK4099可不阻止链接，但不能宣称符号完整。
@@ -385,4 +385,4 @@ CookServer：version准备依赖、sln构建，64位Release到common/CookServer�
 确认：无需新增口令。
 规则：区分源码已改、构建通过、指定测试通过、实机验收和正式发布。记录命令/组合、输入/报告、符号/回退、未测平台和下一步；恢复前核对文件及进程，不重复有副作用脚本，不拿旧报告证明新版本。
 
-网络与Account服务补充：Windows正式NetServerManager/NetClientManager程序在各自common目录，为静态独立EXE，仅依赖系统DLL。CookServer与AccountServer分别部署到common/CookServer和common/AccountServer，互不夹带EXE，通过网关进行内部服务调用。AccountServer及AccountServerTest静态正式程序与测试文档共用common/AccountServer，源码工程仍分开。网络集成测试统一在用户建立的src/NetGatewayTest，整体验证入口为src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。各库单独的接口测试位于src/库名Test，其中NetWorkTest只测NetWork。公共网络库不新建common文档目录；网关需求、架构、开发接入和使用统一归common/AI文档/网关体系接入规范.txt，网关测试设计和运行入口归NetGatewayTest.h，测试产物使用独立临时目录，LibuvTcp 本库结果归 LibuvTcpTest.h，两个网关目录及NetGatewayTest不重复建立需求/开发文档；Account业务及公共库说明归AccountServer，业务服务保留需求/开发/测试文档。CookWx正式项目、源码、宿主及工程文档在src/CookWx；prepare_network.py从公共include/lib校验并同步生成SDK到src/CookWx/network；CookWx及其配套SDK均不发布到common，不建立common/CookWx目录。测试整项目副本仅在src下独占临时目录，使用同一入口的--project选项。CookServer两个服务及CookServerTest统一发布common/CookServer；version只准备依赖，VS只编当前应用。
+网络与Account服务补充：Windows正式NetServerManager/NetClientManager程序在各自common目录，为静态独立EXE，仅依赖系统DLL。CookServer与AccountServer分别部署到common/CookServer和common/AccountServer，互不夹带EXE，通过网关进行内部服务调用。common/AccountServer 仅发布账号服务程序、运行所需配置与依赖、最新服务端符号，目录内的文档为需求文档和开发文档。账号使用说明归 common/AI文档/使用说明/Account使用说明.txt，许可归 tools 下各依赖目录，账号客户端和服务端的测试文档分别归 AccountTest.h 和 AccountServerTest.h。网络集成测试统一在用户建立的src/NetGatewayTest，整体验证入口为src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。各库单独的接口测试位于src/库名Test，其中NetWorkTest只测NetWork。公共网络库不新建common文档目录；网关需求、架构、开发接入和使用统一归common/AI文档/网关体系接入规范.txt，网关测试设计和运行入口归NetGatewayTest.h，测试产物使用独立临时目录，LibuvTcp 本库结果归 LibuvTcpTest.h，两个网关目录及NetGatewayTest不重复建立需求/开发文档；Account业务及公共库说明归AccountServer，业务服务保留需求/开发/测试文档。CookWx正式项目、源码、宿主及工程文档在src/CookWx；prepare_network.py从公共include/lib校验并同步生成SDK到src/CookWx/network；CookWx及其配套SDK均不发布到common，不建立common/CookWx目录。测试整项目副本仅在src下独占临时目录，使用同一入口的--project选项。CookServer两个服务及CookServerTest统一发布common/CookServer；version只准备依赖，VS只编当前应用。
