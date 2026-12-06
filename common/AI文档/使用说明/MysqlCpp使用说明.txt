@@ -3,7 +3,7 @@
 
 一、从配置到可用会话
 
-包含 MysqlCpp/MysqlCppAPI.h。公共 include/MysqlCpp 提供业务接口及当前链接方式的 MysqlCppMacro.h。分发 SDK 时同时保留 include/mysql-connector-cpp，公开头从该目录引用驱动的类型声明。MysqlCppConfig 是可复制的值对象。每个单连接或池各自保存配置副本。
+业务代码只需 #include "MysqlCpp/MysqlCppAPI.h"，编译器的头文件搜索路径指向 SDK/include。分发时完整保留 include/MysqlCpp，包括与链接方式匹配的 MysqlCppMacro.h 和 MysqlCppPrepareStatement.h 引用的 MysqlCppPrepareStatement.inl。调用方无需配置 Connector/C++ 或 MySQL C 客户端头文件，也无需定义 CPPCONN_LIB_BUILD。MysqlCppConfig 是可复制的值对象。每个单连接或池各自保存配置副本。
 所有调用方、插件和库须用同一目标 SDK 重新编译；配置及公开类按 C++ 布局跨模块传递。
 
 设置函数                              默认值与生效位置
@@ -44,7 +44,7 @@ selectDb(db, autoCommit) 先选库再切换自动提交。第二步失败时，�
 每个 MysqlCpp 同时交给一个调用者使用。prepare(sql) 与 preparedStatementCreator(sql) 创建同一类语句；
 检查 isValid()，失败时通过语句或连接的 lastError() 取原因，statement->sql() 可取原始语句。用 ? 占位符绑定值。
 setInt、setUInt、setInt64、setUInt64、setBigInt、setDouble、setBoolean、setDateTime、setString、
-setNull、setBlob 的下标从 0 开始。setBigInt 接受十进制文本。setNull 的第二个参数是驱动 SQL 类型。
+setNull、setBlob 的下标从 0 开始。setBigInt 接受十进制文本。绑定 SQL NULL 直接调用 setNull(index)。可选的第二个整数参数默认为 0，当前驱动忽略该值。
 绑定函数返回 void。下标越界、空 BLOB 流或驱动拒绝绑定会使语句失效。用 statement->lastError() 读取该语句的创建或绑定错误。
 后续执行会失败并把原因写入连接的 lastError()，executeUpdate 还会返回 m_errorMessage。纠正输入并重新 prepare，再绑定全部参数。
 成功复用时，未重绑的合法参数保留其值。跨业务请求复用须按本次输入设置全部参数。
@@ -111,7 +111,7 @@ MysqlSqlString::importString / exportString 只生成含密码的命令展示文
 
 Windows 封装使用 Oracle Connector/C++ 1.1.13（VS2013）和独立运行时加载的 Oracle C 客户端 libmysql.dll 5.7.44。验收服务端仅为 MySQL 8.4.13 LTS，使用 caching_sha2_password 与有密码的测试用户。5.7.44 是已结束常规支持的 5.7 最终版，选用它以兼容本工程的 Windows x86/x64 与 VS2013。Linux SDK 待补，before 遇到缺包会报错。
 
-tools/mysqlcpp 放置 C++ 静态库和头；tools/mysqlclient 放置 C 运行库、导入库、公开头。before 同时把前者暴露为 include/mysql-connector-cpp 并把同位数的 libmysql.dll 放到目标 SDK 的 lib。直接使用 cppconn/driver.h 的 C++ 工程应将本次 SDK/include/mysql-connector-cpp 加入搜索路径。部署时将此 DLL 放到使用方 EXE 所在目录，已携带私有副本的业务需独立更新。x86 文件 SHA-256 为 9e3238d94b43a0f90e98f7db0e1fad85e0ff27d261fa9f4939f991708de31273，x64 为 f861eec380c8d76e24df6565981b24db1845a732d60d4090eaf316a8ac4b72b4。
+tools/mysqlcpp 放置 C++ 静态库和头；tools/mysqlclient 放置 C 运行库、导入库、公开头。CloudRebuild 的 before 按目标准备两套驱动头和库，after 从 SDK/include 清理这两套驱动头。链接库和运行库保存在 SDK/lib。MysqlCppTest 的 version 脚本将白盒测试需要的驱动头单独准备在仓库的 src/temp/MysqlCppTest/driver，按目标和配置隔离。部署时将此 DLL 放到使用方 EXE 所在目录，已携带私有副本的业务需独立更新。x86 文件 SHA-256 为 9e3238d94b43a0f90e98f7db0e1fad85e0ff27d261fa9f4939f991708de31273，x64 为 f861eec380c8d76e24df6565981b24db1845a732d60d4090eaf316a8ac4b72b4。
 
 源码来源为 Oracle MySQL Connector/C++ 和 MySQL Community Server。仓内源码包的 SHA-256 如下。
 tools/mysqlcpp/mysql-connector-cpp-1.1.13.tar.xz（包内目录 mysql-mysql-connector-cpp-7de1cd4）  9ebee0e7cfb61127b52416a8698cf16af59abdfa9d3bc75983544a0328e399e3
@@ -122,7 +122,7 @@ Windows 静态封装以 STATIC_LIB 和 CPPCONN_LIB_BUILD 编译，按位宽取�
 重新分发时须携带 tools/mysqlcpp 和 tools/mysqlclient 对应的许可证。Windows 客户端 DLL、Connector/C++ 归档、MysqlCpp 和业务程序应来自同一套目标 SDK，并匹配位宽与 CRT。Linux 构建使用目标 ABI 的原生库。
 
 Linux x86、Linux ARM 需分别准备目标位宽的 Connector/C++ 静态归档、libmysqlclient.so 以及本库、CStringManager 和
-PlatformTest（仅测试）。准备测试依赖时给 version_debug.sh 或 version_release.sh 传入目标（如 arm64），随后用相同的 BIT 和 SDK_ROOT 配置 MysqlCppTest 的 CMake 工程。仓内缺少这两端的匹配三方二进制，本次仅检查源码与构建入口。功能用例和实测配置见 MysqlCppTest.h。
+PlatformTest（仅测试）。准备测试依赖时给 version_debug.sh 或 version_release.sh 传入目标（如 arm64），随后用相同的 BIT 和 SDK_ROOT 配置 MysqlCppTest 的 CMake 工程。仓内缺少这两端的匹配三方二进制。Linux x86-64 的公开头文件和外部调用代码已交叉编译为目标文件；Linux x86、Linux ARM 及 Linux 下的链接和运行均未实测。功能用例和实测配置见 MysqlCppTest.h。
 
 七、macOS 11 及以上的构建与部署
 

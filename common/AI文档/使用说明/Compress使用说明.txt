@@ -1,5 +1,5 @@
 Compress 使用说明
-2026-11-22
+2026-12-06
 
 一、选择数据格式
 业务代码包含 Compress/CompressAPI.h，所有操作同步完成。库使用 Zstandard 1.5.7。每次压缩生成一个带内容校验和的标准帧；解压也接受省略校验和或内容长度的标准帧。输入必须来自同一约定的帧格式。
@@ -20,6 +20,8 @@ Compress 使用说明
 
 四、构建与示例
 先用 before_Compress.sh 经 tools/thirdparty.sh 准备目标 SDK 的 include/zstandard 和对应 lib。Windows 的默认 Release 使用 /MT，Debug 使用 /MDd；Release 测试使用静态库，Debug 测试使用 DLL。DLL 边界传递 std::string 需要一致的编译器、STL 配置及共享的动态 CRT；各模块分别静态链接 /MT 时应使用调用方缓冲区接口，或将 Compress 静态链接进同一模块。Wasm32 和 Wasm64 分别链接匹配的 Compress.a 和 libzstd.a。Zstandard 包名中的 zstd 自带 d，各位宽目录用 debug/、release/ 明确配置。Wasm Debug 缺少单独的 Debug 归档时，从同位宽 release/ 取 libzstd.a。仓内提供 Windows x86/x64、Wasm32/Wasm64、Linux x86-64 和下述两种 Linux ARM 归档。macOS、Android、iOS 需先准备对应 CPU、系统和设备或模拟器 ABI 的第三方归档。
+Zstandard 头文件只在编译 Compress 时使用。CloudRebuild 原生发布成功后执行 after_Compress.sh，从本次 SDK 的 include/zstandard 删除 zstd.h 和 zstd_errors.h，保留 lib 中的 Zstandard 库供静态链接。业务代码包含 Compress/CompressAPI.h 即可。手工使用 VS 或 CMake 发布时，在编译成功、交付 SDK 前运行同一 after；下次重编 Compress 前重新运行 before。before 和 after 应使用相同的 CLOUD_REBUILD_SDK_ROOT。
+Wasm 在临时 SDK 内准备 Zstandard 头文件，向目标 SDK 提交 Compress 公开头和链接产物。复用已经手工运行过 before 的 SDK 时，可在发布完成后执行同一 after，清理先前放入的头文件。
 可运行示例在 src/Compress/Compress/src/Compress.cpp 末尾。将逐行注释的代码作为独立消费者编译，包含 SDK 公开头并链接同配置的库。示例使用 13 字节含 NUL 的输入，覆盖全部公开函数和重载。
 
 Linux ARM 接入
@@ -29,7 +31,8 @@ arm32 对应小端 ARMv7-A、VFPv3-D16、GNU EABI hard-float，依赖位于 tool
     export CLOUD_REBUILD_SDK_ROOT="$PWD/src/temp/Compress/sdk-$bit"
     bash src/Compress/scripts/before_Compress.sh "$bit" lib release only
     cmake -S src/Compress/scripts -B "src/temp/Compress/build-$bit" -DBIT="$bit" -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$CLOUD_REBUILD_SDK_ROOT"
-    cmake --build "src/temp/Compress/build-$bit"
+    cmake --build "src/temp/Compress/build-$bit" &&
+        bash src/Compress/scripts/after_Compress.sh
 设置 bit=arm32 即构建 32 位版本。在 x86-64 Linux 上分别使用 aarch64-linux-gnu-g++、arm-linux-gnueabihf-g++ 及配套 C 编译器；自选工具链时给 CMake 传 -DCMAKE_TOOLCHAIN_FILE。使用 CloudRebuild 时，在命令里直接写目标架构。例如：
     "$CLOUD_REBUILD" Compress arm32 dll debug same
     "$CLOUD_REBUILD" Compress arm64 dll release same

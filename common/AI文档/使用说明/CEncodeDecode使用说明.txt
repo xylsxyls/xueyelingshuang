@@ -1,5 +1,5 @@
 ﻿CEncodeDecode使用说明
-更新日期：2026-11-22
+更新日期：2026-12-06
 
 一、入口与职责
 
@@ -74,7 +74,8 @@ write 或 append 返回 WANT_IO 且 accepted 为 0 时，保留全部输入。�
 依赖由before/version准备，Windows使用rebuild或VS，其他目标使用同模板的CMake；不要在调用方直接添加mbedTLS算法实现。Wasm的.a参与NetPeer静态链接，不单独暴露CEncodeDecode给小程序业务。
 CEncodeDecodeTest 可用 --cases 10 单独核对熵源回调次数、8192 字节上限和失败时的擦除范围。散列、证书、TLS 握手与记录等用例可用 --all、--instant、--stress 或 --cases 1,6-8 选择。散列累计计数的白盒断言、证书验证器和公开 TLS 证书样本均归本测试工程，编译和运行无需其他测试工程。AES 用独立固定密文核对长短密钥的处理；SM4 用单轮、不同内容的连续分组及百万轮结果校验，SM2 按编译能力验证可用路径或失败返回。本轮实际验证范围和配置见 CEncodeDecodeTest.h。Linux ARM 验证使用 QEMU。Linux x64、macOS、Android 和 iOS 按源码、工具链参数和库依赖检查。
 
-mbedTLS 使用 3.6.8 LTS。tools/mbedtls 中保存 LICENSE、mbedtls-3.6.8.tar.xz、公共头目录 include/mbedtls、include/psa、各平台共用的配置头 include/mbedtls_sdk_config.h 和按平台分层的库文件。归档 SHA-256 为 dccbe713f8b127f7b8e7268f70e22b42dba4fa63a52cd0c2908ec3401a0d4ea9。Windows 通过 src/CEncodeDecode/scripts/before_CEncodeDecode.sh 选择 mt、md 或 mdd 的 mbedtls.lib 或 mbedtlsd.lib；Wasm32、Wasm64 分别使用 lib/wasm/static/x86、x64 下的 libmbedtls.a。CLOUD_REBUILD_SDK_ROOT 指向本次目标独占的 SDK，目标头位于 include/mbedtls。
+mbedTLS 使用 3.6.8 LTS。tools/mbedtls 中保存 LICENSE、mbedtls-3.6.8.tar.xz、公共头目录 include/mbedtls、include/psa、各平台共用的配置头 include/mbedtls_sdk_config.h 和按平台分层的库文件。归档 SHA-256 为 dccbe713f8b127f7b8e7268f70e22b42dba4fa63a52cd0c2908ec3401a0d4ea9。Windows 通过 src/CEncodeDecode/scripts/before_CEncodeDecode.sh 选择 mt、md 或 mdd 的 mbedtls.lib 或 mbedtlsd.lib；Wasm32、Wasm64 分别使用 lib/wasm/static/x86、x64 下的 libmbedtls.a。CLOUD_REBUILD_SDK_ROOT 指向本次目标独占的 SDK。原生 before 临时把 mbedTLS、PSA 和 mbedtls_sdk_config.h 放到 SDK/include/mbedtls；CloudRebuild 编译成功后，after 逐个移除这批头文件，SDK/lib 保留本次链接所用的归档。Wasm 在构建节点的私有 include 中使用同一套头，交付归档参与最终链接。交付 Wasm 时使用空的目标 SDK，库与回执一起重新生成。
+业务代码从 SDK/include 引入 CEncodeDecode/CEncodeDecodeAPI.h。静态链接保留匹配目标的 mbedTLS 库；白盒测试和证书对照用例从仓内 tools/mbedtls/include 私下取头，使用同一版本与配置。手工重新编译封装库时先执行对应目标的 before，再编译；原生手工交付时最后执行 after。
 当前 tools/mbedtls/lib 已提供 Windows x86、x64，Linux x64、ARMv7-A 硬浮点、AArch64，以及 wasm32、wasm64 的预编译静态库。业务构建从该目录选取与目标匹配的归档。macOS、Android 和 iOS 须先准备目标 ABI 的 mbedTLS 归档。缺少所选平台、位宽或运行库时，before 报出缺失路径并终止。
 维护者补充新平台时，使用 tools/mbedtls 内的同版源码包和 include/mbedtls_sdk_config.h，以 MBEDTLS_CONFIG_FILE 选定该配置，将 TLS、X.509 和密码算法合入同一个静态归档。按 common/AI文档/第三方库接入规范.txt 存放匹配的头文件及归档后，再运行对应目标的 before。
 
@@ -82,11 +83,13 @@ Linux ARM 接入
 arm32 对应小端 ARMv7-A、VFPv3-D16 硬浮点 ABI（arm-linux-gnueabihf），归档为 tools/mbedtls/lib/arm/static/x86/libmbedtls.a。arm64 对应小端 AArch64 LP64（aarch64-linux-gnu），归档为同级 x64/libmbedtls.a。这里 x86、x64 是仓库目录的位宽标记。
 两份 mbedTLS 归档均使用仓内 3.6.8 源码、mbedtls_sdk_config.h、Release -O2 和 -fPIC 构建，可用于静态库与共享库。归档用 Zig 0.13.0 所带 Clang 18.1.6 编译，目标为 GNU/Linux glibc 2.17。ARM32 归档采用 32 位 time_t；若目标使用 _TIME_BITS=64、软浮点或其他 libc，须按该 ABI 重建 mbedTLS，并让 CEncodeDecode 使用匹配的头库。ARM32 设备缺少 NEON 时，系统加载器、C 和 C++ 运行库也须支持 VFPv3-D16；只调整业务编译选项不足以改变工具链预编译运行库的指令集。
 在仓库根目录执行以下命令。将 BIT 设为 arm32 或 arm64，并为各架构、链接方式分别指定空 SDK 和构建目录。
+    export XUEYELINGSHUANG="$PWD/"
     export BIT=arm32
     export CLOUD_REBUILD_SDK_ROOT="$PWD/sdk-linux-$BIT-lib"
     bash src/CEncodeDecode/scripts/before_CEncodeDecode.sh "$BIT" lib release same
     cmake -S src/CEncodeDecode/scripts -B "build-linux-$BIT-lib" -DBIT="$BIT" -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$CLOUD_REBUILD_SDK_ROOT"
     cmake --build "build-linux-$BIT-lib"
+    bash src/CEncodeDecode/scripts/after_CEncodeDecode.sh
 在相应 ARM Linux 上可使用本机编译器。在 x86 Linux 上使用对应的 GNU 交叉编译器，或给 CMake 显式传入 Linux 目标工具链文件。生成共享库时，在 before 和 DLLLIB 中将 lib 改成 dll，同时更换 SDK 和构建目录。静态调用方在 libCEncodeDecode.a 后链接同一 SDK 的 libmbedtls.a；动态调用方部署 libCEncodeDecode.so。使用 std::string 的接口需要库与业务的 C++ 标准库 ABI 一致。
 在 QEMU 的 Debian Linux 环境中，ARM32 和 ARM64 的 Release 静态库、共享库分别通过全部 10 组功能用例，注释示例在两种架构上的退出码均为 0。两种架构均缺少真机性能测试数据。
 

@@ -69,6 +69,7 @@ before 默认通过 --print-rely 接收实际选中的链接输入。只需其�
 五、在 before 中接收链接记录
 
 before 的开头固定为 librariesrely=()，紧接 :<<!EOF! 至 !EOF! 的完整 DllRelyTest 示例。必须保留整个示例，包括四个参数赋值、only 判断、CloudRebuild 调用和 project 记录。随后写真实项目依赖块，再写第三方复制、宿主工具查询与生成命令；最后一行统一回传。完整开头见《仓库使用说明.txt》第四节。
+封装库私有使用包内头、只需向 SDK 发布归档时，可传 --libraries-only，链接记录仍可用 --print-rely 取得。该模式仅更新 lib，不能与 --headers-only 或 --header-map 同用。
 需要链接发布的第三方库时，加 --print-rely 并用命令替换接收字符串。普通复制调用保持原有输出。下面是兼容 Bash 3 的写法，适用于单个或多个链接输入。
     thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
     records=$(bash "$thirdparty" --print-rely "$vendor" "$1" lib "$3" "$4") || exit 1

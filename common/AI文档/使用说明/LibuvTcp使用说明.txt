@@ -205,7 +205,9 @@ demo无参数演示host原始字节自连接，包括共同事件循环、通知
 
 第三方 libuv 的准备与复核
 
-业务只包含 LibuvTcp/LibuvTcpAPI.h。Windows 构建环境的 PATH 需要能直接找到 Git Bash 的 bash.exe，CloudRebuild 发布收尾时会调用它。version 调用 CloudRebuild 后，LibuvTcp 的 before 用 tools/thirdparty.sh 将上游头发布到当前 SDK 的 include/libuv，将选中的静态归档发布到 lib，并在末行回传归档基名。LibuvTcp 本身编成 DLL 或静态库时均用这套规则。直接使用上游类型的封装实现和白盒测试将 SDK/include/libuv 放在 SDK/include 之前，并从 SDK/include 引用 "libuv/uv.h"，让 uv.h 内部的 uv/*.h 也来自同一版本。
+业务工程包含 LibuvTcp/LibuvTcpAPI.h，编译时只需将 SDK/include 加入头文件搜索路径。回调交付的 uv_tcp_t* 可直接传回 post 或 close，当作借用的连接句柄即可，无须包含 uv.h 或读取结构体成员。判断原始建连失败是否适合重试可调用 LibuvTcp::hostIsRetryableConnectError(status)。仅传入运输层建连状态；配置错误即便数值相同也须按配置失败处理。宿主适配代码捕获异常且没有具体运输错误时，可用 LibuvTcp::hostUnknownError() 表示未知错误。
+使用 version 或 CloudRebuild 构建时，before 通过 tools/thirdparty.sh --libraries-only 选择与目标匹配的上游静态库，发布到 SDK/lib 并登记链接依赖。after 清理当前 SDK/include/libuv 中旧的 uv.h 和 uv/*.h。DLL 和静态封装采用相同的发布规则；静态链接业务程序时仍需使用匹配的上游归档和系统库。Windows 构建环境的 PATH 需能找到 Git Bash 的 bash.exe。
+封装实现及直接核对上游行为的白盒测试通过各自工程的私有包含路径使用 tools/libuv/include 下的配套头文件。业务构建只使用封装公开接口。
 
 交付目标
     Windows x86、x64 用 1.45.0。Release 读 windows/mt/static/<位宽>/libuv.lib，Debug 读 windows/mdd/static/<位宽>/libuvd.lib。Debug 使用 /MDd，Release 使用 /MT。Windows ARM、/MTd、/MD Release 暂无制品。
@@ -217,9 +219,9 @@ demo无参数演示host原始字节自连接，包括共同事件循环、通知
         "$CLOUD_REBUILD" LibuvTcp arm64 dll debug same
     生成 Release 时将 debug 换为 release，生成静态库时将 dll 换为 lib。交叉构建须导出 CMAKE_SYSTEM_NAME=Linux，并将 CMAKE_TOOLCHAIN_FILE 指向目标工具链。并行构建不同架构时，分别设置 CLOUD_REBUILD_SDK_ROOT，以免同名头文件和库互相覆盖。
     手工准备上游归档的示例如下。
-        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" libuv windows mdd static x64 debug
-        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" libuv arm static x86 release
-        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" libuv arm static x64 release
+        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" --libraries-only libuv windows mdd static x64 debug
+        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" --libraries-only libuv arm static x86 release
+        bash "$XUEYELINGSHUANG/tools/thirdparty.sh" --libraries-only libuv arm static x64 release
 
 上游来源与 SHA-256
     1.45.0 官方原包 https://dist.libuv.org/dist/v1.45.0/libuv-v1.45.0.tar.gz
@@ -229,9 +231,9 @@ demo无参数演示host原始字节自连接，包括共同事件循环、通知
     官方原包已核验发布签名。仓内包换用 XZ 压缩，解压后的 tar 字节与官方原包一致。LICENSE、LICENSE-extra 和 LICENSE-docs 保留上游原件。
 
 构建与头文件
-    1.45.0 Windows 的上游静态目标为 uv_a。按 Win32 或 x64 生成工程，Release 取 /MT。Debug 按上游 CMakeLists.txt 的公共及 Windows 源列表（37 个 C 文件）使用 MSVC v120、/MDd、/Od、/Z7、_WIN32_WINNT=0x0602、WIN32_LEAN_AND_MEAN、_CRT_SECURE_NO_WARNINGS 和 _DEBUG，包含源码的 include 和 src，归档目标名设为 libuvd。调试符号在对象内。若编写直接调用 uv_* 的独立 MSVC 命令行程序，除所选归档外，还需链接上游要求的 psapi、user32、advapi32、iphlpapi、userenv、ws2_32、dbghelp、ole32 和 uuid 系统库。编译应用时保持架构、CRT 和导入库一致。
+    1.45.0 Windows 的上游静态目标为 uv_a。按 Win32 或 x64 生成工程，Release 取 /MT。Debug 按上游 CMakeLists.txt 的公共及 Windows 源列表（37 个 C 文件）使用 MSVC v120、/MDd、/Od、/Z7、_WIN32_WINNT=0x0602、WIN32_LEAN_AND_MEAN、_CRT_SECURE_NO_WARNINGS 和 _DEBUG，包含源码的 include 和 src，归档目标名设为 libuvd。调试符号在对象内。若编写直接调用 uv_* 的独立 MSVC 命令行程序，除所选归档外，还需链接上游要求的 psapi、user32、advapi32、iphlpapi、userenv、ws2_32、dbghelp、shell32、ole32 和 uuid 系统库。编译应用时保持架构、CRT 和导入库一致。
     Linux Intel 归档由 GCC 7.5.0 构建，上游 CMake 静态目标 uv_a，x86、x64 分别使用 -m32、-m64。完整的原始构建命令未留档。
     Linux ARM 归档使用仓内源码及上游 CMake 目标 uv_a，以 CMake 3.31.6、Ninja 和 Zig 0.13.0 构建。选择 Release，启用 CMAKE_POSITION_INDEPENDENT_CODE，关闭 LIBUV_BUILD_SHARED、BUILD_TESTING、LIBUV_BUILD_TESTS 和 LIBUV_BUILD_BENCH，并用 -ffile-prefix-map 将构建目录映射到 .。
     ARM32 选 Linux/armv7，编译参数 -target arm-linux-gnueabihf.2.17 -mcpu=cortex_a8-neon-vfp3-vfp4-vfp3sp-d32+vfp3d16。适用于小端 ARMv7-A、VFPv3-D16、硬浮点调用约定的 glibc 系统，无需 NEON。该包的 SHA-256 为 b5ec7151f8d06da662b21e1d7e77605cb030558bf14cb885dc47310ca6ec738c。
     ARM64 选 Linux/aarch64，编译参数 -target aarch64-linux-gnu.2.17，适用于小端 AArch64 的 glibc 系统。该包的 SHA-256 为 ccb299770858a7e55bb920cc1b026d227d35031932729f2201857def6909ed04。两种目标都应使用与应用匹配的 C++ 工具链重编封装及其 C++ 依赖。ARM32 软浮点、ARMv6 以及 musl 系统需要另备匹配的归档和工具链。
-    所有已交付目标共用上游 include 的 14 个头。手工发布与 before 发布的头文件清单和内容一致。在同一 SDK 内切换目标时会清除残留头。Linux ARM32、ARM64 两份归档各有 35 个对象，已逐一核对架构。两种架构已交叉链接 LibuvTcpTest 以及使用公开 API 的客户端。Linux 上的 64 位原子操作由构建时试链接确定是否需要额外链接 libatomic。自行用归档路径链接静态 SDK 时，若工具链要求 libatomic，将 -latomic 放在使用它的归档之后。各平台的运行验证范围见 LibuvTcpTest.h。
+    所有已交付目标共用 tools/libuv/include 的 14 个上游头文件。业务 SDK 只发布封装头文件和目标链接库。Linux ARM32、ARM64 两份归档各有 35 个对象，已逐一核对架构。两种架构已交叉链接 LibuvTcpTest 以及使用公开 API 的客户端。Linux 上的 64 位原子操作由构建时试链接确定是否需要额外链接 libatomic。自行用归档路径链接静态 SDK 时，若工具链要求 libatomic，将 -latomic 放在使用它的归档之后。各平台的运行验证范围见 LibuvTcpTest.h。
