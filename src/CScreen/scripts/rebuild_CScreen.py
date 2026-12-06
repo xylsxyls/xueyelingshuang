@@ -54,49 +54,40 @@ class ConsoleColor():
     Yellow = 14
     White = 15
 
-class Coord(ctypes.Structure):
-    _fields_ = [('X', ctypes.c_short), ('Y', ctypes.c_short)]
-
-class SmallRect(ctypes.Structure):
-    _fields_ = [('Left', ctypes.c_short),
-               ('Top', ctypes.c_short),
-               ('Right', ctypes.c_short),
-               ('Bottom', ctypes.c_short),
-              ]
-
-class ConsoleScreenBufferInfo(ctypes.Structure):
-    _fields_ = [('dwSize', Coord),
-               ('dwCursorPosition', Coord),
-               ('wAttributes', ctypes.c_uint),
-               ('srWindow', SmallRect),
-               ('dwMaximumWindowSize', Coord),
-              ]
-
 class Win32API():
-    '''Some native methods for python calling'''
-    StdOutputHandle = -11
-    ConsoleOutputHandle = None
-    DefaultColor = None
+    """Emit color as part of the log stream; nested builds never share console cursor state."""
+    ColorEnabled = None
+    Colors = [30, 34, 32, 36, 31, 35, 33, 37, 90, 94, 92, 96, 91, 95, 93, 97]
+
+    @staticmethod
+    def SupportsColor():
+        if Win32API.ColorEnabled is not None:
+            return Win32API.ColorEnabled
+        enabled = False
+        configured = os.environ.get('CLOUD_REBUILD_COLOR')
+        if 'NO_COLOR' not in os.environ and os.environ.get('TERM') != 'dumb':
+            if configured is not None:
+                enabled = configured == '1'
+            elif sys.stdout.isatty():
+                import msvcrt
+                mode = ctypes.c_ulong()
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdout.fileno()))
+                kernel = ctypes.windll.kernel32
+                enabled = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)) and
+                               kernel.SetConsoleMode(handle, mode.value | 4))
+        Win32API.ColorEnabled = enabled
+        return enabled
 
     @staticmethod
     def SetConsoleColor(color):
-        '''Change the text color on console window'''
-        if not Win32API.DefaultColor:
-            if not Win32API.ConsoleOutputHandle:
-                Win32API.ConsoleOutputHandle = ctypes.windll.kernel32.GetStdHandle(Win32API.StdOutputHandle)
-            bufferInfo = ConsoleScreenBufferInfo()
-            ctypes.windll.kernel32.GetConsoleScreenBufferInfo(Win32API.ConsoleOutputHandle, ctypes.byref(bufferInfo))
-            Win32API.DefaultColor = int(bufferInfo.wAttributes & 0xFF)
-        if IsPy3:
-            sys.stdout.flush() # need flush stdout in python 3
-        ctypes.windll.kernel32.SetConsoleTextAttribute(Win32API.ConsoleOutputHandle, color)
+        if Win32API.SupportsColor() and 0 <= color < len(Win32API.Colors):
+            sys.stdout.write('\x1b[' + str(Win32API.Colors[color]) + 'm')
 
     @staticmethod
     def ResetConsoleColor():
-        '''Reset the default text color on console window'''
-        if IsPy3:
-            sys.stdout.flush() # need flush stdout in python 3
-        ctypes.windll.kernel32.SetConsoleTextAttribute(Win32API.ConsoleOutputHandle, Win32API.DefaultColor)
+        if Win32API.SupportsColor():
+            sys.stdout.write('\x1b[0m')
+        sys.stdout.flush()
 
 class Logger():
     LogFile = '@AutomationLog.txt'
@@ -119,6 +110,8 @@ class Logger():
                 sys.stdout.write(str(type(e)) + ' can\'t print the log!\n')
             if isValidColor:
                 Win32API.ResetConsoleColor()
+            else:
+                sys.stdout.flush()
         if not writeToFile:
             return
         if IsPy3:
