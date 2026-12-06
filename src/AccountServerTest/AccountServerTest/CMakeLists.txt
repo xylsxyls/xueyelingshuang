@@ -158,7 +158,7 @@ add_executable(AccountServerTest ${account_test_sources}
 set_target_properties(AccountServerTest PROPERTIES OUTPUT_NAME "AccountServerTest${PROJECT_VERSION}" OUTPUT_NAME_DEBUG "AccountServerTestd${PROJECT_VERSION}" DEBUG_POSTFIX "")
 target_include_directories(AccountServerTest PRIVATE "${SDK_ROOT}/include"
     "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls"
-    "${SDK_ROOT}/include/mysql-connector-cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
 target_compile_definitions(AccountServerTest PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
 target_compile_options(AccountServerTest PRIVATE "$<$<CONFIG:Release>:-g>")
 set(account_libraries)

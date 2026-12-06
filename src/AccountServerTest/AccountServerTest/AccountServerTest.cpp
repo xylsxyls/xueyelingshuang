@@ -1,4 +1,5 @@
 ﻿#include "AccountTestPlatform.h"
+#include "MysqlCpp/MysqlCppAPI.h"
 #ifdef _MSC_VER
 #pragma execution_character_set("utf-8")
 #endif
@@ -38,6 +39,7 @@
 static volatile sig_atomic_t g_accountCancel = 0;
 static std::chrono::steady_clock::time_point g_accountDeadline;
 static const std::map<int32_t, AccountTestEntry> g_accountTests = {
+    {131, {131, "状态查询已提交快照、时钟与撤权可见性", &AccountDatabaseTestCases::committedState, false, 60000, nullptr}},
     {130, {130, "统一十万轮密码注册登录与重置", &AccountDatabaseTestCases::passwordPolicy, false, 60000, nullptr}},
     {1, {1, "Crypto and isolated MySQL schema", &AccountDatabaseTestCases::cryptoAndSchema, false, 60000, nullptr}},
     {2, {2, "Registration and persistent account", &AccountDatabaseTestCases::registration, false, 60000, nullptr}},
@@ -378,6 +380,7 @@ int main(int argc, char** argv)
             port.find_first_not_of("0123456789") != std::string::npos || std::stoi(port) <= 0 || std::stoi(port) > 65535 ||
             std::stoi(port) == 3306 || mysql.readIni("User", "MySQL").empty())
             throw std::runtime_error("isolated loopback MySQL on non-production port required");
+        if (!MysqlCpp::initializeDriver()) throw std::runtime_error("cannot initialize MySQL driver");
         report = AccountTestPlatform::createObservedOutputFile(options["--report"].c_str());
         if (report == -1) return 3;
         uint64_t offset = 0;

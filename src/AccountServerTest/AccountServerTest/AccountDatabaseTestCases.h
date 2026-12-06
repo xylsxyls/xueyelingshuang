@@ -19,6 +19,11 @@ public:
     */
     static void sqlCost(const std::string& path);
 
+    /** 用独立写连接验证状态快照看不到未提交撤权，提交后按持久时间和授权判定
+    @param [in] path 本例独占的数据库配置
+    */
+    static void committedState(const std::string& path);
+
     /** 刷新故障回滚及预热语句的断连重建
     @param [in] path 本例随机MySQL配置
     */

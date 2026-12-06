@@ -91,7 +91,18 @@ void AccountDatabaseTestCases::providers(const std::string& path)
     provider.version = 1;
     provider.context = &captured;
     provider.sendSms = &CaptureAccountTestSms;
-    const std::string challenge = database.sendSms("+8613800000001", 2, shared.m_token, app, 201, 1002, provider);
+    std::atomic<bool> providerActive(false);
+    std::string challenge;
+    {
+        AccountProviderPermit first(providerActive);
+        CheckAccount(first.acquired(), "first provider permit");
+        challenge = database.sendSms("+8613800000001", 2, shared.m_token, app, 201, 1002, provider, &first);
+        AccountProviderPermit second(providerActive);
+        CheckAccount(!first.acquired() && second.acquired(), "SMS callback did not return its permit");
+        first.release();
+        AccountProviderPermit concurrent(providerActive);
+        CheckAccount(!concurrent.acquired(), "returned permit released another provider call");
+    }
     CheckAccount(database.status() == ACCOUNT_OK && challenge.size() == 32 && captured.size() == 6, "phone challenge dispatch");
     const AccountIdentity bound = VerifiedAccount(database.verifySms(challenge, captured, shared.m_token, true, app, 201, 1003));
     CheckAccount(bound.m_userId == shared.m_userId && bound.m_phone == "+8613800000001" && bound.m_token.empty(), "phone bind ownership");
@@ -206,6 +217,54 @@ void AccountDatabaseTestCases::sqlCost(const std::string& path)
         "optimized refresh changed identity/generation or retained token");
     CheckAccount(AccountNetworkFixture::write(path + ".sql-cost.csv", report.str()), "write SQL cost report");
     CheckAccount(prepares <= 40, "repeated state queries recompiled avoidable parameterless statements");
+}
+
+void AccountDatabaseTestCases::committedState(const std::string& path)
+{
+    AccountDatabase database(path, true);
+    const NetInterfaceOrigin desktop = origin(1, 0x75);
+    const AccountIdentity user = VerifiedAccount(database.registerPassword("snapshot_user", "test-password-123", desktop, 101, 1000));
+    MysqlCpp writer;
+    OpenAccountInspector(path, writer);
+    bool snapshotIsolation = false;
+    {
+        const auto isolation = writer.query(writer.prepare("SELECT @@session.transaction_isolation"), false);
+        CheckAccount(isolation && isolation->isValid() && isolation->next(), "inspect isolation mode");
+        const std::string mode = isolation->getString(0);
+        snapshotIsolation = mode == "REPEATABLE-READ" || mode == "READ-COMMITTED";
+    }
+    const auto clock = writer.prepare("UPDATE account_meta SET value=1001 WHERE `key`='last_utc'");
+    const auto revoke = writer.prepare("UPDATE account_users SET enabled=0 WHERE login='snapshot_user'");
+    CheckAccount(clock && revoke && clock->isValid() && revoke->isValid(), "prepare independent writer");
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        CheckAccount(writer.beginTransaction() && writer.executeUpdate(clock, false).m_affectedRows == 1 &&
+            writer.executeUpdate(revoke, false).m_affectedRows == 1, "stage uncommitted clock and revocation");
+        if (snapshotIsolation)
+        {
+            CheckAccount(VerifiedAccount(database.state(user.m_token, desktop, 101, 1000)).m_userId == user.m_userId &&
+                database.state(user.m_token, desktop, 101, 1000, true).m_result == ACCOUNT_VIP_REQUIRED,
+                "reader waited for writer or observed uncommitted data");
+        }
+        else
+        {
+            CheckAccount(database.state(user.m_token, desktop, 101, 1000).m_result == ACCOUNT_BUSY,
+                "reader skipped the required clock lock in this isolation mode");
+        }
+        if (pass == 0)
+        {
+            CheckAccount(writer.rollback() &&
+                VerifiedAccount(database.state(user.m_token, desktop, 101, 1000)).m_userId == user.m_userId,
+                "rolled back revocation leaked");
+        }
+        else
+        {
+            CheckAccount(writer.commit(), "commit clock and revocation");
+        }
+    }
+    CheckAccount(database.state(user.m_token, desktop, 101, 1000).m_result == ACCOUNT_CLOCK_ERROR &&
+        database.state(user.m_token, desktop, 101, 1001).m_result == ACCOUNT_UNAUTHORIZED,
+        "committed clock or revocation missed");
 }
 
 void AccountDatabaseTestCases::refreshFailure(const std::string& path)
