@@ -147,12 +147,15 @@ async function main() {
         const authenticated = await wait(first.ready, 10000, 'actual AccountServer registration');
         assert.equal(Number(authenticated[2]), first.child.pid);
         assert(fs.statSync(database).size > 0);
-        const previous = Number(authenticated[1]);
+        const previous = BigInt(authenticated[1]);
+        assert.ok(previous > 0n && previous <= 0xffffffffffffffffn, 'Invalid first service identity');
         const stopped = await stop(first, 'account-first');
         assert.ok(stopped.stdout.includes('ACCOUNT_STOPPED'));
         const second = start(args['--account'], options, /^ACCOUNT_READY endpoint=(\d+) pid=(\d+)\r?$/m, 'account-second');
         const replaced = await wait(second.ready, 10000, 'AccountServer reopen and register');
-        assert(Number(replaced[1]) > previous, 'new service reused old gateway endpoint');
+        const current = BigInt(replaced[1]);
+        assert.ok(current > 0n && current <= 0xffffffffffffffffn && current !== previous,
+            'new service reused old gateway endpoint');
         assert.equal(Number(replaced[2]), second.child.pid);
         assert.equal(cancelled, false);
         await stop(second, 'account-second');

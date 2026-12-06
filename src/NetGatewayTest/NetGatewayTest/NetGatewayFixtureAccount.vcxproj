@@ -220,6 +220,7 @@
     <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetInterface.cpp" />
     <ClCompile Include="$(NetGatewayFixtureGeneratedDir)/NetServerEnrollment.cpp" />
     <ClCompile Include="../../AccountServer/AccountServer/AccountServerState.cpp" />
+    <ClCompile Include="../../AccountServer/AccountServer/AccountServerExecution.cpp" />
     <ClCompile Include="../../AccountServer/AccountServer/AccountFrameTask.cpp" />
     <ClCompile Include="../../AccountServer/AccountServer/AccountDatabaseTask.cpp" />
     <ClCompile Include="../../AccountServer/AccountServer/AccountNetworkTask.cpp" />
