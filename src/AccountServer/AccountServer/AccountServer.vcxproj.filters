@@ -24,4 +24,34 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountServerExecution.h" />
+    <ClCompile Include="AccountServerExecution.cpp" />
+    <ClInclude Include="AccountServerState.h" />
+    <ClCompile Include="AccountServerState.cpp" />
+    <ClInclude Include="AccountFrameTask.h" />
+    <ClInclude Include="AccountDatabaseTask.h" />
+    <ClCompile Include="AccountFrameTask.cpp" />
+    <ClCompile Include="AccountDatabaseTask.cpp" />
+    <ClInclude Include="AccountNetworkTask.h" />
+    <ClCompile Include="AccountNetworkTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountSql.cpp" />
+    <ClCompile Include="AccountCrypto.cpp" />
+    <ClCompile Include="AccountDatabaseTypes.cpp" />
+    <ClCompile Include="AccountDatabase.cpp" />
+    <ClCompile Include="AccountDatabaseOrders.cpp" />
+    <ClCompile Include="AccountDatabaseProviders.cpp" />
+    <ClCompile Include="AccountService.cpp" />
+    <ClCompile Include="AccountServiceC.cpp" />
+    <ClInclude Include="AccountCrypto.h" />
+    <ClInclude Include="AccountDatabase.h" />
+    <ClInclude Include="AccountDatabaseTypes.h" />
+    <ClInclude Include="AccountService.h" />
+    <ClInclude Include="AccountServiceAPI.h" />
+    <ClInclude Include="AccountServiceTypes.h" />
+    <ClInclude Include="AccountSql.h" />
+    <ClInclude Include="AccountSqlContext.h" />
+  </ItemGroup>
 </Project>

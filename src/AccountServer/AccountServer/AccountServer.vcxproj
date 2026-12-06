@@ -165,7 +165,97 @@
   <ItemGroup>
     <ClCompile Include="AccountServer.cpp" />
   </ItemGroup>
+  <PropertyGroup>
+    <StandaloneScope>account-server</StandaloneScope>
+    <StandaloneAutoPrepareDependencies>false</StandaloneAutoPrepareDependencies>
+  </PropertyGroup>
+  <PropertyGroup>
+    <StandaloneNeedsNetWork>false</StandaloneNeedsNetWork>
+  </PropertyGroup>
+  <PropertyGroup>
+    <StandaloneStatic Condition="'$(Configuration)'=='Release'">true</StandaloneStatic>
+    <StandaloneStatic Condition="'$(Configuration)'=='Debug'">false</StandaloneStatic>
+    <StandaloneRepoRoot>$(ProjectDir)..\..\..\</StandaloneRepoRoot>
+    <PreparedSdkRoot Condition="'$(PreparedSdkRoot)'==''">$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneBits Condition="'$(Platform)'=='x64'">64</StandaloneBits>
+    <StandaloneBits Condition="'$(Platform)'=='Win32'">32</StandaloneBits>
+    <StandaloneZstdName>zstd$(StandaloneSuffix).lib</StandaloneZstdName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir);$(StandaloneHeaderDir)mysql-connector-cpp;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountServerExecution.h" />
+    <ClCompile Include="AccountServerExecution.cpp" />
+    <ClInclude Include="AccountServerState.h" />
+    <ClCompile Include="AccountServerState.cpp" />
+    <ClInclude Include="AccountFrameTask.h" />
+    <ClInclude Include="AccountDatabaseTask.h" />
+    <ClCompile Include="AccountFrameTask.cpp" />
+    <ClCompile Include="AccountDatabaseTask.cpp" />
+    <ClInclude Include="AccountNetworkTask.h" />
+    <ClCompile Include="AccountNetworkTask.cpp" />
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir);$(ProjectDir)..\..\NetServerManager\NetServerManager\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountSql.cpp" />
+    <ClCompile Include="AccountCrypto.cpp" />
+    <ClCompile Include="AccountDatabaseTypes.cpp" />
+    <ClCompile Include="AccountDatabase.cpp" />
+    <ClCompile Include="AccountDatabaseOrders.cpp" />
+    <ClCompile Include="AccountDatabaseProviders.cpp" />
+    <ClCompile Include="AccountService.cpp" />
+    <ClCompile Include="AccountServiceC.cpp" />
+    <ClInclude Include="AccountCrypto.h" />
+    <ClInclude Include="AccountDatabase.h" />
+    <ClInclude Include="AccountDatabaseTypes.h" />
+    <ClInclude Include="AccountService.h" />
+    <ClInclude Include="AccountServiceAPI.h" />
+    <ClInclude Include="AccountServiceTypes.h" />
+    <ClInclude Include="AccountSql.h" />
+    <ClInclude Include="AccountSqlContext.h" />
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile Condition="'$(Configuration)'=='Release'"><PreprocessorDefinitions>STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <Link><AdditionalDependencies>MysqlCpp$(StandaloneSuffix).lib;Cini$(StandaloneSuffix).lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckAccountServerDependencies" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(Configuration)'=='Debug' and (!Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).dll') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).dll'))" Text="Missing matching Debug DLL SDK. Run version_debug.sh before building." />
+    <Error Condition="!Exists('$(StandaloneLibraryDir)libmysql.dll')" Text="Missing MySQL client runtime. Run the matching version script before building." />
+    <ItemGroup><AccountPreparedLibrary Include="CStringManager;CSystem;Semaphore;SharedMemory;CTaskThreadManager;Compress;CorrespondParam;ProcessWork;CDump;NetChannel;NetInterface;Variant;ProtoMessageManager;CEncodeDecode;NetSender" /></ItemGroup>
+    <Error Condition="!Exists('$(StandaloneLibraryDir)%(AccountPreparedLibrary.Identity)$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)$(StandaloneZstdName)')" Text="Missing prepared dependency %(AccountPreparedLibrary.Identity). Run the matching version script before building; VS does not build dependencies." />
+    <Error Condition="!Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)Cini$(StandaloneSuffix).lib')" Text="Missing AccountServer storage dependencies. Run the matching version script before building this application." />
+  </Target>
+  <Target Name="CopyAccountServerRuntime" AfterTargets="Build">
+    <ItemGroup>
+      <AccountServerRuntime Include="$(StandaloneLibraryDir)libmysql.dll" />
+      <AccountServerRuntime Include="$(StandaloneLibraryDir)*.dll" Exclude="$(StandaloneLibraryDir)libmysql.dll" Condition="'$(Configuration)'=='Debug'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(AccountServerRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
