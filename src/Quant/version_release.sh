@@ -1,5 +1,5 @@
 set -e
-bit="${1:-64}"
+bit="${1:-32}"
 "$CLOUD_REBUILD" NetSender "$bit" dll release same
 "$CLOUD_REBUILD" ScreenScript "$bit" dll release same
 "$CLOUD_REBUILD" CKeyboard "$bit" dll release only
