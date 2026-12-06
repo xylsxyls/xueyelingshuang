@@ -92,7 +92,7 @@ std::string AccountDatabase::createAutomaticUser(const AccountAutomaticUser& can
 }
 
 std::string AccountDatabase::sendSms(const std::string& phone, uint32_t purpose, const std::string& token, const NetInterfaceOrigin& origin,
-                                     uint32_t product, int64_t utc, const AccountProviderOptions& provider)
+                                     uint32_t product, int64_t utc, const AccountProviderOptions& provider, AccountProviderPermit* permit)
 {
     beginOperation();
     if (!m_database.good())
@@ -212,6 +212,7 @@ std::string AccountDatabase::sendSms(const std::string& phone, uint32_t purpose,
     // used=2为不可验证的发送预留。失败/取消/进程退出保留计数，不能回滚已经或可能发出的短信。
     checkCancellation();
     const int32_t sent = m_database.good() ? provider.sendSms(provider.context, phone.c_str(), code.c_str(), 300) : m_database.m_result;
+    if (permit != nullptr) permit->release();
     NetInterface::wipe(reinterpret_cast<uint8_t*>(&code[0]), static_cast<uint32_t>(code.size()));
     checkCancellation();
     if (sent != ACCOUNT_OK || !m_database.good())

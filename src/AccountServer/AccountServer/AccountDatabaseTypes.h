@@ -2,6 +2,46 @@
 #include "AccountServiceTypes.h"
 #include "NetInterface/NetInterfaceAPI.h"
 #include <string>
+#include <atomic>
+
+// 非阻塞借用提供商许可；即使渠道回调抛出，离开作用域也归还许可。
+class AccountProviderPermit
+{
+  public:
+    /** 尝试消费一个许可，不等其他渠道调用结束
+    @param [in,out] active 工作线程共享的渠道调用标志
+    */
+    explicit AccountProviderPermit(std::atomic<bool>& active);
+
+    /** 仅归还本对象实际取得的许可
+    */
+    ~AccountProviderPermit();
+
+    /** 是否可以调用共享提供商context
+    @return 已取得独占调用许可
+    */
+    bool acquired() const;
+
+    /** 渠道调用结束即归还许可，可重复调用
+    */
+    void release();
+
+  private:
+    /** 禁止复制许可的归还责任
+    @param [in] other 不可复制对象
+    */
+    AccountProviderPermit(const AccountProviderPermit& other);
+
+    /** 禁止转移在途回调许可
+    @param [in] other 不可复制对象
+    @return 不可调用
+    */
+    AccountProviderPermit& operator=(const AccountProviderPermit& other);
+
+  private:
+    // 非空表示成功取得许可；共享预算存活至所有worker退出。
+    std::atomic<bool>* m_active;
+};
 
 struct AccountIdentity
 {

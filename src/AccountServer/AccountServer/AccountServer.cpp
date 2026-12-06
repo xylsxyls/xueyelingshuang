@@ -1,4 +1,5 @@
 ﻿#include "AccountServer.h"
+#include "MysqlCpp/MysqlCppAPI.h"
 #include "AccountDatabaseTask.h"
 #include "AccountNetworkTask.h"
 #include "AccountServerExecution.h"
@@ -304,6 +305,12 @@ int32_t main(int32_t argc, char** argv)
         {
             std::fputs("invalid account service configuration; use --help\n", stderr);
             return 2;
+        }
+        // 先在主线程取得驱动，数据库工作线程随后各自建立连接。
+        if (!MysqlCpp::initializeDriver())
+        {
+            std::fputs("cannot initialize MySQL driver\n", stderr);
+            return 1;
         }
         if (initializeOnly)
         {

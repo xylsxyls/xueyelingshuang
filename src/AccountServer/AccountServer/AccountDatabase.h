@@ -138,10 +138,11 @@ class AccountDatabase
     @param [in] product 产品
     @param [in] utc 服务端时间
     @param [in] provider 已配置服务端发送器
+    @param [in,out] permit 服务入口已取得的共享渠道许可，独占发送器可省略
     @return 成功32字符挑战号，否则空；status说明结果
     */
     std::string sendSms(const std::string& phone, uint32_t purpose, const std::string& token, const NetInterfaceOrigin& origin,
-                        uint32_t product, int64_t utc, const AccountProviderOptions& provider);
+                        uint32_t product, int64_t utc, const AccountProviderOptions& provider, AccountProviderPermit* permit = nullptr);
 
     /** 验证一次手机挑战，自动建账号或绑定当前账号，事务内消费挑战
     @param [in] challenge 服务端发放号
@@ -265,6 +266,18 @@ class AccountDatabase
     */
     AccountIdentity identity(const std::string& token, const NetInterfaceOrigin& origin, uint32_t product, int64_t utc);
 
+    /** 从同一数据库快照读取会话和权益，无匹配身份时返回空结果，SQL错误记录在连接上下文
+    @param [in] token 已校验格式的令牌
+    @param [in] origin 可信来源
+    @param [in] product 产品标识
+    @param [in] utc 查询时刻
+    @param [in] deviceSlot 已校验的设备槽
+    @param [in] currentSecond 是否要求数据库已提交的时间恰好等于查询时刻
+    @return 当前产品和设备的身份
+    */
+    AccountIdentity lookupIdentity(const std::string& token, const NetInterfaceOrigin& origin,
+        uint32_t product, int64_t utc, int32_t deviceSlot, bool currentSecond);
+
     /** 当前事务内原子替换一个名额并返回新token
     @param [in] user 账号ID
     @param [in] origin 来源
@@ -357,8 +370,10 @@ class AccountDatabase
     // 每个连接独立250至2000毫秒退避
     uint32_t m_recoveryDelay;
     bool m_mathEnabled;
-    // 在线服务获取事务锁后刷新UTC，直接数据库用例保留可控时钟
+    // 在线服务按实时时钟校验，直接数据库用例保留可控时钟
     bool m_realtimeClock;
+    // 仅在当前连接使用已提交的一致读时采用单语句状态查询。
+    bool m_snapshotReads;
     // 最多64项产品覆盖；全局关闭优先
     std::map<uint32_t, bool> m_mathProducts;
 };

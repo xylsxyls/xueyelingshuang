@@ -22,3 +22,32 @@ m_expires(0),
 m_fulfilledUntil(0)
 {
 }
+
+AccountProviderPermit::AccountProviderPermit(std::atomic<bool>& active) :
+m_active(nullptr)
+{
+    bool expected = false;
+    if (active.compare_exchange_strong(expected, true, std::memory_order_acquire))
+    {
+        m_active = &active;
+    }
+}
+
+AccountProviderPermit::~AccountProviderPermit()
+{
+    release();
+}
+
+void AccountProviderPermit::release()
+{
+    if (m_active != nullptr)
+    {
+        m_active->store(false, std::memory_order_release);
+        m_active = nullptr;
+    }
+}
+
+bool AccountProviderPermit::acquired() const
+{
+    return m_active != nullptr;
+}

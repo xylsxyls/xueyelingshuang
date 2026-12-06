@@ -13,7 +13,8 @@ m_initialResult(ACCOUNT_OK),
 m_nextRecovery(0),
 m_recoveryDelay(250),
 m_mathEnabled(mathEnabled),
-m_realtimeClock(false)
+m_realtimeClock(false),
+m_snapshotReads(false)
 {
     const bool absolute = !path.empty() && (path[0] == '/' || (path.size() > 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\') &&
                                                                ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))));
@@ -55,7 +56,8 @@ m_realtimeClock(false)
     options.m_autoCommit = true;
     options.m_autoReconnect = false;
     options.m_connectTimeoutSeconds = 2;
-    options.m_readTimeoutSeconds = 2;
+    // 预留服务端返回两秒行锁超时的时间，避免客户端先断开健康连接。
+    options.m_readTimeoutSeconds = 4;
     options.m_writeTimeoutSeconds = 2;
     m_connectionOptions = options;
     m_connectionOptions.m_dbName = name;
@@ -106,12 +108,17 @@ void AccountDatabase::configureConnection(bool startup)
 {
     AccountSql::run(m_database, "SET NAMES utf8mb4;SET SESSION sql_mode='STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION';SET SESSION innodb_lock_wait_timeout=2");
     {
-        AccountSql durable(m_database, "SELECT @@global.innodb_flush_log_at_trx_commit");
+        AccountSql durable(m_database, "SELECT @@global.innodb_flush_log_at_trx_commit,@@session.transaction_isolation");
         if (!durable.step())
         {
             m_database.fail(ACCOUNT_STORAGE_FAILED);
         }
-        else if (durable.integer(0) != 1)
+        else
+        {
+            const std::string isolation = durable.text(1);
+            m_snapshotReads = isolation == "REPEATABLE-READ" || isolation == "READ-COMMITTED";
+        }
+        if (m_database.good() && durable.integer(0) != 1)
         {
             if (!startup)
             {
@@ -486,7 +493,11 @@ void AccountDatabase::checkProduct(uint32_t product)
     }
 }
 
-int32_t AccountDatabase::slot(const NetInterfaceOrigin& origin)
+/** 将可信来源映射到设备槽
+@param [in] origin 网关提供的来源
+@return 电脑或移动设备槽，0表示无效
+*/
+static int32_t AccountDeviceSlot(const NetInterfaceOrigin& origin)
 {
     uint8_t combined = 0;
     for (uint32_t index = 0; index < 16; ++index)
@@ -495,10 +506,16 @@ int32_t AccountDatabase::slot(const NetInterfaceOrigin& origin)
     }
     if (origin.m_endpoint == 0 || origin.m_platform < 1 || origin.m_platform > 3 || combined == 0)
     {
-        m_database.fail(ACCOUNT_UNAUTHORIZED);
         return 0;
     }
     return origin.m_platform == 1 ? 1 : 2;
+}
+
+int32_t AccountDatabase::slot(const NetInterfaceOrigin& origin)
+{
+    const int32_t value = AccountDeviceSlot(origin);
+    if (value == 0) m_database.fail(ACCOUNT_UNAUTHORIZED);
+    return value;
 }
 
 std::string AccountDatabase::device(const NetInterfaceOrigin& origin)
@@ -581,11 +598,24 @@ AccountIdentity AccountDatabase::identity(const std::string& token, const NetInt
         m_database.fail(ACCOUNT_UNAUTHORIZED);
         return finishIdentity(AccountIdentity());
     }
-    AccountSql query(m_database,
-                     "SELECT u.user_id,u.login,coalesce(u.phone,''),s.generation,t.expires_utc,coalesce(v.until_utc,0),coalesce(v.level,0),"
-                     "s.device,s.slot,u.password_change_required FROM account_session_tokens t JOIN account_sessions s ON s.user_id=t.user_id AND s.slot=t.slot AND s.product=t.product "
-                     "JOIN account_users u ON u.user_id=s.user_id LEFT JOIN account_vip v ON v.user_id=s.user_id AND v.product=? "
-                     "WHERE t.token_hash=? AND t.generation=s.generation AND s.expires_utc>? AND t.product=? AND u.enabled=1");
+    if (!m_database.good()) return finishIdentity(AccountIdentity());
+    const AccountIdentity result = lookupIdentity(token, origin, product, utc, deviceSlot, false);
+    if (result.m_userId.empty()) m_database.fail(ACCOUNT_UNAUTHORIZED);
+    return finishIdentity(result);
+}
+
+static const char AccountIdentityQuery[] =
+    "SELECT u.user_id,u.login,coalesce(u.phone,''),s.generation,t.expires_utc,coalesce(v.until_utc,0),coalesce(v.level,0),"
+    "s.device,s.slot,u.password_change_required FROM account_session_tokens t JOIN account_sessions s ON s.user_id=t.user_id AND s.slot=t.slot AND s.product=t.product "
+    "JOIN account_users u ON u.user_id=s.user_id LEFT JOIN account_vip v ON v.user_id=s.user_id AND v.product=? "
+    "WHERE t.token_hash=? AND t.generation=s.generation AND s.expires_utc>? AND t.product=? AND u.enabled=1";
+static const std::string AccountCurrentIdentityQuery = std::string(AccountIdentityQuery) +
+    " AND (SELECT value FROM account_meta WHERE `key`='last_utc')=?";
+
+AccountIdentity AccountDatabase::lookupIdentity(const std::string& token, const NetInterfaceOrigin& origin,
+    uint32_t product, int64_t utc, int32_t deviceSlot, bool currentSecond)
+{
+    AccountSql query(m_database, currentSecond ? AccountCurrentIdentityQuery.c_str() : AccountIdentityQuery);
     query.integer(1, product);
     const std::string digest = AccountCrypto::digest(token);
     if (digest.size() != 64)
@@ -596,10 +626,10 @@ AccountIdentity AccountDatabase::identity(const std::string& token, const NetInt
     query.text(2, digest);
     query.integer(3, utc);
     query.integer(4, product);
+    if (currentSecond) query.integer(5, utc);
     if (!query.step() || query.integer(4) <= utc || query.integer(8) != deviceSlot || query.text(7) != device(origin))
     {
-        m_database.fail(ACCOUNT_UNAUTHORIZED);
-        return finishIdentity(AccountIdentity());
+        return AccountIdentity();
     }
     AccountIdentity result = {};
     result.m_userId = query.text(0);
@@ -804,6 +834,23 @@ AccountIdentity AccountDatabase::state(const std::string& token, const NetInterf
         return finishIdentity(AccountIdentity());
     }
 
+    // 单条自动提交查询从同一InnoDB快照核对已提交的秒、会话和本产品权益。
+    const int64_t sample = m_realtimeClock ? static_cast<int64_t>(std::time(nullptr)) : utc;
+    const int32_t deviceSlot = AccountDeviceSlot(origin);
+    if (m_snapshotReads && sample > 0 && sample <= INT64_C(253401696000) && deviceSlot != 0 &&
+        product > 0 && product <= INT32_MAX && AccountCrypto::isHex(token, 64))
+    {
+        const AccountIdentity current = lookupIdentity(token, origin, product, sample, deviceSlot, true);
+        if (!m_database.good()) return finishIdentity(AccountIdentity());
+        if (!current.m_userId.empty() && (!m_realtimeClock || static_cast<int64_t>(std::time(nullptr)) == sample))
+        {
+            checkCancellation();
+            if (requireVip && (current.m_vipLevel <= 0 || current.m_vipUntil <= sample))
+                m_database.fail(ACCOUNT_VIP_REQUIRED);
+            return finishIdentity(current);
+        }
+    }
+    // 时间推进、回拨或身份未命中时，在事务内重新取时并保留原有错误和回滚语义。
     AccountTransaction transaction(m_database);
     checkClock(utc);
     AccountIdentity result = identity(token, origin, product, utc);

@@ -227,29 +227,6 @@ m_windows(1, AccountBudgetPool()), m_providerActive(false)
     }
 }
 
-AccountProviderPermit::AccountProviderPermit(std::atomic<bool>& active) :
-m_active(nullptr)
-{
-    bool expected = false;
-    if (active.compare_exchange_strong(expected, true, std::memory_order_acquire))
-    {
-        m_active = &active;
-    }
-}
-
-AccountProviderPermit::~AccountProviderPermit()
-{
-    if (m_active != nullptr)
-    {
-        m_active->store(false, std::memory_order_release);
-    }
-}
-
-bool AccountProviderPermit::acquired() const
-{
-    return m_active != nullptr;
-}
-
 bool AccountAuthenticationBudget::accept(uint64_t endpoint)
 {
     if (endpoint == 0)
@@ -458,7 +435,7 @@ int32_t AccountService::dispatch(uint32_t operation, const NetInterfaceOrigin& o
                     NetInterface::wipe(token.empty() ? nullptr : reinterpret_cast<uint8_t*>(&token[0]), static_cast<uint32_t>(token.size()));
                     return ACCOUNT_BUSY;
                 }
-                const std::string challenge = m_database.sendSms(phone, purpose, token, origin, product, utc, m_providers);
+                const std::string challenge = m_database.sendSms(phone, purpose, token, origin, product, utc, m_providers, &permit);
                 if (!challenge.empty())
                 {
                     output.setKeyValue(ACCOUNT_FIELD_CHALLENGE, Variant(challenge, Variant::STRING, true));
