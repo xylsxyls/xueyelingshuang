@@ -87,7 +87,7 @@ set_target_properties(NetClientManagerTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
 foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     set_target_properties(NetClientManagerTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${config} "${SDK_ROOT}/lib")
 endforeach()
-target_include_directories(NetClientManagerTest PRIVATE "${SDK_ROOT}/include/libuv")
+target_include_directories(NetClientManagerTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/libuv/include")
 target_sources(NetClientManagerTest PRIVATE
     NetClientControlAtomicTest.cpp NetClientSnapshotTest.cpp NetClientRegistryTest.cpp NetClientSupervisorTest.cpp NetClientSupervisorTest.h ../../NetSender/NetSender/src/NetSenderGatewayRegistry.cpp NetClientControlAtomicTest.h NetClientControlAtomicTest.inl
     NetClientGuardOwnedTest.cpp NetClientGuardOwnedTest.h

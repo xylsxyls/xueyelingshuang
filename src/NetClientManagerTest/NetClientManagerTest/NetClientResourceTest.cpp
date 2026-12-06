@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
-#include "libuv/uv.h"
+#include <uv.h>
 
 // 核对资源配置及实际消费，失败输出位置并返回用例错误，不主动终止进程。
 #define CHECK_RESOURCE(expr)                                                \

@@ -8,7 +8,7 @@
 #include <memory>
 #include <set>
 #include <vector>
-#include "libuv/uv.h"
+#include <uv.h>
 
 // 只由本测试执行线程访问，各场景开始时重置。
 static ClientBudgetObservation g_clientBudgetObserved = {};
