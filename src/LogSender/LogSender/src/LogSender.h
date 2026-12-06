@@ -1,11 +1,8 @@
 ﻿#pragma once
 #include "LogSenderMacro.h"
 #include <stdint.h>
-#include <mutex>
 #include <string>
 #include "LogPackage.h"
-
-class ProtoMessage;
 
 const std::string LOGTEST_CLIENT_VERSION = "1.2";
 

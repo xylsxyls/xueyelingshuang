@@ -13,7 +13,7 @@
 
 #define LOG_TEST_UNIQUE_OPEN if (LogSenderManager::instance().getInterface() != nullptr) LogSenderManager::instance().getInterface()->logTestUniqueOpen
 #define LOG_TEST_UNIQUE_CLOSE if (LogSenderManager::instance().getInterface() != nullptr) LogSenderManager::instance().getInterface()->logTestUniqueClose
-#define LOG_TEST_EXIST if (LogSenderManager::instance().getInterface() != nullptr) LogSenderManager::instance().getInterface()->logTestExist
+#define LOG_TEST_EXIST() (LogSenderManager::instance().getInterface() != nullptr && LogSenderManager::instance().getInterface()->logTestExist())
 #define LOG_TEST_OPEN if (LogSenderManager::instance().getInterface() != nullptr) LogSenderManager::instance().getInterface()->logTestOpen
 #define LOG_TEST_CLOSE if (LogSenderManager::instance().getInterface() != nullptr) LogSenderManager::instance().getInterface()->logTestClose
 //是否处理日志
@@ -117,7 +117,7 @@ protected:
 	/** 构造函数
 	*/
 	LogSenderManager():
-		m_interface(nullptr)
+		m_interface(nullptr), m_dllHinstance(nullptr), m_logInstance(nullptr)
 	{
 
 	}
@@ -126,6 +126,10 @@ protected:
 	*/
 	~LogSenderManager()
 	{
+        if (!m_dllHinstance)
+        {
+            return;
+        }
 #ifdef _MSC_VER
 		::FreeLibrary(m_dllHinstance);
 #elif __unix__

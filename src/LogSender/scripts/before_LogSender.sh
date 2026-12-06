@@ -1,41 +1,24 @@
+librariesrely=()
+for dependency in ProcessWork ProtoMessageManager IntDateTime; do
+    if [[ $4 != only ]]; then
+        "$CLOUD_REBUILD" "$dependency" "$1" "$2" "$3" "$4" || exit 1
+    fi
+    librariesrely+=($'project\t'"$dependency"$'\t'"$2")
+done
 
-:<<!EOF!
-#--------------------------------------------------------------------
-DllRelyTest_bit=$1
-DllRelyTest_dlllib=$2
-DllRelyTest_debugRelease=$3
-DllRelyTest_allSame=$4
-"$CLOUD_REBUILD" DllRelyTest $DllRelyTest_bit $DllRelyTest_dlllib $DllRelyTest_debugRelease $DllRelyTest_allSame
-!EOF!
+records=$(bash "${XUEYELINGSHUANG}tools/thirdparty.sh" --print-rely protobuf-3.3.0 "$1" lib "$3" "$4") || exit 1
+while IFS= read -r record; do
+    if [[ -n $record ]]; then librariesrely+=("$record"); fi
+done <<< "$records"
 
-#--------------------------------------------------------------------
-ProcessWork_bit=$1
-ProcessWork_dlllib=$2
-ProcessWork_debugRelease=$3
-ProcessWork_allSame=$4
-"$CLOUD_REBUILD" ProcessWork $ProcessWork_bit $ProcessWork_dlllib $ProcessWork_debugRelease $ProcessWork_allSame
-
-#--------------------------------------------------------------------
-ProtoMessage_bit=$1
-ProtoMessage_dlllib=$2
-ProtoMessage_debugRelease=$3
-ProtoMessage_allSame=$4
-"$CLOUD_REBUILD" ProtoMessage $ProtoMessage_bit $ProtoMessage_dlllib $ProtoMessage_debugRelease $ProtoMessage_allSame
-
-#--------------------------------------------------------------------
-IntDateTime_bit=$1
-IntDateTime_dlllib=$2
-IntDateTime_debugRelease=$3
-IntDateTime_allSame=$4
-"$CLOUD_REBUILD" IntDateTime $IntDateTime_bit $IntDateTime_dlllib $IntDateTime_debugRelease $IntDateTime_allSame
-
-#--------------------------------------------------------------------
-SHELL_FOLDER=$(cd $(dirname $0); pwd)
-xueyelingshuang=$SHELL_FOLDER/../../..
-
-protocname="protoc.exe"
-
-if [[ "$OSTYPE" =~ ^linux ]]; then
-    protocname="protoc"
+schema="${XUEYELINGSHUANG}src/LogTest/LogTest"
+if [[ -n ${PROTOC_EXECUTABLE:-} ]]; then
+    protoc=$PROTOC_EXECUTABLE
+    actual=$("$protoc" --version) || exit 1
+    [[ ${actual%$'\r'} == "libprotoc 3.3.0" ]] || { echo "Expected protoc 3.3.0, found $actual" >&2; exit 1; }
+else
+    tool=$(bash "${XUEYELINGSHUANG}tools/thirdparty.sh" --host-tool protobuf-3.3.0 protoc) || exit 1
+    protoc="${XUEYELINGSHUANG}tools/protobuf-3.3.0/$tool"
 fi
-$xueyelingshuang"/tools/protobuf/"$protocname -I=$xueyelingshuang"/src/LogTest/LogTest" --cpp_out=$xueyelingshuang"/src/LogSender/LogSender/src" $xueyelingshuang"/src/LogTest/LogTest/LogTestMessage.proto"
+"$protoc" -I="$schema" --cpp_out="${XUEYELINGSHUANG}src/LogSender/LogSender/src" "$schema/LogTestMessage.proto" || exit 1
+printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return
