@@ -50,7 +50,7 @@ async function main() {
             '--identity-directory=' + path.join(output, 'identity'), '--stop-file=' + path.join(output, 'gateway.stop'),
             '--run-for-ms=80000'], 'gateway', /GATEWAY_READY port=(\d+) pid=(\d+)/);
         const ready = await deadline.wait(gateway.ready);
-        const server = run(path.join(bin, 'AccountServer.exe'), ['--protocol=3', '--gateway-pid=' + ready[2],
+        const server = run(path.join(bin, 'AccountServer1.1.exe'), ['--protocol=3', '--gateway-pid=' + ready[2],
             '--database=' + createMysqlTestConfig(options['--mysql-config'], path.join(output, 'AccountServer.ini')), '--math-vip=1', '--stop-file=' + path.join(output, 'account.stop'),
             '--run-for-ms=80000'], 'account', /ACCOUNT_READY endpoint=/);
         await deadline.wait(server.ready);
