@@ -5,7 +5,7 @@ set -o pipefail
 shopt -s nullglob dotglob
 
 fail() { printf 'thirdparty [%s]: %s\n' "${vendor:-?}" "$*" >&2; exit 1; }
-usage() { fail 'expected --target-platform BIT, --host-platform, --host-bits, [--pause-missing] --host-tool NAME TOOL, [--pause-missing] [--print-rely|--header-map] [--headers-only] NAME PLATFORM [CRT] static|dynamic x86|x64 debug|release, or the CloudRebuild arguments NAME BIT dll|lib debug|release [SCOPE]'; }
+usage() { fail 'expected --target-platform BIT, --host-platform, --host-bits, [--pause-missing] --host-tool NAME TOOL, [--pause-missing] [--print-rely|--header-map] [--headers-only|--libraries-only] NAME PLATFORM [CRT] static|dynamic x86|x64 debug|release, or the CloudRebuild arguments NAME BIT dll|lib debug|release [SCOPE]'; }
 valid_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ ]]; }
 
 in_list() {
@@ -104,16 +104,19 @@ fi
 header_map=false
 print_rely=false
 headers_only=false
+libraries_only=false
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --header-map) header_map=true ;;
         --print-rely) print_rely=true ;;
         --headers-only) headers_only=true ;;
+        --libraries-only) libraries_only=true ;;
         *) usage ;;
     esac
     shift
 done
 [[ $header_map == false || ( $print_rely == false && $pause_missing == false ) ]] || usage
+[[ $libraries_only == false || ( $headers_only == false && $header_map == false ) ]] || usage
 vendor=${1:-}
 valid_name "$vendor" || usage
 shift
@@ -401,16 +404,18 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$stage/headers" "$stage/lib" "$stage/previous-lib" "$stage/added-lib"
 # 每层使用同一份最终清单批量复制。以实际内容发布符号链接头，保持回执与交付字节一致。
-for layer_id in "${!header_layers[@]}"; do
-    for index in "${winner_ids[@]}"; do
-        if [[ ${header_layer_ids[index]} == "$layer_id" ]]; then
-            printf './%s\0' "${header_targets[index]}"
-        fi
-    done > "$stage/header-list"
-    [[ -s $stage/header-list ]] || continue
-    tar -chf - -C "${header_layers[layer_id]}" --null -T "$stage/header-list" |
-        tar -xf - -C "$stage/headers" || fail "无法复制头目录 ${header_layers[layer_id]}"
-done
+if [[ $libraries_only == false ]]; then
+    for layer_id in "${!header_layers[@]}"; do
+        for index in "${winner_ids[@]}"; do
+            if [[ ${header_layer_ids[index]} == "$layer_id" ]]; then
+                printf './%s\0' "${header_targets[index]}"
+            fi
+        done > "$stage/header-list"
+        [[ -s $stage/header-list ]] || continue
+        tar -chf - -C "${header_layers[layer_id]}" --null -T "$stage/header-list" |
+            tar -xf - -C "$stage/headers" || fail "无法复制头目录 ${header_layers[layer_id]}"
+    done
+fi
 if [[ $headers_only == false ]]; then cp -P "${libraries[@]}" "$stage/lib/"; fi
 
 # 多个发布者可以各自准备文件。同一公共 SDK 的检查、替换及回滚必须串行。
@@ -422,7 +427,8 @@ for ((attempt=0; attempt<100; attempt++)); do
     sleep 0.1
 done
 [[ $locked == true ]] || fail "公共 SDK 正在发布或存在未释放的锁 $lock"
-publish_dirs=("$sdk/include" "$destination")
+publish_dirs=()
+if [[ $libraries_only == false ]]; then publish_dirs+=("$sdk/include" "$destination"); fi
 if [[ $headers_only == false ]]; then publish_dirs+=("$sdk/lib"); fi
 for dir in "${publish_dirs[@]}"; do
     [[ ! -L $dir && ( ! -e $dir || -d $dir ) ]] || fail "公共目录类型错误 $dir"
@@ -431,14 +437,16 @@ for file in "$stage/lib"/*; do
     target="$sdk/lib/${file##*/}"
     [[ ! -d $target && ( ! -e $target || -f $target ) ]] || fail "公共库路径类型错误 $target"
 done
-mkdir -p "$sdk/include"
 if [[ $headers_only == false ]]; then mkdir -p "$sdk/lib"; fi
-if [[ -d $destination ]]; then
-    mv -- "$destination" "$stage/previous-headers"
-else
-    new_headers=true
+if [[ $libraries_only == false ]]; then
+    mkdir -p "$sdk/include"
+    if [[ -d $destination ]]; then
+        mv -- "$destination" "$stage/previous-headers"
+    else
+        new_headers=true
+    fi
+    mv -- "$stage/headers" "$destination"
 fi
-mv -- "$stage/headers" "$destination"
 for file in "$stage/lib"/*; do
     name=${file##*/}
     if [[ -e $sdk/lib/$name || -L $sdk/lib/$name ]]; then
