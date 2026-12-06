@@ -1,5 +1,4 @@
-﻿// libuv先声明Winsock2，避免独立Guard工程间接包含旧Winsock头。
-#include "libuv/uv.h"
+﻿#include "LibuvTcp/LibuvTcpAPI.h"
 #include "NetClientResourceConfig.h"
 #include "NetClientGateway.h"
 #include "NetClientOpaqueGatewayPeer.h"
@@ -62,7 +61,7 @@ int32_t NetClientDialOperation::connectHost(int32_t (*connect)(void*, const char
     }
     if (operation != nullptr) { operation->m_configureStatus = configured; }
     if (configured != NI_OK) { return configured; }
-    int32_t status = UV_UNKNOWN;
+    int32_t status;
     if (operation != nullptr) { operation->m_hostAttempted = true; }
     try
     {
@@ -71,7 +70,7 @@ int32_t NetClientDialOperation::connectHost(int32_t (*connect)(void*, const char
     catch (...)
     {
         // 未知异常没有可证明的网络错误来源，不能作为自动重试依据。
-        status = UV_UNKNOWN;
+        status = LibuvTcp::hostUnknownError();
     }
     if (operation != nullptr) { operation->m_hostStatus = status; }
     if (status != 0) { *peer = 0; }
@@ -80,19 +79,7 @@ int32_t NetClientDialOperation::connectHost(int32_t (*connect)(void*, const char
 
 bool NetClientDialOperation::retryable() const
 {
-    if (m_configureStatus != NI_OK || !m_hostAttempted) { return false; }
-    switch (m_hostStatus)
-    {
-    case UV_ECONNREFUSED:
-    case UV_ETIMEDOUT:
-    case UV_ENETUNREACH:
-    case UV_EHOSTUNREACH:
-    case UV_ENETDOWN:
-    case UV_ECONNRESET:
-        return true;
-    default:
-        return false;
-    }
+    return m_configureStatus == NI_OK && m_hostAttempted && LibuvTcp::hostIsRetryableConnectError(m_hostStatus);
 }
 
 int32_t NetClientDialOperation::result(int32_t status) const

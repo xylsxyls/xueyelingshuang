@@ -69,7 +69,7 @@ set_target_properties(NetClientManager PROPERTIES OUTPUT_NAME NetClientManager1.
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetClientManager PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
-target_include_directories(NetClientManager PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/libuv" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+target_include_directories(NetClientManager PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
 target_compile_options(NetClientManager PRIVATE "$<$<CONFIG:Release>:-O2>" "$<$<CONFIG:Release>:-g>")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(NetClientManager PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
@@ -162,7 +162,7 @@ set_target_properties(NetClientManagerGuard PROPERTIES OUTPUT_NAME NetClientMana
 foreach(native_config DEBUG RELEASE)
     set_target_properties(NetClientManagerGuard PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
-target_include_directories(NetClientManagerGuard PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/libuv"
+target_include_directories(NetClientManagerGuard PRIVATE "${SDK_ROOT}/include"
     "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
 target_compile_options(NetClientManagerGuard PRIVATE "$<$<CONFIG:Release>:-O2>" "$<$<CONFIG:Release>:-g>")
 get_target_property(native_guard_links NetClientManager LINK_LIBRARIES)
