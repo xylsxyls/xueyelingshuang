@@ -21,7 +21,7 @@ endif()
 add_executable(CEncodeDecodeTest CEncodeDecodeTest.cpp
     CEncodeDecodeHashCases.cpp CEncodeDecodeCertificateCases.cpp)
 platform_test_link(CEncodeDecodeTest "${SDK_ROOT}")
-target_include_directories(CEncodeDecodeTest PRIVATE "${SDK_ROOT}/include" "${SDK_ROOT}/include/mbedtls"
+target_include_directories(CEncodeDecodeTest PRIVATE "${SDK_ROOT}/include" "${root}/tools/mbedtls/include"
     "${CMAKE_CURRENT_SOURCE_DIR}")
 if(EMSCRIPTEN)
     platform_test_wasm_headers(CEncodeDecodeTest "${SDK_ROOT}" CEncodeDecode)

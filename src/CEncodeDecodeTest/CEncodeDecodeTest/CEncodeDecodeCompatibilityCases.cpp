@@ -37,6 +37,7 @@
 #include <crtdbg.h>
 #endif
 #ifdef CENCODE_BENCH_MBEDTLS
+#include "CEncodeDecode/CEncodeDecodeMbedConfig.h"
 #include <mbedtls/aes.h>
 #endif
 
