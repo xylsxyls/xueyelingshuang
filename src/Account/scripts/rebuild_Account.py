@@ -273,21 +273,24 @@ if __name__ != '__main__' or wasm_arguments:
         return removed
 
 
-    def sdk_header_updates(source, sdk, library, linkage, vendors, data):
-        """Return project header writes and record the exact third-party headers prepared by before."""
+    def sdk_header_updates(source, sdk, library, linkage, data):
+        """Record the Account headers that consumers need alongside its Wasm artifact."""
         public = sdk / 'include' / 'wasm' / library
         contents = {relative: path.read_bytes() for relative, path in sdk_project_headers(source, library, linkage).items()}
         data['projectHeaderSha256'] = {relative: hashlib.sha256(payload).hexdigest() for relative, payload in contents.items()}
-        vendor_headers = {}
-        include = sdk / 'include'
-        for vendor in sorted({sdk_vendor_name(relative) for relative in vendors}):
-            for path in sdk_header_files(include / vendor):
-                relative = path.relative_to(include).as_posix()
-                vendor_headers[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-        data['vendorHeaderSha256'] = vendor_headers
+        data['vendorHeaderSha256'] = {}
         updates = sdk_removed_headers(sdk, library, contents)
         updates.update({public / relative: payload for relative, payload in contents.items()})
         return updates
+
+
+    def sdk_vendor_header_paths(include, data):
+        owners = {sdk_vendor_name(archive) for archive in data.get('vendorSha256', {})}
+        for relative, digest in data.get('vendorHeaderSha256', {}).items():
+            path = sdk_checked_path(include, relative)
+            if PurePosixPath(relative).parts[0] not in owners:
+                raise ValueError('Unexpected Wasm vendor header: ' + relative)
+            yield path, digest
 
 
     def sdk_receipt_paths(sdk, data):
@@ -302,11 +305,7 @@ if __name__ != '__main__' or wasm_arguments:
         include = sdk / 'include'
         for relative, digest in project.items():
             yield sdk_checked_path(include / 'wasm' / library, relative), digest
-        owners = {sdk_vendor_name(archive) for archive in data.get('vendorSha256', {})}
-        for relative, digest in vendors.items():
-            if PurePosixPath(relative).parts[0] not in owners:
-                raise ValueError('Unexpected Wasm vendor header: ' + relative)
-            yield sdk_checked_path(include, relative), digest
+        yield from sdk_vendor_header_paths(include, data)
 
 
     def sdk_verify(sdk, data):
@@ -804,7 +803,7 @@ if __name__ != '__main__' or wasm_arguments:
                     buildDependencies={dep: artifact_digest(validate(dep, bit, mode)) for dep in dependencies(library)},
                     buildDependencyLinkages={dep: BUILD_LINKAGES[dep] for dep in dependencies(library)})
         source = ROOT / 'src' / library / library / 'src'
-        published_headers = sdk_header_updates(source, SDK_ROOT, library, 'dll', vendors, data)
+        published_headers = sdk_header_updates(source, SDK_ROOT, library, 'dll', data)
         alias = sdk_setting(library, 'WASM_SDK_ENTRY_ALIAS') or []
         alias_content = None
         if alias:
@@ -871,7 +870,7 @@ if __name__ != '__main__' or wasm_arguments:
                     dependencyLinkages={dep: BUILD_LINKAGES[dep] for dep in dependencies(library)})
         target = SDK_ROOT / 'include' / library
         source = ROOT / 'src' / library / library / 'src'
-        published_headers = sdk_header_updates(source, SDK_ROOT, library, 'lib', vendors, data)
+        published_headers = sdk_header_updates(source, SDK_ROOT, library, 'lib', data)
         updates = {SDK_ROOT / 'lib' / archive.name: payload,
                    target / (library + 'WasmSDK.json'): json.dumps(data, indent=2, sort_keys=True).encode('utf-8')}
         updates.update(published_headers)
@@ -923,17 +922,10 @@ if __name__ != '__main__' or wasm_arguments:
                     raise ValueError('Missing prepared header dependency: ' + provider)
         sources = sorted(file for file in source.iterdir() if file.suffix in ('.cpp', '.cc', '.cxx', '.c'))
         if not sources: raise ValueError('No Wasm sources: ' + library)
-        includes = [private / 'include', source, SDK_ROOT / 'include' / 'wasm']
-        for vendor in sorted({(ROOT / name).relative_to(ROOT / 'tools').parts[0] for name in vendors}):
-            if vendor != 'zlib': includes.append(SDK_ROOT / 'include' / vendor)
-        # Upstream include names (google/..., mbedtls/...) must select the target SDK
-        # before any legacy native copies still present at the shared include root.
-        includes.append(SDK_ROOT / 'include')
+        includes = [private / 'include', source, SDK_ROOT / 'include' / 'wasm', SDK_ROOT / 'include']
         definitions = ['STATIC_LIB'] + (sdk_setting(library, 'WASM_BUILD_DEFINITIONS') or [])
         if runtime_dependencies(library):
             definitions += sdk_setting(library, 'WASM_BUILD_RUNTIME_DEFINITIONS') or []
-        config = sdk_setting(library, 'WASM_BUILD_CONFIG_HEADER') or []
-        if config: definitions.append('MBEDTLS_CONFIG_FILE="' + config[0] + '"')
         archives = [SDK_ROOT / 'lib' / (name + ('d' if mode == 'debug' else '') + '.a')
                     for name in reversed(names) if name != library and name in linked and BUILD_LINKAGES[name] == 'lib']
         conversions = []
@@ -951,6 +943,7 @@ if __name__ != '__main__' or wasm_arguments:
         baseline = {}
         selected = set(libraries or [])
         vendors = set()
+        vendor_headers = set()
         include = SDK_ROOT / 'include'
         if include.is_dir():
             for public in include.iterdir():
@@ -963,6 +956,7 @@ if __name__ != '__main__' or wasm_arguments:
                 if data is not None:
                     selected.add(public.name)
                     vendors.update(data.get('vendorSha256', {}))
+                    vendor_headers.update(path for path, _ in sdk_vendor_header_paths(include, data))
         def copy(source):
             relative = source.relative_to(SDK_ROOT)
             baseline[relative.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest() if source.is_file() else None
@@ -986,9 +980,8 @@ if __name__ != '__main__' or wasm_arguments:
         for relative in vendors:
             source = ROOT / relative
             copy(SDK_ROOT / 'lib' / source.name)
-            vendor = source.relative_to(ROOT / 'tools').parts[0]
-            for header in (SDK_ROOT / 'include' / vendor).rglob('*'):
-                if header.is_file(): copy(header)
+        for header in vendor_headers:
+            copy(header)
         destination.mkdir(parents=True, exist_ok=True)
         (destination / '.wasm-baseline.json').write_text(json.dumps(baseline), encoding='utf-8')
 
