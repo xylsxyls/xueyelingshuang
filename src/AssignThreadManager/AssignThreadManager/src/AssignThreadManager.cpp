@@ -1,7 +1,6 @@
 ﻿#include "AssignThreadManager.h"
 
 AssignThreadManager::AssignThreadManager():
-m_enterThreadId(0),
 m_threadId(0)
 {
 
@@ -13,15 +12,24 @@ AssignThreadManager& AssignThreadManager::instance()
 	return s_assignThreadManager;
 }
 
-void AssignThreadManager::init(int32_t assignCount)
+bool AssignThreadManager::init(int32_t assignCount)
 {
-	m_threadId = CTaskThreadManager::Instance().Init();
-	m_enterThreadId = CTaskThreadManager::Instance().Init();
-	int32_t index = -1;
-	while (index++ != assignCount - 1)
-	{
-		m_vecAssignThreadId.push_back(CTaskThreadManager::Instance().Init());
-	}
+    if (assignCount < 1 || m_threadId) { return false; }
+    m_vecAssignThreadId.reserve(assignCount);
+    auto& manager = CTaskThreadManager::instance();
+    m_threadId = manager.init();
+    if (!m_threadId) { return false; }
+    for (int32_t i = 0; i < assignCount; ++i)
+    {
+        const uint32_t id = manager.init();
+        if (!id)
+        {
+            uninit();
+            return false;
+        }
+        m_vecAssignThreadId.push_back(id);
+    }
+    return true;
 }
 
 void AssignThreadManager::postAssignTask(const std::vector<std::shared_ptr<CTask>>& vecAssignTask)
@@ -33,36 +41,36 @@ void AssignThreadManager::postAssignTask(const std::vector<std::shared_ptr<CTask
 		{
 			break;
 		}
-		CTaskThreadManager::Instance().GetThreadInterface(m_vecAssignThreadId[index])->PostTask(vecAssignTask[index]);
+		CTaskThreadManager::instance().getThreadInterface(m_vecAssignThreadId[index])->postTask(vecAssignTask[index]);
 	}
 }
 
-void AssignThreadManager::postTask(const std::shared_ptr<CTask>& spTask, int32_t taskLevel)
+bool AssignThreadManager::postTask(const std::shared_ptr<CTask>& spTask, int32_t taskLevel)
 {
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->PostTask(spTask, taskLevel);
+	auto worker = CTaskThreadManager::instance().getThreadInterface(m_threadId);
+    return worker && worker->postTask(spTask, taskLevel);
 }
 
 void AssignThreadManager::stopAllTask()
 {
-	CTaskThreadManager::Instance().GetThreadInterface(m_enterThreadId)->StopAllTask();
+	if (!m_threadId) { return; }
 	int32_t index = -1;
 	while (index++ != m_vecAssignThreadId.size() - 1)
 	{
-		CTaskThreadManager::Instance().GetThreadInterface(m_vecAssignThreadId[index])->StopAllTask();
+		CTaskThreadManager::instance().getThreadInterface(m_vecAssignThreadId[index])->stopAllTask();
 	}
-	CTaskThreadManager::Instance().GetThreadInterface(m_threadId)->StopAllTask();
+	CTaskThreadManager::instance().getThreadInterface(m_threadId)->stopAllTask();
 }
 
 void AssignThreadManager::uninit()
 {
-	CTaskThreadManager::Instance().Uninit(m_enterThreadId);
-	m_enterThreadId = 0;
+	if (!m_threadId) { return; }
 	int32_t index = -1;
 	while (index++ != m_vecAssignThreadId.size() - 1)
 	{
-		CTaskThreadManager::Instance().Uninit(m_vecAssignThreadId[index]);
+		CTaskThreadManager::instance().uninit(m_vecAssignThreadId[index]);
 	}
 	m_vecAssignThreadId.clear();
-	CTaskThreadManager::Instance().Uninit(m_threadId);
+	CTaskThreadManager::instance().uninit(m_threadId);
 	m_threadId = 0;
 }

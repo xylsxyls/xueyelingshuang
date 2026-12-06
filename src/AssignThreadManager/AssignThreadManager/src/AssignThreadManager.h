@@ -22,7 +22,7 @@ public:
 	/** 初始化
 	@param [in] 分发者个数
 	*/
-	void init(int32_t assignCount);
+	bool init(int32_t assignCount);
 
 	/** 向入口线程传入分发任务
 	@param [in] vecAssignTask 分发任务
@@ -33,7 +33,7 @@ public:
 	@param [in] spTask 执行任务
 	@param [in] taskLevel 任务优先级
 	*/
-	void postTask(const std::shared_ptr<CTask>& spTask, int32_t taskLevel = 1);
+	bool postTask(const std::shared_ptr<CTask>& spTask, int32_t taskLevel = 1);
 
 	/** 停止所有任务
 	*/
@@ -44,9 +44,7 @@ public:
 	void uninit();
 
 protected:
-	//入口线程
-	uint32_t m_enterThreadId;
-#ifdef _MSC_VER
+	#ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4251)
 #endif
