@@ -4,6 +4,9 @@
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "NetInterface/NetInterfaceAPI.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 std::string NetSenderGatewayLaunch::find(const std::string& businessExecutable)
 {
@@ -139,7 +142,12 @@ try
     m_processes.push_back(pending);
     candidate->m_process = pending;
 #ifdef _WIN32
-    const uint32_t error = CSystem::startChildProcess(executable, arguments, pending->m_pid, pending->m_monitor, true);
+    uint32_t error = CSystem::startChildProcess(executable, arguments, pending->m_pid, pending->m_monitor, true);
+    if (error == ERROR_ACCESS_DENIED)
+    {
+        // 宿主可以禁止脱离作业；沿用同一登记请求，在宿主作业内创建 Guard。
+        error = CSystem::startChildProcess(executable, arguments, pending->m_pid, pending->m_monitor, false);
+    }
 #else
     const uint32_t error = CSystem::startChildProcess(executable, arguments, pending->m_pid, pending->m_monitor);
 #endif
