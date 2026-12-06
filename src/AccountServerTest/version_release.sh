@@ -6,6 +6,7 @@ case "$account_bit" in
     32|64|arm32|arm64|mac-intel64|mac-apple-silicon64) ;;
     *) echo "Unsupported AccountServer target: $account_bit" >&2; exit 2 ;;
 esac
+"$CLOUD_REBUILD" LibuvTcp "$account_bit" lib release same || exit $?
 "$CLOUD_REBUILD" NetWork "$account_bit" lib release same || exit $?
 "$CLOUD_REBUILD" NetPeer "$account_bit" lib release only || exit $?
 "$CLOUD_REBUILD" NetSender "$account_bit" lib release same || exit $?

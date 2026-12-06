@@ -62,7 +62,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT DEFINED CMAKE_TRY_COMPILE_TARGET_TYPE)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 endif()
-project(AccountServerTest LANGUAGES C CXX)
+project(AccountServerTest VERSION 1.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -155,7 +155,7 @@ add_executable(AccountServerTest ${account_test_sources}
     "${account_storage}/AccountDatabaseTypes.cpp" "${account_storage}/AccountDatabase.cpp"
     "${account_storage}/AccountDatabaseOrders.cpp" "${account_storage}/AccountDatabaseProviders.cpp"
     "${account_storage}/AccountService.cpp" "${account_storage}/AccountServiceC.cpp")
-set_target_properties(AccountServerTest PROPERTIES DEBUG_POSTFIX d)
+set_target_properties(AccountServerTest PROPERTIES OUTPUT_NAME "AccountServerTest${PROJECT_VERSION}" OUTPUT_NAME_DEBUG "AccountServerTestd${PROJECT_VERSION}" DEBUG_POSTFIX "")
 target_include_directories(AccountServerTest PRIVATE "${SDK_ROOT}/include"
     "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls"
     "${SDK_ROOT}/include/mysql-connector-cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
