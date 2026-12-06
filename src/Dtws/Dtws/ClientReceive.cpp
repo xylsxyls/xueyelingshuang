@@ -2,20 +2,13 @@
 #include "CorrespondParam/CorrespondParamAPI.h"
 #include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <thread>
 
-ClientReceive::ClientReceive(const std::string& name, const uint8_t (&device)[16], const Dispatch& dispatch,
-    const AvailabilityChanged& changed) :
-m_name(name), m_dispatch(dispatch), m_changed(changed), m_options(), m_client(nullptr), m_commands(false), m_registered(0), m_stop(false),
-m_session(0), m_pending(0), m_superseded(false), m_unposted(false), m_available(false), m_reconnect(false), m_haveCommand(false), m_current()
+ClientReceive::ClientReceive(const LoadIdentity& loadIdentity, const Dispatch& dispatch, const StatusChanged& changed) :
+m_dispatch(dispatch), m_loadIdentity(loadIdentity), m_changed(changed), m_status(Starting), m_statusCode(NI_OK),
+m_options(), m_client(nullptr), m_commands(false), m_registered(0), m_stop(false),
+m_session(0), m_pending(0), m_superseded(false), m_unposted(false), m_reconnect(false), m_haveCommand(false), m_current()
 {
-    LockFreeQueuePoolConfig pool;
-    pool.initialCapacity = 256;
-    pool.maximumCapacity = 256;
-    pool.maximumProducers = 8;
-    m_available = !name.empty() && name.size() <= 255 && name.find(char(0)) == std::string::npos &&
-        m_commands.configurePool(pool) == LockFreeQueueSuccess && m_commands.tryInit() == LockFreeQueueSuccess;
     NetWorkClientOptions& network = m_options.m_network;
     network.structSize = sizeof(network);
     network.version = 1;
@@ -25,12 +18,14 @@ m_session(0), m_pending(0), m_superseded(false), m_unposted(false), m_available(
     network.maxChunk = 65536;
     network.handshakeTimeoutMs = 5000;
     network.tls.handshakeTimeoutMs = 5000;
-    std::memcpy(network.device, device, sizeof(device));
 }
 
-bool ClientReceive::available() const
+void ClientReceive::report(Status status, int32_t code)
 {
-    return m_available;
+    if (status == m_status && code == m_statusCode) { return; }
+    m_status = status;
+    m_statusCode = code;
+    if (m_changed) { m_changed(status, code); }
 }
 
 bool ClientReceive::submit(uint32_t type, bool stopFirst)
@@ -53,9 +48,9 @@ uint64_t ClientReceive::generation() const
 void ClientReceive::publishRegistration(uint64_t generation)
 {
     const uint64_t previous = m_registered.exchange(generation);
-    if (m_changed && (previous == 0) != (generation == 0))
+    if ((previous == 0) != (generation == 0))
     {
-        m_changed(generation != 0);
+        report(generation ? Connected : Connecting);
     }
 }
 
@@ -176,26 +171,53 @@ void ClientReceive::doTask()
     NetSender& sender = NetSender::instance();
     bool started = false;
     bool running = false;
+    bool queueReady = false;
+    bool haveIdentity = false;
+    unsigned startDelay = 1;
     auto retry = std::chrono::steady_clock::now();
+    const auto startFailed = [&](int32_t code) {
+        started = false;
+        if (running) { sender.closeGateway(m_client); }
+        publishRegistration(0);
+        report(StartFailed, code);
+        retry = std::chrono::steady_clock::now() + std::chrono::seconds(startDelay);
+        if (startDelay < 16) { startDelay *= 2; }
+    };
     while (!m_stop.load() && execution.status() == NI_OK)
     {
         execution.begin();
-        const int32_t control = sender.pollGatewayControl();
-        if (control < NI_OK)
+        if (!started && !running && std::chrono::steady_clock::now() >= retry)
         {
-            started = false;
+            const int32_t result = sender.controlGateway(NET_SENDER_GATEWAY_START);
+            if (result == NI_OK) { started = true; }
+            else { startFailed(result); }
         }
-        if (!running && std::chrono::steady_clock::now() >= retry)
+        const int32_t control = sender.pollGatewayControl();
+        if (control < NI_OK && started)
         {
-            m_reconnect = false;
-            // START reuses the resident stack or launches the sibling 1.2 Guard.
-            // The transport waits for its Manager permit before opening IPC.
-            int32_t result = started ? NI_OK : sender.controlGateway(NET_SENDER_GATEWAY_START);
-            started = result == NI_OK;
-            if (started && !m_client)
+            startFailed(control);
+        }
+        if (started && control == NI_OK && !running && std::chrono::steady_clock::now() >= retry)
+        {
+            startDelay = 1;
+            retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            if (!queueReady)
             {
-                result = sender.createClient(m_client);
+                LockFreeQueuePoolConfig pool;
+                pool.initialCapacity = 256;
+                pool.maximumCapacity = 256;
+                pool.maximumProducers = 8;
+                queueReady = m_commands.configurePool(pool) == LockFreeQueueSuccess && m_commands.tryInit() == LockFreeQueueSuccess;
+                if (!queueReady) { report(QueueUnavailable); continue; }
             }
+            if (!haveIdentity)
+            {
+                haveIdentity = m_loadIdentity(m_name, m_options.m_network.device) && !m_name.empty() &&
+                    m_name.size() <= 255 && m_name.find(char(0)) == std::string::npos;
+                if (!haveIdentity) { report(IdentityUnavailable); continue; }
+            }
+            m_reconnect = false;
+            int32_t result = m_client ? NI_OK : sender.createClient(m_client);
             if (result == NI_OK)
             {
                 result = sender.prepareGateway(m_client);
@@ -205,14 +227,15 @@ void ClientReceive::doTask()
                 result = sender.connectServiceGateway(m_client, PROJECT_DTWS_GATEWAY, m_options, this);
             }
             running = result == NI_OK;
-            retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            report(running ? Connecting : ConnectionFailed, result);
+            if (!running) { started = false; }
         }
         if (running)
         {
             int32_t result = sender.pollGateway(m_client);
             if (result == NI_READY)
             {
-                if (sender.gatewayReady(m_client))
+                if (started && sender.gatewayReady(m_client))
                 {
                     submitNext();
                 }
@@ -225,12 +248,18 @@ void ClientReceive::doTask()
             {
                 onSessionClosed(0, result, 0);
                 running = false;
-                retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                if (started)
+                {
+                    started = false;
+                    report(ConnectionFailed, result);
+                    retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                }
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(execution.remainingWaitMs(running ? 2 : 25)));
     }
     publishRegistration(0);
+    if (execution.status() < NI_OK) { report(ConnectionFailed, execution.status()); }
     if (m_client)
     {
         sender.closeGateway(m_client);

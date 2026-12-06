@@ -41,9 +41,11 @@
 #include "PeopleTask.h"
 #include "CompetitionPrepareTask.h"
 
-/** Load or create the installation identifier once, before network producers start. */
-static bool loadDevice(uint8_t (&device)[16])
+/** Load the business identity on the gateway worker after resident startup. */
+static bool loadNetworkIdentity(std::string& name, uint8_t (&device)[16])
 {
+    name = CSystem::getComputerName();
+    if (name.empty()) { return false; }
     const QString root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     const QString directory = root + QStringLiteral("/xyls/Dtws");
     if (root.isEmpty() || !QDir().mkpath(directory)) { return false; }
@@ -286,37 +288,34 @@ void Dtws::init()
 		return;
 	}
 
-	std::string computerName = CSystem::getComputerName();
     connect(this, &Dtws::networkCommand, this, &Dtws::receiveCommand, Qt::QueuedConnection);
-    connect(this, &Dtws::gatewayAvailabilityChanged, this, [this](bool ready) {
-        if (isEnabled())
-        {
-            setWindowTitle(ready ? QStringLiteral("Dtws 1.1") : QStringLiteral("Dtws 1.1 - 等待网关连接"));
-        }
+    connect(this, &Dtws::gatewayStatusChanged, this, [this](const QString& message) {
+        ui.statusBar->showMessage(message);
     }, Qt::QueuedConnection);
-    setWindowTitle(QStringLiteral("Dtws 1.1 - 等待网关连接"));
-    uint8_t device[16] = {};
-    if (!loadDevice(device))
-    {
-        setWindowTitle(QStringLiteral("Dtws - gateway device unavailable"));
-    }
-    else
-    {
-        m_clientReceive.reset(new ClientReceive(computerName, device,
-            [this](uint64_t generation, uint32_t command, bool stopFirst) {
-                emit networkCommand(generation, command, stopFirst);
-            }, [this](bool ready) { emit gatewayAvailabilityChanged(ready); }));
-        m_networkThreadId = CTaskThreadManager::instance().init();
-        auto worker = CTaskThreadManager::instance().getThreadInterface(m_networkThreadId);
-        if (worker && m_clientReceive->available() && worker->postTask(m_clientReceive))
-        {
-            g_config.m_network = m_clientReceive.get();
-        }
-        else
-        {
-            setWindowTitle(QStringLiteral("Dtws - gateway worker unavailable"));
-        }
-    }
+    setWindowTitle(QStringLiteral("Dtws 1.1"));
+    ui.statusBar->showMessage(QStringLiteral("正在启动网关 Guard"));
+    m_clientReceive.reset(new ClientReceive(loadNetworkIdentity,
+        [this](uint64_t generation, uint32_t command, bool stopFirst) {
+            emit networkCommand(generation, command, stopFirst);
+        }, [this](ClientReceive::Status state, int32_t code) {
+            QString message;
+            switch (state)
+            {
+            case ClientReceive::Starting: message = QStringLiteral("正在启动网关 Guard"); break;
+            case ClientReceive::StartFailed: message = QStringLiteral("网关 Guard 启动失败（错误 %1），正在重试").arg(code); break;
+            case ClientReceive::QueueUnavailable: message = QStringLiteral("Dtws 命令队列初始化失败"); break;
+            case ClientReceive::IdentityUnavailable: message = QStringLiteral("无法读取 Dtws 设备标识或计算机名，正在重试"); break;
+            case ClientReceive::Connecting: message = QStringLiteral("等待 DtwsServer 连接和注册"); break;
+            case ClientReceive::ConnectionFailed: message = QStringLiteral("DtwsServer 连接已结束（状态 %1），正在重试").arg(code); break;
+            case ClientReceive::Connected: message = QStringLiteral("已连接 DtwsServer"); break;
+            }
+            if (code < NI_OK) { qWarning("%s", qPrintable(message)); }
+            emit gatewayStatusChanged(message);
+        }));
+    m_networkThreadId = CTaskThreadManager::instance().init();
+    auto worker = CTaskThreadManager::instance().getThreadInterface(m_networkThreadId);
+    if (worker && worker->postTask(m_clientReceive)) { g_config.m_network = m_clientReceive.get(); }
+    else { ui.statusBar->showMessage(QStringLiteral("网关工作线程启动失败")); }
 	QPalette pattle;
 	pattle.setColor(QPalette::Background, QColor(100, 0, 0, 255));
 	setPalette(pattle);
@@ -329,6 +328,7 @@ void Dtws::init()
 	m_threadId = CTaskThreadManager::instance().init();
 	g_config.m_threadId = m_threadId;
 
+	const std::string computerName = CSystem::getComputerName();
 	if (computerName == THIRD_COMPUTER)
 	{
 		g_config.m_accountCount = 3;

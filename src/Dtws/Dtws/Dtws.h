@@ -25,7 +25,7 @@ protected:
 	void closeEvent(QCloseEvent* eve);
 
 Q_SIGNALS:
-    void gatewayAvailabilityChanged(bool ready);
+    void gatewayStatusChanged(QString message);
 	void networkCommand(quint64 generation, uint command, bool stopFirst);
 
 private slots:

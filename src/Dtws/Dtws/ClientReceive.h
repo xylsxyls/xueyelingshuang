@@ -17,10 +17,10 @@ class ClientReceive : public CTask, private NetSessionListener
 {
 public:
     typedef std::function<void(uint64_t, uint32_t, bool)> Dispatch;
-    typedef std::function<void(bool)> AvailabilityChanged;
-    ClientReceive(const std::string& name, const uint8_t (&device)[16], const Dispatch& dispatch,
-        const AvailabilityChanged& changed = AvailabilityChanged());
-    bool available() const;
+    enum Status { Starting, StartFailed, QueueUnavailable, IdentityUnavailable, Connecting, ConnectionFailed, Connected };
+    typedef std::function<bool(std::string&, uint8_t (&)[16])> LoadIdentity;
+    typedef std::function<void(Status, int32_t)> StatusChanged;
+    ClientReceive(const LoadIdentity& loadIdentity, const Dispatch& dispatch, const StatusChanged& changed);
     bool submit(uint32_t type, bool stopFirst = false);
     uint64_t generation() const;
     void doTask() override;
@@ -34,10 +34,14 @@ private:
     bool onSessionFrame(uint64_t generation, const NetInterfaceFrame& frame) override;
     void submitNext();
     void publishRegistration(uint64_t generation);
+    void report(Status status, int32_t code = NI_OK);
 
     std::string m_name;
     Dispatch m_dispatch;
-    AvailabilityChanged m_changed;
+    LoadIdentity m_loadIdentity;
+    StatusChanged m_changed;
+    Status m_status;
+    int32_t m_statusCode;
     NetSenderGatewayOptions m_options;
     NetSenderClient* m_client;
     LockFreeQueue<DtwsCommand> m_commands;
@@ -47,7 +51,6 @@ private:
     uint64_t m_pending;
     bool m_superseded;
     bool m_unposted;
-    bool m_available;
     bool m_reconnect;
     bool m_haveCommand;
     DtwsCommand m_current;
