@@ -2,7 +2,6 @@
 #include <QApplication>
 #include <QDesktopWidget>
 #include <QSettings>
-#include <QLockFile>
 #include <QDir>
 #include <QStandardPaths>
 #include <QCloseEvent>
@@ -48,8 +47,6 @@ static bool loadDevice(uint8_t (&device)[16])
     const QString root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     const QString directory = root + QStringLiteral("/xyls/Dtws");
     if (root.isEmpty() || !QDir().mkpath(directory)) { return false; }
-    QLockFile startup(directory + QStringLiteral("/device-init.lock"));
-    if (!startup.tryLock(1000)) { return false; }
     QSettings settings(directory + QStringLiteral("/device.ini"), QSettings::IniFormat);
     if (!settings.contains(QStringLiteral("device")))
     {
