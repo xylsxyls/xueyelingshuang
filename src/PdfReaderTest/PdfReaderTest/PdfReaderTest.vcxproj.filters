@@ -211,7 +211,7 @@
   <ItemGroup>
     <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderTask.h" />
     <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderTask.cpp" />
-    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderTaskManager.h" />
+    <CustomBuild Include="..\..\PdfReader\PdfReader\PdfReaderTaskManager.h" />
     <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderTaskManager.cpp" />
     <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderRequest.h" />
     <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderRequest.cpp" />
@@ -240,4 +240,26 @@
     <ClCompile Include="PdfReaderTestLogGuard.cpp" />
     <ClInclude Include="PdfReaderTestLogGuard.h" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountBridge.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountBridge.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountDialogParam.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountDialogParam.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountPlatformHelper.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountPlatformHelper.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountUiHelper.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountUiHelper.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountView.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountView.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderTitleBar.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderTitleBar.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderWindowFrameHelper.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderWindowFrameHelper.h" />
+    <ClCompile Include="NetInterfaceCppApiSmoke.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderAccountTests.cpp" />
+    <ClInclude Include="PdfReaderAccountTests.h" />
+  </ItemGroup>
+  <ItemGroup><ClInclude Include="PdfReaderLegacyConfigProbe.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 </Project>

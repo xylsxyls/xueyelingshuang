@@ -90,7 +90,7 @@ void PdfReaderDialogTests::run(const QString& input, const QString& directory)
             windowOptions = base && base->windowShadowEnabled() && base->windowShadowSize() == 2 &&
                 base->customerTitleBarHeight() == 40 && dialog->windowTitle() == QStringLiteral("PDF阅读器");
             QLabel* message = dialog->findChild<QLabel*>(QStringLiteral("dialogMessage"));
-            helpLayout = message && message->text().startsWith(QStringLiteral("1.0版本\n1.")) &&
+            helpLayout = message && message->text().startsWith(QStringLiteral("1.1版本\n1.")) &&
                 (message->alignment() & Qt::AlignLeft);
             QAbstractButton* close = dialog->findChild<QAbstractButton*>(QStringLiteral("dialogCloseButton"));
             aboutCloseButton = close != nullptr && close->isVisible() && close->text().isEmpty() && !close->icon().isNull();

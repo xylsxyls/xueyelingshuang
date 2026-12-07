@@ -11,20 +11,19 @@ m_release(new Semaphore())
     std::shared_ptr<CTask> task(new PdfReaderTask(
         [entered, timedOut, wake](const std::atomic<bool>& exit) {
             entered->store(true);
-            if (!exit.load() && !wake->wait(5000))
+            if (!exit.load() && !wake->waitResult(5000).committed)
             {
                 timedOut->store(true);
             }
-        }, [entered, timedOut](const std::string&) {
+        }, [entered, timedOut](const char*) {
             entered->store(true);
             timedOut->store(true);
         }));
-    PdfReaderTaskManager::instance().postLogic(std::shared_ptr<CTask>(new PdfReaderTask(
-        [task](const std::atomic<bool>&) { PdfReaderTaskManager::instance().postWork(task); },
-        [entered, timedOut](const std::string&) {
-            entered->store(true);
-            timedOut->store(true);
-        })));
+    if (!PdfReaderTaskManager::instance().postWork(task))
+    {
+        m_entered->store(true);
+        m_timedOut->store(true);
+    }
 }
 
 PdfReaderTestWorkerGate::~PdfReaderTestWorkerGate()
@@ -34,5 +33,8 @@ PdfReaderTestWorkerGate::~PdfReaderTestWorkerGate()
 
 void PdfReaderTestWorkerGate::release()
 {
-    m_release->signal();
+    if (!m_release->trySignal().committed)
+    {
+        m_timedOut->store(true);
+    }
 }

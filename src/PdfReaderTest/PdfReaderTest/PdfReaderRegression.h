@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <QString>
+struct PdfReaderAccountTestInput;
 
 /** 复用产品窗口与 Core C API 的回归入口；素材仅写入报告批次目录 */
 class PdfReaderRegression
@@ -11,5 +12,5 @@ public:
     @param [in] reportRoot 报告目录，空时使用测试程序旁 reports
     @return 全部选中项通过返回 0，失败或无效选择返回非零
     */
-    static int run(const QString& selection = QString(), const QString& reportRoot = QString());
+    static int run(const QString& selection = QString(), const QString& reportRoot = QString(), const PdfReaderAccountTestInput* account = nullptr);
 };

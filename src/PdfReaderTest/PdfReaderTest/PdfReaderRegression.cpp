@@ -1,6 +1,7 @@
 ﻿#include "PdfReaderTestConfigGuard.h"
 #include "PdfReaderRegression.h"
 #include "PdfReaderReviewTests.h"
+#include "PdfReaderAccountTests.h"
 #include "PdfReaderDragTests.h"
 #include "PdfReaderTestModalGuard.h"
 #include "PdfReaderTestWorkerGate.h"
@@ -40,7 +41,7 @@
 #include <memory>
 #include <stdexcept>
 
-int PdfReaderRegression::run(const QString& selection, const QString& reportRoot)
+int PdfReaderRegression::run(const QString& selection, const QString& reportRoot, const PdfReaderAccountTestInput* account)
 {
     const QMap<int, QString> names = {
         {1, QStringLiteral("缩略图始终单列")}, {2, QStringLiteral("短按移动不拖拽不双选")},
@@ -66,11 +67,20 @@ int PdfReaderRegression::run(const QString& selection, const QString& reportRoot
         {33, QStringLiteral("字符串缓冲区与路径边界")},
         {34, QStringLiteral("失败编辑和导出前缀隔离")},
         {35, QStringLiteral("完成回调销毁窗口后的安全收尾")},
+        {41, QStringLiteral("异常页几何拒绝及打开插入事务")},
+        {42, QStringLiteral("关闭未接纳回滚与异常观察者隔离")},
+        {43, QStringLiteral("千页滚动选择与可见位图回收")},
+        {44, QStringLiteral("导出检查后同名文件竞争不覆盖")},
+        {36, QStringLiteral("账号Core配置与C接口非法状态隔离")},
+        {37, QStringLiteral("标题登录与托管账号窗口")},
+        {38, QStringLiteral("演示充值及标题拖动窗口缩放")},
+        {39, QStringLiteral("真实界面注册及答题VIP充值")},
+        {40, QStringLiteral("真实高等级账号登录与答题保级续时")},
         {20, QStringLiteral("正文滚动同步当前页与缩略图")},
         {19, QStringLiteral("DialogManager生命周期与QtControls控件")}
     };
     QSet<int> ids;
-    if (selection.isEmpty()) { foreach (int id, names.keys()) { ids.insert(id); } }
+    if (selection.isEmpty()) { foreach (int id, names.keys()) { if (id != 39 && id != 40) ids.insert(id); } }
     else
     {
         foreach (const QString& token, selection.split(','))
@@ -88,6 +98,7 @@ int PdfReaderRegression::run(const QString& selection, const QString& reportRoot
         }
     }
     if (ids.isEmpty()) { return 2; }
+    if ((ids.contains(39) || ids.contains(40)) && account == nullptr) return 2;
     const QString root = reportRoot.isEmpty() ? QApplication::applicationDirPath() + "/reports" : reportRoot;
     const QString batch = root + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");
     if (!QDir().mkpath(batch)) { return 3; }
@@ -112,8 +123,16 @@ int PdfReaderRegression::run(const QString& selection, const QString& reportRoot
             PdfReaderTestModalGuard modalGuard;
             const QString dir = batch + "/case" + QString::number(id);
             PdfReaderTestHelper::require(QDir().mkpath(dir), "case directory");
-            const QString input = PdfReaderTestHelper::fixture(dir, QStringLiteral("中文样本.pdf"), (id == 11 || id == 31) ? 120 : 3);
-            if (id >= 33)
+            const QString input = PdfReaderTestHelper::fixture(dir, QStringLiteral("中文样本.pdf"), (id == 43 || id == 44) ? 1000 : ((id == 11 || id == 31) ? 120 : 3));
+            if (id >= 41)
+            {
+                PdfReaderReviewTests::run(id, input, dir);
+            }
+            else if (id >= 36)
+            {
+                PdfReaderAccountTests::run(id, input, dir, account);
+            }
+            else if (id >= 33)
             {
                 PdfReaderReviewTests::run(id, input, dir);
             }

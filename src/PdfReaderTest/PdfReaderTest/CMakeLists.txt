@@ -43,7 +43,7 @@ else()
 endif()
 
 #建立项目
-PROJECT(${PROJECT_NAME})
+PROJECT(${PROJECT_NAME} VERSION 1.1)
 
 #MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
 #${PROJECT_SOURCE_DIR}="xueyelingshuang/src/PdfReaderTest/PdfReaderTest"
@@ -57,7 +57,7 @@ INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../PdfReaderCore/PdfReaderCore/src/
 #添加库目录
 LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
 
-SET(CMAKE_INCLUDE_CURRENT_DIR ON) 
+SET(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 #添加QT库
 SET(CMAKE_AUTOMOC ON)
@@ -110,6 +110,7 @@ ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES}
     ../../PdfReader/PdfReader/PdfReaderDialogRuntime.cpp
     ../../PdfReader/PdfReader/PdfReader.h
     ../../PdfReader/PdfReader/PdfReaderEmptyState.h)
+SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${PROJECT_VERSION}")
 ##如果要生成静态链接库
 ##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
 ##如果要生成动态链接库
@@ -165,3 +166,21 @@ TARGET_SOURCES(${PROJECT_NAME} PRIVATE
 
 TARGET_SOURCES(${PROJECT_NAME} PRIVATE PdfReaderDragTests.cpp)
 TARGET_SOURCES(${PROJECT_NAME} PRIVATE ../../PdfReader/PdfReader/PdfReaderLogHelper.cpp)
+
+# Share the production account UI; test-only code is discovered above.
+TARGET_SOURCES(${PROJECT_NAME} PRIVATE
+    ../../PdfReader/PdfReader/PdfReaderAccountBridge.cpp
+    ../../PdfReader/PdfReader/PdfReaderAccountBridge.h
+    ../../PdfReader/PdfReader/PdfReaderAccountPlatformHelper.cpp
+    ../../PdfReader/PdfReader/PdfReaderAccountPlatformHelper.h
+    ../../PdfReader/PdfReader/PdfReaderAccountUiHelper.cpp
+    ../../PdfReader/PdfReader/PdfReaderAccountUiHelper.h
+    ../../PdfReader/PdfReader/PdfReaderAccountDialogParam.cpp
+    ../../PdfReader/PdfReader/PdfReaderAccountDialogParam.h
+    ../../PdfReader/PdfReader/PdfReaderAccountView.cpp
+    ../../PdfReader/PdfReader/PdfReaderAccountView.h
+    ../../PdfReader/PdfReader/PdfReaderTitleBar.cpp
+    ../../PdfReader/PdfReader/PdfReaderTitleBar.h
+    ../../PdfReader/PdfReader/PdfReaderWindowFrameHelper.cpp
+    ../../PdfReader/PdfReader/PdfReaderWindowFrameHelper.h
+)

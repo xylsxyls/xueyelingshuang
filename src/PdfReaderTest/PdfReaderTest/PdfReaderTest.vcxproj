@@ -60,23 +60,23 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -131,7 +131,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <OutputFile>$(OutDir)\$(ProjectName)1.0.exe</OutputFile>
+      <OutputFile>$(OutDir)\$(ProjectName)1.1.exe</OutputFile>
       <AdditionalLibraryDirectories>$(QTDIR)\lib;$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>ole32.lib;gdi32.lib;uuid.lib;shell32.lib;qtmain.lib;Qt5Core.lib;Qt5Gui.lib;Qt5Widgets.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -150,7 +150,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <OutputFile>$(OutDir)\$(ProjectName)1.0.exe</OutputFile>
+      <OutputFile>$(OutDir)\$(ProjectName)1.1.exe</OutputFile>
       <AdditionalLibraryDirectories>$(QTDIR)\lib;$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>ole32.lib;gdi32.lib;uuid.lib;shell32.lib;qtmain.lib;Qt5Core.lib;Qt5Gui.lib;Qt5Widgets.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -224,6 +224,10 @@
     <CustomBuild Include="..\..\PdfReader\PdfReader\PdfReaderThumbnailList.h">
       <Command>"$(QTDIR)\bin\moc.exe" "%(FullPath)" -o "GeneratedFiles\$(Configuration)\moc_PdfReaderThumbnailList.cpp" -I"$(QTDIR)\include" -I"$(QTDIR)\include\QtWidgets"</Command>
       <Outputs>GeneratedFiles\$(Configuration)\moc_PdfReaderThumbnailList.cpp</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\PdfReader\PdfReader\PdfReaderTaskManager.h">
+      <Command>"$(QTDIR)\bin\moc.exe" "%(FullPath)" -o "GeneratedFiles\$(Configuration)\moc_PdfReaderTaskManager.cpp" -I"$(QTDIR)\include" -I"$(QTDIR)\include\QtWidgets"</Command>
+      <Outputs>GeneratedFiles\$(Configuration)\moc_PdfReaderTaskManager.cpp</Outputs>
     </CustomBuild>
     <CustomBuild Include="PdfReaderTest.h">
       <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">$(QTDIR)\bin\moc.exe;%(FullPath)</AdditionalInputs>
@@ -316,6 +320,7 @@
       <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">"$(QTDIR)\bin\rcc.exe" -name "%(Filename)" -no-compress "%(FullPath)" -o .\GeneratedFiles\qrc_%(Filename).cpp</Command>
     </CustomBuild>
   </ItemGroup>
+  <ItemGroup><ClInclude Include="PdfReaderLegacyConfigProbe.h" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
@@ -335,7 +340,13 @@
     <ClCompile Include="GeneratedFiles\Debug\moc_PdfReaderThumbnailList.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'!='Debug'">true</ExcludedFromBuild>
     </ClCompile>
+    <ClCompile Include="GeneratedFiles\Debug\moc_PdfReaderTaskManager.cpp">
+      <ExcludedFromBuild Condition="'$(Configuration)'!='Debug'">true</ExcludedFromBuild>
+    </ClCompile>
     <ClCompile Include="GeneratedFiles\Release\moc_PdfReaderThumbnailList.cpp">
+      <ExcludedFromBuild Condition="'$(Configuration)'!='Release'">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="GeneratedFiles\Release\moc_PdfReaderTaskManager.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'!='Release'">true</ExcludedFromBuild>
     </ClCompile>
   </ItemGroup>
@@ -385,7 +396,6 @@
   <ItemGroup>
     <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderTask.h" />
     <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderTask.cpp" />
-    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderTaskManager.h" />
     <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderTaskManager.cpp" />
     <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderRequest.h" />
     <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderRequest.cpp" />
@@ -413,5 +423,26 @@
     <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderLogHelper.h" />
     <ClCompile Include="PdfReaderTestLogGuard.cpp" />
     <ClInclude Include="PdfReaderTestLogGuard.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountBridge.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountBridge.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountDialogParam.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountDialogParam.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountPlatformHelper.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountPlatformHelper.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountUiHelper.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountUiHelper.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderAccountView.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderAccountView.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderTitleBar.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderTitleBar.h" />
+    <ClCompile Include="..\..\PdfReader\PdfReader\PdfReaderWindowFrameHelper.cpp" />
+    <ClInclude Include="..\..\PdfReader\PdfReader\PdfReaderWindowFrameHelper.h" />
+    <ClCompile Include="NetInterfaceCppApiSmoke.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderAccountTests.cpp" />
+    <ClInclude Include="PdfReaderAccountTests.h" />
   </ItemGroup>
 </Project>

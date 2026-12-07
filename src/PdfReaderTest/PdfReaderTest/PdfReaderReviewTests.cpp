@@ -15,9 +15,12 @@
 #include <QDir>
 #include <QFile>
 #include <QEventLoop>
+#include <QScrollBar>
 #include <limits>
 #include <stdexcept>
 #include <cstring>
+#include "../../PdfReader/PdfReader/PdfReaderSession.h"
+#include "../../PdfReader/PdfReader/PdfReaderTaskManager.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "CSystem/CSystemAPI.h"
 #ifdef Q_OS_WIN
@@ -28,7 +31,11 @@ void PdfReaderReviewTests::run(int32_t id, const QString& input, const QString& 
 {
     PdfReaderTestConfigGuard guard;
     g_config.m_useNativeFileDialog = false;
-    if (id == 33 || id == 34)
+    if (id >= 41)
+    {
+        resilience(id, input, directory);
+    }
+    else if (id == 33 || id == 34)
     {
         libraryBoundaries(id, input, directory);
     }
@@ -404,4 +411,144 @@ void PdfReaderReviewTests::asynchronous(int32_t id, const QString& input, const 
     other.close();
     PdfReaderTestUiHelper::waitIdle(window);
     PdfReaderTestUiHelper::waitIdle(other);
+}
+
+void PdfReaderReviewTests::resilience(int32_t id, const QString& input, const QString& directory)
+{
+    if (id == 41)
+    {
+        g_config.m_core.maxPageDimensionPoints = 500.0;
+        const QString invalid = PdfReaderTestHelper::fixture(directory, "invalid-size.pdf");
+        QByteArray bytes = PdfReaderTestHelper::bytes(invalid);
+        PdfReaderTestHelper::require(bytes.contains("/MediaBox [0 0 300 150]"), "independent second page geometry");
+        bytes.replace("/MediaBox [0 0 300 150]", "/MediaBox [0 0 999 150]");
+        QFile file(invalid);
+        PdfReaderTestHelper::require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write extreme second page");
+        file.close();
+        std::shared_ptr<PdfReaderCoreCContext> core(pdfReaderCoreCreate(), pdfReaderCoreDestroy);
+        PdfReaderTestHelper::require(core && pdfReaderCoreInitWithConfigV2(core.get(), &g_config.m_core) == 0 &&
+            pdfReaderCoreOpen(core.get(), input.toUtf8().constData(), "") == 0, "bounded original document");
+        PdfReaderTestHelper::require(pdfReaderCoreOpen(core.get(), invalid.toUtf8().constData(), "") != 0 &&
+            pdfReaderCoreInsertDocument(core.get(), invalid.toUtf8().constData(), "", 1) != 0, "bad open and insertion rejected before commit");
+        PdfReaderTestHelper::widths(core.get(), QList<int>() << 200 << 300 << 400);
+        char path[4096] = {};
+        pdfReaderCoreGetFilePath(core.get(), path, sizeof(path));
+        PdfReaderTestHelper::require(QString::fromUtf8(path) == input, "rejected candidate keeps original save path");
+        core.reset();
+        PdfReader window;
+        window.show();
+        PdfReaderTestHelper::require(window.openFile(input), "GUI old document admitted");
+        PdfReaderTestUiHelper::waitIdle(window);
+        const QString title = window.windowTitle();
+        QTimer answers;
+        QObject::connect(&answers, &QTimer::timeout, []() { PdfReaderTestUiHelper::answerDialog(true); });
+        answers.start(10);
+        PdfReaderTestHelper::require(window.openFile(invalid), "candidate admitted asynchronously");
+        PdfReaderTestUiHelper::waitIdle(window);
+        answers.stop();
+        PdfReaderTestHelper::require(!window.lastOperationSucceeded() && window.windowTitle() == title &&
+            window.findChild<PdfReaderThumbnailList*>()->count() == 3, "failed candidate preserves complete GUI identity");
+        PdfReaderTestUiHelper::color(window, 1, qRgb(0,255,0));
+        window.close();
+        PdfReaderTestUiHelper::waitIdle(window);
+        return;
+    }
+    if (id == 42)
+    {
+        PdfReaderTaskManager::instance().finish();
+        try
+        {
+            QObject receiver;
+            PdfReaderSession session(&receiver);
+            PdfReaderTestHelper::require(!session.close(std::function<void(const PdfReaderResult&)>()) &&
+                !session.busy() && session.idle(), "unavailable dispatcher leaves close retryable with no pending identity");
+        }
+        catch (...)
+        {
+            PdfReaderTaskManager::instance().init();
+            throw;
+        }
+        PdfReaderTestHelper::require(PdfReaderTaskManager::instance().init(),
+            "PDF dispatcher reinitialization must succeed before task checks");
+        bool observed = false;
+        PdfReaderTask task([](const std::atomic<bool>&) { throw std::runtime_error("controlled task failure"); },
+            [&observed](const char*) { observed = true; throw std::runtime_error("controlled observer failure"); });
+        task.doTask();
+        PdfReaderTestHelper::require(observed, "throwing failure observer cannot escape the task boundary");
+        QObject receiverWithoutSlot;
+        PdfReaderSession manual(&receiverWithoutSlot);
+        PdfReaderRequest open;
+        open.m_operation = PdfReaderOpen;
+        open.m_path = input;
+        int finished = 0;
+        PdfReaderTestHelper::require(manual.submit(open, [&finished](const PdfReaderResult& result) {
+            PdfReaderTestHelper::require(result.m_success, "fallback snapshot open succeeded");
+            ++finished;
+        }) != 0, "notification fallback request admitted");
+        PdfReaderTestUiHelper::waitUntil([&]() { manual.processResults(); return finished == 1; },
+            "owner polling retrieves an undeliverable queued notification");
+        PdfReaderTestHelper::require(manual.close([&finished](const PdfReaderResult& result) {
+            PdfReaderTestHelper::require(result.m_success, "fallback close succeeded");
+            ++finished;
+        }), "fallback close admitted");
+        PdfReaderTestUiHelper::waitUntil([&]() { manual.processResults(); return finished == 2; }, "fallback close reached one terminal state");
+        PdfReaderTestHelper::require(manual.idle(), "fallback mailbox released all pending admissions");
+        return;
+    }
+    if (id == 43)
+    {
+        PdfReader window;
+        window.show();
+        PdfReaderTestHelper::require(window.openFile(input), "thousand-page document admitted");
+        PdfReaderTestUiHelper::waitIdle(window);
+        QScrollArea* scroll = window.findChild<QScrollArea*>(QStringLiteral("documentScroll"));
+        PdfReaderThumbnailList* thumbnails = window.findChild<PdfReaderThumbnailList*>();
+        PdfReaderTestHelper::require(thumbnails->count() == 1000, "large independent page count");
+        QElapsedTimer elapsed;
+        elapsed.start();
+        for (int step = 1; step <= 40; ++step)
+        {
+            scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum() * step / 40);
+            QApplication::processEvents();
+        }
+        PdfReaderTestUiHelper::waitIdle(window);
+        PdfReaderTestHelper::require(elapsed.elapsed() < 5000 && thumbnails->currentRow() >= 998,
+            "large-document scrolling has a bounded GUI budget and reaches the end");
+        int cached = 0, selected = 0;
+        for (int page = 0; page < 1000; ++page)
+        {
+            QLabel* label = PdfReaderTestUiHelper::page(window, page);
+            if (label->pixmap()) { ++cached; }
+            if (label->property("selectedPage").toBool()) { ++selected; }
+        }
+        PdfReaderTestHelper::require(cached > 0 && cached < 10 && selected == 1,
+            "only visible pages retain bitmaps and exactly one focus border");
+        PdfReaderTestUiHelper::color(window, 999, qRgb(255,0,0));
+        window.close();
+        PdfReaderTestUiHelper::waitIdle(window);
+        return;
+    }
+    const QString first = directory + "/racing_001.pdf";
+    const QString last = directory + "/racing_1000.pdf";
+    const std::shared_ptr<std::atomic<int>> observed(new std::atomic<int>(0));
+    std::shared_ptr<CTask> watcher(new PdfReaderTask(
+        [first, last, observed](const std::atomic<bool>& exit) {
+            observed->store(1);
+            QElapsedTimer deadline;
+            deadline.start();
+            while (!exit.load() && deadline.elapsed() < 5000 && !QFileInfo::exists(first)) { CSystem::sleepPrecise(1); }
+            intptr_t handle = CSystem::openFileHandle(last.toUtf8().constData(), 2);
+            const uint8_t marker[] = {'e','x','t','e','r','n','a','l'};
+            const bool created = handle != -1 && CSystem::writeFileHandle(handle, 0, marker, sizeof(marker)) &&
+                CSystem::flushFileHandle(handle);
+            CSystem::closeFileHandle(&handle);
+            observed->store(created ? 2 : -1);
+        }, [observed](const char*) { observed->store(-1); }));
+    PdfReaderTestHelper::require(PdfReaderTaskManager::instance().postWork(watcher), "file race observer admitted");
+    PdfReaderTestUiHelper::waitUntil([observed]() { return observed->load() != 0; }, "file race observer started");
+    std::shared_ptr<PdfReaderCoreCContext> core = PdfReaderTestHelper::core(input);
+    const int result = pdfReaderCoreSaveEachPage(core.get(), directory.toUtf8().constData(), "racing");
+    PdfReaderTestUiHelper::waitUntil([observed]() { return observed->load() != 1; }, "file race observer ended");
+    PdfReaderTestHelper::require(observed->load() == 2 && result == PdfReaderCoreCResultFileExists &&
+        PdfReaderTestHelper::bytes(last) == QByteArray("external"), "new conflict after preflight is never overwritten");
 }

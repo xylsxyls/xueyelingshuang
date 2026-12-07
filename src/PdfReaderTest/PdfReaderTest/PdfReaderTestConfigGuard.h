@@ -15,8 +15,10 @@ public:
     ~PdfReaderTestConfigGuard();
 
 private:
+    // Restore account startup/device options changed by isolated startup checks.
+    PdfReaderCoreAccountConfig m_account;
     // Saved per-instance Core startup configuration
-    PdfReaderCoreCConfig m_core;
+    PdfReaderCoreCConfigV2 m_core;
     // Saved dialogTitleBarHeight
     int32_t m_dialogTitleBarHeight;
     // Saved titleCloseHeight

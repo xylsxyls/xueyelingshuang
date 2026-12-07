@@ -12,6 +12,13 @@ public:
     */
     static void run(int32_t id, const QString& input, const QString& directory);
 private:
+    /** 网络接入整改的文档事务、关闭故障、千页规模及真实文件竞争回归
+    @param [in] id 41至44稳定编号
+    @param [in] input 独立生成的PDF素材
+    @param [in] directory 本用例独占输出目录
+    */
+    static void resilience(int32_t id, const QString& input, const QString& directory);
+
     /** 核对底层字符串、路径和Core失败边界，预期使用独立常量
     @param [in] id 33为缓冲区，34为编辑和导出
     @param [in] input 独立PDF素材路径

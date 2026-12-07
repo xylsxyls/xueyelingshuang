@@ -1,6 +1,7 @@
 ﻿#include "PdfReaderTestConfigGuard.h"
 
 PdfReaderTestConfigGuard::PdfReaderTestConfigGuard() :
+m_account(g_config.m_account),
 m_core(g_config.m_core),
 m_dialogTitleBarHeight(g_config.m_dialogTitleBarHeight),
 m_titleCloseHeight(g_config.m_titleCloseHeight),
@@ -18,6 +19,7 @@ m_sidebarWidth(g_config.m_sidebarWidth)
 
 PdfReaderTestConfigGuard::~PdfReaderTestConfigGuard()
 {
+    g_config.m_account = m_account;
     g_config.m_core = m_core;
     g_config.m_dialogTitleBarHeight = m_dialogTitleBarHeight;
     g_config.m_titleCloseHeight = m_titleCloseHeight;

@@ -62,7 +62,7 @@ void PdfReaderDragTests::run(int id, const QString& input, const QString& direct
     {
         list->setStyleSheet(QStringLiteral("QListWidget{padding:0px;border:0px;}"));
         list->setFixedHeight(320);
-        PdfReaderTestUiHelper::wait(40);
+        PdfReaderTestUiHelper::wait(g_config.m_thumbnailResizeDelayMs + 80);
         PdfReaderTestUiHelper::waitIdle(window);
     }
     if (id == 29)
@@ -156,7 +156,7 @@ void PdfReaderDragTests::run(int id, const QString& input, const QString& direct
         PdfReaderTestUiHelper::mouse(viewport, QEvent::MouseButtonPress, second.center());
         PdfReaderTestUiHelper::wait(g_config.m_dragHoldMs + 60);
         list->setMinimumWidth(list->width()+20);
-        PdfReaderTestUiHelper::wait(40);
+        PdfReaderTestUiHelper::waitUntil([list]() { return !list->gestureActive(); }, "sidebar resize cancels drag");
         PdfReaderTestUiHelper::waitIdle(window);
         PdfReaderTestHelper::require(lineY(viewport->grab().toImage()) < 0, "layout rebuild cancels obsolete gesture");
         PdfReaderTestUiHelper::mouse(viewport, QEvent::MouseButtonRelease, lower);

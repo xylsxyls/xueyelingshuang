@@ -1,5 +1,6 @@
 ﻿#include "PdfReaderTestConfigGuard.h"
 #include "PdfReaderConfigurationTests.h"
+#include "PdfReaderLegacyConfigProbe.h"
 #include "PdfReaderTestHelper.h"
 #include "PdfReaderTestUiHelper.h"
 #include "../../PdfReader/PdfReader/PdfReader.h"
@@ -20,10 +21,18 @@ void PdfReaderConfigurationTests::run(int id, const QString& input, const QStrin
     if (id == 15)
     {
         PdfReaderTestHelper::require(PdfReaderCppConfigSmoke(),"C++ API configuration and lifecycle");
+        PdfReaderLegacyConfigProbe legacy = {};
+        legacy.sentinel = 0x123456789abcdef0ULL;
+        pdfReaderCoreDefaultConfig(&legacy.config);
+        PdfReaderTestHelper::require(legacy.sentinel == 0x123456789abcdef0ULL, "legacy configuration does not overwrite caller storage");
         PdfReaderCoreCConfig config;
         pdfReaderCoreDefaultConfig(&config);
         PdfReaderTestHelper::require(config.exportNumberWidth == 3 && config.maxRenderPixels == 64000000, "C default configuration");
         std::shared_ptr<PdfReaderCoreCContext> core(pdfReaderCoreCreate(),pdfReaderCoreDestroy);
+        PdfReaderCoreCConfigV2 extended;
+        pdfReaderCoreDefaultConfigV2(&extended);
+        extended.structSize = 0;
+        PdfReaderTestHelper::require(pdfReaderCoreInitWithConfigV2(core.get(), &extended) == PdfReaderCoreCResultInvalidParam, "extended configuration rejects wrong layout before initialization");
         config.exportNumberWidth = 0;
         PdfReaderTestHelper::require(pdfReaderCoreInitWithConfig(core.get(),&config) == PdfReaderCoreCResultInvalidParam,"invalid configuration rejected");
         PdfReaderTestHelper::require(pdfReaderCoreOpen(core.get(),input.toUtf8().constData(),"") == PdfReaderCoreCResultNotInit,"failed init leaves engine closed");
