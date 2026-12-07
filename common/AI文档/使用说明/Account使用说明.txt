@@ -1,6 +1,6 @@
 ﻿Account 使用说明
-版本：1.12
-更新日期：2026-12-06
+版本：1.13
+更新日期：2026-12-07
 2026-12-06 22:05 发布的 Windows x64 AccountServer 1.1 已接入新版 MysqlCpp，在启动数据库工作线程前初始化驱动。每个工作线程独占自己的 MySQL 连接，使用同一个可写数据库；账号服务无 Redis 启动依赖。调用方继续用 QUERY_STATE 查询当前状态、REQUIRE_VIP 核验产品权益，REFRESH_SESSION 会轮换令牌。每次状态核验均访问数据库；同一秒的只读优化不会在 Account 客户端缓存授权。性能实测见 src/AccountServerTest/AccountServerTest/AccountServerTest.h。
 当前发布版本为 AccountServer 1.1（Windows x64 Release）。启动文件为 AccountServer1.1.exe，数据库客户端为同目录的 libmysql.dll 5.7.44。服务端与测试程序独立构建。
 发布前的源码验证记录：固定十万轮增量已编译并完成56项回归（46瞬时、10压力），全部通过。本机真实登录样本29、31毫秒；上层调用接口不变，未发布common程序。详细结果见 src/AccountServerTest/AccountServerTest/AccountServerTest.h 中的原测试文档第二十七节。
@@ -92,6 +92,7 @@ AccountServer1.1.exe --protocol=3 --database="D:\AccountDeploy\AccountServer.ini
 桌面使用src/NetSender；原生移动端/进程内网络使用NetWork提供的NetSender；单执行者场景可选择NetPeer。统一入口为NetSender/NetSenderAPI.h，提供方由最终应用的构建依赖决定。
 先构建选定提供方及其依赖，再only编译Account；only要求匹配前置SDK已准备。更换提供方后重编Account及调用方，不能只换头文件继续加载另一提供方的旧DLL。常规构建入口见开发文档第十/十三节及仓库使用说明。
 应用与Account必须借用同一个实际client。NetSender::instance()只是无状态入口，Account不会自动选择全局client。应用先创建并持有独立client，再显式绑定它，不额外创建一套账号网络。
+Windows 桌面应用升级时，动态链接的应用更新匹配位数的 NetSender.dll，静态链接的应用用新版 src/NetSender 重新链接。将同版 NetClientManagerGuard1.2.exe 与 NetClientManager1.2.exe 放在一起，优先部署在业务 EXE 目录的 ../NetClientManager/，也可放在业务 EXE 旁。宿主作业禁止子进程脱离时，新版 NetSender 和 Guard 会在原作业内重试一次。宿主继续推进连接，收到 onSessionReady 后才把该连接代次交给 Account。
 
 2. 完成请求与回调闭环。
 步骤：
