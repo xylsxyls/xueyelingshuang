@@ -644,3 +644,10 @@ case126 在真实网关上交替运行十二对。下列为改前 → 改后，�
 令牌刷新，每组 240 次，8 / 12 / 41 → 8 / 10 / 29。
 密码仍使用十万轮 PBKDF2。当前样本来自本机开发环境，不能据此定位线上所报的一秒停顿。原始 CSV 和汇总位于 src/temp/AccountServer/perf-20261206-2114/。本轮未运行异地链路、移动设备或长时间线上负载。
 */
+
+/* 2026-12-07 Windows x64 Release，桌面网关 1.2 冷启动修复后的账号接入回归。
+使用同批测试身份的 Guard、客户端/服务端 Manager、账号服务和产品转发夹具，连接独立回环 MySQL 8.4.13。
+AccountTest 1–6 通过。AccountServerTest 101、102、103、112、114 全部通过，覆盖 NetWork、桌面 IPC、NetPeer、四产品隔离及账号服务重启恢复。
+102 由测试宿主先启动隔离桌面网关，再绑定其 PID，以纯 C Account 执行注册、登录、VIP 履约、刷新及退出。
+受限 Windows 作业的创建回退由 NetGatewayTest 214 单独验证，35 个启动策略断言通过。账号回环报告见 src/temp/AccountGatewayReview-20261207/run-wli_18mn/report.csv。
+*/
