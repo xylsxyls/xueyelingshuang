@@ -1,11 +1,14 @@
 ﻿#include "SplitViewerTest.h"
 #include "SplitViewerTestRuntime.h"
+#include "SplitViewerHarnessTests.h"
 #include "SplitViewerCoreTests.h"
+#include "SplitViewerAccountTestConfig.h"
 #include "SplitViewerUiTests.h"
 #include "SplitViewerTestCaseHelper.h"
 #include "SplitViewerTestBatchHelper.h"
 #include "SplitViewerShadowTests.h"
 #include "SplitViewerMoveUiTests.h"
+#include "SplitViewerNativeReviewTests.h"
 #include "../../SplitViewer/SplitViewer/Config.h"
 #ifdef Q_OS_WIN
 #include "CDump/CDumpAPI.h"
@@ -23,15 +26,25 @@
 int main(int argc, char* argv[])
 {
 #ifdef _WIN32
+    if (argc > 1 && QByteArray(argv[1]) == "--verify-gateway")
+    {
+        QCoreApplication app(argc, argv);
+        return SplitViewerGatewayFixture::run(app.arguments().mid(2));
+    }
     CDump::declareDumpFile();
 #endif
     QApplication app(argc, argv);
     Config::instance();
     SplitViewerTestConfig::instance();
+    SplitViewerAccountTestConfig::instance();
     SplitViewerTestRuntime runtime;
     if (!runtime.init())
     {
         return 1;
+    }
+    if (app.arguments().size() == 3 && app.arguments().at(1) == QStringLiteral("--native-review-probe"))
+    {
+        return SplitViewerNativeReviewTests::runProbe(app.arguments().at(2));
     }
     if (app.arguments().contains(QStringLiteral("--shadow-drag-driver")))
     {

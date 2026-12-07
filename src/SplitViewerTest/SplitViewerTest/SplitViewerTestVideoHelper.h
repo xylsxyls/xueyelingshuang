@@ -36,6 +36,12 @@ public:
     */
     static int videoFrameNumber(const QImage& screen);
 
+    /** 检查恢复后独立播放器的客户区中，测试视频的红色编码条仍在变化。
+    @param [in] windowId 本用例启动的窗口身份
+    @return 原窗口可见且独立，观察到真实视频像素变化
+    */
+    static bool detachedPlaying(quintptr windowId);
+
     /** 在有界观察期内检查不同的实际帧编号
     @param [in] pane 屏幕上的分屏矩形
     @param [in] observationMilliseconds 观察上限，毫秒

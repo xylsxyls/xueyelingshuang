@@ -45,16 +45,39 @@ void SplitViewerTestConfig::init()
     const QDir directory(QCoreApplication::applicationDirPath());
     QString productDirectory = directory.absolutePath();
 #ifdef Q_OS_WIN
+    const QString releaseName = QStringLiteral("SplitViewer1.1.exe");
+    const QString testName = QStringLiteral("SplitViewerTest1.1.exe");
     const QString suffix = QStringLiteral(".exe");
 #else
+    // CMake桌面目标保留工程名，和实际Release输出一致。
+    const QString releaseName = QStringLiteral("SplitViewer");
+    const QString testName = QStringLiteral("SplitViewerTest");
     const QString suffix;
 #endif
-    if (!QFileInfo(directory.filePath(QStringLiteral("SplitViewer1.0") + suffix)).isFile())
+    if (!QFileInfo(directory.filePath(releaseName)).isFile())
     {
         productDirectory = directory.absoluteFilePath(QStringLiteral("../SplitViewer"));
     }
-    m_releaseProgramPath = QDir(productDirectory).absoluteFilePath(QStringLiteral("SplitViewer1.0") + suffix);
+    m_releaseProgramPath = QDir(productDirectory).absoluteFilePath(releaseName);
     m_debugProgramPath = QDir(productDirectory).absoluteFilePath(QStringLiteral("SplitViewerd") + suffix);
-    m_releaseTestPath = directory.absoluteFilePath(QStringLiteral("SplitViewerTest1.0") + suffix);
+    m_releaseTestPath = directory.absoluteFilePath(testName);
     m_debugTestPath = directory.absoluteFilePath(QStringLiteral("SplitViewerTestd") + suffix);
+#if defined(Q_OS_MAC) || defined(Q_OS_MACX)
+    // 打包为相邻.app时，进程入口位于Contents/MacOS，不能把bundle目录当可执行文件。
+    const QString releaseBundle = directory.absoluteFilePath(QStringLiteral("../../../SplitViewer.app/Contents/MacOS/SplitViewer"));
+    const QString debugBundle = directory.absoluteFilePath(QStringLiteral("../../../SplitViewerd.app/Contents/MacOS/SplitViewerd"));
+    const QString debugTestBundle = directory.absoluteFilePath(QStringLiteral("../../../SplitViewerTestd.app/Contents/MacOS/SplitViewerTestd"));
+    if (!QFileInfo(m_releaseProgramPath).isFile() && QFileInfo(releaseBundle).isFile())
+    {
+        m_releaseProgramPath = releaseBundle;
+    }
+    if (!QFileInfo(m_debugProgramPath).isFile() && QFileInfo(debugBundle).isFile())
+    {
+        m_debugProgramPath = debugBundle;
+    }
+    if (!QFileInfo(m_debugTestPath).isFile() && QFileInfo(debugTestBundle).isFile())
+    {
+        m_debugTestPath = debugTestBundle;
+    }
+#endif
 }

@@ -41,7 +41,7 @@ int SplitViewerTestBatchHelper::run(const QString& selection, const QString& dir
         QFile detail(QDir(current).filePath(QStringLiteral("ui-results.txt")));
         const bool readable = detail.open(QIODevice::ReadOnly | QIODevice::Text);
         const QByteArray bytes = readable ? detail.readAll() : QByteArray();
-        const bool passed = result == 0 && SplitViewerTestCaseHelper::reportSucceeded(bytes.toStdString(), 1);
+        const bool passed = result == 0 && SplitViewerTestCaseHelper::reportSucceeded(bytes.toStdString(), std::vector<int32_t>(1, id));
         output << id << " "
                << QString::fromStdWString(
                       SplitViewerTestCaseHelper::kCases.at(static_cast<SplitViewerTestCaseId>(id)).m_name)

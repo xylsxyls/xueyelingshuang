@@ -1,14 +1,20 @@
 ﻿#include "SplitViewerUiTests.h"
+#include "../../SplitViewer/SplitViewer/Config.h"
 #include "SplitViewerTestCaseHelper.h"
 #include "SplitViewerCoreTests.h"
 #include "SplitViewerTestWindow.h"
 #include "SplitViewerComplianceTests.h"
+#include "SplitViewerReviewTests.h"
+#include "SplitViewerNativeReviewTests.h"
 #include "SplitViewerTestUiHelper.h"
 #include "SplitViewerTestVideoHelper.h"
 #include "SplitViewerTestNativeHelper.h"
 #include "SplitViewerDialogTests.h"
 #include "SplitViewerShadowTests.h"
 #include "SplitViewerConfigTests.h"
+#include "SplitViewerAccountTests.h"
+#include "SplitViewerAccountStressTask.h"
+#include "SplitViewerGatewayTests.h"
 #include "SplitViewerHarnessTests.h"
 #include "SplitViewerMoveVideoTests.h"
 #include "SplitViewerMoveUiTests.h"
@@ -236,6 +242,9 @@ int SplitViewerRunUiTests(const QString& reportDirectory, int selectedCase)
         check("layer split",
             SplitViewerTestUiHelper::chooseMenu(canvas, center + QPoint(35, -25), QStringLiteral("水平分割")));
         const QPoint low(center.x() + 35 + qRound(55.0 / 2), qRound(layer.top() - 25 + layer.height() * .75));
+        canvas->grab().save(reportDirectory + QStringLiteral("124-lower-plus.png"));
+        out << "lower plus point=" << low.x() << ',' << low.y() << " pixel="
+            << QColor(canvas->grab().toImage().pixel(low)).name() << " expected=" << plus.name() << "\n";
         check("layer split lower plus", SplitViewerTestUiHelper::pixel(canvas, low, plus));
         window.m_nextFile = greenPath;
         SplitViewerTestUiHelper::click(canvas, Qt::LeftButton, Qt::NoModifier, low);
@@ -449,7 +458,10 @@ int SplitViewerRunUiTests(const QString& reportDirectory, int selectedCase)
             SplitViewerTestNativeHelper::nativeDrag(QPoint(80, 110), target) && GetParent(fixture) != nullptr &&
                 (GetWindowLongPtrW(fixture, GWL_STYLE) & WS_CHILD));
         const bool wasEmbedded = GetParent(fixture) != nullptr;
-        const bool draggedOut = SplitViewerTestNativeHelper::nativeDrag(target, QPoint(180, 100));
+        const bool draggedOut = SplitViewerTestNativeHelper::nativeDrag(target, canvas->mapToGlobal(QPoint(qRound(stage.left()) - 60, qRound(stage.center().y()))));
+        out << "detach embedded=" << wasEmbedded << " input=" << draggedOut << " alive=" << IsWindow(fixture)
+            << " parent=" << reinterpret_cast<quintptr>(GetParent(fixture)) << " style="
+            << static_cast<quint64>(GetWindowLongPtrW(fixture, GWL_STYLE)) << " expected=" << static_cast<quint64>(style) << "\n";
         check("native drag out restores top level",
             wasEmbedded && draggedOut && IsWindow(fixture) && GetParent(fixture) == nullptr &&
                 GetWindowLongPtrW(fixture, GWL_STYLE) == style);
@@ -646,6 +658,9 @@ int SplitViewerRunUiTests(const QString& reportDirectory, int selectedCase)
         SetCursorPos(20, 900);
         QTest::qWait(600);
         SplitViewerTestVideoHelper::screenPane(pane).save(reportDirectory + QStringLiteral("/161-embedded.png"));
+        out << "embed input=" << dragged << " parent=" << reinterpret_cast<quintptr>(GetParent(hwnd))
+            << " style=" << static_cast<quint64>(GetWindowLongPtrW(hwnd, GWL_STYLE)) << " zoomed=" << IsZoomed(hwnd) << "\n";
+        out.flush();
         check("real player drag shows fitted video pixels",
             dragged && GetParent(hwnd) &&
                 SplitViewerTestVideoHelper::videoPixelsFill(SplitViewerTestVideoHelper::screenPane(pane)) &&
@@ -727,21 +742,16 @@ int SplitViewerRunUiTests(const QString& reportDirectory, int selectedCase)
 
         const bool detached =
             hwnd && GetParent(hwnd) && SplitViewerTestNativeHelper::nativeDrag(upper.center(), QPoint(380, 650));
-        for (int i = 0; player.state() == QProcess::Running && i < 120; ++i)
-        {
-            QTest::qWait(50);
-        }
-        check("real player drag out closes configured process",
-            detached && player.state() == QProcess::NotRunning && !IsWindow(hwnd));
+        SetCursorPos(20, 900);
+        QTest::qWait(300);
+        const bool playing = detached && player.state() == QProcess::Running &&
+            SplitViewerTestVideoHelper::detachedPlaying(reinterpret_cast<quintptr>(hwnd));
+        const QImage empty = canvas->grab().toImage();
+        const QPoint plus = canvas->mapFromGlobal(upper.center());
+        check("dragged player restores the original desktop window and keeps playing",
+            playing && empty.rect().contains(plus) && QColor(empty.pixel(plus)) == g_config.m_plusColor);
 
-        player.start(playerPath, QStringList() << videoPath);
-        const bool restarted = player.waitForStarted(5000);
-        HWND secondWindow = nullptr;
-        for (int i = 0; restarted && !secondWindow && i < 50; ++i)
-        {
-            secondWindow = CSystem::findVisibleWindowByProcessId(player.pid()->dwProcessId);
-            QTest::qWait(100);
-        }
+        HWND secondWindow = playing ? hwnd : nullptr;
         if (secondWindow)
         {
             SetWindowPos(secondWindow, HWND_TOPMOST, 30, 100, 640, 400, SWP_SHOWWINDOW);
@@ -1008,6 +1018,43 @@ int SplitViewerRunUiTests(const QString& reportDirectory, int selectedCase)
             nextId = id - 1;
             check("compliance", SplitViewerComplianceTests::run(id, reportDirectory, dialogs.get()));
         }
+    }
+    for (int32_t id = 229; id <= 234; ++id)
+    {
+        if (selectedCase == 0 || selectedCase == id)
+        {
+            nextId = id - 1;
+            check("account", SplitViewerAccountTests::run(id, reportDirectory));
+        }
+    }
+    for (int32_t id = 235; id <= 240; ++id)
+    {
+        if (selectedCase == 0 || selectedCase == id)
+        {
+            nextId = id - 1;
+            check("gateway", SplitViewerGatewayTests::run(id, reportDirectory));
+        }
+    }
+    for (int32_t id = 242; id <= 249; ++id)
+    {
+        if (selectedCase == 0 || selectedCase == id)
+        {
+            nextId = id - 1;
+            check("review", SplitViewerReviewTests::run(id, reportDirectory));
+        }
+    }
+    for (int32_t id = 250; id <= 253; ++id)
+    {
+        if (selectedCase == 0 || selectedCase == id)
+        {
+            nextId = id - 1;
+            check("native-review", SplitViewerNativeReviewTests::run(id, reportDirectory));
+        }
+    }
+    if (selectedCase == 241)
+    {
+        nextId = 240;
+        check("account-stress", SplitViewerAccountStressTask::run(reportDirectory));
     }
     if (selectedCase >= 1 && selectedCase <= 7)
     {

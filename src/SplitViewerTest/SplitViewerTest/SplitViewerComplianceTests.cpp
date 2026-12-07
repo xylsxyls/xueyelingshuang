@@ -137,7 +137,7 @@ bool SplitViewerComplianceTests::selection()
         return false;
     }
     const std::vector<int32_t> original = ids;
-    const wchar_t* invalid[] = {L"", L"101,", L",101", L"100", L"229", L"101x", L"103-101", L"101--103", L"2147483648"};
+    const wchar_t* invalid[] = {L"", L"101,", L",101", L"100", L"9999", L"101x", L"103-101", L"101--103", L"2147483648"};
     for (const wchar_t* input : invalid)
     {
         if (SplitViewerTestCaseHelper::parse(input, ids, error) || error.empty() || ids != original)
@@ -146,7 +146,12 @@ bool SplitViewerComplianceTests::selection()
         }
     }
     const bool reportChecks = SplitViewerTestCaseHelper::reportSucceeded("101 sample PASS\ntotal=1 failures=0\n", 1) &&
-        SplitViewerTestCaseHelper::reportSucceeded("total=2 failures=0\r\n", 2) &&
+        SplitViewerTestCaseHelper::reportSucceeded("101 sample PASS\ntotal=1 failures=0\n", std::vector<int32_t>(1, 101)) &&
+        !SplitViewerTestCaseHelper::reportSucceeded("102 wrong PASS\ntotal=1 failures=0\n", std::vector<int32_t>(1, 101)) &&
+        !SplitViewerTestCaseHelper::reportSucceeded("101 sample PASS\ntotal=1 failures=0\n", std::vector<int32_t>(2, 101)) &&
+        !SplitViewerTestCaseHelper::reportSucceeded("total=2 failures=0\r\n", 2) &&
+        !SplitViewerTestCaseHelper::reportSucceeded("101 sample FAIL\ntotal=1 failures=0\n", 1) &&
+        !SplitViewerTestCaseHelper::reportSucceeded("101 a PASS\n101 b PASS\ntotal=2 failures=0\n", 2) &&
         !SplitViewerTestCaseHelper::reportSucceeded("", 1) &&
         !SplitViewerTestCaseHelper::reportSucceeded("total=0 failures=0\n", 1) &&
         !SplitViewerTestCaseHelper::reportSucceeded("total=1 failures=1\n", 1) &&
@@ -156,7 +161,7 @@ bool SplitViewerComplianceTests::selection()
         !SplitViewerTestCaseHelper::reportSucceeded("total=1 failures=0\ntotal=1 failures=0\n", 1) &&
         !SplitViewerTestCaseHelper::reportSucceeded("total=2147483648 failures=0\n", 1);
     const std::vector<int32_t> pressure = SplitViewerTestCaseHelper::byType(SPLITVIEWER_TEST_PRESSURE);
-    return reportChecks && pressure.size() == 1 && pressure[0] == 220;
+    return reportChecks && pressure.size() == 2 && pressure[0] == 220 && pressure[1] == 241;
 }
 
 bool SplitViewerComplianceTests::dialogSession(SplitViewerDialogSession* owner)

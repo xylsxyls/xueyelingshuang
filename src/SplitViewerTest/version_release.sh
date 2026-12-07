@@ -1,11 +1,14 @@
 "$CLOUD_REBUILD" CStringManager 64 dll release same
 "$CLOUD_REBUILD" CSystem 64 dll release same
-"$CLOUD_REBUILD" ReadWriteMutex 64 dll release same
 "$CLOUD_REBUILD" IntDateTime 64 dll release only
 "$CLOUD_REBUILD" LogManager 64 dll release only
 "$CLOUD_REBUILD" Semaphore 64 dll release same
-"$CLOUD_REBUILD" CTaskThreadManager 64 dll release only
+"$CLOUD_REBUILD" CTaskThreadManager 64 dll release same
 "$CLOUD_REBUILD" LockFreeQueue 64 dll release same
+"$CLOUD_REBUILD" LockFreeMap 64 dll release same
+"$CLOUD_REBUILD" NetSender 64 dll release same
+"$CLOUD_REBUILD" CorrespondParam 64 dll release same
+"$CLOUD_REBUILD" Account 64 dll release only
 "$CLOUD_REBUILD" SplitViewerCore 64 dll release only
 "$CLOUD_REBUILD" CDump 64 dll release same
 "$CLOUD_REBUILD" QssString 64 dll release only

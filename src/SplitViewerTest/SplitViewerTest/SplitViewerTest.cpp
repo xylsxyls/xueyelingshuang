@@ -37,7 +37,7 @@ m_cancelRun(nullptr),
 m_releasePath(nullptr),
 m_debugPath(nullptr),
 m_useDebug(nullptr),
-m_expectedCaseCount(0)
+m_expectedIds()
 {
     setWindowTitle(g_testConfig.m_title);
     resize(g_testConfig.m_windowSize);
@@ -246,7 +246,7 @@ void SplitViewerTest::startBatch(const QString& selection)
         setRunning(false);
         return;
     }
-    m_expectedCaseCount = static_cast<int32_t>(ids.size());
+    m_expectedIds = ids;
     m_uiProcess->start(runner, arguments);
 }
 
@@ -275,7 +275,7 @@ void SplitViewerTest::uiProcessFinished(int exitCode, QProcess::ExitStatus statu
     const QByteArray result = readable ? report.readAll() : QByteArray();
     m_output->setPlainText(QString::fromUtf8(result));
     m_allTestsPassed = status == QProcess::NormalExit && exitCode == 0 && readable &&
-        SplitViewerTestCaseHelper::reportSucceeded(result.toStdString(), m_expectedCaseCount);
+        SplitViewerTestCaseHelper::reportSucceeded(result.toStdString(), m_expectedIds);
     m_output->appendPlainText(g_testConfig.m_reportPrefix + m_reportDirectory);
     if (!m_allTestsPassed)
     {

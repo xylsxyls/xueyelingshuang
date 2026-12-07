@@ -1,6 +1,7 @@
 ﻿#include "SplitViewerTestCaseHelper.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <algorithm>
+#include <sstream>
 
 const std::map<SplitViewerTestCaseId, SplitViewerTestCase> SplitViewerTestCaseHelper::kCases = {
     {SPLITVIEWER_TEST_CASE_1,
@@ -224,8 +225,8 @@ const std::map<SplitViewerTestCaseId, SplitViewerTestCase> SplitViewerTestCaseHe
             L"真实视频单击暂停、继续并再次进入退出全屏", L"暂停时帧编号停止，继续及全屏后帧编号变化，画面始终可见",
             20000)},
     {SPLITVIEWER_TEST_CASE_167,
-        SplitViewerTestCase(L"拖出后关闭配置的播放器进程", SPLITVIEWER_TEST_INSTANT, L"把实际LumaPlayer拖出工作区",
-            L"默认关闭集合命中并关闭该实例，源叶子恢复空白", 20000)},
+        SplitViewerTestCase(L"外部拖入的播放器拖出继续播放", SPLITVIEWER_TEST_INSTANT, L"把实际LumaPlayer拖出工作区",
+            L"原播放器恢复独立窗口并继续播放，源叶子恢复加号", 20000)},
     {SPLITVIEWER_TEST_CASE_168,
         SplitViewerTestCase(L"关闭宿主同时关闭嵌入播放器", SPLITVIEWER_TEST_INSTANT,
             L"真实LumaPlayer嵌入后正常关闭宿主", L"被嵌入实例随宿主关闭，不恢复独立播放器", 20000)},
@@ -372,7 +373,7 @@ const std::map<SplitViewerTestCaseId, SplitViewerTestCase> SplitViewerTestCaseHe
             L"检查未设置、空、失效及有效LUMAPLAYER环境并尝试坏视频",
             L"仅有效文件增加视频筛选，加载失败保留原图片并报告错误", 20000)},
     {SPLITVIEWER_TEST_CASE_211,
-        SplitViewerTestCase(L"真实视频加载移动及全屏", SPLITVIEWER_TEST_INSTANT,
+        SplitViewerTestCase(L"内部加载视频移动、全屏及拖出", SPLITVIEWER_TEST_INSTANT,
             L"加载真实AVI并移动到另一分屏，再进入退出全屏",
             L"窗口PID保持，画面及逐帧编号持续变化，源清空且客户区尺寸正确", 20000)},
     {SPLITVIEWER_TEST_CASE_212,
@@ -438,18 +439,84 @@ const std::map<SplitViewerTestCaseId, SplitViewerTestCase> SplitViewerTestCaseHe
     {SPLITVIEWER_TEST_CASE_228,
         SplitViewerTestCase(L"窗口先销毁再关闭宿主不残留进程", SPLITVIEWER_TEST_INSTANT,
             L"联动加载窗口销毁后仍存活的Test子进程，窗口销毁后直接关闭宿主",
-            L"宿主收尾仍记得已嵌入的进程身份，子进程退出后宿主关闭，没有隐藏残留进程", 15000)}};
+            L"宿主收尾仍记得已嵌入的进程身份，子进程退出后宿主关闭，没有隐藏残留进程", 15000)},
+    {SPLITVIEWER_TEST_CASE_229,
+        SplitViewerTestCase(L"账户非法初态及配置拒绝", SPLITVIEWER_TEST_INSTANT,
+            L"创建Core账户门面并提交空设备配置/登录", L"初始非法，非法配置和未初始化提交拒绝，不隐式联网", 5000)},
+    {SPLITVIEWER_TEST_CASE_230,
+        SplitViewerTestCase(L"标题账户入口与窗口操作", SPLITVIEWER_TEST_INSTANT,
+            L"显示实际产品并点击标题最大化/恢复", L"登录与充值均可见，窗口状态按真实操作变化，保存截图", 10000)},
+    {SPLITVIEWER_TEST_CASE_231,
+        SplitViewerTestCase(L"账户托管窗口复用与关闭", SPLITVIEWER_TEST_INSTANT,
+            L"重复点击登录入口后按Esc", L"只有一个实际账户窗口，非法状态可见，按画布居中并正常关闭", 10000)},
+    {SPLITVIEWER_TEST_CASE_232,
+        SplitViewerTestCase(L"未登录充值引导", SPLITVIEWER_TEST_INSTANT,
+            L"未验证账户点击充值入口", L"先显示登录和遮蔽密码，未显示二维码，不在本地授予资格", 10000)},
+    {SPLITVIEWER_TEST_CASE_233,
+        SplitViewerTestCase(L"真实账户VIP及逐接口延迟", SPLITVIEWER_TEST_INSTANT,
+            L"专用网关/MySQL夹具，真实注册、11接口延迟、独立VIP预置、一道正确题及退出",
+            L"102初始VIP0且不混用其他项目；订单确认180秒和VIP1，退出清资格；缺夹具失败", 90000)},
+    {SPLITVIEWER_TEST_CASE_234,
+        SplitViewerTestCase(L"账户无网关在途关闭", SPLITVIEWER_TEST_INSTANT,
+            L"固定无效网关PID启动本窗口账户Task后关闭", L"保持事件循环直至所属Task回收，主窗口退出不依赖网关就绪", 10000)},
+    {SPLITVIEWER_TEST_CASE_235,
+        SplitViewerTestCase(L"新网关配置边界", SPLITVIEWER_TEST_INSTANT,
+            L"独立输入设备、块大小、请求数及期限的边界", L"合法边界接受，范围外及无效device拒绝，不取得SDK资源", 5000)},
+    {SPLITVIEWER_TEST_CASE_236,
+        SplitViewerTestCase(L"网关停止及资源复建", SPLITVIEWER_TEST_INSTANT,
+            L"未init调用、无效诊断PID连接、关闭及重复创建四轮", L"错误明确、重复init拒绝，真实停止/销毁后可复建", 15000)},
+    {SPLITVIEWER_TEST_CASE_237,
+        SplitViewerTestCase(L"生产网关代理字节往返", SPLITVIEWER_TEST_INSTANT,
+            L"独占网关经生产102服务到内部0运输工具，8次post后改写源缓冲", L"真实原号/产品/类型/代次及响应字节完全正确，不验证Account", 20000)},
+    {SPLITVIEWER_TEST_CASE_238,
+        SplitViewerTestCase(L"网关取消期限与无重放", SPLITVIEWER_TEST_INSTANT,
+            L"延后响应下四轮取消/短期限，期间穿插正常请求并观察迟到窗口", L"本号唯一取消/超时，迟到不复活，后续正常往返", 25000)},
+    {SPLITVIEWER_TEST_CASE_239,
+        SplitViewerTestCase(L"业务服务故障新代恢复", SPLITVIEWER_TEST_INSTANT,
+            L"在途请求时只重启本批102服务，等待新代真实往返", L"旧号唯一失败且不重放，新ready后真实响应，缺夹具失败", 60000)},
+    {SPLITVIEWER_TEST_CASE_240,
+        SplitViewerTestCase(L"网关与device多实例隔离", SPLITVIEWER_TEST_INSTANT,
+            L"两个CTask初始化同一设备文件，保留坏文件且忽略旧锁；两个Sender各8次后分别关闭", L"device稳定且坏文件保留，关闭一实例不影响另一个", 25000)},
+    {SPLITVIEWER_TEST_CASE_241,
+        SplitViewerTestCase(L"真实账户双Sender持续查询", SPLITVIEWER_TEST_PRESSURE,
+            L"独占数据库内两新账户，空闲5秒、并行查询60秒、撤压5秒",
+            L"每账户至少100条成功查询，无重复终态；p95不超过1秒，关闭全部所属资源", 130000)},
+    {SPLITVIEWER_TEST_CASE_242, SplitViewerTestCase(L"PNG重复封装替换", SPLITVIEWER_TEST_INSTANT,
+        L"两次封装同一PNG并检查失败输出事务", L"只提取最后提交配置，别名调用安全", 5000)},
+    {SPLITVIEWER_TEST_CASE_243, SplitViewerTestCase(L"缺失图片引用保留", SPLITVIEWER_TEST_INSTANT, 
+        L"打开暂时缺图的实际sv并保存，再补回图片重新打开", L"缺失诊断可见，落盘仍保留IMAGE和路径，补回后实际显示图片", 20000)},
+    {SPLITVIEWER_TEST_CASE_244, SplitViewerTestCase(L"相对路径跨目录恢复", SPLITVIEWER_TEST_INSTANT, 
+        L"以相对路径加载图片并保存，换工作目录恢复；另读旧相对路径sv", L"新保存为绝对图片路径，旧相对媒体路径按sv所在目录解析", 20000)},
+    {SPLITVIEWER_TEST_CASE_245, SplitViewerTestCase(L"跨叶图片请求隔离", SPLITVIEWER_TEST_INSTANT, 
+        L"异步图片跨叶释放及同叶取消，再连续打开2K JPEG、4K PNG并绘制20次缩放", L"保留两张原图及各自颜色，重复选择采用最新请求，旧完成不复活内容", 20000)},
+    {SPLITVIEWER_TEST_CASE_246, SplitViewerTestCase(L"视频在途保存路径", SPLITVIEWER_TEST_INSTANT, 
+        L"选择尚未创建窗口的受控视频后立即点击保存配置并关闭", L"保存接纳的视频绝对路径和VIDEO类型，关闭所属在途进程", 20000)},
+    {SPLITVIEWER_TEST_CASE_247, SplitViewerTestCase(L"有界平滑缩图复用", SPLITVIEWER_TEST_INSTANT, 
+        L"Qt平滑参考与真实Renderer重复绘制，并更换源图、尺寸和超预算缩图", L"像素与独立参考一致，重复绘制复用缩图身份，内存计费不超预算", 20000)},
+    {SPLITVIEWER_TEST_CASE_248, SplitViewerTestCase(L"生产账户忽略旧设备锁", SPLITVIEWER_TEST_INSTANT, 
+        L"持有旧版设备锁时启动真实AccountTask，检查能否生成身份且保留坏文件", L"生产任务完成初始化，停止收敛，坏身份原文件不覆盖", 20000)},
+    {SPLITVIEWER_TEST_CASE_249, SplitViewerTestCase(L"屏外窗口位置恢复", SPLITVIEWER_TEST_INSTANT, 
+        L"输入独立多屏矩形、完全屏外矩形和INT_MAX附近坐标", L"正常负坐标保留，屏外与极值位置恢复到可用区，尺寸不溢出", 20000)},
+    {SPLITVIEWER_TEST_CASE_250, SplitViewerTestCase(L"原生窗口与浮动图层遮挡", SPLITVIEWER_TEST_INSTANT,
+        L"受控原生窗口与真实上层图片、删除整层", L"实际桌面先显示上层图片，再显示原生蓝色窗口", 20000)},
+    {SPLITVIEWER_TEST_CASE_251, SplitViewerTestCase(L"借用窗口身份隔离", SPLITVIEWER_TEST_INSTANT,
+        L"容器属性注入其他有效窗口句柄后同步和释放", L"其他窗口样式、位置、父窗口均不改变，原窗口恢复", 20000)},
+    {SPLITVIEWER_TEST_CASE_252, SplitViewerTestCase(L"外部窗口快照响应预算", SPLITVIEWER_TEST_INSTANT,
+        L"WM_PRINT延迟两秒的独占子进程窗口", L"快照500ms内返回且该窗口未收到同步打印消息", 20000)},
+    {SPLITVIEWER_TEST_CASE_253, SplitViewerTestCase(L"真实播放器画面导出", SPLITVIEWER_TEST_INSTANT,
+        L"有效LUMAPLAYER加载自产四象限AVI，通过产品另存图片导出PNG并关闭",
+        L"实际导出文件包含视频四象限，关闭所属播放器，无产品错误", 20000)}};
 
 bool SplitViewerTestCaseHelper::validate()
 {
-    if (kCases.size() != 135)
+    if (kCases.size() != 160)
     {
         return false;
     }
     for (const auto& item : kCases)
     {
         if ((item.first > SPLITVIEWER_TEST_CASE_7 && item.first < SPLITVIEWER_TEST_CASE_101) ||
-            item.first < SPLITVIEWER_TEST_CASE_1 || item.first > SPLITVIEWER_TEST_CASE_228 ||
+            item.first < SPLITVIEWER_TEST_CASE_1 || item.first > SPLITVIEWER_TEST_CASE_253 ||
             item.second.m_name.empty() || item.second.m_scene.empty() || item.second.m_expected.empty() ||
             item.second.m_timeoutMs <= 0 ||
             (item.second.m_type != SPLITVIEWER_TEST_INSTANT && item.second.m_type != SPLITVIEWER_TEST_PRESSURE))
@@ -476,7 +543,7 @@ bool SplitViewerTestCaseHelper::parse(const std::wstring& selection, std::vector
         const size_t dash = item.find(L'-');
         const int32_t first = CStringManager::parseInt32(item.substr(0, dash), -1);
         const int32_t last = dash == std::wstring::npos ? first : CStringManager::parseInt32(item.substr(dash + 1), -1);
-        if (first < 1 || last > 228 || first > last ||
+        if (first < 1 || last > 253 || first > last ||
             (dash != std::wstring::npos && item.find(L'-', dash + 1) != std::wstring::npos))
         {
             error = L"用例编号或范围无效";
@@ -548,6 +615,60 @@ bool SplitViewerTestCaseHelper::reportSucceeded(const std::string& report, int32
     {
         return false;
     }
-    return CStringManager::parseInt32(std::wstring(total.begin(), total.end()), -1) == expectedCount &&
-        CStringManager::parseInt32(std::wstring(failures.begin(), failures.end()), -1) == 0;
+    if (CStringManager::parseInt32(std::wstring(total.begin(), total.end()), -1) != expectedCount ||
+        CStringManager::parseInt32(std::wstring(failures.begin(), failures.end()), -1) != 0)
+    {
+        return false;
+    }
+    std::istringstream details(report.substr(0, start));
+    std::set<int32_t> observed;
+    std::string line;
+    while (std::getline(details, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        const bool pass = line.size() >= 5 && line.compare(line.size() - 5, 5, " PASS") == 0;
+        const bool fail = line.size() >= 5 && line.compare(line.size() - 5, 5, " FAIL") == 0;
+        if (!pass && !fail)
+        {
+            continue; // 允许用例输出诊断，但它们不能替代完成记录。
+        }
+        const size_t space = line.find(' ');
+        const std::string number = line.substr(0, space);
+        const int32_t id = CStringManager::parseInt32(std::wstring(number.begin(), number.end()), -1);
+        if (fail || space == std::string::npos || number.find_first_not_of("0123456789") != std::string::npos ||
+            kCases.find(static_cast<SplitViewerTestCaseId>(id)) == kCases.end() || !observed.insert(id).second)
+        {
+            return false;
+        }
+    }
+    return observed.size() == static_cast<size_t>(expectedCount);
+}
+bool SplitViewerTestCaseHelper::reportSucceeded(const std::string& report, const std::vector<int32_t>& expectedIds)
+{
+    const std::set<int32_t> expected(expectedIds.begin(), expectedIds.end());
+    if (expected.size() != expectedIds.size() || !reportSucceeded(report, static_cast<int32_t>(expected.size())))
+    {
+        return false;
+    }
+    std::istringstream lines(report);
+    std::string line;
+    while (std::getline(lines, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        if (line.size() >= 5 && line.compare(line.size() - 5, 5, " PASS") == 0)
+        {
+            const std::string number = line.substr(0, line.find(' '));
+            if (expected.find(CStringManager::parseInt32(std::wstring(number.begin(), number.end()), -1)) == expected.end())
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }

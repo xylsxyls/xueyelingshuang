@@ -35,6 +35,18 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="SplitViewerNativeReviewTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerForeignWindowIdentity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerRenderCache.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SplitViewerReviewTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="SplitViewerCoreTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -78,13 +90,13 @@
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="GeneratedFiles\Debug\moc_SplitViewerTest.cpp">
+    <ClCompile Include="$(SplitViewerGeneratedDir)\Debug\moc_SplitViewerTest.cpp">
       <Filter>Generated Files\Debug</Filter>
     </ClCompile>
-    <ClCompile Include="GeneratedFiles\Release\moc_SplitViewerTest.cpp">
+    <ClCompile Include="$(SplitViewerGeneratedDir)\Release\moc_SplitViewerTest.cpp">
       <Filter>Generated Files\Release</Filter>
     </ClCompile>
-    <ClCompile Include="GeneratedFiles\qrc_SplitViewerTest.cpp">
+    <ClCompile Include="$(SplitViewerGeneratedDir)\qrc_SplitViewerTest.cpp">
       <Filter>Generated Files</Filter>
     </ClCompile>
     <ClCompile Include="SplitViewerTest.cpp">
@@ -95,7 +107,7 @@
     <CustomBuild Include="SplitViewerTest.qrc">
       <Filter>Resource Files</Filter>
     </CustomBuild>
-    <CustomBuild Include="GeneratedFiles\ui_SplitViewerTest.h">
+    <CustomBuild Include="$(SplitViewerGeneratedDir)\ui_SplitViewerTest.h">
       <Filter>Generated Files</Filter>
     </CustomBuild>
     <CustomBuild Include="SplitViewerTest.ui">
@@ -106,6 +118,18 @@
     </CustomBuild>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="SplitViewerNativeReviewTests.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerForeignWindowIdentity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerRenderCache.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SplitViewerReviewTests.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="SplitViewerCoreTests.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -148,7 +172,7 @@
     <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerPlatform.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="GeneratedFiles\$(Configuration)\moc_SplitViewer.cpp" />
+    <ClCompile Include="$(SplitViewerGeneratedDir)\$(Configuration)\moc_SplitViewer.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="SplitViewerUiTests.cpp" />
@@ -230,10 +254,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerMediaManager.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="GeneratedFiles\$(Configuration)\moc_SplitViewerMediaManager.cpp"><Filter>Generated Files</Filter></ClCompile>
+    <ClCompile Include="$(SplitViewerGeneratedDir)\$(Configuration)\moc_SplitViewerMediaManager.cpp"><Filter>Generated Files</Filter></ClCompile>
     <CustomBuild Include="..\..\SplitViewer\SplitViewer\SplitViewerMediaManager.h"><Filter>Header Files</Filter></CustomBuild>
     <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerVideoSession.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="GeneratedFiles\$(Configuration)\moc_SplitViewerVideoSession.cpp"><Filter>Generated Files</Filter></ClCompile>
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerVideoLaunch.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerVideoLaunch.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="$(SplitViewerGeneratedDir)\$(Configuration)\moc_SplitViewerVideoSession.cpp"><Filter>Generated Files</Filter></ClCompile>
     <CustomBuild Include="..\..\SplitViewer\SplitViewer\SplitViewerVideoSession.h"><Filter>Header Files</Filter></CustomBuild>
     <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerVideoRequest.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerVideoTarget.h"><Filter>Header Files</Filter></ClInclude>
@@ -243,5 +269,56 @@
   <ItemGroup>
     <ClCompile Include="SplitViewerMoveUiTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="SplitViewerMoveUiTests.h"><Filter>Header Files</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountTask.h" />
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountTask.cpp" />
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountController.h" />
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountController.cpp" />
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountDialogParam.h" />
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountDialogParam.cpp" />
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountDialogFactory.h" />
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountDialogFactory.cpp" />
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountView.h" />
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerAccountView.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerAccountTestConfig.h" />
+    <ClCompile Include="SplitViewerAccountTestConfig.cpp" />
+    <ClInclude Include="SplitViewerAccountTests.h" />
+    <ClCompile Include="SplitViewerAccountTests.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerDeviceHelper.h" />
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerDeviceHelper.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerGatewayTestProbe.h" />
+    <ClCompile Include="SplitViewerGatewayTestProbe.cpp" />
+    <ClInclude Include="SplitViewerGatewayTestConfig.h" />
+    <ClCompile Include="SplitViewerGatewayTestConfig.cpp" />
+    <ClInclude Include="SplitViewerDeviceInitTask.h" />
+    <ClCompile Include="SplitViewerDeviceInitTask.cpp" />
+    <ClInclude Include="SplitViewerGatewayTestTask.h" />
+    <ClCompile Include="SplitViewerGatewayTestTask.cpp" />
+    <ClInclude Include="SplitViewerGatewayTests.h" />
+    <ClCompile Include="SplitViewerGatewayTests.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerAccountLatency.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="SplitViewerAccountLatency.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerAccountStressTask.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="SplitViewerAccountStressTask.cpp"><Filter>Source Files</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerNativeHookTask.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\SplitViewer\SplitViewer\SplitViewerNativeHookTask.cpp"><Filter>Source Files</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\SplitViewer\SplitViewer\SplitViewerNativeEvent.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>

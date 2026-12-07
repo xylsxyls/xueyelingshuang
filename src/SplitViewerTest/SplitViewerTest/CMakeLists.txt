@@ -63,7 +63,7 @@ INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../SplitViewerCore/SplitViewerCore/
 #添加库目录
 LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
 
-SET(CMAKE_INCLUDE_CURRENT_DIR ON) 
+SET(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 #添加QT库
 SET(CMAKE_AUTOMOC ON)
@@ -76,6 +76,9 @@ INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
 
 #添加Qt依赖库
 SET(QTRELY Widgets;Core;Gui;Test)
+if(WIN32)
+    list(APPEND QTRELY Network)
+endif()
 
 list(APPEND QTRELYLIST ${QTRELY})
 foreach (EVERYQTRELY ${QTRELYLIST})
@@ -106,6 +109,13 @@ SET(RCC_FILES "${PROJECT_SOURCE_DIR}/SplitViewerTest.qrc")
 SET(PRODUCT_UI ${PROJECT_SOURCE_DIR}/../../SplitViewer/SplitViewer)
 ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES}
     ${PRODUCT_UI}/SplitViewer.cpp ${PRODUCT_UI}/SplitViewer.h
+    ${PRODUCT_UI}/SplitViewerAccountController.cpp
+    ${PRODUCT_UI}/SplitViewerAccountTask.cpp
+    ${PRODUCT_UI}/SplitViewerDeviceHelper.cpp
+    ${PRODUCT_UI}/SplitViewerAccountDialogFactory.cpp
+    ${PRODUCT_UI}/SplitViewerAccountDialogParam.cpp
+    ${PRODUCT_UI}/SplitViewerAccountView.cpp
+    ${PRODUCT_UI}/SplitViewerVideoLaunch.cpp
     ${PRODUCT_UI}/SplitViewerVideoRequest.cpp
     ${PRODUCT_UI}/SplitViewerVideoTarget.cpp
     ${PRODUCT_UI}/SplitViewerDocumentSnapshot.cpp
@@ -120,6 +130,7 @@ ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES}
     ${PRODUCT_UI}/SplitViewerMediaManager.cpp ${PRODUCT_UI}/SplitViewerMediaManager.h
     ${PRODUCT_UI}/SplitViewerVideoSession.cpp ${PRODUCT_UI}/SplitViewerVideoSession.h
     ${PRODUCT_UI}/SplitViewerFileAssociationHelper.cpp
+    ${PRODUCT_UI}/SplitViewerForeignWindowIdentity.cpp
     ${PRODUCT_UI}/SplitViewerForeignWindowHelper.cpp
     ${PRODUCT_UI}/SplitViewerHitTestHelper.cpp
     ${PRODUCT_UI}/SplitViewerHit.cpp
@@ -127,9 +138,11 @@ ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES}
     ${PRODUCT_UI}/SplitViewerImageHelper.cpp
     ${PRODUCT_UI}/SplitViewerLayoutHelper.cpp
     ${PRODUCT_UI}/SplitViewerNativeMouseManager.cpp
+    ${PRODUCT_UI}/SplitViewerNativeHookTask.cpp
     ${PRODUCT_UI}/SplitViewerNativeMouseHelper.cpp
     ${PRODUCT_UI}/SplitViewerPlatform.cpp
     ${PRODUCT_UI}/SplitViewerProfileStore.cpp
+    ${PRODUCT_UI}/SplitViewerRenderCache.cpp
     ${PRODUCT_UI}/SplitViewerRenderer.cpp
     ${PRODUCT_UI}/Config.cpp
     ${PRODUCT_UI}/SplitViewerFileDialogParam.cpp
@@ -145,6 +158,7 @@ ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES}
     ${PRODUCT_UI}/SplitViewerAboutDialog.h
     ${PRODUCT_UI}/SplitViewerDialogSession.cpp
     ${PRODUCT_UI}/SplitViewerDialogHelper.cpp)
+SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}1.1")
 ##如果要生成静态链接库
 ##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
 ##如果要生成动态链接库
@@ -165,6 +179,11 @@ else()
     LIST(APPEND LIBRARIESRELY "${CMAKE_SHARED_LIBRARY_PREFIX}CTaskThreadManager${SPLITVIEWER_TASK_SUFFIX}${CMAKE_SHARED_LIBRARY_SUFFIX}")
 endif()
 LIST(REMOVE_DUPLICATES LIBRARIESRELY)
+if(WIN32)
+    LIST(APPEND LIBRARIESRELY "Semaphore${SPLITVIEWER_TASK_SUFFIX}.lib")
+else()
+    LIST(APPEND LIBRARIESRELY "${CMAKE_SHARED_LIBRARY_PREFIX}Semaphore${SPLITVIEWER_TASK_SUFFIX}${CMAKE_SHARED_LIBRARY_SUFFIX}")
+endif()
 FIND_PACKAGE(Threads REQUIRED)
 TARGET_LINK_LIBRARIES(${PROJECT_NAME} Threads::Threads)
 

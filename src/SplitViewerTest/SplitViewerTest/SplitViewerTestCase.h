@@ -152,7 +152,7 @@ enum SplitViewerTestCaseId
     SPLITVIEWER_TEST_CASE_165 = 165,
     // 验证单击暂停继续与重复全屏后播放
     SPLITVIEWER_TEST_CASE_166 = 166,
-    // 验证拖出后关闭配置的播放器进程
+    // 验证拖出后恢复独立播放器并继续播放
     SPLITVIEWER_TEST_CASE_167 = 167,
     // 验证关闭宿主同时关闭嵌入播放器
     SPLITVIEWER_TEST_CASE_168 = 168,
@@ -275,7 +275,57 @@ enum SplitViewerTestCaseId
     // 验证嵌入窗口销毁后回收残留进程
     SPLITVIEWER_TEST_CASE_227 = 227,
     // 验证窗口先销毁再关闭宿主不残留进程
-    SPLITVIEWER_TEST_CASE_228 = 228
+    SPLITVIEWER_TEST_CASE_228 = 228,
+    // 验证账户非法初态和非法设备配置拒绝。
+    SPLITVIEWER_TEST_CASE_229 = 229,
+    // 验证标题双入口和最大化/恢复。
+    SPLITVIEWER_TEST_CASE_230 = 230,
+    // 验证托管账户窗复用、居中及Esc关闭。
+    SPLITVIEWER_TEST_CASE_231 = 231,
+    // 验证未登录充值引导登录与密码遮蔽。
+    SPLITVIEWER_TEST_CASE_232 = 232,
+    // 验证隔离账户链路、项目VIP独立及180秒答题冒烟。
+    SPLITVIEWER_TEST_CASE_233 = 233,
+    // 验证无有效网关的账户在途关闭回收。
+    SPLITVIEWER_TEST_CASE_234 = 234,
+    // 新SDK配置边界与非法输入拒绝
+    SPLITVIEWER_TEST_CASE_235 = 235,
+    // 无网关初始化、停止及接收器资源复建
+    SPLITVIEWER_TEST_CASE_236 = 236,
+    // 生产102代理的真实TLS字节往返及post输入副本
+    SPLITVIEWER_TEST_CASE_237 = 237,
+    // 原总期限、取消与迟到结果唯一终态
+    SPLITVIEWER_TEST_CASE_238 = 238,
+    // 本批102服务退出后新代握手及业务往返
+    SPLITVIEWER_TEST_CASE_239 = 239,
+    // 独立Sender关闭隔离及并发持久device
+    SPLITVIEWER_TEST_CASE_240 = 240,
+    // 两真实账户并行查询60秒、逐请求唯一终态与资源观测
+    SPLITVIEWER_TEST_CASE_241 = 241,
+    // 旧PNG配置块被新提交替换
+    SPLITVIEWER_TEST_CASE_242 = 242,
+    // 缺失图片引用保留
+    SPLITVIEWER_TEST_CASE_243 = 243,
+    // 相对路径跨目录恢复
+    SPLITVIEWER_TEST_CASE_244 = 244,
+    // 跨叶图片请求隔离
+    SPLITVIEWER_TEST_CASE_245 = 245,
+    // 视频在途保存路径
+    SPLITVIEWER_TEST_CASE_246 = 246,
+    // 有界平滑缩图复用
+    SPLITVIEWER_TEST_CASE_247 = 247,
+    // 生产账户设备锁忙恢复
+    SPLITVIEWER_TEST_CASE_248 = 248,
+    // 屏外窗口位置恢复
+    SPLITVIEWER_TEST_CASE_249 = 249,
+    // 上层图片遮挡原生窗口并在删层后恢复
+    SPLITVIEWER_TEST_CASE_250 = 250,
+    // 错误句柄属性不得操作其他原生窗口
+    SPLITVIEWER_TEST_CASE_251 = 251,
+    // 抓屏不向无响应窗口发送同步打印消息
+    SPLITVIEWER_TEST_CASE_252 = 252,
+    // 真实播放器导出PNG保留原生视频像素
+    SPLITVIEWER_TEST_CASE_253 = 253
 };
 
 /** 用例执行类别；默认批次只选择瞬时用例，压力用例须显式选择

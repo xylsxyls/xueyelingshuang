@@ -26,12 +26,19 @@ public:
     */
     static bool parse(const std::wstring& selection, std::vector<int32_t>& ids, std::wstring& error);
 
-    /** 核验最后一行唯一汇总与本批选择数量，缺项或取消不算通过
+    /** 核验逐项PASS记录、唯一编号及末尾汇总数量，缺项或取消不算通过
     @param [in] report UTF-8报告字节，支持LF或CRLF末行
     @param [in] expectedCount 本次实际选择的用例数，必须大于零
-    @return 唯一汇总的total等于预期且failures为零
+    @return 实际唯一PASS记录数及汇总均等于预期，无逐项失败
     */
     static bool reportSucceeded(const std::string& report, int32_t expectedCount);
+
+    /** 核验实际逐项PASS编号与预期集合完全相同，同时检查唯一汇总
+    @param [in] report UTF-8报告字节
+    @param [in] expectedIds 本次实际选择的唯一用例编号，不允许为空或重复
+    @return 没有缺项、错号、重复记录或失败记录
+    */
+    static bool reportSucceeded(const std::string& report, const std::vector<int32_t>& expectedIds);
 
     /** 按类型取得有效编号
     @param [in] type 瞬时或压力属性

@@ -128,6 +128,46 @@ int SplitViewerTestVideoHelper::videoFrameNumber(const QImage& screen)
     return frame < 400 ? frame : -1;
 }
 
+bool SplitViewerTestVideoHelper::detachedPlaying(quintptr windowId)
+{
+    const HWND window = reinterpret_cast<HWND>(windowId);
+    RECT rect = {};
+    POINT origin = {};
+    if (!IsWindowVisible(window) || GetAncestor(window, GA_ROOT) != window ||
+        !GetClientRect(window, &rect) || !ClientToScreen(window, &origin))
+    {
+        return false;
+    }
+    const QRect pane(origin.x, origin.y, rect.right, rect.bottom);
+    // 独立播放器包含标题/控制区，比较其视频编码条内由暗红变亮红的像素。
+    QImage previous = screenPane(pane);
+    for (int attempt = 0; attempt < 20 && !previous.isNull(); ++attempt)
+    {
+        QTest::qWait(100);
+        const QImage next = screenPane(pane);
+        if (next.size() != previous.size())
+        {
+            return false;
+        }
+        int changed = 0;
+        for (int y = next.height() / 6; y < next.height() * 2 / 3; y += 3)
+        {
+            for (int x = next.width() / 12; x < next.width() / 2; x += 3)
+            {
+                const QRgb a = previous.pixel(x, y);
+                const QRgb b = next.pixel(x, y);
+                if (qGreen(a) < 65 && qBlue(a) < 65 && qGreen(b) < 65 && qBlue(b) < 65 &&
+                    qMin(qRed(a), qRed(b)) > 65 && qAbs(qRed(a) - qRed(b)) > 70 && ++changed >= 4)
+                {
+                    return true;
+                }
+            }
+        }
+        previous = next;
+    }
+    return false;
+}
+
 bool SplitViewerTestVideoHelper::videoIsAdvancing(const QRect& pane, int observationMilliseconds, QTextStream* trace)
 {
     QElapsedTimer timer;

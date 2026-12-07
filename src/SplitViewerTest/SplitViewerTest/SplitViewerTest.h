@@ -4,6 +4,7 @@
 #include "SplitViewerTestConfig.h"
 #include "QtControls/MainWindow.h"
 #include <QtCore/QProcess>
+#include <vector>
 
 class PlainTextEdit;
 class ComboBox;
@@ -119,8 +120,8 @@ private:
     LineEdit* m_debugPath;
     // 选择Debug时启动对应Debug Test入口
     CheckBox* m_useDebug;
-    // 本批选择数，报告必须完整覆盖才能通过
-    int32_t m_expectedCaseCount;
+    // 本批预期用例编号，报告明细必须完整且无错号、重号才能通过
+    std::vector<int32_t> m_expectedIds;
 };
 
 #endif

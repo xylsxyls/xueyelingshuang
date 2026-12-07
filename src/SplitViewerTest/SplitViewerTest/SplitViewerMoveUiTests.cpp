@@ -1,4 +1,6 @@
 ﻿#include "SplitViewerTestUiHelper.h"
+#include "SplitViewerTestNativeHelper.h"
+#include "SplitViewerTestVideoHelper.h"
 #include "SplitViewerTestWindow.h"
 #include "SplitViewerMoveUiTests.h"
 #include "SplitViewerUiTests.h"
@@ -155,6 +157,9 @@ bool SplitViewerMoveUiTests::menu(
         {
             QTest::qWait(10);
         }
+        // SendInput中的原生释放仍可能排在菜单选择之后；先推进该释放，避免下一次右键
+        // 越过上一次按键终态。与nativePlayerClick相同，保持实际系统输入而不补造菜单事件。
+        QTest::qWait(30);
     }
     else
 #else
@@ -618,6 +623,29 @@ bool SplitViewerMoveUiTests::run(
             log.flush();
             ok = fullscreenPixels && ok;
             window.leaveFullscreen();
+            QTest::qWait(250);
+            const QPoint from = canvas->mapToGlobal(rightRect.center().toPoint());
+            const QRect desktop = QApplication::desktop()->availableGeometry(&window);
+            const QPoint outside = desktop.topLeft() + QPoint(desktop.width() / 5, desktop.height() / 2);
+            const bool detached = !area.contains(canvas->mapFromGlobal(outside)) &&
+                SplitViewerTestNativeHelper::nativeDrag(from, outside);
+            SetCursorPos(desktop.right() - 5, desktop.bottom() - 5);
+            QTest::qWait(300);
+            const QImage empty = canvas->grab().toImage();
+            const bool plus = QColor(empty.pixel(rightRect.center().toPoint())) == g_config.m_plusColor;
+            window.close();
+            const bool playing = identity && WaitForSingleObject(identity, 0) == WAIT_TIMEOUT &&
+                SplitViewerTestVideoHelper::detachedPlaying(reinterpret_cast<quintptr>(hwnd));
+            ok = detached && plus && playing && ok;
+            log << "211 drag=" << detached << " plus=" << plus << " desktopPlayback=" << playing << "\n";
+            if (identity && WaitForSingleObject(identity, 0) == WAIT_TIMEOUT)
+            {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                if (WaitForSingleObject(identity, 3000) == WAIT_TIMEOUT)
+                {
+                    TerminateProcess(identity, 1);
+                }
+            }
         }
         else if (id == 225)
         {
@@ -758,7 +786,7 @@ bool SplitViewerMoveUiTests::run(
         file.write("probe");
         file.close();
         const int oldStart = g_config.m_videoStartTimeoutMs, oldClose = g_config.m_videoCloseTimeoutMs;
-        g_config.m_videoStartTimeoutMs = 1000;
+        g_config.m_videoStartTimeoutMs = id == 214 ? 5000 : 1000;
         g_config.m_videoCloseTimeoutMs = 100;
         qputenv("LUMAPLAYER", QApplication::applicationFilePath().toLocal8Bit());
         if (id == 214)
@@ -772,7 +800,11 @@ bool SplitViewerMoveUiTests::run(
             ok = !QFile::exists(probe + QStringLiteral(".pid")) && ok;
             window.canvasFileDropped(probe);
             SplitViewerTestUiHelper::settle(&window);
-            QTest::qWait(250);
+            // 本段验证已启动的在途进程替换；先观察子进程确实进入main，不能凭250ms猜测。
+            for (int attempt = 0; attempt < 100 && !QFile::exists(probe + QStringLiteral(".pid")); ++attempt)
+            {
+                QTest::qWait(20);
+            }
             window.canvasFileDropped(redPath);
             SplitViewerTestUiHelper::settle(&window);
         }
