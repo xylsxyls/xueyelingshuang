@@ -223,6 +223,15 @@ public:
     */
     static bool closeSharedAtomicFile(std::vector<uint64_t>& state);
 
+#ifdef _WIN32
+    /** 同步共享原子文件的映射视图及其后备文件，供删除旧持久状态前使用。
+    @param [in] state 已打开的有效映射，同步期间不得关闭
+    @return 视图和文件均已成功刷新时为 true
+    @note 仅 Windows 桌面；可能阻塞，普通原子读取和交换不会调用此函数
+    */
+    static bool flushSharedAtomicFile(const std::vector<uint64_t>& state);
+#endif
+
     /** 取得桌面整机命名进程租约；内核锁在崩溃时自动释放
     @param [in] name ASCII角色名，所有安装目录和版本使用同一个名称
     @param [in] replace 已占用时请求原持有者正常退出并等待，同一线程再次请求也遵守此约定

@@ -5008,6 +5008,16 @@ int32_t CSystem::compareExchangeSharedAtomicFile(const std::vector<uint64_t>& st
 #endif
 }
 
+#ifdef _WIN32
+bool CSystem::flushSharedAtomicFile(const std::vector<uint64_t>& state)
+{
+    if (state.size() != 4 || !state[0] || !state[1] || !state[2] || !state[3]) { return false; }
+    const void* view = reinterpret_cast<const void*>(static_cast<uintptr_t>(state[2]));
+    return FlushViewOfFile(view, 0) != FALSE &&
+        FlushFileBuffers(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(state[0]))) != FALSE;
+}
+#endif
+
 bool CSystem::closeSharedAtomicFile(std::vector<uint64_t>& state)
 {
     if (state.empty())
