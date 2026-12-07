@@ -1,0 +1,45 @@
+﻿SplitViewerServer 开发文档
+适用版本 1.1　　整理日期 2026-12-08
+当前发布基线为 2026-12-07 的 Windows x64 Release。
+
+一、进程和数据流
+
+桌面 SplitViewer → NetClientManager → NetServerManager → SplitViewerServer（公开产品 102）→ 同一网关体系 → AccountServer（内部服务 0）→ MySQL。应答按原调用关系返回。桌面网关由配套 Guard 管理，服务端通过本机 NetServerManager 登记。服务发现、实例选择和认证由网关负责。账号、订单及权益落库由 AccountServer 负责，SplitViewerServer 无需配置数据库连接。
+
+二、从哪里改
+
+工程位于 src/SplitViewerServer/SplitViewerServer。SplitViewerServer.cpp 将进程入口交给 SplitViewerServerRuntime。Config.cpp 设置默认值并校验命令行。SplitViewerServerRuntime.cpp 启动网络任务，接收停止信号，回收任务并决定退出码。
+
+SplitViewerServerNetworkTask.cpp 独占服务连接、代理、待处理队列和工作线程负载计数。它注册 ProcessWork 收件箱，调用 NetSenderService::findGateway 发现网关，再用 connectManaged、PROJECT_SPLIT_VIEWER 和 NetServerEnrollment::proof 登记。每次新的连接尝试使用新代次。onServiceReady 回调到达后才输出 SPLITVIEWER_SERVICE_READY；失去连接或代理失效时关闭旧对象，重新发现网关。
+
+SplitViewerServerRequest.cpp 保留帧头、可信来源、代次、单调时钟接收时间和独立的载荷副本，析构时擦除副本。SplitViewerServerDispatchTask.cpp 负责解析 RPC，分类为转发、拒绝或忽略。SplitViewerServerDispatchHelper.cpp 维护账户命令白名单、工作线程选择和取消匹配规则。新增可代理命令时，先核对 CorrespondParam 定义和账号服务已有接口，再同步白名单及服务端测试。白名单也包括短信、绑定、第三方登录、密码重置及 VIP 检查等协议操作；具体渠道的可用性由 AccountServer 决定。
+
+三、并发、限额及断线处理
+
+1. 网关帧回调串行执行。onServiceFrame 只检查容量、限长复制、选择负载最低的执行线程并投递 CTask。投递未提交时撤回待处理项，通知网关暂未接纳。业务线程完成分类后发布 m_done 并通知信号量，网络任务在 consume 中取结果，再由 NetSenderServiceProxy 处理内部子调用和回包。所有网关发送及 poll 都归网络任务。
+
+2. 默认 2 个业务执行线程，可配 2～8 个。普通待处理项上限 64，包含 RPC 信封的单帧载荷上限 8208 字节，RPC 正文上限 8192 字节。普通待处理字节上限为 64 × 8208；响应和取消可额外使用 16 项及对应字节预算。超限帧仅保留分类所需的元数据。待处理项包括仍在执行及已完成但尚未交付的项。登记使用权重 1、通道参数 128；该参数与本地待处理项上限独立。
+
+3. 网络任务先消费已完成的控制帧，再消费普通请求。同一根端点前序请求仍在途或遇到背压时，后序普通请求等待；其他根端点继续处理。取消匹配检查服务代次、产品、消息类型、请求号以及来源端点、平台和设备标识。外部请求须具有有效来源和零父请求号；真正的内部子调用交给代理建立。
+
+4. 转发前从原请求期限扣除本地排队时间；已过期请求停止转发。断线时先关闭服务连接并释放代理。已经投递的任务由原执行线程完成，旧代结果只用于释放预算。正常停止时先停止网络接收并注销本进程的收件箱回调，再回收工作线程和待处理副本，最后由主线程回收网络执行线程。
+
+四、部署、启动和排查
+
+1. 准备 AccountServer 使用的 MySQL，启动本机 NetServerManager1.2，使 AccountServer 登记内部服务 0，再启动产品服务。仓库内的运行命令为
+   .\common\SplitViewerServer\SplitViewerServer1.1.exe --protocol=3
+   默认自动选择本机唯一已就绪的服务端网关。尚无就绪网关或有多个候选时，服务保留进程并重试发现，默认间隔 1000 毫秒。诊断时可用 --gateway-pid=<正整数> 固定目标。服务仅支持网关协议 3。
+
+2. --help 打印参数。--workers=<2～8> 设置业务线程数。--run-for-ms=<0～86400000> 用于受控运行，0 表示持续运行；--stop-file=<UTF-8路径> 允许通过创建指定文件停止，启动前该文件须不存在。SIGINT 和 SIGTERM 也会触发正常收尾。
+
+3. 正常登记输出 SPLITVIEWER_SERVICE_READY endpoint=… product=102 pid=…，正常停止输出 SPLITVIEWER_SERVICE_STOPPED。未见 READY 时先查本机网关的就绪状态、PID 和注册材料；已见 READY 但账户查询失败时再查内部服务 0 和数据库。仅演示充值失败时，核对 AccountServer 的 --math-vip=1 及 --math-vip-disabled 列表是否允许 102。
+
+4. 退出码 0 表示帮助或正常收尾，2 表示参数错误或启动时停止文件已存在，3 表示主线程未取得网络任务执行者或投递未提交，1 表示其余已捕获的初始化或运行错误。网关与账号接口约定分别见 common/AI文档/网关体系接入规范.txt 和 common/AI文档/使用说明/Account使用说明.txt。
+
+五、构建、发布和验证
+
+在 src/SplitViewerServer 目录执行 sh version_release.sh，由 CLOUD_REBUILD 将 NetSender 和 CDump 的 64 位 Release 静态依赖准备到仓库 lib。用 VS2013 v120 打开同目录 SplitViewerServer.sln，选择 Release | x64 编译 SplitViewerServer，得到 lib/SplitViewerServer1.1.exe。VS 检查已准备的 SDK，并编入与网关配套的 NetServerEnrollment.cpp。CMake 入口在工程子目录的 CMakeLists.txt，通过 NETWORK_NATIVE_SDK_ROOT 可指定已准备的 SDK。
+
+正式程序位于 common/SplitViewerServer/SplitViewerServer1.1.exe。该目录保留最新的 symbols-SplitViewerServer-1.1-x64.7z，内含本批服务及测试程序匹配的 PDB。Test EXE 在本地构建目录运行，第三方声明从仓库 tools 在打包阶段收集。
+
+本地服务测试入口为 SplitViewerServerTest1.1.exe --all。跨进程验证使用 SplitViewerTest1.1.exe --verify-gateway，参数、隔离环境及实际结果见需求文档末列的两个 Test.h。2026-12-07 的 Windows x64 发布记录中，服务端 10 项测试通过。
