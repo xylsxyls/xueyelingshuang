@@ -78,38 +78,49 @@ require_pe_x64()
     [ "$signature" = 504500006486 ] || fail "Expected a Windows x64 binary: $1"
 }
 
-require_notices()
+find_tools()
 {
-    for relative in qtbase/LICENSE.LGPLv21 qtbase/LICENSE.LGPLv3 qtbase/LGPL_EXCEPTION.txt \
-        qtbase/src/3rdparty/libjpeg/README qtimageformats/src/3rdparty/libtiff/COPYRIGHT \
-        qtimageformats/src/3rdparty/libwebp/COPYING; do
-        require_file "$qtsource/$relative"
-    done
+    if [ -n "${SPLITVIEWER_TOOLS_DIR:-}" ]; then
+        tools_dir=$SPLITVIEWER_TOOLS_DIR
+        case "$host" in MINGW*|MSYS*|CYGWIN*) tools_dir=$(cygpath -u "$tools_dir") ;; esac
+    else
+        tools_dir=$base
+        while [ ! -f "$tools_dir/tools/network-third-party.txt" ]; do
+            parent=$(dirname "$tools_dir")
+            [ "$parent" != "$tools_dir" ] || break
+            tools_dir=$parent
+        done
+        if [ -f "$tools_dir/tools/network-third-party.txt" ]; then
+            tools_dir="$tools_dir/tools"
+        else
+            tools_dir="${XUEYELINGSHUANG:-}/tools"
+            case "$host" in MINGW*|MSYS*|CYGWIN*) tools_dir=$(cygpath -u "$tools_dir") ;; esac
+        fi
+    fi
+    require_file "$tools_dir/network-third-party.txt"
 }
 
 copy_notices()
 {
-    destination=$1
-    require_notices
-    copy_file "$qtsource/qtbase/LICENSE.LGPLv21" "$destination/Qt/LICENSE.LGPLv21"
-    copy_file "$qtsource/qtbase/LICENSE.LGPLv3" "$destination/Qt/LICENSE.LGPLv3"
-    copy_file "$qtsource/qtbase/LGPL_EXCEPTION.txt" "$destination/Qt/LGPL_EXCEPTION.txt"
-    copy_file "$qtsource/qtbase/src/3rdparty/libjpeg/README" "$destination/Qt/libjpeg/README"
-    copy_file "$qtsource/qtimageformats/src/3rdparty/libtiff/COPYRIGHT" "$destination/Qt/libtiff/COPYRIGHT"
-    copy_file "$qtsource/qtimageformats/src/3rdparty/libwebp/COPYING" "$destination/Qt/libwebp/COPYING"
-}
-
-native_qt_sources()
-{
-    qtsource=${QTSOURCEDIR:-}
-    if [ -z "$qtsource" ]; then
-        query=${QMAKE:-qmake}
-        require_tool "$query"
-        prefix=$("$query" -query QT_INSTALL_PREFIX)
-        [ -n "$prefix" ] || fail 'qmake did not return a Qt prefix'
-        qtsource="$prefix/../Src"
-    fi
-    require_notices
+    copy_file "$tools_dir/network-third-party.txt" "$1/network-third-party.txt"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/Qt-LICENSE.LGPLv21.txt" "$1/licenses/Qt/LICENSE.LGPLv21"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/Qt-LICENSE.LGPLv3.txt" "$1/licenses/Qt/LICENSE.LGPLv3"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/Qt-LGPL_EXCEPTION.txt" "$1/licenses/Qt/LGPL_EXCEPTION.txt"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/libjpeg/README" "$1/licenses/Qt/libjpeg/README"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/libtiff/COPYRIGHT" "$1/licenses/Qt/libtiff/COPYRIGHT"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/libwebp/COPYING" "$1/licenses/Qt/libwebp/COPYING"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/libpng/LICENSE" "$1/licenses/Qt/libpng/LICENSE"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/zlib/README" "$1/licenses/Qt/zlib/README"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/pcre/LICENCE" "$1/licenses/Qt/pcre/LICENCE"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/freetype/FTL.TXT" "$1/licenses/Qt/freetype/FTL.TXT"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/harfbuzz/COPYING" "$1/licenses/Qt/harfbuzz/COPYING"
+    copy_file "$tools_dir/平台库/Qt5.5.1/licenses/harfbuzz-ng/COPYING" "$1/licenses/Qt/harfbuzz-ng/COPYING"
+    copy_file "$tools_dir/protobuf-3.3.0/LICENSE" "$1/licenses/protobuf-3.3.0/LICENSE"
+    copy_file "$tools_dir/mbedtls/LICENSE" "$1/licenses/mbedtls/LICENSE"
+    copy_file "$tools_dir/libuv/LICENSE" "$1/licenses/libuv/LICENSE"
+    copy_file "$tools_dir/zlib/LICENSE" "$1/licenses/zlib/LICENSE"
+    copy_file "$tools_dir/zstandard/LICENSE" "$1/licenses/zstandard/LICENSE"
+    copy_file "$tools_dir/libuv/LICENSE-extra" "$1/licenses/libuv/LICENSE-extra"
 }
 
 copy_resources()
@@ -117,11 +128,7 @@ copy_resources()
     [ -d "$base/res" ] || fail "Missing local resources: $base/res"
     mkdir -p "$1/res"
     cp -pR "$base/res/." "$1/res/"
-    if [ -d "$base/licenses" ]; then
-        mkdir -p "$1/licenses"
-        cp -pR "$base/licenses/." "$1/licenses/"
-    fi
-    copy_notices "$1/licenses"
+    copy_notices "$1"
 }
 
 pack_windows()
@@ -141,9 +148,6 @@ pack_windows()
     else
         crt=$(cygpath -u "${SystemDrive:-C:}/Program Files (x86)/Microsoft Visual Studio 12.0/VC/redist/x64/Microsoft.VC120.CRT")
     fi
-    qtsource=$(cygpath -u "${QTSOURCEDIR:-$qt/../Src}")
-    require_notices
-    require_file "$qtsource/qtbase/src/3rdparty/angle/LICENSE"
     for name in Qt5Core Qt5Gui Qt5Widgets libEGL libGLESv2 opengl32sw D3Dcompiler_47; do
         require_pe_x64 "$qt/bin/$name.dll"
     done
@@ -156,8 +160,8 @@ pack_windows()
     done
     QTDIR=$(cygpath -w "$qt")
     VC120DIR=$(cygpath -w "$crt")
-    QTSOURCEDIR=$(cygpath -w "$qtsource")
-    export QTDIR VC120DIR QTSOURCEDIR
+    SPLITVIEWER_TOOLS_DIR=$(cygpath -w "$tools_dir")
+    export QTDIR VC120DIR SPLITVIEWER_TOOLS_DIR
     compiler=${INNO_COMPILER:-}
     if [ -n "$compiler" ]; then
         compiler=$(cygpath -u "$compiler")
@@ -223,7 +227,6 @@ pack_linux()
     require_tool ldd
     deploy=${LINUXDEPLOYQT:-linuxdeployqt}
     require_tool "$deploy"
-    native_qt_sources
     executable="$base/SplitViewer"
     [ -f "$executable" ] || executable="$base/SplitViewer1.1"
     require_file "$executable"
@@ -294,7 +297,6 @@ pack_macos()
     require_tool file
     deploy=${MACDEPLOYQT:-macdeployqt}
     require_tool "$deploy"
-    native_qt_sources
     bundle="$base/SplitViewer.app"
     [ -d "$bundle" ] || bundle="$base/SplitViewer1.1.app"
     require_file "$bundle/Contents/Info.plist"
@@ -328,8 +330,8 @@ case "${1:-}" in
         [ "$#" -eq 1 ] || fail 'Unexpected arguments'
         printf '%s\n' 'sh setup.sh: package existing release files beside this script for the current OS.' \
             'Windows: Inno Setup 6.3+, matching Qt/VS2013 x64 SDKs; QTDIR/VC120DIR select runtimes.' \
-            'QTSOURCEDIR selects the matching Qt source tree containing license notices.' \
-            'INNO_COMPILER/LINUXDEPLOYQT/MACDEPLOYQT/QMAKE can select installed tools.' \
+            'SPLITVIEWER_TOOLS_DIR selects the repository tools directory containing the licenses.' \
+            'INNO_COMPILER/LINUXDEPLOYQT/MACDEPLOYQT can select installed tools.' \
             'Linux requires linuxdeployqt/dpkg-deb; macOS requires macdeployqt and a native .app.' \
             'SPLITVIEWER_PACK_NO_PAUSE=1 disables the interactive failure pause.'
         exit 0
@@ -337,6 +339,7 @@ case "${1:-}" in
     '') [ "$#" -eq 0 ] || fail 'Unexpected arguments' ;;
     *) fail "Unknown option: $1" ;;
 esac
+find_tools
 case "$host" in
     MINGW*|MSYS*|CYGWIN*) pack_windows ;;
     Linux) pack_linux ;;

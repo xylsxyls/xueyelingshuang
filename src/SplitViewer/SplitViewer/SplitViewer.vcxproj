@@ -322,8 +322,6 @@
 if errorlevel 1 exit /b 1
 copy /Y "$(ProjectDir)SplitViewer.iss" "$(OutDir)SplitViewer.iss" &gt;nul
 if errorlevel 1 exit /b 1
-copy /Y "$(ProjectDir)..\..\..\common\SplitViewer\network-third-party.txt" "$(OutDir)network-third-party.txt" &gt;nul
-if errorlevel 1 exit /b 1
 xcopy "$(ProjectDir)..\..\..\common\SplitViewer\res\*" "$(OutDir)res\" /E /I /Y &gt;nul
 if errorlevel 1 exit /b 1</Command>
     </PostBuildEvent>

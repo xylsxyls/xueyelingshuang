@@ -214,9 +214,6 @@ ADD_CUSTOM_COMMAND(TARGET ${PROJECT_NAME} POST_BUILD
         "${PROJECT_SOURCE_DIR}/setup.sh" "${SPLITVIEWER_PACKAGE_DIR}/setup.sh"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${PROJECT_SOURCE_DIR}/SplitViewer.iss" "${SPLITVIEWER_PACKAGE_DIR}/SplitViewer.iss"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/../../../common/SplitViewer/network-third-party.txt"
-        "${SPLITVIEWER_PACKAGE_DIR}/network-third-party.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${PROJECT_SOURCE_DIR}/../../../common/SplitViewer/res"
         "${SPLITVIEWER_PACKAGE_DIR}/res"

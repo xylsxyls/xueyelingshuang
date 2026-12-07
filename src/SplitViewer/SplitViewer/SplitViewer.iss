@@ -1,6 +1,6 @@
 ﻿; Build with Inno Setup 6.3+; UTF-8 without BOM.
 ; sh setup.sh packages the product beside the script, using matching installed SDKs.
-; App and Test share this directory; the installer contains the product only.
+; The installer reads the product release files from this directory.
 
 #if Ver < 0x06030000
   #error Use Inno Setup 6.3 or newer.
@@ -33,14 +33,22 @@
 #if !FileExists(VC120Dir + "\msvcp120.dll") || !FileExists(VC120Dir + "\msvcr120.dll")
   #error Set VC120DIR or pass /DVC120Dir=<VS2013 x64 Microsoft.VC120.CRT directory>.
 #endif
-#ifndef QtSourceDir
-  #define QtSourceDir GetEnv("QTSOURCEDIR")
-  #if QtSourceDir == ""
-    #define QtSourceDir QtDir + "/../Src"
+#ifndef ToolsDir
+  #define ToolsDir GetEnv("SPLITVIEWER_TOOLS_DIR")
+  #if ToolsDir == ""
+    #if FileExists(SourcePath + "\..\..\tools\network-third-party.txt")
+      #define ToolsDir SourcePath + "\..\..\tools"
+    #elif FileExists(SourcePath + "\..\tools\network-third-party.txt")
+      #define ToolsDir SourcePath + "\..\tools"
+    #elif FileExists(SourcePath + "\..\..\..\tools\network-third-party.txt")
+      #define ToolsDir SourcePath + "\..\..\..\tools"
+    #else
+      #define ToolsDir GetEnv("XUEYELINGSHUANG") + "\tools"
+    #endif
   #endif
 #endif
-#if !FileExists(QtSourceDir + "\qtbase\LICENSE.LGPLv21")
-  #error Set QTSOURCEDIR or pass /DQtSourceDir=<matching Qt source tree containing license notices>.
+#if !FileExists(ToolsDir + "\network-third-party.txt")
+  #error Set SPLITVIEWER_TOOLS_DIR or pass /DToolsDir=<repository tools directory>.
 #endif
 #ifndef InstallerOutputDir
   #define InstallerOutputDir GetEnv("SPLITVIEWER_INSTALLER_OUTPUT_DIR")
@@ -102,7 +110,7 @@ Source: "{#ProductDir}\CorrespondParam.dll"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#ProductDir}\ProtoMessageManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\Variant.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; NetClientManager is deployed separately in the shared sibling directory.
-Source: "{#ProductDir}\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ToolsDir}\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\SplitViewerCore.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CStringManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CSystem.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -120,7 +128,6 @@ Source: "{#ProductDir}\QtControls.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\DialogManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\EO_XmlSax2Parser.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\res\*"; DestDir: "{app}\res"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#ProductDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 ; Official Qt libraries and plugins remain outside common and are read from the SDK.
 Source: "{#QtDir}\bin\Qt5Core.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -139,13 +146,25 @@ Source: "{#QtDir}\plugins\imageformats\qwebp.dll"; DestDir: "{app}\plugins\image
 Source: "{#VC120Dir}\msvcp120.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC120Dir}\msvcr120.dll"; DestDir: "{app}"; Flags: ignoreversion
 
-Source: "{#QtSourceDir}\qtbase\LICENSE.LGPLv21"; DestDir: "{app}\licenses\Qt"; Flags: ignoreversion
-Source: "{#QtSourceDir}\qtbase\LICENSE.LGPLv3"; DestDir: "{app}\licenses\Qt"; Flags: ignoreversion
-Source: "{#QtSourceDir}\qtbase\LGPL_EXCEPTION.txt"; DestDir: "{app}\licenses\Qt"; Flags: ignoreversion
-Source: "{#QtSourceDir}\qtbase\src\3rdparty\libjpeg\README"; DestDir: "{app}\licenses\Qt\libjpeg"; Flags: ignoreversion
-Source: "{#QtSourceDir}\qtimageformats\src\3rdparty\libtiff\COPYRIGHT"; DestDir: "{app}\licenses\Qt\libtiff"; Flags: ignoreversion
-Source: "{#QtSourceDir}\qtimageformats\src\3rdparty\libwebp\COPYING"; DestDir: "{app}\licenses\Qt\libwebp"; Flags: ignoreversion
-Source: "{#QtSourceDir}\qtbase\src\3rdparty\angle\LICENSE"; DestDir: "{app}\licenses\Qt\angle"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\Qt-LICENSE.LGPLv21.txt"; DestDir: "{app}\licenses\Qt"; DestName: "LICENSE.LGPLv21"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\Qt-LICENSE.LGPLv3.txt"; DestDir: "{app}\licenses\Qt"; DestName: "LICENSE.LGPLv3"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\Qt-LGPL_EXCEPTION.txt"; DestDir: "{app}\licenses\Qt"; DestName: "LGPL_EXCEPTION.txt"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\libjpeg\README"; DestDir: "{app}\licenses\Qt\libjpeg"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\libtiff\COPYRIGHT"; DestDir: "{app}\licenses\Qt\libtiff"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\libwebp\COPYING"; DestDir: "{app}\licenses\Qt\libwebp"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\angle\LICENSE"; DestDir: "{app}\licenses\Qt\angle"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\libpng\LICENSE"; DestDir: "{app}\licenses\Qt\libpng"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\zlib\README"; DestDir: "{app}\licenses\Qt\zlib"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\pcre\LICENCE"; DestDir: "{app}\licenses\Qt\pcre"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\freetype\FTL.TXT"; DestDir: "{app}\licenses\Qt\freetype"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\harfbuzz\COPYING"; DestDir: "{app}\licenses\Qt\harfbuzz"; Flags: ignoreversion
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\harfbuzz-ng\COPYING"; DestDir: "{app}\licenses\Qt\harfbuzz-ng"; Flags: ignoreversion
+Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
+Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
+Source: "{#ToolsDir}\libuv\LICENSE"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
+Source: "{#ToolsDir}\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignoreversion
+Source: "{#ToolsDir}\zstandard\LICENSE"; DestDir: "{app}\licenses\zstandard"; Flags: ignoreversion
+Source: "{#ToolsDir}\libuv\LICENSE-extra"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
 
 [INI]
 Filename: "{app}\qt.conf"; Section: "Paths"; Key: "Plugins"; String: "plugins"; Flags: uninsdeleteentry uninsdeletesectionifempty
