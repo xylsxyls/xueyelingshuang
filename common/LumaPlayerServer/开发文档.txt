@@ -1,0 +1,32 @@
+﻿LumaPlayerServer开发文档
+当前发布为 1.1（2026-12-07），Windows x64 Release。先运行 src/LumaPlayerServer/version_release.sh 在仓库 lib 中准备静态依赖，再用 VS2013 Release x64 构建 LumaPlayerServer1.1.exe 和 LumaPlayerServerTest1.1.exe。服务端 EXE、网络第三方声明和 symbols-LumaPlayerServer-1.1-x64.7z 发布到 common/LumaPlayerServer。测试 EXE 留在构建目录，用例和实测见 src/LumaPlayerServerTest/LumaPlayerServerTest/LumaPlayerServerTest.h。下列 10 月版本号及哈希对应此前交付。
+1.1 服务接入采用 NetSender 与 NetExecution 宿主事件表，启动网关前安装，协议执行线程在作用域内运行。唤醒仅发布代次和信号，等待前后重新检查工作及最早截止时间；实际业务仍由 CTask 处理。隔离的真实双网关、AccountServer、产品 101 与 MySQL 验证了账户往返和产品服务上线后重新连接。
+2026-11-08源码状态：本次没有构建、运行或覆盖common。修改服务接入容量、接收器失败回收和Task接纳/回收检查；下方哈希与通过结论均为历史发布。
+2026-10-16 Account3.1接入：新增40018/40019的内部Account转发，40017仍不接纳为请求。参数、手机绑定提示、改密顺序和提供商边界见common/AccountServer/开发文档.txt；本轮真实链路报告见src/AccountServerTest/AccountServerTest/AccountServerTest.h第四节。
+工作流证据清理（2026-10-26）：用户结束客户端所属“LumaPlayer新网关接入与整体回归”；服务端登记的GatewayMigration-20261023-baseline与GatewayAccount-20261024独占SDK/对象/报告/备份，以及客户端R2/Audit内的服务联调材料按本轮归属清理。文中上述路径只保留历史批次身份，不能再作为可读取证据或回退入口。服务正式源码、程序/Test、需求/开发/测试文档及最新完整匹配符号保留；结束不新增编译、测试或发布结论。
+版本：1.6（网关4.29配套重编发布）
+更新日期：2026-10-26
+职责：LumaPlayer产品101的独立服务宿主。通用接入例程见common/AI文档/网关体系接入规范.txt。
+当前交付（2026-10-26 GatewayRepublish）：按网络规范4.29，用本次冻结的公开StandaloneNetwork/x64/Release SDK和原VS2013工程重编服务及ServerTest，Release x64均成功。业务源码/接口未改；ServerTest的旧静态网关代码已随本次重新链接替换，不能仅靠复制DLL更新静态程序。AccountServer、共享网关进程、配置及数据未修改或重启。
+当前SHA256：LumaPlayerServer.exe=63ea1ba817bda4505cd824e616bf9b2fc7833d4b21b7ef2c6f310fbff8b95998；LumaPlayerServerTest.exe=584b9174fda298d9e3221953f2185af8b21e28aa530211d9d10f3a53cef1bd37。唯一完整symbols-LumaPlayerServer-20261026-gateway-refresh.tar.xz含两份匹配PDB，SHA256=77e942938e16fd7647317d3295f45bb25c5414255d5142f143e2af825c47fba2；最高级别压缩、归档读回和common实际PE GUID/Age核对通过，旧包已移出common。
+验证与记录：候选及实际common均通过既有9项边界和真实IPC/TCP/TLS未知请求/取消/有序停止，详见测试文档。此次普通发布并未重新激活已结束工作流；源/SDK输入、构建和备份在src/temp/LumaPlayerServerTest/GatewayRepublish-20261026，编排及实际报告归src/temp/LumaPlayer/GatewayRepublish-20261026。此前账户stage16、8客户端负载及67项均属旧批次，本次没有重跑账户数据库闭环、负载、其他OS或远端部署。
+
+一、运行与文件
+部署 LumaPlayerServer1.1.exe 及网络第三方授权说明。直接运行服务，可用 --version 核对程序版本。账户数据库和网关独立部署。
+先启动 NetServerManager，在同一台机器运行 LumaPlayerServer1.1.exe。NetSenderService::findGateway 负责发现就绪网关，--gateway-pid=<正数> 可指定目标。--stop-file 和 --run-for-ms 用于受控测试退出。
+AccountServer单独在其目录启动并注册内部0。没有内部服务时注册的Luma服务仍可存在，但账户调用会明确不可用。
+
+二、任务与转发
+LumaPlayerServiceTask为CTaskThreadManager任务，拥有Inbox、NetSenderService和NetSenderServiceProxy；初始化ProcessWork后connectManaged注册101。网关未就绪按有界间隔重试本机发现，代次终止关闭旧服务/Proxy后再注册。
+isAccountRequest 只允许 40000–40016、40018、40019 的请求进入通用 Proxy。40017 是服务通知，作为客户端请求提交时返回失败，原根产品保留101，父子关联及可信origin由框架验证。Proxy处理32条/8MiB上限、取消、期限及终态；其他业务请求回复NI_RPC_FAILED。账户及VIP规则仅在Account核心，不在本服务重复实现。
+onServiceClosed只记录原因和标记本代关闭，不在poll回调栈中reset代理。外层poll返回后停止推进已关闭代理，shutdown服务并清理Proxy关联；停止时依据本实例回调是否已登记调用uninitReceive（initReceive失败也移除已借用Inbox），任务完成标志由外层负责人回收。findGateway仅将NOT_FOUND视为等待，INVALID_STATE等歧义/非法结果明确失败，不无限等待。编码、send、poll结果按真实接纳/背压处理，不伪造终态；回调不阻塞等待内部账户结果。
+接入边界：通道固定实例，重连可能换实例；网关不复制任务/文件，没有原实例亲和、在线排空或按业务模型筛选实例。相同产品号必须保持业务协议兼容。connectManaged显式传limit=32、weight=1、channels=256；limit限制处理器/单客户端协商在途，channels独立限制在线通道（含未认证握手），均不是推理并发。串行回调仅转发，Inbox内部已经使用LockFreeQueue，不重复创建业务收件箱。公开Managed依赖只支持内部0和一层子请求；媒体服务图、云端状态和跨实例恢复未在本版实现。
+
+三、构建与客户端
+本次PostTask必须检查m_committed，未接纳时不等待不存在的业务；Uninit暂忙保留任务引用并由外部负责人重试，不能在服务Task自等待。构建入口不改变，本轮不执行构建；后续需要Server及复用服务源码的ServerTest一起重建验证。
+Windows：依赖由现有src/NetWorkTest/scripts/build_standalone_gateway.py --scope=network --dependencies-only --platform=x64 --configuration=Release --output=<独占SDK>准备，随后原LumaPlayerServer/LumaPlayerServerTest.vcxproj按Release/x64构建；自定义SDK须传相同/p:StandaloneBuildRoot=<SDK目录>，OutDir/IntDir按本轮隔离。VS缺network-sdk.json及匹配头/静态库会明确报错，不隐式编依赖或回退公共动态导入库。本轮复用已准备SDK，不声称完整重跑所有version。Release静态CRT，服务和测试PE均仅系统DLL；两者各自包含Enrollment，原CMake入口消费所选NetSender目标，不另建平行工程。
+LumaPlayer使用Account C接口及NetSender公开C++门面，网络对象由实际创建它的库销毁，标题入口及DialogManager在外层Qt。NetSender.dll负责自己的ProcessWork；Account客户端不创建网络线程或保存离线会员资格。新连接只恢复Account REFRESH令牌，旧业务不重放。
+客户端桌面使用src/NetSender及DesktopBackend：默认保留PID为0，发现既有就绪NCM，无可用实例时按统一部署约定触发独立共享网关，不由LumaPlayer自行QProcess管理。正式默认175.24.198.162:5203；测试使用本轮NetWorkTestNode/Client诊断宿主、回环随机端口和显式PID，不停止或替换正式网关。Account绑定应用实际句柄并用accountClientRequest，详见客户端开发文档第十四节。
+测试和实际发布身份见测试文档。Android/iOS不编桌面ProcessWork，使用NetWork进程内门面；本轮没有对应目标编译环境，不能把Windows通过当五端已实测。
+测试入口：从构建目录运行 LumaPlayerServerTest1.1.exe；无参数检查 22 项路由边界，--gateway-pid 指定本批客户端网关并验证真实 RPC 和取消。运行前提、预期和历史结果见 LumaPlayerServerTest.h。
+本轮源码复核：2026-10-16仅修改本服务的网关选择和LumaPlayerServerTest，复用现有私有静态SDK隔离构建，不重编Account或网关，不覆盖common程序。ServerTest项目复用实际LumaPlayerServiceTask.cpp及服务器Enrollment入口，VS和原CMake清单保持一致，没有另建SDK或测试源码目录。
