@@ -1,10 +1,10 @@
 流光播放器第三方组件及分发说明
-核查日期：2026-10-08；目录整理日期：2026-10-11。本文件为单独保存的详细授权核查材料，不随安装包默认复制；随包精简说明位于common/LumaPlayer/karaoke/licenses/第三方使用说明.txt，不代替具体商业产品的法律审核。
-本文许可文件名对应common/LumaPlayer/karaoke/licenses/；SoundTouch 源码与制品在 tools/soundtouch-2.4.0/，构建参数见 common/Base/soundtouch-2.4.0/使用说明.txt，FFmpeg资料在tools/ffmpeg/。模型核查在models/UVR模型来源及授权说明.txt；原始第三方许可证仍保留于各tools依赖目录，本地移动不是公开源码下载服务。
+核查日期：2026-10-08；目录整理日期：2026-10-11。本文件为单独保存的详细授权核查材料，不随安装包默认复制；随包精简说明位于tools/karaoke/licenses/第三方使用说明.txt，不代替具体商业产品的法律审核。
+本文许可文件名对应安装目录的licenses/；SoundTouch 2.4.1 源码与制品在 tools/soundtouch-2.4.1/，FFmpeg资料在tools/ffmpeg/。模型核查在models/UVR模型来源及授权说明.txt；原始第三方许可证仍保留于各tools依赖目录，本地移动不是公开源码下载服务。
 
 一、LGPL组件：采用可替换动态库，不公开独立的FFmpegCpp业务源码。
-1. SoundTouch 2.4.0：Copyright (c) Olli Parviainen。SoundTouchDLL.dll提供官方C接口，由FFmpegCpp调用；许可为LGPL 2.1或更新版本。完整条款见SoundTouch-LICENSE.txt，SoundTouch 源码与制品在 tools/soundtouch-2.4.0/，构建参数见 common/Base/soundtouch-2.4.0/使用说明.txt。本版未修改上游源码，编译启用浮点采样及跨速率防点击选项。
-2. FFmpeg 6.1.6：avformat-60.dll、avcodec-60.dll、avutil-58.dll、swscale-7.dll、swresample-4.dll均通过导入库动态链接，不再静态合入FFmpegCpp。实际五个DLL均报告LGPL 2.1或更新版本，构建配置未启用GPL/nonfree，也没有libx264、libx265等外部编码器。条款见FFmpeg-COPYING.LGPLv2.1.txt及FFmpeg-LICENSE.md。
+1. SoundTouch 2.4.1：Copyright (c) Olli Parviainen。SoundTouchDLL.dll提供官方C接口，由FFmpegCpp调用；许可为LGPL 2.1或更新版本。完整条款见SoundTouch-LICENSE.txt，SoundTouch 2.4.1 源码与制品在 tools/soundtouch-2.4.1/。本版未修改上游源码，编译启用浮点采样及跨速率防点击选项。
+2. FFmpeg 6.1.6：avformat-60.dll、avcodec-60.dll、avutil-58.dll、swscale-7.dll、swresample-4.dll均通过导入库动态链接，不再静态合入FFmpegCpp。实际五个DLL均报告LGPL 2.1或更新版本，构建配置未启用GPL/nonfree，也没有libx264、libx265等外部编码器。条款见FFmpeg-LICENSE.txt（含 LGPL 2.1 全文）。
 详细说明：官方6.1.6完整源码归档、固定下载地址、SHA-256、优先本地归档的重建脚本及从DLL读取的configuration.txt统一保留于tools/ffmpeg；sources/FFmpeg/重复目录已删除，原README中的许可和历史核查说明合并到tools/ffmpeg/README.txt。播放器常规编译不下载源码。历史临时构建目录已不存在，尚未核实是否曾修改上游源码，不能把上游归档宣称为已证实完全对应的源码。新重建脚本尚未完成实际重建。对外商业分发前必须从可追溯源码重建，保留实际补丁和构建说明，并提供完整对应源码；仅有当前LICENSE、版本号或上游下载链接不够。
 FFmpeg所用IJG实现署名：This software is based in part on the work of the Independent JPEG Group. 相应DCT文件的原始条款和版权在完整源码中保留，是否存在历史修改仍受上述构建溯源限制，不宣称未经核实的无修改。
 3. Qt 5.5.1：产品使用动态QtCore/QtGui/QtWidgets/QtXml及平台插件，运行环境另外提供。随包目录附Qt-LICENSE.LGPLv21.txt、Qt-LICENSE.LGPLv3.txt及Qt-LGPL_EXCEPTION.txt；实际采用哪项许可须与安装包内每个模块的版本、构建及既有商业许可一致。

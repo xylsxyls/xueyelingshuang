@@ -11,7 +11,7 @@ MDX-Net架构：Kuielab及Woosung Choi。
 
 许可证据核查于2026-10-08：
 1. 官方README的License节说明GUI代码为MIT，另外明确要求使用其模型的第三方开发者遵守MIT并为UVR及开发者署名；不是仅从代码许可证推断权重许可。
-2. 官方gui_data/constants.py内LICENSE_TEXT包含Copyright (c) 2022 Ultimate Vocal Remover及MIT完整正文，并要求使用其模型或代码时署名；对应文字保留于common/LumaPlayer/karaoke/licenses/UVR-MIT.txt，署名保留于同目录第三方使用说明.txt，不引入或运行其Python程序。
+2. 官方gui_data/constants.py内LICENSE_TEXT包含Copyright (c) 2022 Ultimate Vocal Remover及MIT完整正文，并要求使用其模型或代码时署名；对应文字保留于tools/karaoke/models/UVR-MIT.txt，署名见tools/karaoke/licenses/第三方使用说明.txt，两份均打入安装目录licenses/，不引入或运行其Python程序。
 3. 同文件NORMAL_REPO使用上述TRvlvr官方发布目录，与本模型下载来源一致。
 依据：https://raw.githubusercontent.com/Anjok07/ultimatevocalremovergui/master/README.md
 依据：https://raw.githubusercontent.com/Anjok07/ultimatevocalremovergui/master/gui_data/constants.py

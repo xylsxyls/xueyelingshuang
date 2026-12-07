@@ -1,0 +1,2 @@
+This distribution uses Mbed TLS under the Apache License, Version 2.0.
+The upstream dual-license terms and full license texts are in LICENSE.
