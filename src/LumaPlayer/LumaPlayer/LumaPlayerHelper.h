@@ -22,6 +22,16 @@ public:
     */
     static uint32_t prepareKaraokeRuntime();
 
+    /** 获取本平台人声分离运行库路径
+    @return LUMAPLAYER_ORT_RUNTIME 指定的路径，默认使用程序同目录的动态库
+    */
+    static QString karaokeRuntimePath();
+
+    /** 获取本地伴奏模型路径
+    @return LUMAPLAYER_VOCAL_MODEL 指定的路径，默认使用程序同目录的小模型
+    */
+    static QString karaokeModelPath();
+
     /** 将界面数值限制到指定闭区间
     @param [in] value 待裁剪的数值
     @param [in] minValue 允许的最小值

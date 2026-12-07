@@ -3399,26 +3399,8 @@ void LumaPlayer::toggleVocalRemoval()
     const QString source = m_karaokeSource;
     if (m_karaokeBacking == nullptr)
     {
-        QString runtime = QString::fromLocal8Bit(qgetenv("LUMAPLAYER_ORT_RUNTIME"));
-        QString model = QString::fromLocal8Bit(qgetenv("LUMAPLAYER_VOCAL_MODEL"));
-        if (runtime.isEmpty())
-        {
-#ifdef Q_OS_WIN
-            runtime = QCoreApplication::applicationDirPath() + QStringLiteral("/karaoke/onnxruntime.dll");
-#elif defined(Q_OS_MAC)
-            runtime = QCoreApplication::applicationDirPath() + QStringLiteral("/karaoke/libonnxruntime.dylib");
-#else
-            runtime = QCoreApplication::applicationDirPath() + QStringLiteral("/karaoke/libonnxruntime.so");
-#endif
-        }
-        if (model.isEmpty())
-        {
-            model = QCoreApplication::applicationDirPath() + QStringLiteral("/UVR-MDX-NET-Inst_HQ_5.onnx");
-            if (!QFileInfo(model).isFile())
-            {
-                model = QCoreApplication::applicationDirPath() + QStringLiteral("/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx");
-            }
-        }
+        const QString runtime = LumaPlayerHelper::karaokeRuntimePath();
+        const QString model = LumaPlayerHelper::karaokeModelPath();
         if (!QFileInfo(runtime).isFile() || !QFileInfo(model).isFile())
         {
             m_karaokeNotice = QStringLiteral("缺少人声分离模型或运行库");

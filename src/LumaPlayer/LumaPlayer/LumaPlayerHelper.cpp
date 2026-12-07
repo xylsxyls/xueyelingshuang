@@ -6,6 +6,7 @@
 #include "CSystem/CSystemAPI.h"
 #include "Config.h"
 #include "CStringManager/CStringManagerAPI.h"
+#include <QCoreApplication>
 #include <QPainter>
 #include <algorithm>
 #include <cctype>
@@ -14,6 +15,32 @@
 #ifdef _WIN32
 #include <Windows.h>
 #endif
+
+QString LumaPlayerHelper::karaokeRuntimePath()
+{
+    const QString path = QString::fromLocal8Bit(qgetenv("LUMAPLAYER_ORT_RUNTIME"));
+    if (!path.isEmpty())
+    {
+        return path;
+    }
+#ifdef Q_OS_WIN
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/onnxruntime.dll");
+#elif defined(Q_OS_MAC)
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/libonnxruntime.dylib");
+#else
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/libonnxruntime.so");
+#endif
+}
+
+QString LumaPlayerHelper::karaokeModelPath()
+{
+    const QString path = QString::fromLocal8Bit(qgetenv("LUMAPLAYER_VOCAL_MODEL"));
+    if (!path.isEmpty())
+    {
+        return path;
+    }
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/UVR-MDX-NET-Inst_HQ_5.onnx");
+}
 
 uint32_t LumaPlayerHelper::prepareKaraokeRuntime()
 {
