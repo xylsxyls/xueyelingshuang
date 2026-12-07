@@ -1,8 +1,9 @@
 ﻿AccountServer开发文档
 
 当前构建与测试入口：依赖由本工程version脚本通过CloudRebuild准备，Windows应用由VS/MSBuild编译，其他原生平台使用本工程CMakeLists。网关测试入口及参数见src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。以下带日期的旧记录中出现的build_standalone_gateway.py、build_gateway_test_hosts.py及publish_gateway.py属于当时的工具记录，目前已删除，不能再作为执行命令；没有同名的新位置。部署仍须核对同批SDK、运行依赖、符号与摘要，并保留配置、身份和用户数据。
-版本：3.35
-更新日期：2026-12-06
+版本：3.36
+更新日期：2026-12-07
+2026-12-07 核对网关 1.2 的 Windows 桌面冷启动修复。上层桌面程序持有 NetSender 客户端以及 Guard 的启动责任。Account 借用同一个 client 预留、提交和取消账号请求。AccountServer 通过 NetSenderService::findGateway 和 connectManaged 向 NetServerManager 注册内部服务 0。两条账号接入路径均沿用现有接口，本次继续使用 12 月 6 日发布的 AccountServer 1.1。账号与网关回环回归见 AccountServerTest.h 的 2026-12-07 记录。
 本机 Windows 联调工具目录约定：MySQL 8.4.13 使用 C:\mysql-8.4.13-winx64，Redis 8.10.3 使用 C:\redis-8.10.3。AccountServer 通过 AccountServer.ini 的 Host 和 Port 连接 MySQL；账号服务没有 Redis 依赖。
 2026-12-06 22:05（北京时间）已从 lib 发布 AccountServer 1.1 Windows x64 Release。AccountServer1.1.exe 的 SHA-256 为 257c65b21a821384a9fa4feffe0549f15badb88912e4ca944c5f9d26ced9fae5。符号包 symbols-AccountServer-1.1-x64-20261206.7z 共 2346499 字节，解压的 AccountServer1.1.pdb 与 lib 原件逐字节一致，和 EXE 的 GUID abf0d7ce-0e51-4176-8fcf-f9008b8e2a8a、Age 1 匹配。随程序部署的 libmysql.dll 是 5.7.44 客户端，摘要与本轮 lib 中的文件一致。已从发布目录运行 --help 和 --initialize-only，连接本机隔离的 MySQL 8.4.13，验证 schema 6 和 11 张表。开发阶段的 44 项回归与压测见 AccountServerTest 主头第三十节，本次发布单独核验了用户重编的程序。
 2026-12-06 账号服务性能整改。服务与测试宿主在启动工作线程前调用 MysqlCpp::initializeDriver()，每个数据库执行者继续独占自己的连接。状态和 VIP 查询在 READ COMMITTED 或 REPEATABLE READ 下用一条自动提交的 SELECT 同时核对已提交的 last_utc、账号、设备、产品、会话和权益。只有时间恰好匹配且身份有效时采用结果；需要推进时间、发现回拨或身份未命中时进入原事务重新判断。其他隔离级别沿用行锁路径。InnoDB 行锁等待上限维持 2 秒，客户端读取期限设为 4 秒，给 MySQL 返回锁等待结果留出时间。连接和写入期限仍为 2 秒。登录、令牌轮换、答题履约和到期记账继续按事务提交。短信提供商回调返回后归还共享调用许可，验证码激活仍单独核对预约与撤权。Windows x64 对照数据和回归口径见 AccountServerTest 主头。改动已包含在上述 22:05 发布版本中。
