@@ -24,4 +24,24 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerServerTestCases.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerTestCases.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="SplitViewerServerTestBlockTask.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerTestBlockTask.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\SplitViewerServerRequest.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\SplitViewerServerDispatchHelper.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\SplitViewerServerDispatchTask.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\Config.cpp"><Filter>源文件</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerServerTestEchoTask.h" />
+    <ClCompile Include="SplitViewerServerTestEchoTask.cpp" />
+    <ClInclude Include="SplitViewerServerTestGatewayTask.h" />
+    <ClCompile Include="SplitViewerServerTestGatewayTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+  </ItemGroup>
 </Project>

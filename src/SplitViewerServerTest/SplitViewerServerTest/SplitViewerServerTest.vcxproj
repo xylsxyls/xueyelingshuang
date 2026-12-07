@@ -68,20 +68,22 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -168,4 +170,52 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerServerTestCases.h" />
+    <ClCompile Include="SplitViewerServerTestCases.cpp" />
+    <ClInclude Include="SplitViewerServerTestBlockTask.h" />
+    <ClCompile Include="SplitViewerServerTestBlockTask.cpp" />
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\SplitViewerServerRequest.cpp" />
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\SplitViewerServerDispatchHelper.cpp" />
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\SplitViewerServerDispatchTask.cpp" />
+    <ClCompile Include="..\..\SplitViewerServer\SplitViewerServer\Config.cpp" />
+  </ItemGroup>
+  <PropertyGroup><StandaloneScope>network</StandaloneScope><StandaloneAutoPrepareDependencies>false</StandaloneAutoPrepareDependencies></PropertyGroup>
+  <PropertyGroup>
+    <PreparedSdkRoot>$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneSuffix Condition="'$(Configuration)'!='Debug'" />
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(NetGatewayTestInstance)'=='true'">NET_GATEWAY_TEST_INSTANCE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>CStringManager$(StandaloneSuffix).lib;CSystem$(StandaloneSuffix).lib;Semaphore$(StandaloneSuffix).lib;SharedMemory$(StandaloneSuffix).lib;CTaskThreadManager$(StandaloneSuffix).lib;Compress$(StandaloneSuffix).lib;CorrespondParam$(StandaloneSuffix).lib;ProcessWork$(StandaloneSuffix).lib;CDump$(StandaloneSuffix).lib;NetChannel$(StandaloneSuffix).lib;NetInterface$(StandaloneSuffix).lib;Variant$(StandaloneSuffix).lib;ProtoMessageManager$(StandaloneSuffix).lib;CEncodeDecode$(StandaloneSuffix).lib;LockFreeMap$(StandaloneSuffix).lib;LockFreeQueue$(StandaloneSuffix).lib;LockFreeHashMap$(StandaloneSuffix).lib;zstd$(StandaloneSuffix).lib;libprotobuf-lite$(StandaloneSuffix).lib;mbedtls$(StandaloneSuffix).lib;NetSender$(StandaloneSuffix).lib;ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckPreparedGatewaySdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h') or !Exists('$(StandaloneLibraryDir)NetInterface$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).lib')" Text="请先运行现有version脚本准备对应位数／配置的网关SDK。VS只编译当前工程，不自动编译依赖，也不回退共享旧库。" />
+  </Target>
+  <Target Name="CopyPreparedGatewayNotice" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)..\..\..\common\SplitViewer\network-third-party.txt" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemDefinitionGroup><ClCompile><AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager;$(ProjectDir)..\..\SplitViewerServer\SplitViewerServer;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile></ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="SplitViewerServerTestEchoTask.h" />
+    <ClCompile Include="SplitViewerServerTestEchoTask.cpp" />
+    <ClInclude Include="SplitViewerServerTestGatewayTask.h" />
+    <ClCompile Include="SplitViewerServerTestGatewayTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+  </ItemGroup>
 </Project>
