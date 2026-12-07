@@ -59,6 +59,9 @@ static uint64_t LumaAccountReadNumber(NetInterfaceMessageHandle message, uint32_
 }
 
 LumaPlayerAccountTask::LumaPlayerAccountTask() :
+m_display(1),
+m_displayValid(false),
+m_userPending(false),
 m_publishedRevision(0),
 m_state(),
 m_stop(false),
@@ -70,6 +73,8 @@ m_operation(0),
 m_generation(0),
 m_requestGeneration(0),
 m_notificationOverflow(false),
+m_sampleEnd(0),
+m_sampleRead(0),
 m_gatewayPid(g_config.m_accountGatewayPid),
 m_hadIdentity(false),
 m_serverUtc(0),
@@ -77,11 +82,12 @@ m_sessionUntil(0),
 m_vipUntil(0)
 {
     m_state.m_connecting = true;
-    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+    publishSnapshot();
 }
 
 LumaPlayerAccountState::LumaPlayerAccountState() :
 m_connected(false),
+m_generation(0),
 m_connecting(false),
 m_stopped(false),
 m_networkResult(NI_OK),
@@ -101,8 +107,17 @@ m_fulfilledUntil(0)
 
 LumaPlayerAccountState LumaPlayerAccountTask::snapshot()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_state;
+    LumaPlayerAccountState state;
+    const uint64_t revision = m_publishedRevision.load();
+    std::shared_ptr<const LumaPlayerAccountState> view;
+    if (m_displayValid.load() && m_display.get(0, view) && view)
+    {
+        state = *view;
+        state.m_busy = state.m_busy || (state.m_connected && m_userPending.load());
+        state.m_connecting = state.m_connecting || (!state.m_stopped && !state.m_connected && m_retryRequested.load());
+    }
+    state.m_revision = revision;
+    return state;
 }
 
 uint64_t LumaPlayerAccountTask::revision() const
@@ -110,15 +125,44 @@ uint64_t LumaPlayerAccountTask::revision() const
     return m_publishedRevision.load(std::memory_order_acquire);
 }
 
+void LumaPlayerAccountTask::publishSnapshot()
+{
+    m_state.m_generation = m_generation;
+    m_displayValid.store(m_display.set(0, std::make_shared<const LumaPlayerAccountState>(m_state)));
+    m_publishedRevision.fetch_add(1);
+}
+
 bool LumaPlayerAccountTask::submit(const LumaPlayerAccountCommand& command)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_stop.load() || !m_state.m_connected || m_state.m_busy || !m_commands.empty() ||
-        command.m_login.size() > 128 || command.m_password.size() > 128 || command.m_answer.size() > 16) { return false; }
-    m_commands.push_back(command);
-    m_commands.back().m_started = std::chrono::steady_clock::now();
-    m_state.m_busy = true;
-    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+    const LumaPlayerAccountState state = snapshot();
+    if (m_stop.load() || !state.m_connected || state.m_busy || command.m_login.size() > 128 ||
+        command.m_password.size() > 128 || command.m_answer.size() > 16)
+    {
+        return false;
+    }
+    std::shared_ptr<LumaPlayerAccountCommand> entry(new LumaPlayerAccountCommand(command),
+        [](LumaPlayerAccountCommand* value) {
+            if (!value->m_password.empty())
+            {
+                NetInterface::wipe(reinterpret_cast<uint8_t*>(&value->m_password[0]), static_cast<uint32_t>(value->m_password.size()));
+            }
+            delete value;
+        });
+    entry->m_started = std::chrono::steady_clock::now();
+    entry->m_generation = state.m_generation;
+    if (m_userPending.exchange(true))
+    {
+        return false;
+    }
+    std::shared_ptr<const LumaPlayerAccountState> latest;
+    if (m_stop.load() || !m_displayValid.load() || !m_display.get(0, latest) || !latest ||
+        !latest->m_connected || latest->m_busy || latest->m_generation != state.m_generation ||
+        m_incoming.tryPush(entry) != LockFreeQueueSuccess)
+    {
+        m_userPending.store(false);
+        return false;
+    }
+    m_publishedRevision.fetch_add(1);
     m_wake.trySignal();
     return true;
 }
@@ -131,26 +175,21 @@ void LumaPlayerAccountTask::stopTask()
 
 bool LumaPlayerAccountTask::retryConnection()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_stop.load() || m_state.m_connected || m_state.m_connecting)
+    const LumaPlayerAccountState state = snapshot();
+    if (m_stop.load() || state.m_connected || state.m_connecting || m_retryRequested.exchange(true))
     {
         return false;
     }
-    m_state.m_connecting = true;
-    m_state.m_networkResult = NI_OK;
-    m_state.m_networkDetail = 0;
-    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
-    m_retryRequested.store(true);
+    m_publishedRevision.fetch_add(1);
     m_wake.trySignal();
     return true;
 }
 
 void LumaPlayerAccountTask::publish(int32_t result)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     m_state.m_result = result;
     m_state.m_busy = m_request != 0 || !m_commands.empty();
-    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+    publishSnapshot();
 }
 
 void LumaPlayerAccountTask::wipePending()
@@ -161,9 +200,17 @@ void LumaPlayerAccountTask::wipePending()
 
 std::vector<LumaPlayerAccountSample> LumaPlayerAccountTask::takeRequestSamples()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<LumaPlayerAccountSample> samples;
-    samples.swap(m_samples);
+    const uint64_t end = m_sampleEnd.load();
+    const uint64_t previous = m_sampleRead.exchange(end);
+    for (uint64_t i = (std::max)(previous, end > 256 ? end - 256 : uint64_t(0)); i < end; ++i)
+    {
+        LumaPlayerAccountSample sample = {};
+        if (m_samples.get(static_cast<unsigned>(i % 256), sample) && sample.m_sequence == i)
+        {
+            samples.push_back(sample);
+        }
+    }
     return samples;
 }
 
@@ -177,13 +224,10 @@ void LumaPlayerAccountTask::measure(int32_t transport, int32_t result)
     sample.m_result = result;
     sample.m_microseconds = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - m_requestStarted).count();
+    sample.m_sequence = m_sampleEnd.load();
+    if (m_samples.set(static_cast<unsigned>(sample.m_sequence % 256), sample))
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_samples.size() == 256)
-        {
-            m_samples.erase(m_samples.begin());
-        }
-        m_samples.push_back(sample);
+        m_sampleEnd.fetch_add(1);
     }
     LOGINFO("Account request op=%u generation=%s id=%s transport=%d result=%d elapsed_us=%s",
         sample.m_operation, std::to_string(sample.m_generation).c_str(), std::to_string(sample.m_id).c_str(),
@@ -256,7 +300,6 @@ void LumaPlayerAccountTask::ready(uint64_t generation)
     }
     m_generation = generation;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
         m_state.m_connected = true;
         m_state.m_connecting = false;
         m_state.m_networkResult = NI_OK;
@@ -272,7 +315,7 @@ void LumaPlayerAccountTask::ready(uint64_t generation)
             channels.m_operation = ACCOUNT_QUERY_CHANNELS;
             m_commands.push_back(channels);
         }
-        m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+        publishSnapshot();
     }
     LOGINFO("Account service ready generation=%s product=101", std::to_string(generation).c_str());
 }
@@ -285,10 +328,14 @@ void LumaPlayerAccountTask::closed(int32_t reason, int32_t detail)
     }
     if (m_account) { accountClientSetConnection(m_account, 0); }
     wipePending();
-    std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& command : m_commands)
     {
         if (!command.m_password.empty()) { NetInterface::wipe(reinterpret_cast<uint8_t*>(&command.m_password[0]), static_cast<uint32_t>(command.m_password.size())); }
+    }
+    std::shared_ptr<LumaPlayerAccountCommand> abandoned;
+    if (m_incoming.pop(&abandoned))
+    {
+        m_userPending.store(false);
     }
     m_commands.clear();
     m_state.m_connected = false;
@@ -307,7 +354,7 @@ void LumaPlayerAccountTask::closed(int32_t reason, int32_t detail)
     m_order.clear();
     m_questionId.clear();
     m_state.m_result = ACCOUNT_UNAVAILABLE;
-    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+    publishSnapshot();
 }
 
 void LumaPlayerAccountTask::updateIdentity()
@@ -330,7 +377,6 @@ void LumaPlayerAccountTask::updateIdentity()
         m_sessionUntil = LumaAccountReadNumber(message, ACCOUNT_FIELD_SESSION_EXPIRES);
         m_vipUntil = LumaAccountReadNumber(message, ACCOUNT_FIELD_VIP_UNTIL);
         const uint64_t now = currentServerUtc();
-        std::lock_guard<std::mutex> lock(m_mutex);
         const std::string login = LumaAccountReadText(message, ACCOUNT_FIELD_LOGIN);
         const bool changedUser = m_state.m_login != login;
         m_state.m_login = login;
@@ -349,7 +395,7 @@ void LumaPlayerAccountTask::updateIdentity()
             m_questionId.clear();
         }
         m_hadIdentity = valid;
-        m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+        publishSnapshot();
     }
     NetInterface::messageDestroy(message);
     NetInterface::wipe(bytes, sizeof(bytes));
@@ -382,7 +428,6 @@ void LumaPlayerAccountTask::result(uint64_t generation, uint64_t id, uint32_t op
         {
             if (NetInterface::messageParse(message, response, length) == NI_OK)
             {
-                std::lock_guard<std::mutex> lock(m_mutex);
                 if (operation == ACCOUNT_QUERY_CHANNELS)
                 {
                     m_state.m_mathEnabled = LumaAccountReadNumber(message, ACCOUNT_FIELD_MATH_ENABLED) == 1;
@@ -404,7 +449,6 @@ void LumaPlayerAccountTask::result(uint64_t generation, uint64_t id, uint32_t op
     {
         LumaPlayerAccountCommand command = {};
         command.m_operation = ACCOUNT_QUERY_STATE;
-        std::lock_guard<std::mutex> lock(m_mutex);
         m_commands.push_back(command);
     }
     publish(accepted);
@@ -502,9 +546,10 @@ void LumaPlayerAccountTask::doTask()
         closed(configured != NI_OK ? configured : execution.status());
         return;
     }
+    bool usesSharedGateway = false;
+    int32_t lastControlError = NI_OK;
     try
     {
-        // gatewayPid=0由NetSender统一发现、按部署路径触发后台启动及断代重发现。
         NetSenderGatewayOptions gatewayOptions = {};
         NetWorkClientOptions& options = gatewayOptions.m_network;
         options.structSize = sizeof(options);
@@ -525,17 +570,17 @@ void LumaPlayerAccountTask::doTask()
             return;
         }
         bool running = false;
+        bool controlPending = false;
         while (!m_stop.load())
         {
             execution.begin();
             if (!running && m_retryRequested.exchange(false))
             {
                 {
-                    std::lock_guard<std::mutex> lock(m_mutex);
                     m_state.m_connecting = true;
                     m_state.m_networkResult = NI_OK;
                     m_state.m_networkDetail = 0;
-                    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+                    publishSnapshot();
                 }
                 int32_t started = m_account ? ACCOUNT_OK : accountClientCreate(PROJECT_LUMA_PLAYER, &m_account);
                 if (started == ACCOUNT_OK)
@@ -582,9 +627,16 @@ void LumaPlayerAccountTask::doTask()
                 if (started == NI_OK)
                 {
                     started = NetSender::instance().prepareGateway(m_network);
-                    if (started == NI_OK)
+                    if (started == NI_OK && m_gatewayPid != 0)
                     {
                         started = NetSender::backend().configureGateway(m_network, m_gatewayPid);
+                    }
+                    else if (started == NI_OK)
+                    {
+                        // 显式登记支持本进程解绑后再次进入。账户命令仍等会话就绪才发送。
+                        usesSharedGateway = true;
+                        controlPending = true;
+                        started = NetSender::instance().controlGateway(NET_SENDER_GATEWAY_START);
                     }
                     if (started == NI_OK)
                     {
@@ -596,9 +648,8 @@ void LumaPlayerAccountTask::doTask()
                 if (!running)
                 {
                     closed(started);
-                    std::lock_guard<std::mutex> lock(m_mutex);
                     m_state.m_connecting = false;
-                    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+                    publishSnapshot();
                 }
             }
             if (running)
@@ -613,26 +664,48 @@ void LumaPlayerAccountTask::doTask()
                     closed(reason, state.m_networkDetail);
                     running = false;
                     {
-                        std::lock_guard<std::mutex> lock(m_mutex);
                         m_state.m_connecting = false;
-                        m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+                        publishSnapshot();
                     }
                     LOGWARNING("Account service connection stopped reason=%d detail=%d; manual retry available",
                         reason, state.m_networkDetail);
                 }
             }
+            if (!running || controlPending)
+            {
+                const int32_t control = NetSender::instance().pollGatewayControl();
+                controlPending = control != NI_OK;
+                if (control < NI_OK && control != lastControlError)
+                {
+                    LOGWARNING("Account gateway lifecycle result=%d", control);
+                }
+                lastControlError = control;
+            }
             if (!running)
             {
-                NetSender::instance().pollGatewayControl();
                 m_wake.waitResult(20);
                 continue;
             }
             LumaPlayerAccountCommand command = {};
             {
-                std::lock_guard<std::mutex> lock(m_mutex);
                 if (m_request == 0 && m_state.m_connected)
                 {
                     if (!m_commands.empty()) { command = std::move(m_commands.front()); m_commands.pop_front(); }
+                    else if (m_userPending.load())
+                    {
+                        std::shared_ptr<LumaPlayerAccountCommand> item;
+                        if (m_incoming.pop(&item))
+                        {
+                            if (item->m_generation == m_generation)
+                            {
+                                command = std::move(*item);
+                                m_state.m_busy = true;
+                                publishSnapshot();
+                            }
+                            m_userPending.store(false);
+                            m_publishedRevision.fetch_add(1);
+                        }
+                    }
                     else if (m_hadIdentity && std::chrono::steady_clock::now() >= m_refreshAt)
                     {
                         command.m_operation = ACCOUNT_QUERY_STATE;
@@ -648,7 +721,6 @@ void LumaPlayerAccountTask::doTask()
             if (m_hadIdentity)
             {
                 const uint64_t now = currentServerUtc();
-                std::lock_guard<std::mutex> lock(m_mutex);
                 if (m_state.m_connected && m_state.m_category != 0 && now >= m_sessionUntil)
                 {
                     m_state.m_category = 0;
@@ -656,14 +728,14 @@ void LumaPlayerAccountTask::doTask()
                     m_state.m_vipUntil = 0;
                     m_state.m_question.clear();
                     m_state.m_orderState = ACCOUNT_ORDER_CANCELLED;
-                    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+                    publishSnapshot();
                 }
                 else if (m_state.m_category == 2 && now >= m_vipUntil)
                 {
                     m_state.m_category = 1;
                     m_state.m_level = 0;
                     m_state.m_vipUntil = 0;
-                    m_publishedRevision.store(++m_state.m_revision, std::memory_order_release);
+                    publishSnapshot();
                 }
             }
             m_wake.waitResult(execution.remainingWaitMs(5));
@@ -689,7 +761,6 @@ void LumaPlayerAccountTask::doTask()
         }
         m_network = nullptr;
     }
-    int32_t lastControlError = NI_OK;
     for (;;)
     {
         const int32_t control = NetSender::instance().pollGatewayControl();
@@ -703,6 +774,23 @@ void LumaPlayerAccountTask::doTask()
             lastControlError = control;
         }
         CSystem::sleepPrecise(control == NI_READY ? 1 : 20);
+    }
+    if (usesSharedGateway)
+    {
+        // 归还本业务进程的登记，其他窗口和应用仍可复用常驻网关。
+        int32_t detached;
+        do
+        {
+            detached = NetSender::instance().controlGateway(NET_SENDER_GATEWAY_DETACH);
+            if (detached == NI_LIMIT_EXCEEDED)
+            {
+                CSystem::sleepPrecise(20);
+            }
+        } while (detached == NI_LIMIT_EXCEEDED);
+        if (detached != NI_OK)
+        {
+            LOGWARNING("Account gateway detach failed result=%d", detached);
+        }
     }
     closed();
     accountClientDestroy(m_account); m_account = nullptr;

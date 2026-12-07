@@ -4,7 +4,7 @@
 #include <atomic>
 #include <map>
 #include <deque>
-#include <mutex>
+
 #include <memory>
 #include <vector>
 class CTask;
@@ -151,10 +151,10 @@ private:
     std::atomic<uint64_t> m_completionWritten;
     // 外层拥有Core
     LumaPlayerCoreBridge* m_core;
-    // 保护提交入口及线程ID
-    std::mutex m_submitMutex;
+    // 已进入提交入口的生产者数量，关闭后等待这些调用完成
+    std::atomic<uint32_t> m_submitting;
     // 管理器逻辑线程ID
-    uint32_t m_logicThreadId;
+    std::atomic<uint32_t> m_logicThreadId;
     // 管理器生命周期线程ID，外层最后回收
     uint32_t m_lifecycleThreadId;
     // 正在关闭，不接受新的业务动作

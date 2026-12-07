@@ -14,12 +14,37 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <thread>
+
+namespace
+{
+    /** 提交者先登记再检查关闭标记；关闭方据此等待在途提交结束。 */
+    class Submitting
+    {
+    public:
+        /** 读取执行者之前登记本次提交。 */
+        explicit Submitting(std::atomic<uint32_t>& count) : m_count(count)
+        {
+            m_count.fetch_add(1);
+        }
+
+        /** 离开执行范围时释放提交计数。 */
+        ~Submitting()
+        {
+            m_count.fetch_sub(1);
+        }
+    private:
+        // 控制器持有的在途提交计数。
+        std::atomic<uint32_t>& m_count;
+    };
+}
 
 LumaPlayerLogicController::LumaPlayerLogicController(LumaPlayerCoreBridge* core) :
 m_completionSlots(kCompletionCapacity),
 m_completionRead(0),
 m_completionWritten(0),
 m_core(core),
+m_submitting(0),
 m_logicThreadId(0),
 m_lifecycleThreadId(0),
 m_closing(false),
@@ -56,6 +81,10 @@ LumaPlayerLogicController::~LumaPlayerLogicController()
 {
     // 正常关闭已在后台完成回收；异常离开事件循环时仍必须保住回调接收者
     m_closing.store(true);
+    while (m_submitting.load() != 0)
+    {
+        std::this_thread::yield();
+    }
     if (m_lifecycleThreadId != 0)
     {
         LumaPlayerHelper::retireTaskThread(m_lifecycleThreadId);
@@ -92,7 +121,7 @@ bool LumaPlayerLogicController::init()
 
 bool LumaPlayerLogicController::submitCleanup(const std::shared_ptr<CTask>& task)
 {
-    std::lock_guard<std::mutex> lock(m_submitMutex);
+    Submitting submitting(m_submitting);
     if (m_closing.load() || !task)
     {
         return false;
@@ -114,21 +143,34 @@ bool LumaPlayerLogicController::submitCleanup(const std::shared_ptr<CTask>& task
 
 bool LumaPlayerLogicController::submit(const LumaPlayerLogicAction& action)
 {
-    std::lock_guard<std::mutex> lock(m_submitMutex);
-    if (m_closing.load())
+    Submitting submitting(m_submitting);
+    const bool shutdown = action.m_type == LumaActionShutdown;
+    if (shutdown ? m_closing.exchange(true) : m_closing.load())
     {
         return false;
     }
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_logicThreadId);
-    if (thread == nullptr)
+    if (shutdown)
     {
-        return false;
+        while (m_submitting.load() > 1)
+        {
+            std::this_thread::yield();
+        }
     }
+    if (action.m_type == LumaActionPoll && m_pollPending.load())
+    {
+        return true;
+    }
+    bool pollReserved = false;
     try
     {
-        if (action.m_type == LumaActionPoll && m_pollPending.load())
+        std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(m_logicThreadId.load());
+        if (!thread)
         {
-            return true;
+            if (shutdown)
+            {
+                m_closing.store(false);
+            }
+            return false;
         }
         if (thread->getWaitTaskCount() >= g_config.m_logicQueueLimit &&
             action.m_type != LumaActionCompleted && action.m_type != LumaActionShutdown)
@@ -175,13 +217,14 @@ bool LumaPlayerLogicController::submit(const LumaPlayerLogicAction& action)
         {
             task = std::make_shared<LumaPlayerLogicTask>(this, action);
         }
-        if (action.m_type == LumaActionShutdown)
-        {
-            m_closing.store(true);
-        }
+
         if (action.m_type == LumaActionPoll)
         {
-            m_pollPending.store(true);
+            if (m_pollPending.exchange(true))
+            {
+                return true;
+            }
+            pollReserved = true;
         }
         const bool accepted = thread->tryPostTaskResult(task, 1).m_committed;
         if (!accepted)
@@ -203,7 +246,7 @@ bool LumaPlayerLogicController::submit(const LumaPlayerLogicAction& action)
         {
             m_closing.store(false);
         }
-        if (action.m_type == LumaActionPoll)
+        if (pollReserved)
         {
             m_pollPending.store(false);
         }
@@ -911,12 +954,7 @@ void LumaPlayerLogicController::executeLifecycle(bool shutdown, const std::atomi
         return;
     }
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    uint32_t logicId = 0;
-    {
-        std::lock_guard<std::mutex> lock(m_submitMutex);
-        logicId = m_logicThreadId;
-        m_logicThreadId = 0;
-    }
+    const uint32_t logicId = m_logicThreadId.exchange(0);
     LOGINFO("Shutdown begin logicThread=%u lifecycleThread=%u", logicId, m_lifecycleThreadId);
     if (logicId != 0)
     {

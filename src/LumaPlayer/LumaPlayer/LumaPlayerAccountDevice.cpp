@@ -5,7 +5,7 @@
 #include "CSystem/CSystemAPI.h"
 #include <QDir>
 #include <QFileInfo>
-#include <QLockFile>
+#include <QTemporaryFile>
 #include <QSettings>
 #include <cstring>
 
@@ -24,46 +24,65 @@ bool LumaPlayerAccountDevice::load(const QString& filePath, uint8_t (&device)[16
     {
         return false;
     }
-    QLockFile lock(location.absoluteFilePath() + QStringLiteral(".device-init.lock"));
-    if (!lock.tryLock(5000))
-    {
-        return false;
-    }
-    QSettings settings(location.absoluteFilePath(), QSettings::IniFormat);
-    settings.sync();
-    if (settings.status() != QSettings::NoError)
-    {
-        return false;
-    }
     const QString key = QStringLiteral("account/device-v1");
-    QByteArray encoded;
-    if (settings.contains(key))
+    QString identityPath = location.absoluteFilePath();
+    if (location.exists())
     {
-        encoded = settings.value(key).toByteArray();
+        if (!location.isFile())
+        {
+            return false;
+        }
+        QSettings existing(identityPath, QSettings::IniFormat);
+        const bool contains = existing.contains(key);
+        if (existing.status() != QSettings::NoError)
+        {
+            return false;
+        }
+        if (!contains)
+        {
+            // 保留旧配置里的其他项；同目录独立身份文件由多进程竞争一次发布。
+            identityPath += QStringLiteral(".identity");
+        }
     }
-    else
+    if (!QFileInfo::exists(identityPath))
     {
         uint8_t generated[16] = {};
-        if (!CSystem::secureRandomBytes(generated, sizeof(generated)))
+        if (!CSystem::secureRandomBytes(generated, sizeof(generated)) ||
+            QByteArray(reinterpret_cast<const char*>(generated), sizeof(generated)) == QByteArray(16, 0))
         {
             return false;
         }
-        uint8_t combined = 0;
-        for (unsigned index = 0; index < sizeof(generated); ++index)
+        QString candidate;
         {
-            combined |= generated[index];
+            QTemporaryFile temporary(location.absolutePath() + QStringLiteral("/.luma-device-XXXXXX"));
+            if (!temporary.open())
+            {
+                return false;
+            }
+            const QByteArray contents = QByteArray("[account]\ndevice-v1=") +
+                QByteArray(reinterpret_cast<const char*>(generated), sizeof(generated)).toHex() + "\n";
+            if (temporary.write(contents) != contents.size() || !temporary.flush())
+            {
+                return false;
+            }
+            candidate = temporary.fileName();
+            temporary.setAutoRemove(false);
         }
-        if (combined == 0)
+        if (!CSystem::publishFileUtf8(candidate.toUtf8().constData(), identityPath.toUtf8().constData(), false))
         {
-            return false;
+            QFile::remove(candidate);
+            // 另一个进程先发布时，下方统一校验胜出者的内容。
+            if (!QFileInfo::exists(identityPath))
+            {
+                return false;
+            }
         }
-        encoded = QByteArray(reinterpret_cast<const char*>(generated), sizeof(generated)).toHex();
-        settings.setValue(key, encoded);
-        settings.sync();
-        if (settings.status() != QSettings::NoError || settings.value(key).toByteArray() != encoded)
-        {
-            return false;
-        }
+    }
+    QSettings identity(identityPath, QSettings::IniFormat);
+    const QByteArray encoded = identity.value(key).toByteArray();
+    if (identity.status() != QSettings::NoError)
+    {
+        return false;
     }
     if (encoded.size() != sizeof(device) * 2)
     {

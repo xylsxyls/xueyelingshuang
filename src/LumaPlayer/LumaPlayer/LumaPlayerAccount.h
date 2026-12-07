@@ -9,7 +9,8 @@
 #include <chrono>
 #include <deque>
 #include <memory>
-#include <mutex>
+#include "LockFreeHashMap/LockFreeHashMapAPI.h"
+#include "LockFreeQueue/LockFreeQueueAPI.h"
 #include <string>
 #include <vector>
 
@@ -18,6 +19,8 @@ struct LumaPlayerAccountState
 public:
     // 网络是否就绪，不代表身份通过
     bool m_connected;
+    // 认证连接代次，禁止旧窗口命令在重连后重放
+    uint64_t m_generation;
     // 当前正在建立或自动恢复业务服务连接
     bool m_connecting;
     // 网络任务已结束，本次会话不能再次连接
@@ -57,6 +60,8 @@ public:
 
 struct LumaPlayerAccountCommand
 {
+    // 接纳用户操作时所见的连接代次
+    uint64_t m_generation;
     // 公开Account操作码及用户输入，不跨DLL传递。
     uint32_t m_operation;
     // 账户登录名，命令副本只存活到处理完成
@@ -84,6 +89,8 @@ struct LumaPlayerAccountSample
     int32_t m_result;
     // 从业务发起至实际结算的微秒数
     int64_t m_microseconds;
+    // 诊断环形槽的写入序号
+    uint64_t m_sequence;
 };
 
 /** 网络Task独占的有界通知；正文仅在所属执行者中复制和擦除
@@ -249,13 +256,21 @@ private:
     void wipePending();
 
 private:
-    // 保护GUI快照、命令队列及诊断样本；不持锁等待网络
-    std::mutex m_mutex;
+    // 发布当前执行者状态并通知界面
+    void publishSnapshot();
+
+    // 网络任务发布的完整状态，每次读取均取得独立副本
+    LockFreeHashMap<int, std::shared_ptr<const LumaPlayerAccountState>> m_display;
+    // 状态发布失败时禁用旧授权
+    std::atomic<bool> m_displayValid;
+    // 每次最多接纳一条用户命令，后台自动命令由网络任务独占
+    std::atomic<bool> m_userPending;
+    LockFreeQueue<std::shared_ptr<LumaPlayerAccountCommand>> m_incoming;
     // 只用于GUI减少重复快照复制，账号状态仍通过snapshot整体验证
     std::atomic<uint64_t> m_publishedRevision;
-    // GUI显示状态，完整复制由mutex保护
+    // 网络任务私有状态
     LumaPlayerAccountState m_state;
-    // GUI及执行者共用的有界待处理命令，mutex保护
+    // 网络任务独占的后续命令
     std::deque<LumaPlayerAccountCommand> m_commands;
     // 停止意图，所有执行路径均可读取
     std::atomic<bool> m_stop;
@@ -277,8 +292,11 @@ private:
     uint64_t m_requestGeneration;
     // 当前操作的发起时刻及最近有界诊断。
     std::chrono::steady_clock::time_point m_requestStarted;
-    // 最多256条诊断，GUI可在锁保护下取走
-    std::vector<LumaPlayerAccountSample> m_samples;
+    // 环形保存最近256个独立诊断样本
+    LockFreeHashMap<unsigned, LumaPlayerAccountSample> m_samples;
+    // 单调样本序号及诊断消费者游标
+    std::atomic<uint64_t> m_sampleEnd;
+    std::atomic<uint64_t> m_sampleRead;
     // 最多32条，poll返回后由同一网络Task消费
     std::deque<LumaPlayerAccountNotification> m_notifications;
     // 超预算时关闭本代，不扩大缓存

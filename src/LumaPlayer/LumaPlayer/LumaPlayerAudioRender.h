@@ -9,7 +9,7 @@
 #include <atomic>
 
 #include <QByteArray>
-#include <QMutex>
+#include "LockFreeHashMap/LockFreeHashMapAPI.h"
 
 class LumaPlayerAudioTask;
 class QAudioOutput;
@@ -92,63 +92,32 @@ public:
     static void applyVolume(QByteArray& data, int32_t percent);
 
 private:
-    /** 根据当前格式估算缓存字节数对应的播放时长
-    @param [in] byteCount 待换算的PCM字节数
-    @return PCM时长，100纳秒单位
-    */
-    int64_t bytesToDuration100ns(size_t byteCount) const;
+    struct Stream;
 
-    /** 获取当前PCM格式中一个采样帧占用的字节数，无效格式返回0
-    @return 每帧PCM字节数
-    */
-    int32_t bytesPerFrame() const;
+    /** Publish a fresh bounded PCM ring. The playback worker owns the producer side. */
+    bool resetStream(const LumaPlayerCoreCAudioFormat& format, uint64_t device);
 
-    /** 判断当前PCM格式能否交给Qt音频设备
-    @return 当前格式可用于Qt输出时返回true
-    */
-    bool isFormatValid() const;
-
-    /** 限制缓存长度，避免音频设备异常时无限增长
-    */
-    void trimQueueNoLock();
-
-private:
-    // 设备任务线程ID，仅初始化和反初始化线程访问
+    // One Core playback producer and one Qt device consumer.
+    std::shared_ptr<Stream> m_producer;
+    // Published generation. References keep old buffers alive through an in-flight device write.
+    LockFreeHashMap<int, std::shared_ptr<Stream>> m_streams;
+    // Last stream adopted by the Qt audio thread.
+    std::shared_ptr<Stream> m_consumer;
+    // Monotonic device identity, owned by the playback worker.
+    uint64_t m_nextDevice;
+    // 当前开放设备的代次，关闭后置零。
+    std::atomic<uint64_t> m_activeDevice;
+    // Requested playback state and last state applied by the device thread.
+    std::atomic<bool> m_paused;
+    bool m_devicePaused;
+    // Audio thread and task.
     uint32_t m_threadId;
-    // 常驻音频任务，在等待结束前保留所有权
     std::shared_ptr<LumaPlayerAudioTask> m_task;
-    // 保护待播放PCM和跨线程标记
-    std::unique_ptr<QMutex> m_mutex;
-    // 音频设备打开或写入失败，下一次PCM提交报告失败
-    bool m_deviceFailed;
-    // Core最新请求的PCM格式
-    LumaPlayerCoreCAudioFormat m_format;
-    // 等待写入Qt音频设备的PCM数据
-    QByteArray m_pcmQueue;
-    // true表示音频服务线程需要重新打开音频设备
-    bool m_pendingOpen;
-    // true表示音频服务线程需要清空音频设备和队列
-    bool m_pendingFlush;
-    // true表示音频服务线程需要关闭音频设备
-    bool m_pendingClose;
-    // Core期望音频设备保持暂停；该状态在音频服务线程应用
-    bool m_shouldPauseAudio;
-    // true表示音频服务线程需要把最新暂停状态应用到音频设备
-    bool m_pendingPlaybackState;
-    // PCM队列版本，清空队列时递增，防止并发写入后误删新数据
-    uint64_t m_queueGeneration;
-    // 音频设备生命周期序号，防止旧设备错误污染新媒体
-    uint64_t m_deviceGeneration;
-    // 音频服务线程持有的Qt音频输出对象
+    // Qt devices belong exclusively to the audio thread.
     QAudioOutput* m_audioOutput;
-    // QAudioOutput启动后返回的写入设备
     QIODevice* m_audioDevice;
-    // 跨线程最新增益目标，设备重开不重置
+    // Output gain and device-thread staging for short writes.
     std::atomic<int32_t> m_volumePercent;
-    // 设备线程保留已转换块，短写后继续同一字节序列
     QByteArray m_outputData;
-    // 当前转换块已写字节数
     int32_t m_outputOffset;
-    // 转换块对应原始PCM队列代次
-    uint64_t m_outputGeneration;
 };

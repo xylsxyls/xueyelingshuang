@@ -98,15 +98,21 @@ bool LumaPlayerVideoRender::renderVideo(const LumaPlayerCoreCVideoFrame& frame)
     {
         return false;
     }
-    QImage frameImage(frame.m_bgraPixels, frame.m_width, frame.m_height, frame.m_stride, QImage::Format_ARGB32);
-    if (frameImage.isNull())
-    {
-        return false;
-    }
-    QImage ownedImage = frameImage.copy();
+    void* retained = lumaPlayerCoreRetainVideoPixels(&frame);
+    QImage ownedImage(frame.m_bgraPixels, frame.m_width, frame.m_height, frame.m_stride,
+        QImage::Format_ARGB32, retained ? lumaPlayerCoreReleaseVideoPixels : nullptr, retained);
     if (ownedImage.isNull())
     {
+        lumaPlayerCoreReleaseVideoPixels(retained);
         return false;
+    }
+    if (!retained)
+    {
+        ownedImage = ownedImage.copy();
+        if (ownedImage.isNull())
+        {
+            return false;
+        }
     }
     std::shared_ptr<LumaPlayerVideoFrameSnapshot> published(new LumaPlayerVideoFrameSnapshot());
     published->m_image = ownedImage;

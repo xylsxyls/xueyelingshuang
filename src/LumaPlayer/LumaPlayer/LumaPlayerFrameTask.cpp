@@ -60,11 +60,16 @@ QImage LumaPlayerFrameTask::display(const QSize& target, QImage& source)
         m_wake.tryEvent();
     }
     std::pair<QImage, QImage> frame;
-    for (int count = 0; count < 8 && m_output.pop(&frame); ++count)
+    int count = 0;
+    for (; count < 8 && m_output.pop(&frame); ++count)
     {
         m_outputPending.fetch_sub(1, std::memory_order_release);
         m_display = frame.first;
         m_displaySource = frame.second;
+    }
+    if (count > 0)
+    {
+        m_wake.tryEvent();
     }
     source = m_displaySource;
     return m_display;
@@ -80,6 +85,7 @@ void LumaPlayerFrameTask::doTask()
     QImage source;
     uint64_t lastTarget = 0;
     uint64_t lastInput = 0;
+    uint64_t scaledInput = 0;
     std::pair<QImage, QImage> completed;
     bool unpublished = false;
     while (!m_stop.load(std::memory_order_acquire))
@@ -93,7 +99,8 @@ void LumaPlayerFrameTask::doTask()
         // 维护者固定为本缩放线程；预览和播放发布者不得并行维护池。
         m_input.maintain(1);
         const uint64_t target = m_target.load(std::memory_order_acquire);
-        if (!source.isNull() && target != 0 && (changed || target != lastTarget))
+        if (!source.isNull() && target != 0 && (lastInput != scaledInput || target != lastTarget) &&
+            m_outputPending.load(std::memory_order_acquire) < 2)
         {
             const QSize size(static_cast<int>(target >> 32), static_cast<int>(target & 0xffffffff));
             // 只在工作线程缩小；每轮至多缩放一帧，不累积过期显示请求。
@@ -104,6 +111,7 @@ void LumaPlayerFrameTask::doTask()
                 completed = std::make_pair(scaled, source);
                 unpublished = true;
                 lastTarget = target;
+                scaledInput = lastInput;
             }
         }
         if (unpublished && m_outputPending.load(std::memory_order_acquire) < 2)
