@@ -256,7 +256,7 @@ module.exports.NetWxFileFlow = class extends __OriginalFileFlow {
     const directory = path.join(this.root, stress ? 'server-test-stress' : 'server-test-instant')
     fs.mkdirSync(directory, { recursive: true })
     const executable = path.join(directory, 'CookServerTest1.1.exe')
-    fs.copyFileSync(this.config.serverTestExecutable || path.join(this.config.serverTestRoot, 'CookServerTest1.1.exe'), executable)
+    fs.copyFileSync(this.config.serverTestExecutable, executable)
     // 原生Test与服务使用同一批运行库，不能依赖开发机全局DLL搜索路径。
     for (const entry of fs.readdirSync(this.serverPath, { withFileTypes: true })) {
       if (entry.isFile() && /\.dll$/i.test(entry.name)) {

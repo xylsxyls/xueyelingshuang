@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-function loadConfig() {
+function loadConfig(testBin) {
   const projectRoot = path.resolve(__dirname, '..')
   const repositoryRoot = path.resolve(projectRoot, '../..')
   const local = path.join(projectRoot, 'config.local.json')
@@ -22,7 +22,10 @@ function loadConfig() {
   if (!fs.existsSync(path.join(config.serverResourceRoot, 'recipes')) && !fs.existsSync(path.join(config.serverResourceRoot, 'res/recipes'))) config.serverResourceRoot = config.serverRoot
   config.serverRecipesDirectory = fs.existsSync(path.join(config.serverResourceRoot, 'recipes')) ? 'recipes' : 'res/recipes'
   config.serverVideoDirectory = fs.existsSync(path.join(config.serverResourceRoot, 'video')) ? 'video' : 'res/video'
-  config.serverTestRoot = path.join(repositoryRoot, 'common/CookServer')
+  const testName = 'CookServerTest1.1.exe'
+  const candidate = testBin && path.resolve(testBin, testName)
+  config.serverTestExecutable = config.serverTestExecutable ||
+    (candidate && fs.existsSync(candidate) ? candidate : path.join(repositoryRoot, 'lib', testName))
   config.tempRoot = path.join(repositoryRoot, 'src/temp/CookWxTest')
   config.reportRoot = path.join(config.tempRoot, 'reports')
   config.voiceProvider = config.voiceProvider || 'disabled'

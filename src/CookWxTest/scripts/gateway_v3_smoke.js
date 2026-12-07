@@ -77,7 +77,7 @@ async function main() {
     event(message) { report.events.push(message); console.log(message) },
     save() { fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(report, null, 2)) } }
   const legacyStop = path.join(output, 'legacy.stop')
-  const defaults = loadConfig()
+  const defaults = loadConfig(binaries)
   let automationPort = defaults.automationPort
   if (wechat) {
     const listener = require('node:net').createServer()
@@ -86,7 +86,6 @@ async function main() {
     await new Promise(resolve => listener.close(resolve))
   }
   const config = Object.assign({}, defaults, ports, { serverRoot: binaries, serverExecutable: '', voiceProvider: voice ? 'windows_sapi' : 'disabled',
-    serverTestExecutable: path.join(binaries, 'CookServerTest1.1.exe'),
     networkTransport: 'gateway', uniqueProject: true, automationPort,
     gatewayOnly: process.env.COOK_RUN_LEGACY_TESTS !== '1',
     videoProbeOnly, videoMetrics: video, collectConsole: wechat && !vip,
