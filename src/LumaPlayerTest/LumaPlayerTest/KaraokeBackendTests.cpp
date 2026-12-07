@@ -1,4 +1,5 @@
 ﻿#include "KaraokeBackendTests.h"
+#include "../../LumaPlayer/LumaPlayer/LumaPlayerHelper.h"
 #include "TestCaseRegistry.h"
 #include "TestMediaHelper.h"
 #define LUMAPLAYERCORE_USE_C_API
@@ -610,7 +611,8 @@ void RunKaraokeBackendCase(int id, TestResults& report, const QString& directory
         report.check(id, selected, "ONNX dependencies pin the expected CRT before optional shell-extension fixture: " + QString::fromWCharArray(selectedRuntime));
     }
 #endif
-    const QByteArray runtime = qgetenv("LUMAPLAYER_ORT_RUNTIME"), model = qgetenv("LUMAPLAYER_VOCAL_MODEL");
+    const QByteArray runtime = LumaPlayerHelper::karaokeRuntimePath().toUtf8();
+    const QByteArray model = LumaPlayerHelper::karaokeModelPath().toUtf8();
     char error[2048] = {};
     const QString invalidModel = directory + "/invalid-model.onnx";
     QFile corrupt(invalidModel);
