@@ -1,1 +1,1 @@
-"$CLOUD_REBUILD" NetSender "${1:-32}" lib release same
+"$CLOUD_REBUILD" NetSender "${1:-64}" lib release same

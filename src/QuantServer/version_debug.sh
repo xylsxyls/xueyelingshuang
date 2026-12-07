@@ -1,1 +1,1 @@
-"$CLOUD_REBUILD" NetSender "${1:-32}" dll debug same
+"$CLOUD_REBUILD" NetSender "${1:-64}" dll debug same
