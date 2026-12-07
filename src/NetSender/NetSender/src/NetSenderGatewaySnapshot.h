@@ -51,7 +51,7 @@ public:
     @param [in] expectedHead 同一存储read所得代次，0仅对应首次提交
     @param [in] bytes 完整正文，最大UINT32_MAX字节，允许空；调用期间不修改
     @param [out] publishedHead 成功为新的严格递增代次，冲突或失败保持
-    @return 1已提交，0发生竞争未提交，-1资源/格式错误；删除旧快照失败不撤销已提交结果
+    @return 1已提交，0需重新读head并重试（竞争或Windows重启遗留同号候选），-1资源/格式错误。Windows索引刷新失败时保留旧快照，已对进程可见的提交仍返回1
     */
     int32_t publish(uint64_t expectedHead, const std::vector<uint8_t>& bytes, uint64_t& publishedHead);
 

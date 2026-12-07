@@ -278,9 +278,14 @@ try
         return -1;
     }
     const std::string candidate = path(token);
-    intptr_t file = CSystem::openFileHandle(candidate.c_str(), 2);
+    uint32_t error = 0;
+    intptr_t file = CSystem::openFileHandle(candidate.c_str(), 2, &error);
     if (file == -1)
     {
+#ifdef _WIN32
+        // 重启可能还原已分配序号，排他创建遇到遗留候选时重新分配，避免覆盖其正文。
+        if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) { return 0; }
+#endif
         return -1;
     }
     bool committed = false;
@@ -320,6 +325,10 @@ try
         }
         offset += count;
     }
+#ifdef _WIN32
+    // head 可能随系统回写，必须在 CAS 前保证新正文已交给持久存储。
+    if (!CSystem::flushFileHandle(file)) { return -1; }
+#endif
     if (!CSystem::closeFileHandle(&file))
     {
         return -1;
@@ -332,6 +341,14 @@ try
     }
     committed = true;
     publishedHead = token;
+#ifdef _WIN32
+    // CAS 已对读者生效。若 head 尚未成功刷盘，保留旧正文，后续成功提交再回收。
+    if (!CSystem::flushSharedAtomicFile(m_state))
+    {
+        m_firstPublish = true;
+        return 1;
+    }
+#endif
     if (m_firstPublish || (expectedHead >> 8) != (token >> 8))
     {
         m_firstPublish = false;
