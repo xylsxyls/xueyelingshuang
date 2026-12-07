@@ -1,19 +1,215 @@
+﻿CookServer、CookHttpServer 和 CookServerTest 在 Windows x64 与 Linux x86_64 共用 version_debug.sh、version_release.sh。在对应工程目录执行 sh -e version_release.sh 或 sh -e version_debug.sh。CloudRebuild 的 64 参数随宿主选择平台。MysqlCpp 与 HiRedis 自身构建为动态库，依赖按静态库准备，其余列出的业务依赖使用静态库。Windows 随后在 VS 选择同一配置的 x64。
+
+2026-12-07　并发执行与分片播放
+CookServer 1.1 的网关执行者通过 NetExecution 接收 IPC、工作完成和退出通知。请求与回复有数量和字节预算。每一代连接独立管理账号证明、文件预留和回包；重连时撤销旧代。CookWx 结束旧会话时立即释放页面等待，由同批 NetPeer 和 Account SDK 继续收尾。
+账号、钱包和创作的关联修改由一个 CTask 执行者维护。Redis 和 MySQL 保留版本校验与持久化，异步写入和重试共享同一份不可变快照。语音合成、封面生成和视频切片按内容版本合并重复生产，文件读取在独立工作线程完成。
+CookWx 自行调度时间轴、拖动、预取及磁盘缓存，使用微信 video 解码本地 MP4。当前片段结束时可接用在途的预取结果。淘汰中仅同一文件的读取需要等待，正在解码的文件保持引用。不同账号和不同内容版本使用不同缓存键。
+Windows Release 继续采用 VS2013 的速度优化；CookServer 对本工程源文件关闭全程序优化以绕开 VS2013 链接器内部错误。发布时保留与可执行文件对应的符号归档。
+
+2026-12-06　CookServer 1.1 网关及账号接入
+CookServer1.1.exe 使用本机 NetServerManager 1.2 的托管服务入口，产品号为 100。账号会话由 AccountServer 1.1 核验。Cook 保留菜谱、菜单、创作和审核的业务归属。网关回调复制请求并投递 CTask，处理结束后由连接所属执行者发送结果。
+CookServer 启停同目录的 CookHttpServer1.1.exe。两进程通过 ProcessWork 交换有界的语音控制消息。发送端复用进程通道，容量背压时限时重试，接纳后不再发送同一条消息。视频、图片和语音文件从媒体 HTTP 服务读取，业务授权通过网关获取。
+CookServer 和 CookHttpServer 的 Release 版本均为 1.1。两个 VS 工程各自设置 TargetName，CMake 在 CookServer/CMakeLists.txt 中为两个目标共用 COOK_SERVER_VERSION。升级时同步修改这些工程配置。
+部署时从 common/CookServer 整体更新运行文件，沿用服务器的 CookServer.ini 与外部资源目录。发布包仅随附一个与当前服务程序匹配的 7z 符号包。测试程序由 CookServerTest 工程生成至 lib，测试说明和历史记录位于 src/CookServerTest/CookServerTest/CookServerTest.h。
+本次 x64 符号包包含 CookServer1.1、CookHttpServer1.1、HiRedis 和 MysqlCpp 的 PDB，均已核对 GUID/Age。现有材料中未找到与发布版 libmysql 及五个 FFmpeg DLL 匹配的 PDB。
+
+2026-11-08 源码整改记录（未构建、未发布、未运行测试）
+
+当前构建与测试入口：依赖由本工程version脚本通过CloudRebuild准备，Windows应用由VS/MSBuild编译，其他原生平台使用本工程CMakeLists。网关测试入口及参数见src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。以下带日期的旧记录中出现的build_standalone_gateway.py、build_gateway_test_hosts.py及publish_gateway.py属于当时的工具记录，目前已删除，不能再作为执行命令；没有同名的新位置。部署仍须核对同批SDK、运行依赖、符号与摘要，并保留配置、身份和用户数据。
+1. 网关任务投递检查TryPostTask结果，拒收时回收计数／排队标志；调度者逐请求消费唤醒计数，回包和停止阶段的文件处理移出生产者队列锁。HTTP磁盘Task拒收时主动关闭连接，避免cancelled状态绕过空闲关闭。
+2. CookStorageSyncTask和语音Task按当前CTask源码注册Clone工厂，失败走明确返回路径，不显式抛bad_alloc。同步降级保留原快照版本，避免旧操作获得新版本号。Redis正文／版本改为MGET原子读和EVAL+MSET原子条件写；十进制字符串比较保留int64精度，旧版本不覆盖新版本，键名及MySQL表结构不变。部署账号须具有现有业务键的MGET、EVAL、GET、MSET权限。
+3. 登录名索引在加载时统一大小写并检查冲突；每次核验由全表扫描改为索引查询。同一业务请求复用本次已核验资料，不跨请求缓存身份或绕过Account。资产事务锁仍保留，未盲目用无锁容器替代事务。
+4. /api/videos/playback?mode=segments返回version/cacheKey/bytes、segmentIndex、初始及后续段长、start/end/actualStart/durationMilliseconds和有限期URL。按已优化文件生成固定编号的独立MP4，使用真实关键帧PTS及源容器起点，缓存代次edit3；原完整视频接口兼容保留。切片支持请求取消、输出和初始包预算，文件及时间元数据成功发布后才签发能力。移除Windows专属切片分支，Linux使用相同FFmpeg/CSystem路径，未验证Linux构建。Release的CMake关闭-O0，改-O2。
+5. 原头像、封面、图片文件接口新增delivery=http，仅在原业务权限检查后返回描述；CookHttpServer新增/image/<能力>.jpg或.png。封面按源版本／尺寸／质量／旋转策略存入资源根下分段缓存的posters子目录，重启复用，避免重复解码和图片正文占用网关队列。租约仍校验归属、期限、根目录、文件版本，仍为no-store，不开放任意路径。
+分段和图片租约默认120秒，分别可在VideoHttp.ClipTicketSeconds/ImageTicketSeconds配置（至少60秒且不超过TicketSeconds）；MaxTickets默认4096，可配64至65536。完整视频／音频保持原有效期，客户端缓存按版本复用，不因续签重新下载。容量须按实际并发和地址存活期规划。
+6. VideoHttp.PublicBaseUrl是共享媒体出口基址；/video/、/audio/、/image/均由同一HTTP宿主提供。此次没有配置CDN供应商、HTTPS证书或公众平台域名；现有私有能力/no-store不能直接宣称CDN跨用户缓存已经可用，后续CDN需单独设计边缘鉴权、缓存键及撤权边界。
+7. 未修改Account、网关生成SDK、Semaphore、LockFreeQueue/Map/HashMap、CTaskThreadManager或ProcessWork的实现；使用当前任务库接口，基础库尚未定版，本轮common里的EXE/DLL和符号未更新。
+
 Cook 工程开发文档
-版本：1.22（资源根移除res）
-更新日期：2026-10-12
+版本：2.24
+更新日期：2026-10-26
+
+2026-10-26 工作流结束记录：新网关接入与媒体联调
+用户已明确“结束工作流”。正式源码、可复用测试、src/CookWx/network中的SDK、common/CookServer正式程序／配置／mysql.data／两个维护CMD及最新符号保留；common/CookWx保持不存在。此后不再用原工作笔记恢复或放行开发。
+最终已验证：客户端308项，官方模板28／28和样式34项，真实网关及Cook双进程25项，受控CTask9项，CookServerTest功能88项及16线程800次压力，HTTP专项16项。目录JSON样本13666至7212字节；核验／排队等待没有明显改善，GUI本轮未完成、手机／Linux／微信Memory64未验证，现场早前HTTP15秒停滞的最初原因仍未证实。结束不等于这些未测项已通过。
+清理状态：已完成46项清理目标，原工作流目录、本流程临时构建与诊断、CookWxTest的reports、temp和node_modules均已删除；529项保留文件的SHA256全部一致。原文中的本流程src/temp与CookWxTest/temp/reports路径仅作历史批次标识，不再是可读取的证据入口。常规依赖缓存及其他工作流未清理。
+真实数据保留：服务器原始备份为src/temp/CookServer/AccountDataRepair-20261024/mysql.server-original.data；本地导入前备份为src/temp/CookServer/AccountDataRepair-20261024/import/mysql.before-import-20261024-220920-3e19111e.data。仅保留这些真实备份，账号修复目录里的探针、报告、原始SQL展开件及重复备份已回收；common/CookServer/mysql.data不删除。
+
+
+2026-10-26 S7 菜单、列表、媒体首块和语音派发优化
+客户端getRecipes默认通过现有业务请求携带groups=0；服务端仅对该明确参数省略categoryGroups，其余recipes／categories／account语义及权限保持。旧调用不传参数仍得到完整分组，新客户端访问旧服务端仍能消费其完整响应。服务端每道可见菜只生成一次摘要，兼容分组复用该值，避免再次运行单菜排程；菜单排序先建立位置索引，未知菜单位置仍稳定排在后面。
+CookWx新增utils/menuPresentation.js，过滤时单次分组，选菜／取消只按路径发送各视图实际变化的selected字段。布局查询合并到下一轮事件，离页取消待执行查询并使旧结果失效；分类联动和底部留白的原断言继续通过。我的页面里账户／简介及当前喜欢收藏就绪后先展示，慢菜谱返回后再完成整体资产映射，保留旧代次和离页检查。
+HTTP磁盘Task在已核验并打开文件后，把响应头与首段正文在同一Task准备；两者合计严格使用原32KiB写预算，后续仍每连接一个在途块，未放开授权、缓存控制或背压。HEAD／304／错误响应没有正文，读取失败不先发送成功头。最初试版漏计头长度导致真实write拒绝和断流，专项测试发现后已修正，失败版没有发布。
+语音仅回收完成／失败的计划派发表项；语音任务、voiceId和已生成文件继续保留，fetch不依赖派发表。生成锁表改为weak_ptr，仍在同一状态互斥区取得有效共享锁；创建新锁时删除无人持有的键，正在生成／等待同一内容的调用继续共享原锁，不产生两份并行输出。不为回收元数据重新合成或下载音频。
+本批发布CookServer1.0.exe和CookHttpServer1.0.exe，保留原CookServerTest及运行库，最新匹配符号为symbols-CookServer-20261026-performance-final.7z。未改Account、网关及生成SDK、INI、真实数据库、媒体或mysql.data；没有common/CookWx副本。实际测试及性能边界见同工程测试文档S7。
+
+
+2026-10-26 CookWx交付位置修正
+common/CookWx中遗留的六项SDK与src/CookWx/network逐字一致，业务只从项目内network加载；已删除重复目录，并取消prepare_network.py对common的复制。version入口继续准备公共依赖并同步到src，隔离测试项目装配入口保持不变。本文中此前保留common/CookWx/NetWork副本的日期记录为历史，不再作为交付要求。
+
+2026-10-25 S5 失败消息编码、HTTP日志位置与现场连接核对（本节为本轮当前状态）
+CookVideoOptimization::persist和CookApiService::buildVideoPlaybackResponse的message统一通过已有CookServerHelper::addString写入JSON，沿用Windows ANSI转UTF-8／Linux UTF-8边界，修正视频失败状态的MySQL1366和非法UTF-8响应。不改数据库表、INI、Account、网关或底层库；原视频是否有效仍由实际解析判定。
+CookServer与CookHttpServer分别记录日志。两者的Log.Path为空时均由LogManager默认写入各自EXE同级目录；此前HTTP自行回退到资源根data/logs的逻辑已删除。显式Log.Path仍按配置执行。ArchiveOldLog=true时，正常停止先写END、关闭文件及锁，再归档到日志根下各自的CookServer1.0_log或CookHttpServer1.0_log及会话子目录；当前common配置Path为空且归档开启。正常退出已实测，强制杀进程不等同于正常归档；本次未改LogManager公共实现。
+用户提供的旧3704 HTTP日志有END，4216现场日志无END，后者复制时进程仍在运行。4216在22:02:40记录peer165发送0字节、无排队／写入、15001ms无进展被回收；与开发工具失败Range的0B／15.02秒现象吻合。随后peer168正常发送301190字节，客户端记录206。22:03:10另有写入阶段无进展的连接回收。现有记录不足以确定最初停滞发生在客户端请求调度、网络还是服务读取，不把idle close直接定为所有播放卡顿的根因；本批没有修改空闲阈值或重试策略。
+本批发布common/CookServer/CookServer1.0.exe和CookHttpServer1.0.exe，SHA与最终真实组合回归候选相同；仅保留最新symbols-CookServer-20261025-http-log.7z，5份PDB身份匹配及压缩回读通过。CookServerTest、DLL、INI、mysql.data和导入导出脚本共13项保护文件未变。CookWx生产代码和公共SDK本批未改，不向common复制小程序源码。
+证据：src/temp/CookPlaybackReliability-20261025/http-empty-response下verified-http-log/result.json、http-log-location.log及publication-http-log/release-audit.json。手机、Linux未验证，不能宣称现场HTTP空响应已彻底消除。
+
+2026-10-23历史接入阶段状态：C1确认，按用户只推进至C5；非Account接入已构建并完成开发期核心验证，完整账号/媒体授权尚待外部交付，未正式测试或发布。下方旧构建及媒体说明属于历史，当前新网关按网络通信开发规范4.19及本节接入，不把历史通过当本轮结果。
+接入职责：CookWx为生成NetPeer单执行者门面，Account独立堆；CookServer以受认证NetSenderService+ProcessWork连接产品100的新网关；活父RPC内的Account转发和请求级身份继续使用原实现。CookGatewayNetwork完成串行协议关联/回复，业务/语音/媒体仍经已有有界CTask分派，不在网络回调做数据库/磁盘/合成。
+本轮服务改动：connectManaged成功后第一次poll前configureCompression(nullptr,0)，避免含账号证明和可控文本的61000/61001进入公开RPC压缩；启动媒体日志明确authorization不可用/可用，未将监听ready当授权证明。三个工程依赖检查包含Cook头文件，两个服务启用StandaloneStatic检查并给出正确version入口；没有自动编译依赖。CMake默认all保留双目标，去除CookServer生成目标对CookHttpServer的强制依赖。
+HTTP授权：CookHttpServer仍未注入真实CookVideoHttpAuthority；ready为1/0，CookMediaTickets拒绝签发，HTTP保护请求503。新增测试显式区分授权缺失模式与原正向媒体用例；没有安装生产放行器、伪造父RPC、增加Account命令或复制长期账号令牌。原A07独立HTTP委托已取消；最新约定改由业务在有效父RPC内核验并签发有限播放租约，HTTP本地逐请求检查；具体接线仍待业务实施，本次目录整理不将其记为已完成。
+测试职责：CookWxTest真实transport入口复用现有TestEnvironment，在独占MySQL/Redis、资源和端口上运行真实SDK/隔离测试网关及两服务；只验证匿名health、取消、有限并发、服务重连和父异常退出，没有AccountServer。CookServerTest保留原生业务及媒体正向套件，新增独立HTTP授权缺失模块，真生产入口对GET/HEAD/Range/条件/音频明确拒绝，并验证监听冲突和退出。可控sender/协议探针结果不能当真实账号/播放通过。
+本轮产物：src/temp/CookGatewayIntegration-20261023/bin三EXE及匹配依赖/产品PDB，trial中有32/64项目、C5试运行说明.txt、verification.json。精确程序哈希及开发期结果见测试文档。default版本1.0和C:\CookServerRes定位不变，真实MySQL/Redis/资源/INI、Account实现及common程序不改。C5保留，用户尚未通知继续，不进入C6正式测试/发布。
+
+2026-10-25 S3媒体、排程和退出修复
+CookMediaDiagnostics由HTTP进程维护原子计数，成功写完成后累计字节，网络执行者按约1秒窗口采样；快照只含速率、配置容量、连接及失败累计。已认证/api/diagnostics/network沿原网关进入CookServer，使用原有随机通道及固定对端ProcessWork仅查询HTTP计数；不在HTTP新增业务接口，不传媒体字节，不写INI或用户数据库。
+CookGatewayWorker返回X-Cook-Queue-Ms（本进程接纳至业务开始，包含Account核验/排队）和X-Cook-Work-Ms；客户端另测往返，不能把差值完全当公网传输。HTTP空闲关闭在逻辑执行者记录peer、已发送字节、排队/写入阶段和底层关闭原因；回调仍只复制事件。真实服务器原socket hang up的唯一触发原因未复现，本轮补有限恢复及可定位证据，不声称已证实就是带宽。
+Gateway.PlanThreads默认2，独立于MediaThreads；纯预计用时摘要不装饰媒体元数据、不扫描媒体目录，完整计划仍保留原媒体字段。菜单、详情同时返回thumbnailUrl：优先用户正方形图片的poster小图，随后视频封面；size=thumb为240像素宽、JPEG质量70。客户端缓存首次仅清理本模块历史命名的图片，保留视频与未知文件；LRU和当前用户隔离继续有效。
+VideoOptimize新默认为854/480、24fps、480/640Kbps视频、48Kbps音频及2秒关键帧；原件保留，编码参数参与已有内容版本键，后台有界重新处理，不在播放请求中同步编码。common/CookServer.ini仅调整这六项和新增PublicBandwidthKbps=4000，原数据库、地址和资源配置保留；若服务器有自己的INI，应合并这些媒体配置。
+主进程增加Windows控制台停止请求和有限等待，主循环负责回收/归档，控制回调不操作数据库或日志文件；禁用控制台QuickEdit，避免文字选择暂停控制台输出。HTTP子进程不再强制关闭日志归档，并在正常收尾调用uninitAll。正常停止已验证；Ctrl+C及控制台关闭分支已编译及审阅，真实桌面手动点击关闭未自动化验收。
+VS2013 C4351来自旧m_secret数组值初始化，本轮改为构造中显式清零，语义不变。三工程仅编自身，未重编或修改Account/网关/基础SDK，私有SDK2531文件保持不变。
+
+2026-10-24 服务器备份中的账号核验与一次性数据交付
+用户提供common/CookServer/mysql.data，原SHA256为ff7c267aa47de8f6319dde7b3ccf367587ccf7602f65cab7f9c14809d21b18ec。已保留原始文件并在导入前自动备份本机MySQL，然后按用户授权导入C盘本地实例。备份中的qmzdc未被删除或禁用，原密码验证有效；xylsxyls仍为admin，qmzdc仍为super_admin。顶部“普通用户”来自Account的普通／VIP分类，并不代表Cook业务角色被降级；客户端显示修复见src/CookWx/开发文档。
+使用未修改的Account数据库实现完成错误密码拒绝、正确密码登录、状态及退出核验；qmzdc的旧120000次验证器在正常登录时升级为600000次，密码不变，不重建账号或修改UID。其他五个认证账号行、真实产品会话／权益／迁移记录、Cook整块快照及视频优化表的导出内容与原备份保持一致；所有菜谱、钱包、互动、头像和作品归属随原快照保留。
+新文件仍为common/CookServer/mysql.data，188603字节，SHA256为16de9493639c8e2458e5fc7dc87d8a4999e6579ca63dc761e2dd9d2ab3227e6b，MySQL版本5.6.24。本文件是用户要求的一次性交付，不改常规发布器去打包用户数据。原服务器文件在src/temp/CookServer/AccountDataRepair-20261024/mysql.server-original.data；本地导入前的独立备份位于同目录import下mysql.before-import-*.data。
+原数据与新数据均通过真实隔离网关／AccountServer／CookServer登录复核，因此未复现远端那次qmzdc登录失败；不能把升级验证器说成已证明远端故障根因。没有修改Account、网关或服务端实现，也未连接远端服务器。完整实测与差异审计见本工程测试文档和该临时目录final-summary.json。
+
+MySQL 8.4.13 双击维护入口（2026-12-06）
+common/CookServer 下的“导出MySQL.cmd”和“清空并导入MySQL.cmd”均可独立运行。直接维护两个 CMD 中 #<MYSQL_TRANSFER_PAYLOAD> 标记后的 PowerShell 实现。修改后核对两份内嵌内容一致，保留各自的 Export、Import 入口，发布时保留这两个文件。
+导出时运行“导出MySQL.cmd”，同目录生成 mysql.data。已有同名文件将保留为 mysql.previous-时间.data。导出使用全局读锁，批次内的写请求可能等待；期间避免建库、删库或改表结构。归档格式为 CookMySqlBusinessTransfer2，包含所有业务库的数据、表结构、触发器、存储程序和事件。目标实例自己的管理员、授权及系统库保留。
+服务器导入时，先关闭 CookServer 和 AccountServer，把新导出的 mysql.data 和“清空并导入MySQL.cmd”放在同一目录再运行。脚本核验格式、版本和 SHA-256，先将目标业务库备份为 mysql.before-import-时间.data，再清空目标所有业务库并恢复归档。需要回退时，将这份备份复制到单独的目录并改名为 mysql.data，放入同一导入 CMD 再执行。5.6 的旧整机包不能直接交给此 CMD。
+传输时只需携带 mysql.data。工作目录在 Windows 的 %TEMP% 下，导出、导入正常或报错退出时均清理。.mysql-transfer.lock 用于互斥，最后一个操作句柄关闭时由 Windows 删除。旧版遗留的标准工作目录会在下次运行时清理。历史导出及导入前备份移至 %LOCALAPPDATA%\CookMySqlTransfer\Backups 下按脚本目录区分的子目录，操作时显示完整路径。
+工具默认位于 C:\mysql-8.4.13-winx64。双击时读取该目录 my.ini 的 [mysqld] port，无配置则用 3306；MYSQL_TRANSFER_HOME 和 MYSQL_TRANSFER_PORT 可显式指定安装目录和端口。脚本只连接回环地址，使用同目录 CookServer.ini 的数据库登录信息，认证失败可按提示输入目标密码。业务程序的数据库端口要与实际部署一致。Redis、媒体目录不在 MySQL 归档内。
+本次用服务器 5.6.24 归档迁入本机 8.4.13，account_server 的 11 张表与 cook_server 的 2 张表共 72 行。按列比较全部行，与恢复的源数据一致；独立 8.4.13 实例已验证这两条 CMD 的导出、清空导入以及使用目标备份回退。
+
+2026-10-24 S2完整整改（本节取代下文旧C5等待与A07阻塞结论）
+1. 三个scripts已删除：通用准备/发布工具移至src/NetWorkTest/scripts，Cook维护工具归CookServer源码目录，测试归CookServerTest源码目录。Account六处构建入口仅同步工具位置或内联原配置，没有修改Account业务/SQL。VS只编本应用，私有SDK不随VS生成改变，缺件提示先运行version。
+2. AccountRuntime绑定稳定的实际Sender；NetAccountClient提交时仍使用C++Account原操作和原uint64请求号，外层61000/61001由短时submission上下文提供。prepared先登记再post，响应拆出原Account证明交还C++，业务结果和账号证明不混用。并发不替换Sender，旧代次、取消及解包异常均擦除暂存证明；onPending回调异常取消本次请求，不静默遗留Promise。
+3. CookGatewayWire只从已核验Account回包填写产品号。CookApiService为每个执行实例生成不含token的grant；视频可见性先由AccountStore检查，语音grant通过固定父子ProcessWork控制信封传递。CookMediaTickets写私有、flush后原子发布的schema2记录；CookMediaLease实际注入HTTP宿主并在所有HTTP工作结束后销毁。文件只通过路径共享，媒体正文不走IPC或Wasm。
+4. 播放租约绑定UID/产品/会话代次、资源ID/版本、文件大小/修改标识、签发代次和截止；TTL受当前账号会话及必要VIP约束。HTTP每次接纳前核验，拒绝先于304/Range，原响应可完成。不保证旧租约的即时撤权；账号不可用不发新租约。refresh重签保留旧记录到原期限，容量及清理有上限。
+5. 小程序直接打开src/CookWx。version先NetPeer librely再Account only，并调用prepare_network.py同步SDK。默认32；64默认隔离到lib/Wasm64SDK，不能凭手机CPU自动启用。prepare_network.py只更新src/CookWx/network中的配套SDK，保留该目录手写宿主文件；不再向common/CookWx/NetWork输出，也不创建common/CookWx。测试整项目副本仅用prepare_network.py --project --output src/*/temp/...，不发common。
+6. 原生video保留地址截止和最后seek目标；地址有效则复用，已到期继续/拖动时重申请；普通报错不循环拉流。当前视频单一src、隐藏清源及异步代次保护保留。创作保存/提交、审核竞争与历史、菜单/钱包/社交、个性化时间、后台准备和真实灶台均已有实现，S2通过新版Account/网关新增组合回归，未发现需重做上述业务的接口缺口。
+7. 静态链接核实：当前tools/mysqlcpp/lib/x64/mysqlcppconnstatic64.lib实际含zlibVersion、compress2、inflate、deflate等符号；当前MysqlCpp.dll实际不导入libmysql.dll。它包含静态C++连接器与其zlib，直接把现有MysqlCpp静态合入EXE不能以“已有libmysql.dll”推断隔离安全。依最新网络4.25保持MysqlCpp.dll边界，网络依赖仍静态，发布补齐该DLL及配对符号。
+8. tools/ffmpeg当前提供匹配DLL及导入库，没有现成静态归档；现有转码依赖其H.264/AAC编码能力。FFmpeg动态边界沿用用户先前LGPL库使用动态库的要求和当前规范，不为去DLL换掉已有编码功能或把导入库当静态库。源码包仍在tools；本轮不重编FFmpeg或MysqlCpp第三方SDK。CookHttpServer没有数据库/FFmpeg DLL导入，视频压缩在业务后台Task，媒体读取在HTTP进程。
+9. 发布工具核对PE导入、产品PDB GUID/Age及压缩回读；三个EXE、HiRedis.dll、MysqlCpp.dll、原libmysql.dll及五个FFmpeg DLL统一common/CookServer。最新符号包验证成功后才移除旧包。第三方源码包不再复制至common，独立network-third-party.txt文本并入本开发文档，许可证不得因删除独立文件丢失。INI不改，数据库、Redis、外部CookServerRes不覆盖，用户只需启动CookServer1.0.exe。
+当前证据以测试文档S2批次为准；历史测试数字不累计为本次测试数量。
+
+源码维护入口整理（2026-10-24）
+用户要求至少移除CookServer与CookServerTest的scripts目录。本次只整理源码/构建/测试入口，不恢复完整账号联调，不发布common程序，也不操作正式MySQL、Redis或资源。
+共享依赖准备使用各工程version脚本直接调用CloudRebuild；VS只编当前应用。网关测试工程只提供测试入口，不承接Cook业务的构建或发布。
+恢复 MySQL 后，保持使用该快照的 CookServer 业务实例停服，保持 MySQL 和 Redis 运行。在发布目录中执行 C++ 维护命令：
+CookServer1.1.exe --reconcile-redis --cook-config CookServer.ini --backup redis-before.json --report redis-report.json
+每次指定两个新的输出文件。备份记录 Cook 快照和版本两个键的原始字节（Base64）及其剩余有效期。Redis 版本更高或无法解析时保留备份并退出。成功时从 MySQL 同步两个键，回读核对并执行 Redis SAVE，报告包含版本、字节数和 SHA-256。退出码 0 表示完成。如已写入 Redis 但持久化或报告写入失败，命令会指出失败阶段；应保持业务停服并核对备份及当前状态。
+服务测试：原CookServerTest/scripts的9个JS迁入src/CookServerTest/CookServerTest，用于接口、网关与媒体服务联调，保持源码和调用关系；不保留MySQL整库搬运测试。维护/测试文件登记为VS的None项目，不参与C++编译。
+构建设置：NetStandaloneApplications.props的有效设置直接并入CookServerTest.vcxproj，删除可隐式编依赖的Target和历史standalone.props导入；NetDesktopApplications.cmake按原语义并回各使用方的CMakeLists。不另建props/cmake助手。
+旧start_gateway.ps1、package_server_gateway.py及两个目录内的Python缓存移除；不新增替代启动包装、安装包或全产品打包流程。正式启动仍直接运行服务EXE。
+当前限制：AccountServer/AccountServerTest还有4个version及2个CMake入口引用旧路径。依据用户此前禁止修改Account的限制，已提出仅同步构建引用的授权问题，补丁已备好；暂保留CookServer/scripts中的build_standalone_gateway.py与NetDesktopApplications.cmake供它们使用。CookServerTest/scripts已完整移除；收到授权或账号维护方完成6处引用迁移后才能删除CookServer最后的目录。不能将本次状态写成两个目录都已删除。
+
+以下保留历史实现、构建与交付说明；与本节和现行规范冲突的旧Wasm/媒体/生成属性规则不作为当前接入依据。
+
+2026-10-19 FFmpeg复核：公开头和20个导入LIB沿用Git历史版本；导入LIB仅时间戳曾变化，导出接口完全相同，已用恢复的头/库实际链接并加载新版DLL验证。FFmpeg源码版本仍为6.1.6，但旧DLL缺少AAC及OpenH264编码能力，省流转码必须使用当前启用对应编码器的整组DLL。FFmpeg DLL保留，PDB已按用户后续要求删除；依赖准备不再要求或复制它们，发布明确记录这五个DLL的符号为主动不保留。产品自身及HiRedis的匹配PDB仍压缩保存。
+标准VS构建入口（2026-10-19）
+Windows执行src/CookServer/version_release.sh后，打开src/CookServer/CookServer.sln选择Release|x64；Debug执行version_debug.sh后选择Debug|x64。两个工程可分别右键生成，亦可生成解决方案。Windows version仅准备两目标共用的私有静态SDK，不编译产品、不覆盖其他产品的动态SDK；默认lib/StandaloneNetwork/x64/<配置>。CookServerTest的两个version入口转调对应CookServer脚本，使用同一依赖目录。Windows入口可显式传x64或Win32，默认x64；本轮实际验证x64，非Windows保留原CloudRebuild分支且未实编。
+构建边界：三个vcxproj在导入网关应用配置前直接设置StandaloneAutoPrepareDependencies=false，禁止PrepareStandaloneNetwork在VS生成或重新生成时启动Python编译库。缺少SDK、核心库、Cook专用库或运行DLL时直接报错并提示先运行对应version；五个FFmpeg导入库和DLL由version从通用第三方SDK准备；按用户要求不保留、检查或复制FFmpeg PDB，VS只复制运行DLL到产品输出目录。依赖源码变更后必须重新运行version，VS重新生成只刷新产品自身，不能代替依赖准备。
+工程边界：删除CookServer对CookHttpServer的ProjectReference，分别右键生成时只生成选中的应用，不连带生成另一个EXE；生成解决方案则生成其中选中的两个应用。启动和发布前需要两个同版本EXE均已构建。未新增属性文件、生成前脚本或其他自动依赖入口。
+version调用NetWorkTest/scripts中的共享准备工具；CookServer、CookHttpServer及CookServerTest各自vcxproj直接登记同一SDK的头文件/库路径、静态宏和编码库配置，不再导入自定义或生成的standalone.props。构建脚本的头文件复制兼容本机Python3.6，不需要指向其他任务temp中的Python。COOK_PYTHON仅为显式选择解释器的可选环境变量；本机验证未设置。发布审计工具仍按其工具要求执行，第三方源码重建使用源码包内的上游构建入口和匹配参数，不能把Windows版本脚本当Linux构建入口。
+Release保持/MT；Debug的私有SDK和应用统一/MDd，与现有hiredis Debug库一致，并排除混入的其他CRT默认库；没有忽略RuntimeLibrary不匹配或使用/FORCE。Debug仅供已安装VS开发环境使用，不随common部署。媒体Release PDB名称改用$(TargetName).pdb，不重复追加1.0。
+实际验收是MSBuild12默认工程/解决方案目标，与VS右键生成使用同一工程配置；仅传Configuration和Platform，没有StandaloneBuildRoot、ForceImportBeforeCppTargets、私人头文件路径或DependenciesReady参数。不是声称已用GUI点击VS按钮。常规构建目录内的SDK依赖可供后续IDE增量构建，测试报告和隔离数据库另行清理。
+
+源码目录归并与开发配置（2026-10-19）
+规则：媒体入口、HTTP网络任务、语音和共用控制源码共22个.h/.cpp全部归src/CookServer/CookServer，与两个vcxproj及filters同目录；src/CookHttpServer不再保留。旧目录的重复VSCode模板、VS用户数据库和单独version入口随目录删除，父工程version统一准备两个目标所需的私有静态依赖。产品仍为两个可执行进程，共同发布common/CookServer，生命周期和网络协议不变。
+规则：CMakeLists.txt直接维护两个目标。业务AUX_SOURCE_DIRECTORY排除CookHttpServer.cpp和三个媒体网络cpp，其余共用实现由同一份源码编译；媒体目标显式登记15个cpp。原媒体CMakeLists和CookMediaSources.cmake已折叠到该文件，不再引用删除目录。
+历史账号迁移清理（2026-10-19）：AccountServer 离线迁移及旧 protocol2 启动器已退役。Cook 的快照核对现由上文的 CookServer 维护命令提供。
+开发文件说明：共享准备/发布工具已迁NetWorkTest/scripts，Cook产品维护工具和测试源归位见本文当前源码维护入口；这些均不是服务运行时依赖。原build_video_codec.py及tools/CookVideoCodec目录已移除。tools/ffmpeg、tools/openh264、tools/mbedtls各只保留include、lib、LICENSE和一个源码压缩包，不保留自写build/prepare脚本、README和构建记录。必要的SDK配置头随include；FFmpeg不保留PDB，其他模块的符号仍按其既有约定处理；源码包内保留对应实际源码、修改和编译参数，不夹带已删除的自写脚本。应用既有version、依赖准备和发布入口仍归src。
+开发文件说明：CookServerVersion.props与CookVideoCodec.props均已删除。两个服务VS工程的Release目标名仍固定1.0。CookServer/CookServerTest只链接FFmpeg共享库，OpenH264 BSD静态库由FFmpeg的avcodec DLL内部链接；应用不直接链接OpenH264，不再使用六个静态FFmpeg库清单或CheckCookVideoCodec。FFmpegCpp的FFMPEGCPP_WINDOWS_ANSI_PATH单独保留Windows服务路径转换，库类型不再与该行为绑定。
+第三方网络依赖：tools/mbedtls的lib默认MT、lib/MD为MD，static32/static64区分位数，Debug追加d。NetInterfaceMbedTls.vcxproj只将对应vendor库归档为兼容库名，不再编译第三方C实现；NetInterfaceMbedConfig.h转到同一mbedtls_sdk_config.h，TLS1.2、AEAD、证书校验和熵源规则不变。Windows version直接使用已准备的include/lib，不解压和重新编译第三方C源码；Wasm/CMake直接引用对应目标的预编译SDK，不在NetInterface内解包上游源；Mbed TLS统一源码材料为mbedtls-3.6.7-source.tar.xz，含Windows与Wasm配置，接入规则见网络通信开发规范第九节。
+
+系统语音与统一构建（2026-10-19，当前实现）
+规则：男声改用Windows系统简体中文Kangkang，女声继续使用Windows SAPI。全部产品C++源码使用VS2013 v120，不再启动CookOfflineVoice，不再要求MSVC2022、神经模型或voice-runtime。SAPI和OneCore只读枚举，male必须匹配男性、Kangkang和语言0804；不安装声音包、不修改注册表、不用女声冒充男声。服务器镜像是否安装并能使用Kangkang必须以实际运行账户检查，本开发机可用不能证明Windows Server2012 R2可用。
+规则：POST /api/voice/capabilities经原网关鉴权和语音控制Task返回femaleAvailable、maleAvailable、maleVoice及失败原因。可用性表示SAPI令牌可选择，真实合成仍可能另报错误；无男声时tts/prepare立即VOICE_UNAVAILABLE，不入合成队列、不生成替代音频。小程序每次打开计划/声音页核验，无男声时禁用选择并明确通知已有男声偏好改为女声；网络失败保留偏好、标为状态获取失败，不能据此假称服务器无男声。页面隐藏/重入用代次拒绝旧回复。
+规则：male音频缓存使用sapi-kangkang-v3命名空间，避免复用旧模型男声；女声保留sapi-selector-v2以复用原有缓存。旧外部资源中的历史WAV不在升级时批量删除，用户资源和数据库不变。语音正文由HTTP进程生成到共享外部资源目录，并直接通过HTTP发送，进程间仍只传文字、路径、键和状态。
+规则：src/CookServer/CookServer.sln为统一VS入口，包含CookServer和CookHttpServer两个不同GUID的工程；CookHttpServer.vcxproj及.filters现与CookServer.vcxproj同在src/CookServer/CookServer。媒体及共用源码全部在src/CookServer/CookServer，VS两个工程显式引用同一份文件；原src/CookHttpServer目录及独立解决方案已删除。每个工程有独立中间目录，不能把两个工程的.obj/PDB写到同一目录。VS的Release目标名分别固定为CookServer1.0与CookHttpServer1.0；version.txt继续供CMake和发布工具读取，目前同为1.0，后续升级须同步修改。
+规则：src/CookServer/CookServer/CMakeLists.txt直接定义业务和CookHttpServer两个目标，两目标默认同时构建；业务源清单排除HTTP入口和HTTP网络实现，不把两个main编进同一可执行程序。静态构建脚本已使用新的媒体vcxproj位置。CMake目标和源路径本轮自查；实际构建验证为Windows x64 Release/v120统一sln，未运行Linux/CMake编译。
+规则：保留双进程。媒体正文直接读取同一文件，不跨ProcessWork传视频/音频字节；一次共享源编译两次不表示运行时媒体处理两次。额外成本主要是常驻内存、控制消息及调度；二者仍共享机器CPU、磁盘和4Mbps出口，分进程不扩充公网带宽。
+证据与限制：本机同一视频、关闭转码、8并发32个1MiB随机Range且逐字节比对：旧同进程诊断HTTP约535.8MiB/s，独立媒体HTTP约66.9MiB/s；首响应中位9.34/5.93ms，30次缓存语音请求中位0.81/1.47ms。两种HTTP引擎不同且系统文件缓存已热，这不是纯进程切换基准，也不代表所有吞吐相等；当前4Mbps约0.5MB/s远低于两者，未见拆分导致明显用户场景损失。大带宽/更多并发需重新压测，不把本机结果当手机验收。
+CDN边界：单/双进程均可作HTTP源站，拆分本身不决定CDN接入难度。当前能力URL含随机路径且仅源站校验到期，不能直接长时间共享缓存：未来需稳定内容版本地址、边缘鉴权及缓存键规则，否则命中率低或缓存命中绕过源站到期。当前未部署CDN，跨机器还需资源共享及服务寻址，不能直接搬走HTTP进程。
+
+2026-10-18 创作草稿、两段时长、物理灶台与连接恢复
+1. AccountStoreCreationSubmission的publish=false只存m_creationDrafts；内容差量为空时保留原版本。decorateCreationNoLock比较最新不可变提交，派生canSubmit，客户端不自行判定审核权限。POST /api/recipes/creation/save保存已有菜，/api/recipes/custom/save创建私有草稿，/api/recipes/creation/submit按作者+currentRevisionId原子提交保存内容。保存不改审核队列，真正提交才创建差量历史及扣额度；历史恢复不能用已修改的草稿代替提交快照。CookRecipeDelta回放后从active重新生成taskMode，兼容旧差量未包含冗余性质标签的情况，防止后台改前台后重启无法载入。
+2. CookStepSettingsCodec统一preparationSeconds、stoveStarts、stoveEnds的JSON校验、存储、个性化覆盖与输出，拒绝非整数、重复和越界编号。旧resource=stove兼容灶台1单步占用；旧后台步骤默认准备5秒。新设置也加入历史差量字段，审核页展示新旧准备用时和灶台差异。正文和语音分别规范为UTF-8后拼接，避免中文说明和本地代码页标点混合导致乱码。
+3. CookScheduleSteps按每菜数组顺序建立完整依赖链，后台拆sourceTaskId对应的prepare和wait，普通步骤为action。最多4096原始/8192派生阶段。CookScheduleResources用单一前台时隙、物理灶台持有者及安全性检查安排任务，可保守减少并行以避免交叉持有死锁；不自动分配或改写灶台编号。后一使用节点记录上一释放阶段为依赖，planRuntime在加时、提前完成和跳过时复用依赖修复，不能只保证静态预览正确。计划完整/精简响应均带stoveCount、schedulingVersion=2、phase及sourceTaskId。
+4. 个性化用stepSettingsOverrides按原步骤保存准备/灶台覆盖，作者删除步骤时同步清理引用。实际用时同步沿原有有界durationOverrides封包：准备项用sourceTaskId+~prepare标记，服务端识别后写原步骤准备覆盖，不新建作者步骤；等待写原步骤正常时长。准备同步至少5秒，保持灶台设置。step-settings组件共用准备时间及灶台复选，复选区默认折叠，避免长菜谱同时创建大量原生checkbox；计划数量变化核对请求代次和数量，失效结果不应用。
+5. cookVoiceText按UTF-8字节和字符双上限拆操作说明，每段最多350个Unicode字符、400个UTF-16码元且1200字节，低于语音提供方450码元及服务端2048字节边界。prepare播完整操作，wait不重复；自动休息播报等待当前完整操作结束，停止、卸载后取消旧队列，旧提醒不得越过新步骤发声。
+6. CookConnectionRecovery只协调宿主生命周期，复用网关原有认证心跳与内层恢复，不复制协议。原App网络状态仅处理断网、未处理网络恢复；底层恢复30秒用尽后空闲页也缺外层恢复，现补齐foreground/networkAvailable触发和有界退避。恢复成功仍走Account REFRESH；已接受写操作不重发。真实断开原因用有界诊断记录；本机故障注入通过不等于已证明所有手机断线均为同一原因。
+
+视频后台处理（2026-10-18，当前实现）
+1. CookVideoOptimization拥有单进程队列和一名编码执行者；扫描与编码分别由CTaskThreadManager管理。编码是每视频一个有限Task，网络回调不执行编码。扫描按ID分页复制最多64条，默认每30秒一页；播放/上传后的状态查询可立即优先排队。内存待处理上限64、索引上限4096，完成项可被回收，磁盘产物和数据库记录保留。
+2. 原片元数据加编码配置识别源任务，SHA256内容加配置识别可共享产物。原片保留原路径，不因处理而改变作者、发布和审核历史。处理状态表cook_video_optimization自动创建，保存processing/ready/failed、源版本、产物键及失败重试时间；排队由已有视频索引恢复。运行进度在内存，重启重新校验原片和已有产物，不依赖INI、客户端状态或临时进度文件。正常完成先校验、flush和原子替换，再等MySQL确认，最后暴露ready。
+3. VideoOptimize配置：Enabled=true，MaxEdge=1280，ShortEdge=720，FrameRate=30，VideoKbps=1100，MaxKbps=1400，AudioKbps=96，KeyFrameSeconds=2，QueueLimit=64，ScanSeconds=30，TimeoutMilliseconds=1200000，ThrottleMilliseconds=1。配置只在启动读取；改变画质参数产生新配置键，编码策略升级也须更新策略版本。解码和编码各限制单线程，同时只处理一个视频；每帧协作检查取消，失败后5分钟退避。支持当前上传范围，额外拒绝超过2GiB、30分钟或4096边长的输入，不提供失败原片作为省流播放回退。
+4. 输出先写独占的.part.mp4，检查H.264、时长、音轨、帧率及源版本，成功后原子发布到ResourceRoot/data/video-playback/<内容配置键>.mp4。相同内容的不同上传ID共享此文件；原片和历史不自动删除。意外缺失/长度不符的产物重新排队；正常停止取消在途处理并清理本次临时文件。已有播放能力不因产生新版本提前删除。当前不声称多台Cook实例跨机器的处理去重或资源目录共享已经实现。
+5. GET /api/videos/playback与/api/videos/processing均先校验媒体访问权。未完成返回ready=false及processingState/progress/retryAfterMilliseconds，无URL；完成后playback才签发HTTP能力，processing只返回状态和大小。媒体进程直接读取产物，不通过IPC复制视频。poster?size=thumb输出240×426范围的JPEG，与大封面分开缓存；缓存键包含视频源版本。
+6. 视频省流继续使用OpenH264 2.6.0和FFmpeg 6.1.6。通用FFmpeg共享SDK支持H.264及原生AAC编码，Windows x86/x64默认MT、MD子目录为动态CRT；OpenH264按相同位数/CRT静态编入avcodec。ffmpeg-6.1.6-source.tar.xz含已应用BOM修改的实际源码及sdk-build-configurations下的四组原始configure参数、生成配置、编译器和OpenH264链接参数；路径需随重建环境调整。正常version使用已准备的第三方SDK，不在VS产品生成中重编。正式包新增五个FFmpeg DLL及匹配符号，network-third-party.txt保留许可，third-party-sources.7z仅收录三个对应源码包及三个LICENSE；实际修改/构建配置位于源码包内，不保留自写编译脚本和README。原片保留、后台处理、码率及HTTP交付策略不变。
+7. 客户端cachedVideoPlayer只负责原生video的地址、生命周期与处理状态退避，后台等待为3至10秒小请求，不下载分片。上传确认与处理等待分开，等待失败后保留已上传ID，重试不重传；图片上传不等待视频处理。我的页默认每次9条且只请求当前媒体分区，账户应答到达即显示；gateway-image在视口附近才下载。短断线保留同用户已下载图片，退出和切换用户清除并以epoch拒绝旧结果；身份仍须服务端核验。日志内存有界并每秒合并异步写入，播放事件不再同步写整份日志。
+检查：本次只发布CookServer/CookHttpServer/CookServerTest，不修改AccountServer；正式版仍需现有数据库、外部资源、独立网关/账号服务及HTTP网络配置。首次升级启动会后台补处理旧视频，处理期间显示准备状态。以下分段和自绘播放器章节是历史实现记录，当前入口不使用这些路径。
+
+账号与VIP操作入口（2026-10-17）
+1. CookWx使用现有独立Account.wasm、NetInterface.wasm及网关链路完成登录、账号安全和产品100会员操作。AccountVip仅负责当前内存订单意图与界面操作协调，不保管账号凭据，不自行履约或写账号数据库。账号服务本轮不修改、不重新发布。
+2. 我的页增加会员入口，pages/vip展示权威等级、剩余秒数及数学题测试订单。订单操作串行且有既有RPC期限；原创建幂等键使用网络宿主现有强随机源，创建失败不自动重放。保留失败意图的同一键直至显式重试确认，只有结束上一订单后的显式创建才产生新键。答题成功后另查QUERY_STATE，订单确认和在线身份确认分开；身份读取失败不丢失已履约订单。
+3. CookGatewayClient应用身份时同时要求CONNECTED与AUTHENTICATED为1，按服务端时间加完整往返延迟保守计算到期。只有有效VIP期间每秒刷新剩余时间；普通用户只等待会话到期或新的服务端响应，不每秒重复刷新页面。断开撤销在线身份，保留凭据仅用于重新在线核验。退出清除内存订单，旧操作按Account实例、修订和用户归属丢弃。
+4. CookGatewayWire::identity在AccountServer证明有效但VIP已到期时将本次业务身份的vipLevel归零；保留历史到期时间供展示，不修改AccountServer中的历史等级或原始数据。管理角色与会员等级继续分开，不因成为VIP获得管理员权限。账号业务仍通过原Account命令白名单转发，不新增HTTP登录或会员旁路。
+5. 测试入口沿用src/CookWxTest/scripts/gateway_v3_smoke.js --vip，可叠加--wechat或--http-video；服务端相关新增94至100在src/CookServerTest/CookServerTest/gateway_account_test.js，实际微信会员操作101至102在CookWxTest/lib/gatewayVipGui.js。必须传独占回环MySQL环境，受控到期只修改本批测试账号的产品100到期数据，不访问正式库、不调整系统时间。源码单元、Node真实TCP和微信GUI分别报告。
+
+有限CTask与音视频进程（2026-10-16）
+1. 网络回调仅接纳有界参数副本，不在回调中处理数据库、FFmpeg、TTS或等待结果。CookGatewayEventTask把帧/来源和接收时刻复制到有限Task，网络推进自身也按同优先级有限重投，保留原单调deadline。所有NetSenderService的poll/send/close仍由同一个网络执行者负责。
+2. CookGatewayDispatcher只分类和PostTask。每条业务请求一个CookGatewayWorker有限CTask，默认普通业务4线程、语音等待2线程、媒体/排程计算2线程；全部由CTaskThreadManager创建，数量由[Gateway] BusinessThreads/VoiceThreads/MediaThreads配置，范围分别1至16、1至8、1至8。管理器不自动分配线程；普通业务按认证UID亲和，保留同账户已接纳操作的顺序，慢语音和媒体不占普通业务执行者。
+3. CookApiSharedState拥有唯一AccountStore、上传表和封面缓存；CookApiService每次handle/handleGateway建立轻量执行对象，身份、文件预检路径和取消标记仅属于本请求。删除服务级m_dispatchMutex；账户交易、审核决定等依旧由仓库内部锁保证原子性，不能把并行理解为允许两个相反审核都成功。封面缓存容器短锁与按视频ID分条的媒体输出锁分开，避免同一个兼容MP4片段被并行覆盖。
+4. 请求表/业务工作保持32根和4MiB正文预算；回调副本按根/文件流保序，最多32帧/4MiB，慢文件不阻塞别的根。结果返回原网络执行者，再按物理连接代次、服务代次、原请求号和deadline判断；取消、旧代和迟到回应不能复活。输入、已投递工作和输出分别持有引用，关闭先停止接纳并置取消，等待调度者、有限工作及异步文件收敛，最后注销各threadId和ProcessWork。
+5. CookVoiceProcessManager是Cook专用进程控制，不是新的公网业务入口。CookServer先按原网关认证请求，再通过NetSenderIpc的有界trySend/flushNotifications向HTTP子进程发送文字、音色、路由和请求号；不使用可能无期限等待的旧ProcessWork::send/post，不把音频base64放入IPC。接收仍由原ProcessWork承担，父进程网关宿主只初始化一次接收器；兼容HTTP宿主显式拥有自己的接收器。每个控制包最多128KiB，最多32在途请求，固定PID与本次强随机启动通道匹配，回调只复制并PostTask。
+6. HTTP子进程内的控制逻辑Task、语音执行Task、回复发送Task、HTTP网络Task及磁盘块Task分离。Voice.ControlThreads默认4、范围1至8；原Voice.WorkerThreadCount控制预生成语音工作组。真实合成和缓存文件首次写入都在HTTP进程；CookServer只收到状态、audioKey、字节数及有限期HTTP地址。两个进程共享CookServerRes的同一磁盘文件，不进行媒体正文IPC或额外文件复制。女声缓存继续复用；男声现使用系统Kangkang，不能复用旧模型声音缓存。
+7. HTTP除/video/<64字符十六进制能力>.mp4外，增加/audio/<能力>.wav或.mp3；音频和视频能力不能互换后缀，描述MIME必须匹配。能力指向已完成的根内普通文件，支持GET、HEAD、单Range、ETag，不暴露生成语音的HTTP业务接口。音频能力签发失败明确返回VOICE_HTTP_UNAVAILABLE，不能返回无法访问的假地址。显式禁用VideoHttp的旧HTTP诊断模式才保留旧语音文件路由。
+8. CookVideoHttpNetworkTask独占HTTP监听、回调、poll和send。回调只复制有界事件并设置接收背压；协议处理在回调外完成。每个请求/32KiB文件块一个有限CookVideoHttpWorker，固定磁盘组执行，写完成才派下一个块；取消连接的文件由工作Task关闭。正常回收停止接收后等待有限块真实结束，不再在析构中分配新清理任务。父进程正常或异常退出都会回收HTTP进程；不再启动外部男声进程。
+9. voice.js对HTTP音频地址使用微信downloadFile，控制请求继续走网关；已准备好的HTTP地址不再重复voice/fetch。下载按文字/音色合并在途请求，本地文件可用时直接复用；失败不计为缓存成功，重试使用原地址。初始必需语音仍在进入计时页之前准备，后续后台预取；这不等于把尚未合成的语音提前报成可播放。DOWNLOAD_OK记录transport、audioBytes和costMs；服务端分别记录合成/cacheHit/锁等待、控制IPC元数据长度和总等待。
+10. 系统声音冷合成的耗时必须与文件传输分开说明，不能用HTTP测试假称消除合成成本。手机公网、微信正式版、听感及弱网仍由对应设备验收。本轮不改AccountServer或Account接口；若以后出现其能力缺口，应另写需求申请。
+
+配置文件与数据存储边界
+CookServer与CookHttpServer各在进程启动时调用Config::init，按默认值加CookServer.ini生成本进程的内存配置。loadIniOverrides只调用Cini读取接口，Cini析构不保存；Config::uninit只清理内存。业务请求、媒体控制、网络回调和运行循环不回写INI，也没有配置轮询或热重载入口。资源根规范化及媒体进程强制关闭内联音频只调整内存中的派生值，不更新磁盘配置文件。
+AccountStore将业务状态交给CookStorageService，MySQL负责持久保存，Redis负责快速访问与中间缓存；媒体、头像、语音和运行临时文件按各自职责存放在外部资源根，均不写入INI。部署/隔离测试脚本在启动进程前生成INI属于准备服务配置，不是服务器运行期的数据持久化。
+当前改INI需要重启整个Cook服务组，不能假定修改文件会立即生效。以后若增加动态配置，须逐项明确允许调整的字段、生效范围和时点；未专门设计的项仍固定为启动配置，不能将业务状态自动反写INI作为动态配置实现。
+
+当前实现：2026-10-16 有限CTask并发与HTTP音视频进程
+1. 本次用户明确授权视频播放走独立HTTP进程，覆盖历史“所有视频也必须走网关”和3/1/5/2秒片段交接方案；业务、封面、头像和上传仍走原网关；语音控制经网关认证，合成和音频下载由HTTP进程承担。
+2. cachedVideoPlayer保留页面play/pause/seek/currentPosition及事件接口，内部仅一个官方video节点。经网关GET /api/videos/playback?videoId=...核验可见性并取得有限期地址；原生video直接读取HTTP，JS不再接收、校验、保存或切换视频片段。
+3. CookVideoHttp负责父进程持有的子进程，CookMediaTickets负责随机播放能力及有限期同版本URL复用；CookVideoHttpServer使用公开LibuvChannel API，TCP执行者不读文件，固定4个磁盘执行者按连接执行有限32KiB块CTask。默认64连接、8192字节请求头、15秒无进展超时，最多4096个有限期地址；不整文件分配内存。GET无Range为完整200，单Range为206，非法/越界为416，HEAD无响应体，支持ETag条件读取。
+4. HTTP进程为单独链接生成的CookHttpServer1.0.exe，由CookServer1.0.exe传入私有媒体通道参数启动，不加载数据库业务或注册网关。CookServer不再接受媒体子进程启动分支。Windows父进程持有KILL_ON_JOB_CLOSE的Job，创建时暂停、加入Job后才运行；正常退出有停止文件及等待，父进程崩溃/强杀时由内核结束子进程。子进程额外持有父进程存活句柄。控制台COOK_VIDEO_HTTP_READY记录实际子PID、端口和image=CookHttpServer1.0.exe。
+5. HTTP只接受/video/随机64字符十六进制能力名.mp4，以及同样受能力保护的/audio/音频地址，描述文件在资源根data/video-http下，不能把请求当作文件路径。能力默认7200秒；先由AccountStore按当前用户审核/作者权限核验，私人版本按用户隔离。公开版本复用URL。过期、猜测、目录穿越和根外资源拒绝；业务或数据库文件无HTTP入口。正常关闭删除本次描述，不删视频。
+6. Config的[VideoHttp]：Enabled=true，ListenHost=0.0.0.0，Port=5208，PublicBaseUrl留空时按Server.PublicIp及该端口生成HTTP地址；DiskWorkers=4，MaxConnections=64，TicketSeconds=7200，IdleMilliseconds=15000。只需替换程序并保留原INI/数据库/CookServerRes，旧INI没有该节仍采用默认值；对外直接HTTP访问还需放行5208端口。进程不能绑定监听地址/端口时CookServer明确启动失败，不静默恢复分片方案。
+7. 当前没有HTTPS域名/证书。正式小程序部署时应配可信HTTPS视频域名、微信平台合法域名，并把该域名填PublicBaseUrl；由现有站点/反向代理把/video/和/audio/转发到本机HTTP监听端口，保留Range/If-Range/If-None-Match和206/416，关闭代理整文件缓冲，不压缩/转码MP4。这里未安装或伪造证书，也未验证正式上传版的公网播放。HTTP本机测试不能代替该步骤。
+8. CookGatewayClient不再把ACCOUNT_INVALID协议异常直接当作令牌被撤销：在线身份失效但保留SDK可重新核验的凭据；只有权威UNAUTHORIZED或会话替换才清除登录。已经通过SDK核验的业务401不注销账号；网关写操作超时不自动重放，避免重复扣款、重复提交和消耗审核次数。断线仍立即撤销在线身份，新的成功证明才恢复，禁止伪造普通/VIP状态。开发工具和手机登录同一账号共占手机名额，互相替换仍是统一账号规则。
+9. common/CookServerTest已合并进common/CookServer。构建使用CookServer的version脚本和VS解决方案，交付前同时核验CookServer与CookServerTest及匹配PDB。INI、资源和数据库不由发布脚本覆盖。测试报告仍只放src/CookWxTest临时/报告目录，归档摘要后可删除，不交付到common。
+10. 可重复测试：src/CookServerTest/CookServerTest/video_http_test.js为独立子进程/真实HTTP边界与并发测试；src/CookWxTest/scripts/gateway_v3_smoke.js --http-video使用真实隔离MySQL/Redis、CookServerTest程序及生产Wasm/Account/TCP；--video另测官方微信原生HTTP播放与定位。历史分段缓存GUI用例27至33不再作为当前原生HTTP播放器验收依据。真机公网、长时弱网、音画同步仍需手机验收。
+以下保留既有模块说明和历史实现记录；与当前节冲突的分片播放/发布目录约定已被替换。
+
+2026-10-16 Account3.1接入：账号请求新增40018独立短信验证、40019设置新密码，40017仍为服务事件；CookGatewayWire保留VERIFICATION和NEW_PASSWORD。统一账号契约/调用/渠道边界以common/AccountServer/开发文档.txt为准，本轮发布与7项真实网关回归证据在src/AccountServerTest/AccountServerTest/AccountServerTest.h（account-auth历史批次）。
+2026-10-16工作流结束说明：用户要求结束全部工作流。网络初版与网关集群两条流程的成果已归位到正式源码、发布程序和需求/开发/测试文档；原始报告、日志、截图、临时工具链、隔离测试数据、构建中间文件及旧版本过程备份按规则清理。下文历史批次名和报告文件名仅标识当时验证范围，不再作为可访问文件；最后发布身份及验证摘要以common/NetWorkTest/测试文档.txt第一、六、七节为准。正式源码、可复用测试、当前程序及匹配符号、配置和语音资源保留。迁移备份曾在结束时保留；CookServer中的旧迁移源、备份及工具已按用户后续指令移除，真实数据库未删除。本次结束不新增功能或目标系统验收。
+版本：2.11（不保留FFmpeg PDB）
+更新日期：2026-10-19
 对应需求：common/CookServer/需求文档.txt
 
 一、工程结构与边界
 
-1. src/CookServer/CookServer 是 Windows C++11 HTTP 服务端工程。CookServer 负责生命周期；Config 解析 CookServer.ini；CookHttpServer/CookHttpApiHandler 处理网络和 HTTP；CookApiService 做鉴权、参数解析、路由及结果序列化；AccountStore 管理账号、菜谱关系和社区状态；CookRecipeConfig 解析与校验菜谱；CookSchedule 仅处理排程算法；CookStorageService/CookStorageSyncTask 负责 Redis/MySQL 快照读写和异步同步；CookVideoUploadService 管理分块上传会话；CookVideoSegmentService 用 FFmpeg 对已授权媒体做时间片重封装；CookVoiceService 管理语音任务。
+1. src/CookServer/CookServer 是 C++11 服务端工程，本轮Windows x64已构建验证。CookServer负责生命周期，Config解析CookServer.ini。CookGatewayHost拥有业务、网络及文件I/O执行者；CookGatewayNetwork使用NetSenderService接入ProcessWork服务通道；CookGatewayWorker调用原CookApiService路由。CookBusinessHttpServer/CookHttpApiHandler保留显式HTTP兼容入口。AccountStore保留业务资料、角色和资产，统一登录及本产品VIP由AccountServer核验。CookRecipeConfig、CookSchedule、CookStorageService、CookVideoUploadService、CookVideoSegmentService、CookVoiceService继续负责原职责。
 
 2. src/CookServerTest/CookServerTest 是独立 HTTP 黑盒测试工程，通过配置中的 host、port、超时和最大响应字节数访问服务。测试报告由 CookServerTestReport 写到测试程序目录。测试可以创建账号、钱包记录、评论、菜谱和视频，因此只可指向一次性或隔离测试数据。
 
-3. src/CookWx 是微信小程序前端工程。页面只组织界面与用户操作；utils/api.js 管理 token、请求并发、优先级、失效回调和重试；utils/videoUpload.js 读文件块并顺序上传；utils/videoSegmentCache.js 下载、持久索引、去重、pin 和 LRU；components/cachedVideoPlayer 管理解码器、播放时钟、分段切换和预取；utils/videoLocalPreview.js 默认以原生 video 播放本地片段；utils/videoFrameRenderer.js 仅为可配置诊断路径渲染 I420/RGBA 帧。微信小程序不是 C++ 工程，不能链接 src 下的二次开发库。
+3. src/CookWx页面组织界面和用户操作；utils/api.js保留并发、优先级、失效及重试策略，传输默认走cookGateway；共享C++的协议、protobuf3.3.0、TLS、Account客户端及文件流编入NetInterface.wasm。微信TCPSocket和异步文件系统是宿主适配。videoUpload走文件流，videoSegmentCache保留索引、去重、pin和LRU，cachedVideoPlayer使用本地片段继续播放；gateway-image将网关图片物化成本地文件。小程序不加载原生动态库，也不另写一套安全协议。
 
 二、身份、状态与接口约定
 
-受保护请求由 Authorization Bearer token 找到 userId；HTTP 请求体中的 userId 不作为身份依据。认证失败返回 401。API 的业务错误一般用 JSON `{ "ok": false, "message": "..." }`；媒体字节响应另用 HTTP 状态和响应头。POST 默认不自动重试，避免 toggle、创建、发布等操作因响应丢失而重复执行；只对具有服务端幂等保障的具体调用显式开启重试。
+网关模式下，根请求A保留产品100，通过内部请求B向Account服务0核验；B的product仍为100，非零parent使网关选择通用账户服务。返回B后Cook处理业务并完成A，不能在网络回调阻塞等待。61000承载有界method/URI/headers/body，61001只做媒体预检；ACCOUNT_QUERY_STATE证明随原响应返回，客户端以相同请求号交给共享Account SDK校验。非法身份拒绝受保护业务，客户端身份/VIP字段不能授予权限。显式HTTP兼容模式仍按Bearer查询Cook本地会话。原JSON业务状态和媒体响应头保留；POST仍只对具有幂等保障的调用显式重试。
+网关服务队列最多32个根请求、4MiB待处理业务体，Account认证体单独提取且最多8192字节，不把视频字节转给AccountServer。网络回调复制有限CTask，独占调度者把每条业务请求分派到有界固定线程组；身份上下文每次请求独立，详见本文件“有限CTask与音视频进程”。
+文件控制60001-60004使用框架NFC2/NFI2，DATA/ACK60005复用NetFileTransfer和NetFileIo；Cook只解析逻辑资源键和核验权限。本服务最多8流、每根连接2流、块65536字节、窗口4、单文件100MiB；授权最多600秒且不超过账户会话到期。上传键为upload/既有uploadId，先start预留，摘要、flush和close完成后才提交receivedBytes并发最终成功ACK，随后原complete发布。业务取消不删除仍打开的上传文件，关闭后释放预留并回收；HTTP分块不能同时写入被文件流占用的任务。
+下载键为有界相对媒体URI，服务端路径只留服务端，客户端只收到授权、原业务媒体头或小型生成封面。协议处理64位号时JS只用低高字。微信接收器关闭、重开、检查长度和读回末块后确认，再在同目录rename；微信未提供此宿主fsync保证，不建立跨小程序重启/断电恢复检查点，掉线后从头重新传输。客户端接口见common/CookWx/开发文档.txt，通用接入见common/AI文档/网关体系接入规范.txt，本文件部署节给出启动方法。
 
 AccountStore 以互斥锁保护当前进程业务快照。持久化使用 CookStorageService：Redis 缓存快照，MySQL 保存 cook_state_snapshot 并通过版本号避免旧异步任务覆盖新版本。该结构是兼容性快照层，不等于拆分后的领域表。配置存储不可用或首次加载失败的处理要结合启动日志和当前配置确认，不可把旧 EXE 的运行表现归于新源码。
 
@@ -73,7 +269,7 @@ videoSegmentDownload.js向wx.downloadFile传入filePath，直接写USER_DATA_PAT
 
 videoCacheFiles.js独立维护实际磁盘占用与回收队列。首次发起下载前或固定缓存命中时异步校准目录（先给下载临时文件留出空间），每批最多四个stat；权限/读取错误不提交半份清单，下次重试。仅回收本目录中符合内部片段命名的文件，不删除未知文件、其他缓存或用户文件。先清理失去索引的遗留片段，再按lastAccess从旧到新回收；删除成功或确认ENOENT才删除索引和扣减占用，EBUSY/权限失败保留实际占用。扫描期间完成的写入/删除覆盖旧快照，避免并发提交丢失。常规回收使用内存文件清单，不逐帧扫目录或同步删除整批文件。
 
-videoSegmentCache.js在下载前串行准入，共用容量预留；VIDEO_CACHE_DOWNLOAD_RESERVE_BYTES默认4MiB，用于提前腾出下载空间，完成后按真实大小调整并再次回收，未通过容量校验不得提交索引。默认总预算VIDEO_CACHE_MAX_BYTES=100MiB、最低10MiB，单段VIDEO_CACHE_MAX_SEGMENT_BYTES=48MiB、最低1MiB。下载途中实际字节量可能大于初始预留，但受单段上限和下载并发限制；100MiB指缓存准入预算，不能据此证明下载瞬时磁盘占用始终低于该值。统计包括本目录未知文件、暂存和预留；固定片段、交接片段、pending目标和写入目标不可淘汰。getAt(...,true,wanted)在固定前核对读者仍有效；取消释放借用引用，采用后由stopDecoder实际停止后释放。删除失败仍计账并要求重新校准；空间不足有界失败，不覆盖正在播放文件。
+videoSegmentCache.js在下载前串行准入，共用容量预留；VIDEO_CACHE_DOWNLOAD_RESERVE_BYTES默认4MiB，用于提前腾出下载空间，完成后按真实大小调整并再次回收，未通过容量校验不得提交索引。默认总预算VIDEO_CACHE_MAX_BYTES=32MiB、最低10MiB，单段VIDEO_CACHE_MAX_SEGMENT_BYTES=48MiB、最低1MiB。下载途中实际字节量可能大于初始预留，但受单段上限和下载并发限制；32MiB指缓存准入预算，不能据此证明下载瞬时磁盘占用始终低于该值。统计包括本目录未知文件、暂存和预留；固定片段、交接片段、pending目标和写入目标不可淘汰。getAt(...,true,wanted)在固定前核对读者仍有效；取消释放借用引用，采用后由stopDecoder实际停止后释放。删除失败仍计账并要求重新校准；空间不足有界失败，不覆盖正在播放文件。
 
 微信全局配额还可能被其他目录占用。下载触发原生配额错误时清理本次半成品，重新校准并额外淘汰本工程LRU；只有确实回收了文件才允许重试一次，最多两次下载。不能假设unlink临时路径成功：本次现场只读http://tmp文件实际报permission denied，旧copyFile产生双份文件。已有旧临时目录未建立归属清单，不能整目录误删；新版本通过直接下载到可回收目录避免继续累积。移动前按已校验大小记录可能的目标，移动后stat/删除失败仍保留占用并要求校准。上述缓存修复批次没有服务端变动；本轮菜单与社交接口升级必须同步新的CookServer。
 
@@ -127,7 +323,7 @@ Release|x64服务端已通过真实SAPI及HTTP测试后发布。CookServer1.0.ex
 新增EXE对应PDB已核对PE RSDS/PDB GUID与age，分别归档symbols-CookServer1.0-20261009-mine.7z和symbols-CookServerTest1.0-20261009-mine.7z，极限压缩及完整性检查通过。PDB SHA-256分别F72A8D7289F7F2A22DC37A9F27C2AEE4DFA1CAB5330C02D9D71CA50448E8901E与D3F7930A71729E4A0192B38CC618229675E43B3874D9D2B1224116959C351C2B；未变依赖仍关联此前voice符号包，静态库缺vc120.pdb的LNK4099警告仍存在，不宣称依赖符号完整。必要结果归档后清理本轮临时数据、报告、依赖和构建中间文件。
 
 2026-10-10 菜单、公开主页与私信改版
-新增CookRecipePresentation校验新输入：步骤名为合法UTF-8的1至8字；食材用量为有限正数克数，拒绝零/负值/非克单位。随包7道菜及C++兜底数据同步克数、操作短标题，普通voiceText只用标题，等待和安全提醒不删。历史用户快照兼容读取，不擅自改写购买内容。
+新增CookRecipePresentation校验新输入：步骤名为合法UTF-8的1至8字；食材用量为有限正数克数，拒绝零/负值/非克单位。随包7道菜及C++兜底数据同步克数、操作短标题，普通voiceText由标题加完整操作说明生成，等待和安全提醒不删。历史用户快照兼容读取，不擅自改写购买内容。
 图片走原分块上传流程，限制PNG/JPEG、4MiB、正方形不超过4096像素；完成时核验真实文件和尺寸。当前Windows采用系统GDI+解码器，因为随包FFmpeg不包含PNG解码；解码串行且在账户锁外，不增加部署DLL。非Windows依赖FFmpeg图像能力，未测不宣称支持。封面绑定须属于当前作者并引用其自己的菜谱；未发布图片不能读取，他人图片不能绑定，图片不能请求视频详情/分段/poster。发布页可选择正方形封面，失败保留已成功上传ID供重试。菜谱详情固定360rpx图片，下半部渐变至背景、透明三角，名称说明位于图片下方，底部等宽80rpx个性化/加入菜单。
 Release|x64应用构建通过；先通过version准备依赖，CloudRebuild的Python探测失败时按既有规范使用本机Python3.6执行只读构建脚本。Semaphore和CTaskThreadManager均准备静态Release64，EXE不依赖Semaphore.dll。发布前使用候选EXE及本次HiRedis.dll实际通过CookServerTest 62/62（包括Windows SAPI男女声）和8线程×20次160/160短压力；独立冷重启测试确认MySQL恢复菜单和私信状态。CookWxTest辅助123/123，官方WXML/WXSS编译通过；真实元素查询仍超时，完整GUI与真机验收没有通过结论。精确批次、哈希及符号见测试文档。
 本次增量发布CookServer1.0.exe、HiRedis.dll、CookServerTest1.0.exe和7份菜谱JSON，INI、业务数据、原视频和libmysql.dll保留。只保留带1.0的正式程序名；拷贝common/CookServer并保留服务器现有数据和配置后重启即可，不需要安装GDI+或额外FFmpeg组件。公开接口和客户端须配套更新。
@@ -171,3 +367,1360 @@ CookWx管理员第六固定等宽标签在未审核/已审核间切换；只在�
 
 资源层级本轮验证（2026-10-12）：候选批次2026-10-12T15-03-09-729Z-27428的CookServerTest功能86/86、未执行0，8线程×20短压力160/160、失败0；发布组合批次2026-10-12T15-07-18-828Z-26568的53号旧程序/旧外部res迁移、3种历史路径冷恢复、缓存URL不变、冲突和目录链接拒绝、程序目录替换均通过。资源实际14文件共139116279字节逐项SHA-256与创建/修改时间验证后放到C:\CookServerRes根下recipes/video，旧空res已移除。没有修改正式数据库或新增运行DLL，本轮不涉及小程序页面。结果归档到正式文档后清理本轮隔离副本、报告与构建中间文件。
 本轮发布：CookServer1.0.exe SHA-256 D733CC1E87239446FF9309E4483F34D1F8A6A9AAD4391D221B2102932474567F，CookServerTest1.0.exe EA0335062B8BD87852742AD8F3C6F7A9653AA1F75B2C06ECA3A0D2241F9412EC。链接PDB分别CB8A7A26AB2884400889F2F2C7ECF8993F692C9264B677A8E3D831BB55DBF8DE、C8EDF638920EBC6BAB1DECE84B007E319F3DC17CB01EB0F76FAB788A7C47F6F5；RSDS/PDB GUID/age分别1743f0421b5bb6468a43ed07b1e8535e/1、cabb3c5c5045424eaf0c08620d56eeaa/1。symbols-CookServer1.0-20261012-resource-root-flat.7z与symbols-CookServerTest1.0-20261012-resource-root-flat.7z已核对身份、7z极限压缩、完整性和解压字节，旧包保留，未变HiRedis仍使用旧匹配符号。
+
+2026-10-14 日志路径编码修正
+CookServer.ini的Log.Path可读取UTF8及既有Windows系统编码；Windows调用LogManager前统一转换到系统窄路径编码，并检查往返转换，不能表示的路径明确报错退出。Linux/macOS仍直接使用UTF8路径。未改变LogManager公共契约或其他产品；不再把UTF8中文目录按ANSI解释而产生重复乱码目录。
+修复版CookServer构建成功，中文路径实际启动及HTTP兼容回归85通过、1项语音关闭未执行；报告为历史批次T6-http-regression（原始报告已清理）。原错误目录中的67个日志文件按SHA256核对、30个相对符号链接按目标核对，已迁回原报告相对位置，再移除空目录；迁移清单在历史批次T6-log-path-fix（原始报告已清理）。
+七、当前v3部署与网络入口
+确认：用户已授权本地基本版实现、验证及发布common；没有线上部署授权。本节描述当前版本，前面带历史日期的发布哈希/批次仅作历史。
+步骤：
+1) 服务器保留既有CookServer.ini和C:\CookServerRes，以及真实MySQL/Redis数据。升级替换CookServer1.0.exe、HiRedis.dll和network-third-party.txt；原libmysql.dll保留原件。不要复制工作流、隔离MySQL/Redis、便携Python或测试数据。
+2) 分别部署common/NetServerManager和common/AccountServer的运行文件，再部署本Cook目录。三个是独立服务，Cook目录不含AccountServer.exe、不启动它。
+3) 先启动NetServerManager1.2.exe；当前公网默认175.24.198.162:5203。别的服务器需--advertise=<真实IP> --seeds=<已知网关IP:端口>。本机测试加--listen=127.0.0.1 --advertise=127.0.0.1 --port=5203。
+4) 启动独立目录的AccountServer.exe，按其INI连接MySQL/account_server；再在本目录直接运行CookServer1.0.exe。都默认v3并自动找本机网关；本机多个网关时给服务--gateway-pid=<准确PID>。
+5) 看到ACCOUNT_READY及COOK_GATEWAY_READY后打开src/CookWx。network/connectionConfig.js最终为protocol3、175.24.198.162:5203、product/serviceId100；本机调试只改隔离副本为127与测试端口。
+检查：Cook默认仅网关，不监听原HTTP业务端口。--http-only显式启动历史HTTP；--legacy-http同时启用兼容入口。旧账号迁移已经完成，当前启动不再执行迁移；维护源码及MySQL迁移结果见common/AccountServer开发和测试文档。
+
+规则：Cook使用NetSenderService.connectManaged注册100，内部请求到服务0。业务TLS及压缩由端点公共库处理，两个网关透传；Cook业务数据库/排程/FFmpeg不进入网关。新节点可注册同产品实例并分配新连接，但Cook当前MySQL/Redis快照模型不是分布式一致性存储；跨机器要先自行安排共享业务数据、媒体和会话存储，不能仅复制EXE就承诺业务数据HA。
+所有服务器库和CRT静态，Cook只保留HiRedis.dll和原libmysql.dll动态；FFmpeg静态合入服务，不改变Luma客户端的动态FFmpeg。构建使用各工程version准备匹配依赖，再用VS/MSBuild编译应用；私有SDK必须与候选的头文件、静态库和运行依赖一致。
+本次旧AccountServer.exe、压缩包、旧启动Python、gateway-tools、local-gateway及过期说明已移入当前工作流baseline/common-release-cleanup，保护旧测试数据同时不再夹进运行包。真实外部资源和数据库未清理。
+最新实际验证见同目录测试文档.txt；更换TCP不直接证明播放更流畅，Windows开发工具/Node结果不能替代手机实际帧率或低端机体验。
+
+本轮媒体与网络节拍修复（2026-10-16）
+规则：CookVideoSegmentService设置use_editlist=1、保留负时间戳，包时间相对请求起点，MP4 edit list隐藏解码前滚；新缓存名包含_edit2_，不复用旧切片。X-Video-Segment-Start-Ms表示该请求切片的呈现起点。仍是无重编码切片，关键帧间隔会增加传输量；没有改成HTTP媒体入口。
+CookGatewayNetwork继续在同一执行者推进NetSenderService与异步文件流；短等待改用CSystem::sleepPrecise。Windows支持高精度等待计时器时阻塞等待，不自旋；旧系统不支持时通过InitOnce取得timeBeginPeriod(1)模块级申请，退出以timeEndPeriod平衡释放，再Sleep。其他平台保持原跨平台Sleep，不能把本机Windows结果当手机/Mac验证。
+文件下载授权仍逐次由服务端核验，客户端去掉OPEN前重复查询没有取消服务端校验。公共JS文件宿主保留真实I/O错误，配额不足可被应用缓存层识别；这不是网络错误时自动重放业务。
+发布仍CookServer1.0.exe、HiRedis.dll及原libmysql.dll和必要INI/资源说明；AccountServer独立发布，不把其数据或程序放进Cook目录。
+
+旧神经男声实现已被系统Kangkang替换；原MSVC2022宿主、模型、辅助构建及发布参数不再使用。当前部署行为见文首。
+
+2026-10-16发布目录精简：用户确认迁移已完成，明确不再保留CookServer中的旧account.sqlite及WAL/SHM、mysql.data及导入前备份、迁移锁、导入导出CMD和独立迁移说明；这些均从本发布目录删除，真实MySQL/Redis及CookServerRes没有删除。CookServer默认v3网关模式，直接启动EXE，移除可选start_gateway.ps1并同步打包清单；可复用维护源码仍在src下。network-third-party.txt是静态依赖版权/许可文本，随程序保留。正式发布目录只保留EXE、HiRedis.dll、libmysql.dll、INI、当前符号、三份正式工程文档及第三方许可声明。此前保留源库/备份及路径的叙述仅是迁移历史，不能据此要求当前发布目录恢复旧文件。
+
+播放能力到期处理：响应给出实际剩余秒数。新播放遇到剩余有效期不足一半时签发新地址，旧描述保持到原先到期，不能提前删除仍在播放的地址；过期后再回收。
+
+独立媒体可执行程序（2026-10-17）
+规则：src/CookServer/CookServer内的CookHttpServer.vcxproj是媒体实现工程，CookHttpServer.cpp包含独立入口和宿主生命周期；CookVideoHttpServer/Protocol/NetworkTask负责HTTP及有界文件读取，CookVoiceApi/Service/ServiceState和CookWindowsVoiceSelector负责真实语音。源码与CookServer工程同目录，VS显式登记媒体依赖，不通配编译全部业务源码。CookMediaTickets及CookVoiceProcessManager/Task也在同目录，两个进程共用能力和ProcessWork元数据协议；单一CMakeLists.txt维护两个目标的源清单。旧占位工程CookHttpServer_old迁移完成后移除。
+规则：CookServer保留CookVideoHttp父进程所有权、业务鉴权及视频优化队列；CookBusinessHttpServer是保留给本地隔离测试的旧业务HTTP宿主，与新媒体工程没有同名类。原本创建CookApiService的媒体控制入口已改为只调用CookVoiceApi，不创建账号仓库、上传服务或数据库连接。显式关闭VideoHttp的旧HTTP诊断模式仍复用同一语音实现，源码不复制。
+规则：启动配置继续引用CookServer的Config.cpp，路径和文本辅助只引用CookHelper、CookResourcePaths、CookServerText；不启动CookServer依赖检查、数据库、视频扫描或网关。媒体EXE无数据库及第三方运行时DLL导入，publish_gateway.py检查此约束。旧voice辅助源码及准备/构建脚本已删除，发布包不再携带voice-runtime。
+规则：VS工程GUID与CookServer区分，CookServer.sln登记两个独立工程，单工程构建不互相引用。两个VS工程直接配置Release版本1.0；src/CookServer/version.txt供CMake及发布工具读取，Windows Release输出CookServer1.0.exe及CookHttpServer1.0.exe。同一CMakeLists.txt直接维护业务及媒体目标；当前Windows x64 Release/Debug均已按默认工程配置验证，Linux及其他组合未执行。
+规则：父进程按自身文件名后缀选择同目录、相同版本的CookHttpServer；缺少配套文件明确启动失败，不退回启动同名CookServer。无需CookHttpServer.ini，两个进程共用CookServer.ini和外部CookServerRes；媒体进程不能直接无参数启动，生命周期仍归父进程的Job和停止通道。
+规则：构建入口的cook范围及指定CookServer会包含CookHttpServer；按CookServer产品发布时同时审计两程序及各自PDB，common中不另设CookHttpServer目录。部署需同时替换两EXE及所需DLL；仅开放网关5203不足以播放视频，当前直连HTTP还须服务器本机监听0.0.0.0:5208、Windows入站规则及云安全组放行TCP5208。正式HTTPS代理需同时转发/video/及/audio/，具体域名仍待配置。
+定位事实：用户现有模拟器使用生产Wasm真实登录后，原生video的实际src为http://175.24.198.162:5208下的有限期视频地址；相同地址HEAD连接超时，5203网关TCP可以连接，native回报MEDIA_ELEMENT_ERROR: Format error且无时间进度。此证据说明HTTP路径已启用，但当前公网HTTP不可达；还不能仅凭外部超时区分未监听、Windows防火墙、云安全组或其他网络拦截，也不能把native通用Format error直接认定为视频编码问题。不要把本机通过写成用户服务器或手机已经恢复。
+
+[THIRD-PARTY-NOTICES]
+Static network dependencies: third-party notices
+
+Protocol Buffers 3.3.0 (BSD)
+This license applies to all parts of Protocol Buffers except the following:
+
+  - Atomicops support for generic gcc, located in
+    src/google/protobuf/stubs/atomicops_internals_generic_gcc.h.
+    This file is copyrighted by Red Hat Inc.
+
+  - Atomicops support for AIX/POWER, located in
+    src/google/protobuf/stubs/atomicops_internals_power.h.
+    This file is copyrighted by Bloomberg Finance LP.
+
+Copyright 2014, Google Inc.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Code generated by the Protocol Buffer compiler is owned by the owner
+of the input file used when generating it.  This code is not
+standalone and requires a support library to be linked with it.  This
+support library is itself covered by the above license.
+
+
+Mbed TLS 3.6.7 (Apache-2.0 selected; upstream dual-license text follows)
+Mbed TLS files are provided under a dual [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)
+OR [GPL-2.0-or-later](https://spdx.org/licenses/GPL-2.0-or-later.html) license.
+This means that users may choose which of these licenses they take the code
+under.
+
+The full text of each of these licenses is given below.
+
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+
+===============================================================================
+
+
+                    GNU GENERAL PUBLIC LICENSE
+                       Version 2, June 1991
+
+ Copyright (C) 1989, 1991 Free Software Foundation, Inc.,
+ 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+                            Preamble
+
+  The licenses for most software are designed to take away your
+freedom to share and change it.  By contrast, the GNU General Public
+License is intended to guarantee your freedom to share and change free
+software--to make sure the software is free for all its users.  This
+General Public License applies to most of the Free Software
+Foundation's software and to any other program whose authors commit to
+using it.  (Some other Free Software Foundation software is covered by
+the GNU Lesser General Public License instead.)  You can apply it to
+your programs, too.
+
+  When we speak of free software, we are referring to freedom, not
+price.  Our General Public Licenses are designed to make sure that you
+have the freedom to distribute copies of free software (and charge for
+this service if you wish), that you receive source code or can get it
+if you want it, that you can change the software or use pieces of it
+in new free programs; and that you know you can do these things.
+
+  To protect your rights, we need to make restrictions that forbid
+anyone to deny you these rights or to ask you to surrender the rights.
+These restrictions translate to certain responsibilities for you if you
+distribute copies of the software, or if you modify it.
+
+  For example, if you distribute copies of such a program, whether
+gratis or for a fee, you must give the recipients all the rights that
+you have.  You must make sure that they, too, receive or can get the
+source code.  And you must show them these terms so they know their
+rights.
+
+  We protect your rights with two steps: (1) copyright the software, and
+(2) offer you this license which gives you legal permission to copy,
+distribute and/or modify the software.
+
+  Also, for each author's protection and ours, we want to make certain
+that everyone understands that there is no warranty for this free
+software.  If the software is modified by someone else and passed on, we
+want its recipients to know that what they have is not the original, so
+that any problems introduced by others will not reflect on the original
+authors' reputations.
+
+  Finally, any free program is threatened constantly by software
+patents.  We wish to avoid the danger that redistributors of a free
+program will individually obtain patent licenses, in effect making the
+program proprietary.  To prevent this, we have made it clear that any
+patent must be licensed for everyone's free use or not licensed at all.
+
+  The precise terms and conditions for copying, distribution and
+modification follow.
+
+                    GNU GENERAL PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. This License applies to any program or other work which contains
+a notice placed by the copyright holder saying it may be distributed
+under the terms of this General Public License.  The "Program", below,
+refers to any such program or work, and a "work based on the Program"
+means either the Program or any derivative work under copyright law:
+that is to say, a work containing the Program or a portion of it,
+either verbatim or with modifications and/or translated into another
+language.  (Hereinafter, translation is included without limitation in
+the term "modification".)  Each licensee is addressed as "you".
+
+Activities other than copying, distribution and modification are not
+covered by this License; they are outside its scope.  The act of
+running the Program is not restricted, and the output from the Program
+is covered only if its contents constitute a work based on the
+Program (independent of having been made by running the Program).
+Whether that is true depends on what the Program does.
+
+  1. You may copy and distribute verbatim copies of the Program's
+source code as you receive it, in any medium, provided that you
+conspicuously and appropriately publish on each copy an appropriate
+copyright notice and disclaimer of warranty; keep intact all the
+notices that refer to this License and to the absence of any warranty;
+and give any other recipients of the Program a copy of this License
+along with the Program.
+
+You may charge a fee for the physical act of transferring a copy, and
+you may at your option offer warranty protection in exchange for a fee.
+
+  2. You may modify your copy or copies of the Program or any portion
+of it, thus forming a work based on the Program, and copy and
+distribute such modifications or work under the terms of Section 1
+above, provided that you also meet all of these conditions:
+
+    a) You must cause the modified files to carry prominent notices
+    stating that you changed the files and the date of any change.
+
+    b) You must cause any work that you distribute or publish, that in
+    whole or in part contains or is derived from the Program or any
+    part thereof, to be licensed as a whole at no charge to all third
+    parties under the terms of this License.
+
+    c) If the modified program normally reads commands interactively
+    when run, you must cause it, when started running for such
+    interactive use in the most ordinary way, to print or display an
+    announcement including an appropriate copyright notice and a
+    notice that there is no warranty (or else, saying that you provide
+    a warranty) and that users may redistribute the program under
+    these conditions, and telling the user how to view a copy of this
+    License.  (Exception: if the Program itself is interactive but
+    does not normally print such an announcement, your work based on
+    the Program is not required to print an announcement.)
+
+These requirements apply to the modified work as a whole.  If
+identifiable sections of that work are not derived from the Program,
+and can be reasonably considered independent and separate works in
+themselves, then this License, and its terms, do not apply to those
+sections when you distribute them as separate works.  But when you
+distribute the same sections as part of a whole which is a work based
+on the Program, the distribution of the whole must be on the terms of
+this License, whose permissions for other licensees extend to the
+entire whole, and thus to each and every part regardless of who wrote it.
+
+Thus, it is not the intent of this section to claim rights or contest
+your rights to work written entirely by you; rather, the intent is to
+exercise the right to control the distribution of derivative or
+collective works based on the Program.
+
+In addition, mere aggregation of another work not based on the Program
+with the Program (or with a work based on the Program) on a volume of
+a storage or distribution medium does not bring the other work under
+the scope of this License.
+
+  3. You may copy and distribute the Program (or a work based on it,
+under Section 2) in object code or executable form under the terms of
+Sections 1 and 2 above provided that you also do one of the following:
+
+    a) Accompany it with the complete corresponding machine-readable
+    source code, which must be distributed under the terms of Sections
+    1 and 2 above on a medium customarily used for software interchange; or,
+
+    b) Accompany it with a written offer, valid for at least three
+    years, to give any third party, for a charge no more than your
+    cost of physically performing source distribution, a complete
+    machine-readable copy of the corresponding source code, to be
+    distributed under the terms of Sections 1 and 2 above on a medium
+    customarily used for software interchange; or,
+
+    c) Accompany it with the information you received as to the offer
+    to distribute corresponding source code.  (This alternative is
+    allowed only for noncommercial distribution and only if you
+    received the program in object code or executable form with such
+    an offer, in accord with Subsection b above.)
+
+The source code for a work means the preferred form of the work for
+making modifications to it.  For an executable work, complete source
+code means all the source code for all modules it contains, plus any
+associated interface definition files, plus the scripts used to
+control compilation and installation of the executable.  However, as a
+special exception, the source code distributed need not include
+anything that is normally distributed (in either source or binary
+form) with the major components (compiler, kernel, and so on) of the
+operating system on which the executable runs, unless that component
+itself accompanies the executable.
+
+If distribution of executable or object code is made by offering
+access to copy from a designated place, then offering equivalent
+access to copy the source code from the same place counts as
+distribution of the source code, even though third parties are not
+compelled to copy the source along with the object code.
+
+  4. You may not copy, modify, sublicense, or distribute the Program
+except as expressly provided under this License.  Any attempt
+otherwise to copy, modify, sublicense or distribute the Program is
+void, and will automatically terminate your rights under this License.
+However, parties who have received copies, or rights, from you under
+this License will not have their licenses terminated so long as such
+parties remain in full compliance.
+
+  5. You are not required to accept this License, since you have not
+signed it.  However, nothing else grants you permission to modify or
+distribute the Program or its derivative works.  These actions are
+prohibited by law if you do not accept this License.  Therefore, by
+modifying or distributing the Program (or any work based on the
+Program), you indicate your acceptance of this License to do so, and
+all its terms and conditions for copying, distributing or modifying
+the Program or works based on it.
+
+  6. Each time you redistribute the Program (or any work based on the
+Program), the recipient automatically receives a license from the
+original licensor to copy, distribute or modify the Program subject to
+these terms and conditions.  You may not impose any further
+restrictions on the recipients' exercise of the rights granted herein.
+You are not responsible for enforcing compliance by third parties to
+this License.
+
+  7. If, as a consequence of a court judgment or allegation of patent
+infringement or for any other reason (not limited to patent issues),
+conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot
+distribute so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you
+may not distribute the Program at all.  For example, if a patent
+license would not permit royalty-free redistribution of the Program by
+all those who receive copies directly or indirectly through you, then
+the only way you could satisfy both it and this License would be to
+refrain entirely from distribution of the Program.
+
+If any portion of this section is held invalid or unenforceable under
+any particular circumstance, the balance of the section is intended to
+apply and the section as a whole is intended to apply in other
+circumstances.
+
+It is not the purpose of this section to induce you to infringe any
+patents or other property right claims or to contest validity of any
+such claims; this section has the sole purpose of protecting the
+integrity of the free software distribution system, which is
+implemented by public license practices.  Many people have made
+generous contributions to the wide range of software distributed
+through that system in reliance on consistent application of that
+system; it is up to the author/donor to decide if he or she is willing
+to distribute software through any other system and a licensee cannot
+impose that choice.
+
+This section is intended to make thoroughly clear what is believed to
+be a consequence of the rest of this License.
+
+  8. If the distribution and/or use of the Program is restricted in
+certain countries either by patents or by copyrighted interfaces, the
+original copyright holder who places the Program under this License
+may add an explicit geographical distribution limitation excluding
+those countries, so that distribution is permitted only in or among
+countries not thus excluded.  In such case, this License incorporates
+the limitation as if written in the body of this License.
+
+  9. The Free Software Foundation may publish revised and/or new versions
+of the General Public License from time to time.  Such new versions will
+be similar in spirit to the present version, but may differ in detail to
+address new problems or concerns.
+
+Each version is given a distinguishing version number.  If the Program
+specifies a version number of this License which applies to it and "any
+later version", you have the option of following the terms and conditions
+either of that version or of any later version published by the Free
+Software Foundation.  If the Program does not specify a version number of
+this License, you may choose any version ever published by the Free Software
+Foundation.
+
+  10. If you wish to incorporate parts of the Program into other free
+programs whose distribution conditions are different, write to the author
+to ask for permission.  For software which is copyrighted by the Free
+Software Foundation, write to the Free Software Foundation; we sometimes
+make exceptions for this.  Our decision will be guided by the two goals
+of preserving the free status of all derivatives of our free software and
+of promoting the sharing and reuse of software generally.
+
+                            NO WARRANTY
+
+  11. BECAUSE THE PROGRAM IS LICENSED FREE OF CHARGE, THERE IS NO WARRANTY
+FOR THE PROGRAM, TO THE EXTENT PERMITTED BY APPLICABLE LAW.  EXCEPT WHEN
+OTHERWISE STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR OTHER PARTIES
+PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED
+OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.  THE ENTIRE RISK AS
+TO THE QUALITY AND PERFORMANCE OF THE PROGRAM IS WITH YOU.  SHOULD THE
+PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF ALL NECESSARY SERVICING,
+REPAIR OR CORRECTION.
+
+  12. IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING
+WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MAY MODIFY AND/OR
+REDISTRIBUTE THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES,
+INCLUDING ANY GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING
+OUT OF THE USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED
+TO LOSS OF DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY
+YOU OR THIRD PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER
+PROGRAMS), EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGES.
+
+                     END OF TERMS AND CONDITIONS
+
+            How to Apply These Terms to Your New Programs
+
+  If you develop a new program, and you want it to be of the greatest
+possible use to the public, the best way to achieve this is to make it
+free software which everyone can redistribute and change under these terms.
+
+  To do so, attach the following notices to the program.  It is safest
+to attach them to the start of each source file to most effectively
+convey the exclusion of warranty; and each file should have at least
+the "copyright" line and a pointer to where the full notice is found.
+
+    <one line to give the program's name and a brief idea of what it does.>
+    Copyright (C) <year>  <name of author>
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with this program; if not, write to the Free Software Foundation, Inc.,
+    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Also add information on how to contact you by electronic and paper mail.
+
+If the program is interactive, make it output a short notice like this
+when it starts in an interactive mode:
+
+    Gnomovision version 69, Copyright (C) year name of author
+    Gnomovision comes with ABSOLUTELY NO WARRANTY; for details type `show w'.
+    This is free software, and you are welcome to redistribute it
+    under certain conditions; type `show c' for details.
+
+The hypothetical commands `show w' and `show c' should show the appropriate
+parts of the General Public License.  Of course, the commands you use may
+be called something other than `show w' and `show c'; they could even be
+mouse-clicks or menu items--whatever suits your program.
+
+You should also get your employer (if you work as a programmer) or your
+school, if any, to sign a "copyright disclaimer" for the program, if
+necessary.  Here is a sample; alter the names:
+
+  Yoyodyne, Inc., hereby disclaims all copyright interest in the program
+  `Gnomovision' (which makes passes at compilers) written by James Hacker.
+
+  <signature of Ty Coon>, 1 April 1989
+  Ty Coon, President of Vice
+
+This General Public License does not permit incorporating your program into
+proprietary programs.  If your program is a subroutine library, you may
+consider it more useful to permit linking proprietary applications with the
+library.  If this is what you want to do, use the GNU Lesser General
+Public License instead of this License.
+
+
+libuv (MIT)
+/* Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to
+ * deal in the Software without restriction, including without limitation the
+ * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+ * sell copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
+Compress API: prepared static zlib 1.3.2 (zlib license)
+/* zlib.h -- interface of the 'zlib' general purpose compression library
+  version 1.3.2, February 17th, 2026
+
+  Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
+
+
+  The data format used by the zlib library is described by RFCs (Request for
+  Comments) 1950 to 1952 at https://datatracker.ietf.org/doc/html/rfc1950
+  (zlib format), rfc1951 (deflate format) and rfc1952 (gzip format).
+*/
+
+
+openh264: LICENSE
+Copyright (c) 2013, Cisco Systems
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+ffmpeg: LICENSE
+# License
+
+Most files in FFmpeg are under the GNU Lesser General Public License version 2.1
+or later (LGPL v2.1+). Read the file `COPYING.LGPLv2.1` for details. Some other
+files have MIT/X11/BSD-style licenses. In combination the LGPL v2.1+ applies to
+FFmpeg.
+
+Some optional parts of FFmpeg are licensed under the GNU General Public License
+version 2 or later (GPL v2+). See the file `COPYING.GPLv2` for details. None of
+these parts are used by default, you have to explicitly pass `--enable-gpl` to
+configure to activate them. In this case, FFmpeg's license changes to GPL v2+.
+
+Specifically, the GPL parts of FFmpeg are:
+
+- libpostproc
+- optional x86 optimization in the files
+    - `libavcodec/x86/flac_dsp_gpl.asm`
+    - `libavcodec/x86/idct_mmx.c`
+    - `libavfilter/x86/vf_removegrain.asm`
+- the following building and testing tools
+    - `compat/solaris/make_sunver.pl`
+    - `doc/t2h.pm`
+    - `doc/texi2pod.pl`
+    - `libswresample/tests/swresample.c`
+    - `tests/checkasm/*`
+    - `tests/tiny_ssim.c`
+- the following filters in libavfilter:
+    - `signature_lookup.c`
+    - `vf_blackframe.c`
+    - `vf_boxblur.c`
+    - `vf_colormatrix.c`
+    - `vf_cover_rect.c`
+    - `vf_cropdetect.c`
+    - `vf_delogo.c`
+    - `vf_eq.c`
+    - `vf_find_rect.c`
+    - `vf_fspp.c`
+    - `vf_histeq.c`
+    - `vf_hqdn3d.c`
+    - `vf_kerndeint.c`
+    - `vf_lensfun.c` (GPL version 3 or later)
+    - `vf_mcdeint.c`
+    - `vf_mpdecimate.c`
+    - `vf_nnedi.c`
+    - `vf_owdenoise.c`
+    - `vf_perspective.c`
+    - `vf_phase.c`
+    - `vf_pp.c`
+    - `vf_pp7.c`
+    - `vf_pullup.c`
+    - `vf_repeatfields.c`
+    - `vf_sab.c`
+    - `vf_signature.c`
+    - `vf_smartblur.c`
+    - `vf_spp.c`
+    - `vf_stereo3d.c`
+    - `vf_super2xsai.c`
+    - `vf_tinterlace.c`
+    - `vf_uspp.c`
+    - `vf_vaguedenoiser.c`
+    - `vsrc_mptestsrc.c`
+
+Should you, for whatever reason, prefer to use version 3 of the (L)GPL, then
+the configure parameter `--enable-version3` will activate this licensing option
+for you. Read the file `COPYING.LGPLv3` or, if you have enabled GPL parts,
+`COPYING.GPLv3` to learn the exact legal terms that apply in this case.
+
+There are a handful of files under other licensing terms, namely:
+
+* The files `libavcodec/jfdctfst.c`, `libavcodec/jfdctint_template.c` and
+  `libavcodec/jrevdct.c` are taken from libjpeg, see the top of the files for
+  licensing details. Specifically note that you must credit the IJG in the
+  documentation accompanying your program if you only distribute executables.
+  You must also indicate any changes including additions and deletions to
+  those three files in the documentation.
+* `tests/reference.pnm` is under the expat license.
+
+
+## External libraries
+
+FFmpeg can be combined with a number of external libraries, which sometimes
+affect the licensing of binaries resulting from the combination.
+
+### Compatible libraries
+
+The following libraries are under GPL version 2:
+- avisynth
+- frei0r
+- libcdio
+- libdavs2
+- librubberband
+- libvidstab
+- libx264
+- libx265
+- libxavs
+- libxavs2
+- libxvid
+
+When combining them with FFmpeg, FFmpeg needs to be licensed as GPL as well by
+passing `--enable-gpl` to configure.
+
+The following libraries are under LGPL version 3:
+- gmp
+- libaribb24
+- liblensfun
+
+When combining them with FFmpeg, use the configure option `--enable-version3` to
+upgrade FFmpeg to the LGPL v3.
+
+The VMAF, mbedTLS, RK MPI, OpenCORE and VisualOn libraries are under the Apache License
+2.0. That license is incompatible with the LGPL v2.1 and the GPL v2, but not with
+version 3 of those licenses. So to combine these libraries with FFmpeg, the
+license version needs to be upgraded by passing `--enable-version3` to configure.
+
+The smbclient library is under the GPL v3, to combine it with FFmpeg,
+the options `--enable-gpl` and `--enable-version3` have to be passed to
+configure to upgrade FFmpeg to the GPL v3.
+
+### Incompatible libraries
+
+There are certain libraries you can combine with FFmpeg whose licenses are not
+compatible with the GPL and/or the LGPL. If you wish to enable these
+libraries, even in circumstances that their license may be incompatible, pass
+`--enable-nonfree` to configure. This will cause the resulting binary to be
+unredistributable.
+
+The Fraunhofer FDK AAC and OpenSSL libraries are under licenses which are
+incompatible with the GPLv2 and v3. To the best of our knowledge, they are
+compatible with the LGPL.
+
+
+                  GNU LESSER GENERAL PUBLIC LICENSE
+                       Version 2.1, February 1999
+
+ Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+ 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+[This is the first released version of the Lesser GPL.  It also counts
+ as the successor of the GNU Library Public License, version 2, hence
+ the version number 2.1.]
+
+                            Preamble
+
+  The licenses for most software are designed to take away your
+freedom to share and change it.  By contrast, the GNU General Public
+Licenses are intended to guarantee your freedom to share and change
+free software--to make sure the software is free for all its users.
+
+  This license, the Lesser General Public License, applies to some
+specially designated software packages--typically libraries--of the
+Free Software Foundation and other authors who decide to use it.  You
+can use it too, but we suggest you first think carefully about whether
+this license or the ordinary General Public License is the better
+strategy to use in any particular case, based on the explanations below.
+
+  When we speak of free software, we are referring to freedom of use,
+not price.  Our General Public Licenses are designed to make sure that
+you have the freedom to distribute copies of free software (and charge
+for this service if you wish); that you receive source code or can get
+it if you want it; that you can change the software and use pieces of
+it in new free programs; and that you are informed that you can do
+these things.
+
+  To protect your rights, we need to make restrictions that forbid
+distributors to deny you these rights or to ask you to surrender these
+rights.  These restrictions translate to certain responsibilities for
+you if you distribute copies of the library or if you modify it.
+
+  For example, if you distribute copies of the library, whether gratis
+or for a fee, you must give the recipients all the rights that we gave
+you.  You must make sure that they, too, receive or can get the source
+code.  If you link other code with the library, you must provide
+complete object files to the recipients, so that they can relink them
+with the library after making changes to the library and recompiling
+it.  And you must show them these terms so they know their rights.
+
+  We protect your rights with a two-step method: (1) we copyright the
+library, and (2) we offer you this license, which gives you legal
+permission to copy, distribute and/or modify the library.
+
+  To protect each distributor, we want to make it very clear that
+there is no warranty for the free library.  Also, if the library is
+modified by someone else and passed on, the recipients should know
+that what they have is not the original version, so that the original
+author's reputation will not be affected by problems that might be
+introduced by others.
+
+  Finally, software patents pose a constant threat to the existence of
+any free program.  We wish to make sure that a company cannot
+effectively restrict the users of a free program by obtaining a
+restrictive license from a patent holder.  Therefore, we insist that
+any patent license obtained for a version of the library must be
+consistent with the full freedom of use specified in this license.
+
+  Most GNU software, including some libraries, is covered by the
+ordinary GNU General Public License.  This license, the GNU Lesser
+General Public License, applies to certain designated libraries, and
+is quite different from the ordinary General Public License.  We use
+this license for certain libraries in order to permit linking those
+libraries into non-free programs.
+
+  When a program is linked with a library, whether statically or using
+a shared library, the combination of the two is legally speaking a
+combined work, a derivative of the original library.  The ordinary
+General Public License therefore permits such linking only if the
+entire combination fits its criteria of freedom.  The Lesser General
+Public License permits more lax criteria for linking other code with
+the library.
+
+  We call this license the "Lesser" General Public License because it
+does Less to protect the user's freedom than the ordinary General
+Public License.  It also provides other free software developers Less
+of an advantage over competing non-free programs.  These disadvantages
+are the reason we use the ordinary General Public License for many
+libraries.  However, the Lesser license provides advantages in certain
+special circumstances.
+
+  For example, on rare occasions, there may be a special need to
+encourage the widest possible use of a certain library, so that it becomes
+a de-facto standard.  To achieve this, non-free programs must be
+allowed to use the library.  A more frequent case is that a free
+library does the same job as widely used non-free libraries.  In this
+case, there is little to gain by limiting the free library to free
+software only, so we use the Lesser General Public License.
+
+  In other cases, permission to use a particular library in non-free
+programs enables a greater number of people to use a large body of
+free software.  For example, permission to use the GNU C Library in
+non-free programs enables many more people to use the whole GNU
+operating system, as well as its variant, the GNU/Linux operating
+system.
+
+  Although the Lesser General Public License is Less protective of the
+users' freedom, it does ensure that the user of a program that is
+linked with the Library has the freedom and the wherewithal to run
+that program using a modified version of the Library.
+
+  The precise terms and conditions for copying, distribution and
+modification follow.  Pay close attention to the difference between a
+"work based on the library" and a "work that uses the library".  The
+former contains code derived from the library, whereas the latter must
+be combined with the library in order to run.
+
+                  GNU LESSER GENERAL PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. This License Agreement applies to any software library or other
+program which contains a notice placed by the copyright holder or
+other authorized party saying it may be distributed under the terms of
+this Lesser General Public License (also called "this License").
+Each licensee is addressed as "you".
+
+  A "library" means a collection of software functions and/or data
+prepared so as to be conveniently linked with application programs
+(which use some of those functions and data) to form executables.
+
+  The "Library", below, refers to any such software library or work
+which has been distributed under these terms.  A "work based on the
+Library" means either the Library or any derivative work under
+copyright law: that is to say, a work containing the Library or a
+portion of it, either verbatim or with modifications and/or translated
+straightforwardly into another language.  (Hereinafter, translation is
+included without limitation in the term "modification".)
+
+  "Source code" for a work means the preferred form of the work for
+making modifications to it.  For a library, complete source code means
+all the source code for all modules it contains, plus any associated
+interface definition files, plus the scripts used to control compilation
+and installation of the library.
+
+  Activities other than copying, distribution and modification are not
+covered by this License; they are outside its scope.  The act of
+running a program using the Library is not restricted, and output from
+such a program is covered only if its contents constitute a work based
+on the Library (independent of the use of the Library in a tool for
+writing it).  Whether that is true depends on what the Library does
+and what the program that uses the Library does.
+
+  1. You may copy and distribute verbatim copies of the Library's
+complete source code as you receive it, in any medium, provided that
+you conspicuously and appropriately publish on each copy an
+appropriate copyright notice and disclaimer of warranty; keep intact
+all the notices that refer to this License and to the absence of any
+warranty; and distribute a copy of this License along with the
+Library.
+
+  You may charge a fee for the physical act of transferring a copy,
+and you may at your option offer warranty protection in exchange for a
+fee.
+
+  2. You may modify your copy or copies of the Library or any portion
+of it, thus forming a work based on the Library, and copy and
+distribute such modifications or work under the terms of Section 1
+above, provided that you also meet all of these conditions:
+
+    a) The modified work must itself be a software library.
+
+    b) You must cause the files modified to carry prominent notices
+    stating that you changed the files and the date of any change.
+
+    c) You must cause the whole of the work to be licensed at no
+    charge to all third parties under the terms of this License.
+
+    d) If a facility in the modified Library refers to a function or a
+    table of data to be supplied by an application program that uses
+    the facility, other than as an argument passed when the facility
+    is invoked, then you must make a good faith effort to ensure that,
+    in the event an application does not supply such function or
+    table, the facility still operates, and performs whatever part of
+    its purpose remains meaningful.
+
+    (For example, a function in a library to compute square roots has
+    a purpose that is entirely well-defined independent of the
+    application.  Therefore, Subsection 2d requires that any
+    application-supplied function or table used by this function must
+    be optional: if the application does not supply it, the square
+    root function must still compute square roots.)
+
+These requirements apply to the modified work as a whole.  If
+identifiable sections of that work are not derived from the Library,
+and can be reasonably considered independent and separate works in
+themselves, then this License, and its terms, do not apply to those
+sections when you distribute them as separate works.  But when you
+distribute the same sections as part of a whole which is a work based
+on the Library, the distribution of the whole must be on the terms of
+this License, whose permissions for other licensees extend to the
+entire whole, and thus to each and every part regardless of who wrote
+it.
+
+Thus, it is not the intent of this section to claim rights or contest
+your rights to work written entirely by you; rather, the intent is to
+exercise the right to control the distribution of derivative or
+collective works based on the Library.
+
+In addition, mere aggregation of another work not based on the Library
+with the Library (or with a work based on the Library) on a volume of
+a storage or distribution medium does not bring the other work under
+the scope of this License.
+
+  3. You may opt to apply the terms of the ordinary GNU General Public
+License instead of this License to a given copy of the Library.  To do
+this, you must alter all the notices that refer to this License, so
+that they refer to the ordinary GNU General Public License, version 2,
+instead of to this License.  (If a newer version than version 2 of the
+ordinary GNU General Public License has appeared, then you can specify
+that version instead if you wish.)  Do not make any other change in
+these notices.
+
+  Once this change is made in a given copy, it is irreversible for
+that copy, so the ordinary GNU General Public License applies to all
+subsequent copies and derivative works made from that copy.
+
+  This option is useful when you wish to copy part of the code of
+the Library into a program that is not a library.
+
+  4. You may copy and distribute the Library (or a portion or
+derivative of it, under Section 2) in object code or executable form
+under the terms of Sections 1 and 2 above provided that you accompany
+it with the complete corresponding machine-readable source code, which
+must be distributed under the terms of Sections 1 and 2 above on a
+medium customarily used for software interchange.
+
+  If distribution of object code is made by offering access to copy
+from a designated place, then offering equivalent access to copy the
+source code from the same place satisfies the requirement to
+distribute the source code, even though third parties are not
+compelled to copy the source along with the object code.
+
+  5. A program that contains no derivative of any portion of the
+Library, but is designed to work with the Library by being compiled or
+linked with it, is called a "work that uses the Library".  Such a
+work, in isolation, is not a derivative work of the Library, and
+therefore falls outside the scope of this License.
+
+  However, linking a "work that uses the Library" with the Library
+creates an executable that is a derivative of the Library (because it
+contains portions of the Library), rather than a "work that uses the
+library".  The executable is therefore covered by this License.
+Section 6 states terms for distribution of such executables.
+
+  When a "work that uses the Library" uses material from a header file
+that is part of the Library, the object code for the work may be a
+derivative work of the Library even though the source code is not.
+Whether this is true is especially significant if the work can be
+linked without the Library, or if the work is itself a library.  The
+threshold for this to be true is not precisely defined by law.
+
+  If such an object file uses only numerical parameters, data
+structure layouts and accessors, and small macros and small inline
+functions (ten lines or less in length), then the use of the object
+file is unrestricted, regardless of whether it is legally a derivative
+work.  (Executables containing this object code plus portions of the
+Library will still fall under Section 6.)
+
+  Otherwise, if the work is a derivative of the Library, you may
+distribute the object code for the work under the terms of Section 6.
+Any executables containing that work also fall under Section 6,
+whether or not they are linked directly with the Library itself.
+
+  6. As an exception to the Sections above, you may also combine or
+link a "work that uses the Library" with the Library to produce a
+work containing portions of the Library, and distribute that work
+under terms of your choice, provided that the terms permit
+modification of the work for the customer's own use and reverse
+engineering for debugging such modifications.
+
+  You must give prominent notice with each copy of the work that the
+Library is used in it and that the Library and its use are covered by
+this License.  You must supply a copy of this License.  If the work
+during execution displays copyright notices, you must include the
+copyright notice for the Library among them, as well as a reference
+directing the user to the copy of this License.  Also, you must do one
+of these things:
+
+    a) Accompany the work with the complete corresponding
+    machine-readable source code for the Library including whatever
+    changes were used in the work (which must be distributed under
+    Sections 1 and 2 above); and, if the work is an executable linked
+    with the Library, with the complete machine-readable "work that
+    uses the Library", as object code and/or source code, so that the
+    user can modify the Library and then relink to produce a modified
+    executable containing the modified Library.  (It is understood
+    that the user who changes the contents of definitions files in the
+    Library will not necessarily be able to recompile the application
+    to use the modified definitions.)
+
+    b) Use a suitable shared library mechanism for linking with the
+    Library.  A suitable mechanism is one that (1) uses at run time a
+    copy of the library already present on the user's computer system,
+    rather than copying library functions into the executable, and (2)
+    will operate properly with a modified version of the library, if
+    the user installs one, as long as the modified version is
+    interface-compatible with the version that the work was made with.
+
+    c) Accompany the work with a written offer, valid for at
+    least three years, to give the same user the materials
+    specified in Subsection 6a, above, for a charge no more
+    than the cost of performing this distribution.
+
+    d) If distribution of the work is made by offering access to copy
+    from a designated place, offer equivalent access to copy the above
+    specified materials from the same place.
+
+    e) Verify that the user has already received a copy of these
+    materials or that you have already sent this user a copy.
+
+  For an executable, the required form of the "work that uses the
+Library" must include any data and utility programs needed for
+reproducing the executable from it.  However, as a special exception,
+the materials to be distributed need not include anything that is
+normally distributed (in either source or binary form) with the major
+components (compiler, kernel, and so on) of the operating system on
+which the executable runs, unless that component itself accompanies
+the executable.
+
+  It may happen that this requirement contradicts the license
+restrictions of other proprietary libraries that do not normally
+accompany the operating system.  Such a contradiction means you cannot
+use both them and the Library together in an executable that you
+distribute.
+
+  7. You may place library facilities that are a work based on the
+Library side-by-side in a single library together with other library
+facilities not covered by this License, and distribute such a combined
+library, provided that the separate distribution of the work based on
+the Library and of the other library facilities is otherwise
+permitted, and provided that you do these two things:
+
+    a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities.  This must be distributed under the terms of the
+    Sections above.
+
+    b) Give prominent notice with the combined library of the fact
+    that part of it is a work based on the Library, and explaining
+    where to find the accompanying uncombined form of the same work.
+
+  8. You may not copy, modify, sublicense, link with, or distribute
+the Library except as expressly provided under this License.  Any
+attempt otherwise to copy, modify, sublicense, link with, or
+distribute the Library is void, and will automatically terminate your
+rights under this License.  However, parties who have received copies,
+or rights, from you under this License will not have their licenses
+terminated so long as such parties remain in full compliance.
+
+  9. You are not required to accept this License, since you have not
+signed it.  However, nothing else grants you permission to modify or
+distribute the Library or its derivative works.  These actions are
+prohibited by law if you do not accept this License.  Therefore, by
+modifying or distributing the Library (or any work based on the
+Library), you indicate your acceptance of this License to do so, and
+all its terms and conditions for copying, distributing or modifying
+the Library or works based on it.
+
+  10. Each time you redistribute the Library (or any work based on the
+Library), the recipient automatically receives a license from the
+original licensor to copy, distribute, link with or modify the Library
+subject to these terms and conditions.  You may not impose any further
+restrictions on the recipients' exercise of the rights granted herein.
+You are not responsible for enforcing compliance by third parties with
+this License.
+
+  11. If, as a consequence of a court judgment or allegation of patent
+infringement or for any other reason (not limited to patent issues),
+conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot
+distribute so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you
+may not distribute the Library at all.  For example, if a patent
+license would not permit royalty-free redistribution of the Library by
+all those who receive copies directly or indirectly through you, then
+the only way you could satisfy both it and this License would be to
+refrain entirely from distribution of the Library.
+
+If any portion of this section is held invalid or unenforceable under any
+particular circumstance, the balance of the section is intended to apply,
+and the section as a whole is intended to apply in other circumstances.
+
+It is not the purpose of this section to induce you to infringe any
+patents or other property right claims or to contest validity of any
+such claims; this section has the sole purpose of protecting the
+integrity of the free software distribution system which is
+implemented by public license practices.  Many people have made
+generous contributions to the wide range of software distributed
+through that system in reliance on consistent application of that
+system; it is up to the author/donor to decide if he or she is willing
+to distribute software through any other system and a licensee cannot
+impose that choice.
+
+This section is intended to make thoroughly clear what is believed to
+be a consequence of the rest of this License.
+
+  12. If the distribution and/or use of the Library is restricted in
+certain countries either by patents or by copyrighted interfaces, the
+original copyright holder who places the Library under this License may add
+an explicit geographical distribution limitation excluding those countries,
+so that distribution is permitted only in or among countries not thus
+excluded.  In such case, this License incorporates the limitation as if
+written in the body of this License.
+
+  13. The Free Software Foundation may publish revised and/or new
+versions of the Lesser General Public License from time to time.
+Such new versions will be similar in spirit to the present version,
+but may differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number.  If the Library
+specifies a version number of this License which applies to it and
+"any later version", you have the option of following the terms and
+conditions either of that version or of any later version published by
+the Free Software Foundation.  If the Library does not specify a
+license version number, you may choose any version ever published by
+the Free Software Foundation.
+
+  14. If you wish to incorporate parts of the Library into other free
+programs whose distribution conditions are incompatible with these,
+write to the author to ask for permission.  For software which is
+copyrighted by the Free Software Foundation, write to the Free
+Software Foundation; we sometimes make exceptions for this.  Our
+decision will be guided by the two goals of preserving the free status
+of all derivatives of our free software and of promoting the sharing
+and reuse of software generally.
+
+                            NO WARRANTY
+
+  15. BECAUSE THE LIBRARY IS LICENSED FREE OF CHARGE, THERE IS NO
+WARRANTY FOR THE LIBRARY, TO THE EXTENT PERMITTED BY APPLICABLE LAW.
+EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR
+OTHER PARTIES PROVIDE THE LIBRARY "AS IS" WITHOUT WARRANTY OF ANY
+KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE
+LIBRARY IS WITH YOU.  SHOULD THE LIBRARY PROVE DEFECTIVE, YOU ASSUME
+THE COST OF ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
+
+  16. IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN
+WRITING WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MAY MODIFY
+AND/OR REDISTRIBUTE THE LIBRARY AS PERMITTED ABOVE, BE LIABLE TO YOU
+FOR DAMAGES, INCLUDING ANY GENERAL, SPECIAL, INCIDENTAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OR INABILITY TO USE THE
+LIBRARY (INCLUDING BUT NOT LIMITED TO LOSS OF DATA OR DATA BEING
+RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD PARTIES OR A
+FAILURE OF THE LIBRARY TO OPERATE WITH ANY OTHER SOFTWARE), EVEN IF
+SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGES.
+
+                     END OF TERMS AND CONDITIONS
+
+           How to Apply These Terms to Your New Libraries
+
+  If you develop a new library, and you want it to be of the greatest
+possible use to the public, we recommend making it free software that
+everyone can redistribute and change.  You can do so by permitting
+redistribution under these terms (or, alternatively, under the terms of the
+ordinary General Public License).
+
+  To apply these terms, attach the following notices to the library.  It is
+safest to attach them to the start of each source file to most effectively
+convey the exclusion of warranty; and each file should have at least the
+"copyright" line and a pointer to where the full notice is found.
+
+    <one line to give the library's name and a brief idea of what it does.>
+    Copyright (C) <year>  <name of author>
+
+    This library is free software; you can redistribute it and/or
+    modify it under the terms of the GNU Lesser General Public
+    License as published by the Free Software Foundation; either
+    version 2.1 of the License, or (at your option) any later version.
+
+    This library is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+    Lesser General Public License for more details.
+
+    You should have received a copy of the GNU Lesser General Public
+    License along with this library; if not, write to the Free Software
+    Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+
+Also add information on how to contact you by electronic and paper mail.
+
+You should also get your employer (if you work as a programmer) or your
+school, if any, to sign a "copyright disclaimer" for the library, if
+necessary.  Here is a sample; alter the names:
+
+  Yoyodyne, Inc., hereby disclaims all copyright interest in the
+  library `Frob' (a library for tweaking knobs) written by James Random Hacker.
+
+  <signature of Ty Coon>, 1 April 1990
+  Ty Coon, President of Vice
+
+That's all there is to it!
