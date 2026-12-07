@@ -39,7 +39,7 @@ find_tools()
     tools_dir=${PDFREADER_TOOLS_DIR:-}
     if [ -z "$tools_dir" ]; then
         for candidate in "$base/../../tools" "$base/../tools" "$base/../../../tools" "${XUEYELINGSHUANG:-}/tools"; do
-            if [ -s "$candidate/PdfReader/network-third-party.txt" ]; then
+            if [ -s "$candidate/pdfium/LICENSE" ]; then
                 tools_dir=$candidate
                 break
             fi
@@ -47,7 +47,7 @@ find_tools()
     fi
     [ -n "$tools_dir" ] || fail 'Set PDFREADER_TOOLS_DIR to the repository tools directory'
     tools_dir=$(CDPATH= cd -- "$tools_dir" && pwd -P) || fail 'Invalid PDFREADER_TOOLS_DIR'
-    require_file "$tools_dir/PdfReader/network-third-party.txt"
+    require_file "$tools_dir/pdfium/LICENSE"
 }
 
 copy_resources()
@@ -55,11 +55,11 @@ copy_resources()
     require_file "$base/res/PdfReader.png"
     mkdir -p "$1/res" || fail 'Cannot prepare resources'
     cp -pR "$base/res/." "$1/res/" || fail 'Cannot copy resources'
-    cp -p "$tools_dir/PdfReader/network-third-party.txt" "$1/" || fail 'Cannot copy network notices'
     for vendor in protobuf-3.3.0 mbedtls zstandard pdfium; do
         mkdir -p "$1/licenses/$vendor" || fail 'Cannot prepare license directory'
         cp -p "$tools_dir/$vendor/LICENSE" "$1/licenses/$vendor/" || fail "Cannot copy $vendor license"
     done
+    cp -p "$tools_dir/mbedtls/NOTICE.txt" "$1/licenses/mbedtls/" || fail 'Cannot copy Mbed TLS notice'
     mkdir -p "$1/licenses/pdfium/upstream" "$1/licenses/Qt-5.5.1" || fail 'Cannot prepare upstream license directories'
     cp -pR "$tools_dir/pdfium/licenses/." "$1/licenses/pdfium/upstream/" || fail 'Cannot copy upstream PDFium notices'
     cp -pR "$tools_dir/平台库/Qt5.5.1/licenses/." "$1/licenses/Qt-5.5.1/" || fail 'Cannot copy Qt notices'

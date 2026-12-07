@@ -36,18 +36,18 @@
 #ifndef ToolsDir
   #define ToolsDir GetEnv("SPLITVIEWER_TOOLS_DIR")
   #if ToolsDir == ""
-    #if FileExists(SourcePath + "\..\..\tools\network-third-party.txt")
+    #if FileExists(SourcePath + "\..\..\tools\protobuf-3.3.0\LICENSE")
       #define ToolsDir SourcePath + "\..\..\tools"
-    #elif FileExists(SourcePath + "\..\tools\network-third-party.txt")
+    #elif FileExists(SourcePath + "\..\tools\protobuf-3.3.0\LICENSE")
       #define ToolsDir SourcePath + "\..\tools"
-    #elif FileExists(SourcePath + "\..\..\..\tools\network-third-party.txt")
+    #elif FileExists(SourcePath + "\..\..\..\tools\protobuf-3.3.0\LICENSE")
       #define ToolsDir SourcePath + "\..\..\..\tools"
     #else
       #define ToolsDir GetEnv("XUEYELINGSHUANG") + "\tools"
     #endif
   #endif
 #endif
-#if !FileExists(ToolsDir + "\network-third-party.txt")
+#if !FileExists(ToolsDir + "\protobuf-3.3.0\LICENSE")
   #error Set SPLITVIEWER_TOOLS_DIR or pass /DToolsDir=<repository tools directory>.
 #endif
 #ifndef InstallerOutputDir
@@ -110,7 +110,6 @@ Source: "{#ProductDir}\CorrespondParam.dll"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#ProductDir}\ProtoMessageManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\Variant.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; NetClientManager is deployed separately in the shared sibling directory.
-Source: "{#ToolsDir}\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\SplitViewerCore.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CStringManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CSystem.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -161,10 +160,14 @@ Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\harfbuzz\COPYING"; DestDir: "{ap
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\harfbuzz-ng\COPYING"; DestDir: "{app}\licenses\Qt\harfbuzz-ng"; Flags: ignoreversion
 Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
 Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
+Source: "{#ToolsDir}\mbedtls\NOTICE.txt"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
 Source: "{#ToolsDir}\libuv\LICENSE"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
 Source: "{#ToolsDir}\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignoreversion
 Source: "{#ToolsDir}\zstandard\LICENSE"; DestDir: "{app}\licenses\zstandard"; Flags: ignoreversion
 Source: "{#ToolsDir}\libuv\LICENSE-extra"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\network-third-party.txt"
 
 [INI]
 Filename: "{app}\qt.conf"; Section: "Paths"; Key: "Plugins"; String: "plugins"; Flags: uninsdeleteentry uninsdeletesectionifempty

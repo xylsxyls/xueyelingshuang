@@ -17,7 +17,7 @@
 #ifndef ToolsDir
   #define ToolsDir GetEnv("LUMAPLAYER_TOOLS")
   #if ToolsDir == ""
-    #if FileExists(ProductDir + "\..\tools\network-third-party.txt")
+    #if FileExists(ProductDir + "\..\tools\protobuf-3.3.0\LICENSE")
       #define ToolsDir ProductDir + "\..\tools"
     #else
       #define ToolsDir ProductDir + "\..\..\tools"
@@ -163,7 +163,14 @@ Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\zlib\README"; DestDir: "{app}\li
 Source: "{#ToolsDir}\soundtouch-2.4.1\LICENSE"; DestDir: "{app}\licenses"; DestName: "SoundTouch-LICENSE.txt"; Flags: ignoreversion
 Source: "{#ToolsDir}\karaoke\models\UVR-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\karaoke\licenses\第三方使用说明.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#ToolsDir}\network-third-party.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
+Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
+Source: "{#ToolsDir}\mbedtls\NOTICE.txt"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
+Source: "{#ToolsDir}\libuv\LICENSE"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
+Source: "{#ToolsDir}\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignoreversion
+Source: "{#ToolsDir}\zstandard\LICENSE"; DestDir: "{app}\licenses\zstandard"; Flags: ignoreversion
+Source: "{#ToolsDir}\openh264\LICENSE"; DestDir: "{app}\licenses\openh264"; Flags: ignoreversion
+Source: "{#ToolsDir}\libuv\LICENSE-extra"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
 
 Source: "{#QtDir}\bin\Qt5Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#QtDir}\bin\Qt5Gui.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -205,6 +212,7 @@ Type: files; Name: "{app}\karaoke\licenses\SoundTouch-LICENSE.txt"
 Type: files; Name: "{app}\karaoke\licenses\UVR-MIT.txt"
 Type: files; Name: "{app}\karaoke\licenses\第三方使用说明.txt"
 Type: files; Name: "{app}\network-third-party.txt"
+Type: files; Name: "{app}\licenses\network-third-party.txt"
 Type: dirifempty; Name: "{app}\karaoke\licenses"
 Type: dirifempty; Name: "{app}\karaoke"
 

@@ -151,14 +151,14 @@ find_tools()
         case "$host" in MINGW*|MSYS*|CYGWIN*) tools=$(cygpath -u "$tools") ;; esac
     else
         for relative in ../tools ../../tools; do
-            if [ -s "$base/$relative/network-third-party.txt" ]; then
+            if [ -s "$base/$relative/protobuf-3.3.0/LICENSE" ]; then
                 tools="$base/$relative"
                 break
             fi
         done
     fi
     [ -n "$tools" ] || fail 'Set LUMAPLAYER_TOOLS to the repository tools directory'
-    require_file "$tools/network-third-party.txt"
+    require_file "$tools/protobuf-3.3.0/LICENSE"
 }
 
 copy_resources()
@@ -188,7 +188,11 @@ copy_resources()
     copy_file "$tools/soundtouch-2.4.1/LICENSE" "$destination/licenses/SoundTouch-LICENSE.txt"
     copy_file "$tools/karaoke/models/UVR-MIT.txt" "$destination/licenses/UVR-MIT.txt"
     copy_file "$tools/karaoke/licenses/第三方使用说明.txt" "$destination/licenses/第三方使用说明.txt"
-    copy_file "$tools/network-third-party.txt" "$destination/licenses/network-third-party.txt"
+    for vendor in protobuf-3.3.0 mbedtls libuv zlib zstandard openh264; do
+        copy_file "$tools/$vendor/LICENSE" "$destination/licenses/$vendor/LICENSE"
+    done
+    copy_file "$tools/libuv/LICENSE-extra" "$destination/licenses/libuv/LICENSE-extra"
+    copy_file "$tools/mbedtls/NOTICE.txt" "$destination/licenses/mbedtls/NOTICE.txt"
 }
 
 pack_linux()
