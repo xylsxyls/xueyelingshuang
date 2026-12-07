@@ -68,18 +68,20 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <TargetName>$(ProjectName)1.1</TargetName>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <TargetName>$(ProjectName)1.1</TargetName>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -165,7 +167,61 @@
   <ItemGroup>
     <ClCompile Include="PdfReaderServer.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderServerSignal.cpp" />
+    <ClInclude Include="PdfReaderServerSignal.h" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderServerConfig.cpp" />
+    <ClInclude Include="PdfReaderServerConfig.h" />
+    <ClCompile Include="PdfReaderServerDispatcher.cpp" />
+    <ClInclude Include="PdfReaderServerDispatcher.h" />
+    <ClCompile Include="PdfReaderServerHelper.cpp" />
+    <ClInclude Include="PdfReaderServerHelper.h" />
+    <ClCompile Include="PdfReaderServerNetworkTask.cpp" />
+    <ClInclude Include="PdfReaderServerNetworkTask.h" />
+    <ClCompile Include="PdfReaderServerPacket.cpp" />
+    <ClInclude Include="PdfReaderServerPacket.h" />
+    <ClCompile Include="PdfReaderServerCompletionSlot.cpp" />
+    <ClInclude Include="PdfReaderServerCompletionSlot.h" />
+    <ClCompile Include="PdfReaderServerState.cpp" />
+    <ClInclude Include="PdfReaderServerState.h" />
+    <ClCompile Include="PdfReaderServerWorkTask.cpp" />
+    <ClInclude Include="PdfReaderServerWorkTask.h" />
+  </ItemGroup>
+  <PropertyGroup><StandaloneScope>network</StandaloneScope></PropertyGroup>
+  <PropertyGroup>
+    <PreparedSdkRoot>$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneSuffix Condition="'$(Configuration)'!='Debug'" />
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(NetGatewayTestInstance)'=='true'">NET_GATEWAY_TEST_INSTANCE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)libuv;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>CStringManager$(StandaloneSuffix).lib;CSystem$(StandaloneSuffix).lib;Semaphore$(StandaloneSuffix).lib;SharedMemory$(StandaloneSuffix).lib;CTaskThreadManager$(StandaloneSuffix).lib;Compress$(StandaloneSuffix).lib;CorrespondParam$(StandaloneSuffix).lib;ProcessWork$(StandaloneSuffix).lib;CDump$(StandaloneSuffix).lib;NetChannel$(StandaloneSuffix).lib;NetInterface$(StandaloneSuffix).lib;Variant$(StandaloneSuffix).lib;ProtoMessageManager$(StandaloneSuffix).lib;CEncodeDecode$(StandaloneSuffix).lib;LockFreeQueue$(StandaloneSuffix).lib;LockFreeHashMap$(StandaloneSuffix).lib;LockFreeMap$(StandaloneSuffix).lib;NetSender$(StandaloneSuffix).lib;ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckPreparedGatewaySdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h') or !Exists('$(StandaloneLibraryDir)NetInterface$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).lib')" Text="请先运行现有version脚本准备对应位数／配置的网关SDK。VS只编译当前工程，不自动编译依赖，也不回退共享旧库。" />
+  </Target>
+  <Target Name="CopyPreparedGatewayNotice" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)..\..\..\common\PdfReaderServer\network-third-party.txt" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+  </ItemGroup>
 </Project>

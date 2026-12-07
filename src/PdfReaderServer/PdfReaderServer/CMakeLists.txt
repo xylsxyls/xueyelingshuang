@@ -1,4 +1,4 @@
-﻿#设置CMAKE最低版本
+#设置CMAKE最低版本
 CMAKE_MINIMUM_REQUIRED(VERSION 3.1.1)
 SET(CMAKE_CXX_STANDARD 11)
 
@@ -38,7 +38,7 @@ else()
 endif()
 
 #建立项目
-PROJECT(${PROJECT_NAME})
+PROJECT(${PROJECT_NAME} VERSION 1.1)
 
 #MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
 #${PROJECT_SOURCE_DIR}="xueyelingshuang/src/PdfReaderServer/PdfReaderServer"
@@ -55,6 +55,7 @@ LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
 AUX_SOURCE_DIRECTORY(${PROJECT_SOURCE_DIR}/ DIR_SRCS)
 #编译可执行程序
 ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS})
+SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${PROJECT_VERSION}")
 #如果要生成静态链接库
 #ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS})
 #如果要生成动态链接库
@@ -63,5 +64,39 @@ ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS})
 #添加库
 list(APPEND LIBRARYLIST ${LIBRARIESRELY})
 foreach (EVERYLIBRARY ${LIBRARYLIST})
+IF(NOT WIN32 AND DEBUGRELEASE STREQUAL "release" AND EVERYLIBRARY MATCHES "[.](so([.][0-9]+)*|dylib)$")
+    MESSAGE(FATAL_ERROR "Prepare the Release static SDK before building PdfReaderServer")
+ENDIF()
 TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
 endforeach ()
+
+# Service registration proof stays in the server application, never in the client.
+TARGET_SOURCES(${PROJECT_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/../../NetServerManager/NetServerManager/NetServerEnrollment.cpp")
+TARGET_INCLUDE_DIRECTORIES(${PROJECT_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
+get_filename_component(netinterface_default_sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+set(NET_INTERFACE_SDK_ROOT "${netinterface_default_sdk}" CACHE PATH "Native SDK prepared by before scripts")
+target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${NET_INTERFACE_SDK_ROOT}/include/mbedtls" "${NET_INTERFACE_SDK_ROOT}/include")
+target_compile_definitions(${PROJECT_NAME} PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
+TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${NET_INTERFACE_SDK_ROOT}/lib/libmbedtlsstatic${BIT}.a")
+
+# Gateway transport dependencies.
+IF(DEBUGRELEASE STREQUAL "debug")
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} NetSenderd NetInterfaced CorrespondParamd CSystemd CStringManagerd CTaskThreadManagerd Semaphored)
+ELSEIF(NOT WIN32)
+    TARGET_COMPILE_DEFINITIONS(${PROJECT_NAME} PRIVATE STATIC_LIB)
+    IF(NOT APPLE)
+        TARGET_LINK_LIBRARIES(${PROJECT_NAME} "-Wl,--start-group")
+    ENDIF()
+    FOREACH(PDFREADER_STATIC_LIBRARY NetSender NetInterface NetChannel ProtoMessageManager Variant ProcessWork SharedMemory LockFreeMap LockFreeHashMap LockFreeQueue CTaskThreadManager Semaphore CorrespondParam CEncodeDecode CStringManager CSystem Compress CDump)
+        TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${NET_INTERFACE_SDK_ROOT}/lib/lib${PDFREADER_STATIC_LIBRARY}.a")
+    ENDFOREACH()
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME}
+        "${NET_INTERFACE_SDK_ROOT}/lib/libprotobuf-litestatic${BIT}.a"
+        "${NET_INTERFACE_SDK_ROOT}/lib/libmbedtlsstatic${BIT}.a"
+        "${NET_INTERFACE_SDK_ROOT}/lib/libzstdstatic${BIT}.a")
+    IF(NOT APPLE)
+        TARGET_LINK_LIBRARIES(${PROJECT_NAME} "-Wl,--end-group" pthread ${CMAKE_DL_LIBS} rt)
+    ENDIF()
+ELSE()
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} NetSender NetInterface CorrespondParam CSystem CStringManager CTaskThreadManager Semaphore)
+ENDIF()

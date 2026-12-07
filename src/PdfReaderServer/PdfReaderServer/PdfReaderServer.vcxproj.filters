@@ -24,4 +24,26 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderServerConfig.cpp" />
+    <ClInclude Include="PdfReaderServerConfig.h" />
+    <ClCompile Include="PdfReaderServerDispatcher.cpp" />
+    <ClInclude Include="PdfReaderServerDispatcher.h" />
+    <ClCompile Include="PdfReaderServerHelper.cpp" />
+    <ClInclude Include="PdfReaderServerHelper.h" />
+    <ClCompile Include="PdfReaderServerNetworkTask.cpp" />
+    <ClInclude Include="PdfReaderServerNetworkTask.h" />
+    <ClCompile Include="PdfReaderServerPacket.cpp" />
+    <ClInclude Include="PdfReaderServerPacket.h" />
+    <ClCompile Include="PdfReaderServerCompletionSlot.cpp" />
+    <ClInclude Include="PdfReaderServerCompletionSlot.h" />
+    <ClCompile Include="PdfReaderServerState.cpp" />
+    <ClInclude Include="PdfReaderServerState.h" />
+    <ClCompile Include="PdfReaderServerWorkTask.cpp" />
+    <ClInclude Include="PdfReaderServerWorkTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderServerSignal.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="PdfReaderServerSignal.h"><Filter>Header Files</Filter></ClInclude>
+  </ItemGroup>
 </Project>
