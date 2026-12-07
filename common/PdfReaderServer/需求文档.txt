@@ -1,0 +1,75 @@
+2026-10-26 工作流结束记录
+“PdfReader新网关体系接入”已按用户“结束工作流”指令结束。五工程Windows x64 Release编译、42项客户端/Core回归、22项服务端稳定ID及发布后核验均已完成；九接口延迟与有界负载结论保留在正式测试文档。工作流目录、独占临时目录、原始报告/截图/日志/素材、试运行副本、私有SDK及临时备份按结束规则清理，不再作为可恢复流程或证据入口。历史段落中的运行中/待测/保留记录只表示当时状态；当前程序及最新符号身份以2026-10-26交付段落为准。正式源码、可复用测试、发布包和用户日志保留。
+
+2026-10-26 最新网关/Account接入、边界整改及发布（当前交付）
+依据：完整重新核对网络通信开发规范4.29（2026-10-26）、AccountServer使用说明1.4及当前公开SDK/实现；沿用已确认需求和C2-7免口令授权。新版共同17方法、回调v1和业务调用契约未变，按文档更新动态依赖闭包、重新链接静态服务，不另造旧协议兼容分支。桌面使用src/NetSender；Account借用实际Sender，request/prepared/post只执行一次。产品固定103，与101等其他产品VIP隔离。
+边界：本轮未修改Account/AccountServer/网关实现、正式INI、生产数据库或其他产品；通过既有构建入口在私有目录构建当前静态SDK和两个测试宿主。独占回环MySQL、随机库及独占节点/客户端网关，不接管其他会话正式Manager。
+
+验收：维持产品103的受认证Account代理，不引入账号业务/SQL；串行回调不得执行业务，必须CTask异步；每请求保留原截止期、唯一终态及代次隔离。满载/取消/断线/关闭不得遗留不可回收容量，权威失联不授予VIP，禁止自动重放写操作。服务及Test以静态SDK重新链接、系统DLL为唯一外部依赖，common只留一份当前匹配symbol。
+
+以下为此前历史记录，旧产物名、状态及测试数字不代表当前交付：
+
+2026-10-24 服务端静态发布整改（当前交付）
+用户要求：PdfReaderServer优先使用静态库构建再发布common。此前服务EXE本身已静态链接，但ServerTest仍引用动态Core，导致服务目录附带客户端DLL；这与服务端静态发布要求不符，本次已整改。
+
+一、构建与运行
+Windows x64 Release：PdfReaderServer.exe和PdfReaderServerTest.exe均为MT静态依赖组合，只导入Windows系统DLL；Account客户端、PdfReaderCore账号逻辑、NetSender及传递依赖静态编入Test，不在服务目录发布.lib或DLL。服务仍通过独立网关调用AccountServer，不把账号数据库实现合进产品服务。
+ServerTest改为直接消费StandaloneNetwork私有SDK中的Core/LogManager/IntDateTime静态库，移除动态Core导入库搜索目录，以及重复编译Core邮箱/事件cpp的项目登记。Core_lib增加可选StandaloneBuildRoot，包含、CRT及编译PDB均使用本次私有SDK，不覆盖客户端动态SDK或普通Core DLL工程。
+实际执行ServerTest/version_release.sh成功：准备network及Account，然后通过既有IntDateTime/LogManager/PdfReaderCore_lib项目编译静态库；VS只编当前应用，缺库明确报错，不在生成前暗编依赖。脚本不使用set -e，失败记账后继续尝试其余依赖。PDFREADER_SERVER_SDK_ROOT可选私有SDK，非默认目录时VS须传同一StandaloneBuildRoot；MSBUILD_EXE和StandalonePython可指定已安装工具。
+原生Release version与CMake同步选择lib/.a，拒绝把旧.so/dylib依赖清单混进静态Release。其他OS和Debug本轮未实编译，不当作Windows结果通过。客户端App/Test/Core DLL、安装包及其运行库本次没有改动，字节摘要已核对保持不变。
+
+二、发布目录
+common/PdfReaderServer当前仅有两个正式EXE、network-third-party.txt、三篇产品文档及一个最新符号包。已备份并清理原19个非系统DLL和旧符号归档，不保留裸PDB，不复制Qt官方库；没有删除用户配置、数据、其他产品文件或共享网关。
+最新符号：symbols-PdfReaderServer-20261024-static-release.tar.xz。包含两个EXE的匹配链接PDB及22个所需静态库/已提供供应商PDB，共24项；tar.xz极限压缩、逐文件读回摘要通过，两个PE/PDB GUID/Age一致。未提供的供应商调试符号不伪造。
+精确身份（SHA256）：
+network-third-party.txt 1CBBF43AE7C8BE43F87B7ED5059DFBBDA73923DD5EFCBF53B0405EACAEB22657
+PdfReaderServer.exe 4441839E3AFA95047CE62FE494D1FE51D35391AC217AD5255BFAEBB2E36435BA
+PdfReaderServerTest.exe E013043238275AC153164E4A0FBEE67876A95EFF13D10BBA7304361EACA5E4BA
+symbols-PdfReaderServer-20261024-static-release.tar.xz EA008F551BA487758A9BBCB8E08927E6654A85FD3047587A0D7C5FB6BE8A8738
+
+本次测试和边界见同目录测试文档当前节；静态组合已通过实际运行及发布后复测。
+
+以下为整改前的设计及历史发布记录；动态Core及旧符号包描述仅适用于当时组合。
+
+2026-10-24 新网关/Account R2：正式测试与common发布完成
+当前授权：用户明确允许本轮开始测试并发布，已取代上一阶段“先写代码后暂停”的限制。沿用已确认需求及阶段豁免；没有再索取C5口令，也不把自动检查记作人工确认。该阶段状态为历史，本流程已于2026-10-26结束并清理。
+接入依据：网络通信开发规范4.26、仓库使用说明2.22、工程开发规范2.28，以及AccountServer使用说明1.0、需求1.15、开发3.20和真实公开接口。桌面使用src/NetSender；Account借用实际发送器，以request/prepared/post闭环执行。未修改Account、AccountServer、网关实现、正式配置和数据库，也没有接入真实支付。
+
+当前需求：产品103受认证账号代理，串行网络回调只投递CTask；有限异步工作、原总期限、取消和代次隔离，账号规则仍由AccountServer权威执行。已通过详细测试并发布，不维护第二套账户/SQL规则。
+
+四、发布和安装包
+客户端/Test：common/PdfReader/PdfReader1.0.exe、PdfReaderTest1.0.exe及实际动态依赖。服务/Test：common/PdfReaderServer/PdfReaderServer.exe、PdfReaderServerTest.exe及测试所需依赖；不把账号服务、两个共享网关附带到产品目录。
+逐模块核对x64 PE、递归DLL及导出符号、配套PDB GUID/Age，Core不依赖Qt，桌面闭包无NetPeer/NetWork/LibuvTcp/LockFreeQueue.dll。符号tar.xz使用LZMA极限压缩并逐个读回核对摘要；common没有裸PDB。供应商pdfium沿用原DLL，没有本轮可用供应商PDB，明确不伪造符号。
+common/PdfReaderServer仅保留symbols-PdfReaderServer-20261024-gateway-account.tar.xz；本次匹配归档核验后已删除旧符号包，旧字节备份仅在本轮临时审计目录。客户端本次符号为symbols-PdfReader-20261024-gateway-account.tar.xz，客户端历史包按原有范围保留。
+common中不复制Qt官方DLL/插件，已移除之前遗留的Qt5Core/Gui/Widgets.dll；QtControls、DialogManager等仓库库照实际依赖发布。安装包从匹配Qt SDK读取Qt5Core/Gui/Widgets、图像/Windows平台插件及所需图形组件，另收录匹配VC运行库；显式清单排除Test、符号、日志、开发文档和共享网关。普通产品EXE在开发环境依赖已配置的Qt运行环境，离线完整交付使用安装包。
+setup.sh与PdfReader.iss唯一源在src/PdfReader/PdfReader，VS生成后同步到实际OutDir；CMake提供对应POST_BUILD同步，macOS放.app外同级。脚本只打包已有产物，不构建、安装或启动产品；没有set -e。Windows默认复用既有Inno IDE/cc，支持显式ISCC，缺输入先在Shell报错。Linux/macOS提供原生deb/dmg分派，但本轮没有环境执行，不能声称跨平台包已验证。
+本轮正式Shell从外部工作目录实际打包成功，成品common/PdfReader/PdfReader-1.0-Windows-x64-Setup.exe，18243983字节，SHA256=84A9BCE94D7DC3583F9CF2FEF3EF31D056B0EBFE2CBBD3B9BE0CAB484DEAA78E。来源及源码/lib/common脚本一致、成品非空、编译真实退出0、明确Qt输入已核对；未实际安装、升级、卸载或更改系统关联。
+
+五、边界和证据
+本轮为Windows x64 Release。其他OS、Debug、手机/微信实机、当前Wasm批次、长期压力及真实支付均NOT_RUN；没有给PdfReader新建Wasm产品。假二维码仍是演示，占位不作为Account缺口，当前没有必须新增账号接口的未解决项，不创建空需求申请。
+原始证据已按2026-10-26结束规则清理；必要的结果、产物身份及未测边界已摘录在正式文档，不再提供临时报告入口。
+本流程已于2026-10-26结束，独占临时证据按归属清理；共享GeneratedFiles、其他会话目录和正式用户数据保留。
+
+以下为前期设计、当时授权及历史组合记录；其暂停、待测和产物结论只适用于当时，不替代上方本轮当前结果。
+
+2026-10-24 新网关/账号R2：源码接入完成，当前仅静态自查，等待用户允许测试。
+用户最新指令覆盖此前停C5的顺序：Account现已交付，直接采用最新接入，不保留旧手工发送流程；这次先写代码，禁止提前编译、运行用例/服务或发布。后续目标仍是客户端/服务端详细测试、每接口延迟与资源检查、验证后发布common；当前没有任何R2通过或发布结论。
+接入依据：网络通信开发规范4.25、仓库使用说明2.22、工程开发规范2.28，以及AccountServer使用说明1.0、需求1.15、开发3.20和实际AccountC/AccountClientState/NetSender接口。未修改Account、AccountServer、正式INI/数据库、公共include/lib或其他会话的底层库。
+
+服务仍只做项目103受认证代理与有限异步分派；命令范围遵循最新公开Account协议，原期限和背压/取消有界，详细验证及发布待用户通知。
+
+以下旧发布记录仅作历史。
+2026-10-23结束“PdfReader登录与项目VIP”：正式源码、可复用测试、资源、已发布程序及匹配符号保留；已核实旧工作流目录及其独占临时根为当轮所有，原始报告、截图、SDK、随机测试库、备份等按结束规则清理，必要结论和当批输入身份保留于本文。工程内GeneratedFiles具有共享构建用途，App已由后续构建更新，两处均保留。后续网关维护方已更新部分DLL/服务程序，旧10月17/18日结论不代表当前组合整体复测通过；旧轮C2至C7豁免不自动用于新流程。
+
+PdfReaderServer需求文档
+版本：1.2
+日期：2026-10-23
+状态：本轮新网关R1 C1已确认，C2至C4、C6至C7免口令；五工程及服务隔离通道开发期验证完成，当前停C5。Account仍开发，真实账号/VIP联调暂缓；本轮未发布common。既有发布结论属于历史组合。
+范围：产品103的独立服务接入与Account请求转发，不实现另一套账户、订单或VIP库。
+
+1. 经本机NetServerManager注册PROJECT_PDF_READER=103，使用现有端到端网关协议；Account请求保留可信根来源和产品号，内部Account服务号0不能作为外部直达目标。
+2. 串行网络回调只复制有界借用消息、封装并提交CTask，不校验密码、不执行SQL、业务计算或等待另一线程。有限业务worker完成白名单/格式校验，结果回邮箱，由唯一网络执行者在回调外异步回复或交现有Proxy转发。
+3. 不同独立请求选择当前在途最少的固定worker；任务/消息内存有总上限，满额明确背压。排队和发送重试不得延长原RPC总期限。取消可先于另一个worker完成根请求，迟到请求不能重新执行；连接断代拒绝旧任务结果。
+4. 本轮只接已有Account命令，事件号不能冒充请求；超出账号消息上限的请求受控失败，不永久背压阻塞其他流量。AccountServer自身的业务执行仍由Account管理；此前申请的慢步骤持锁和同来源排队问题已由维护方修复并经源码及测试记录核对，不在本项目绕开或另建账户存储。
+5. 外层main负责停止网络生产者并回收自有网络/业务CTask ID，不在回调等待、不回收其他工程线程。支持明确网关PID和本轮测试所需的有界运行时间/停止文件，不更换已有正式网关。
+6. 优先验证Windows x64 Release；未测平台如实记录。没有收到正式部署覆盖授权前，仅提供私有构建与测试版本，不能把服务注册或源码审查写作业务上线。
