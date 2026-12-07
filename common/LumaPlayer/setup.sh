@@ -5,7 +5,7 @@ set -eu
 
 base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 host=$(uname -s)
-version=1.0
+version=1.1
 stage=
 
 fail()
@@ -78,7 +78,7 @@ pack_windows()
 {
     require_tool cygpath
     require_file "$base/LumaPlayer.iss"
-    require_pe_x64 "$base/LumaPlayer1.0.exe"
+    require_pe_x64 "$base/LumaPlayer1.1.exe"
     # Preflight the same SDK paths used by the Inno script before opening its IDE.
     qt=$(cygpath -u "${QTDIR:-${SystemDrive:-C:}/Qt/Qt5.5.1_64_2013/5.5/msvc2013_64}")
     if [ -n "${VC120DIR:-}" ]; then
@@ -97,25 +97,16 @@ pack_windows()
     for name in msvcp120 msvcr120; do
         require_pe_x64 "$crt/$name.dll"
     done
-    crt14=${VC14DIR:-}
-    if [ -n "$crt14" ]; then
-        crt14=$(cygpath -u "$crt14")
-    else
-        for relative in ../tools ../../tools ../../../tools; do
-            if [ -s "$base/$relative/平台库/v14/x64/msvcp140.dll" ]; then
-                crt14="$base/$relative/平台库/v14/x64"
-                break
-            fi
-        done
-    fi
-    [ -n "$crt14" ] || fail 'Set VC14DIR to the matching x64 v14 runtime DLL directory'
+    crt14=${VC14DIR:-$tools/平台库/v14/x64}
+    crt14=$(cygpath -u "$crt14")
     for name in msvcp140 msvcp140_1 vcruntime140 vcruntime140_1; do
         require_pe_x64 "$crt14/$name.dll"
     done
     QTDIR=$(cygpath -w "$qt")
     VC120DIR=$(cygpath -w "$crt")
     VC14DIR=$(cygpath -w "$crt14")
-    export QTDIR VC120DIR VC14DIR
+    LUMAPLAYER_TOOLS=$(cygpath -w "$tools")
+    export QTDIR VC120DIR VC14DIR LUMAPLAYER_TOOLS
     compiler=${INNO_COMPILER:-}
     if [ -n "$compiler" ]; then
         compiler=$(cygpath -u "$compiler")
@@ -153,15 +144,51 @@ pack_windows()
     result="$base/LumaPlayer-$version-Windows-x64-Setup.exe"
 }
 
+find_tools()
+{
+    tools=${LUMAPLAYER_TOOLS:-}
+    if [ -n "$tools" ]; then
+        case "$host" in MINGW*|MSYS*|CYGWIN*) tools=$(cygpath -u "$tools") ;; esac
+    else
+        for relative in ../tools ../../tools; do
+            if [ -s "$base/$relative/network-third-party.txt" ]; then
+                tools="$base/$relative"
+                break
+            fi
+        done
+    fi
+    [ -n "$tools" ] || fail 'Set LUMAPLAYER_TOOLS to the repository tools directory'
+    require_file "$tools/network-third-party.txt"
+}
+
 copy_resources()
 {
     destination=$1
-    require_file "$base/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx"
-    [ -d "$base/res" ] && [ -d "$base/karaoke/licenses" ] || fail 'Missing local resources/licenses'
-    mkdir -p "$destination/res" "$destination/karaoke/licenses"
+    [ -d "$base/res" ] || fail 'Missing local res directory'
+    mkdir -p "$destination/res"
     cp -pR "$base/res/." "$destination/res/"
-    cp -pR "$base/karaoke/licenses/." "$destination/karaoke/licenses/"
-    copy_file "$base/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx" "$destination/karaoke/UVR-MDX-NET-Inst_HQ_5.onnx"
+    copy_file "$base/UVR-MDX-NET-Inst_HQ_5.onnx" "$destination/UVR-MDX-NET-Inst_HQ_5.onnx"
+    copy_file "$tools/onnxruntime/licenses/onnxruntime-LICENSE.txt" "$destination/licenses/onnxruntime-LICENSE.txt"
+    copy_file "$tools/onnxruntime/licenses/onnxruntime-ThirdPartyNotices.txt" "$destination/licenses/onnxruntime-ThirdPartyNotices.txt"
+    copy_file "$tools/ffmpeg/LICENSE" "$destination/licenses/FFmpeg-LICENSE.txt"
+    copy_file "$tools/kissfft/kissfft-BSD-3-Clause.txt" "$destination/licenses/kissfft-BSD-3-Clause.txt"
+    copy_file "$tools/karaoke/licenses/LGPL库替换及权利说明.txt" "$destination/licenses/LGPL库替换及权利说明.txt"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/Qt-LGPL_EXCEPTION.txt" "$destination/licenses/Qt-LGPL_EXCEPTION.txt"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/Qt-LICENSE.LGPLv21.txt" "$destination/licenses/Qt-LICENSE.LGPLv21.txt"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/Qt-LICENSE.LGPLv3.txt" "$destination/licenses/Qt-LICENSE.LGPLv3.txt"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/freetype/FTL.TXT" "$destination/licenses/Qt/freetype/FTL.TXT"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/harfbuzz/COPYING" "$destination/licenses/Qt/harfbuzz/COPYING"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/harfbuzz-ng/COPYING" "$destination/licenses/Qt/harfbuzz-ng/COPYING"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/libjpeg/README" "$destination/licenses/Qt/libjpeg/README"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/libpng/LICENSE" "$destination/licenses/Qt/libpng/LICENSE"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/pcre/LICENCE" "$destination/licenses/Qt/pcre/LICENCE"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/zlib/README" "$destination/licenses/Qt/zlib/README"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/libtiff/COPYRIGHT" "$destination/licenses/Qt/libtiff/COPYRIGHT"
+    copy_file "$tools/平台库/Qt5.5.1/licenses/libwebp/COPYING" "$destination/licenses/Qt/libwebp/COPYING"
+    copy_file "$tools/soundtouch-2.4.1/LICENSE" "$destination/licenses/SoundTouch-LICENSE.txt"
+    copy_file "$tools/karaoke/models/UVR-MIT.txt" "$destination/licenses/UVR-MIT.txt"
+    copy_file "$tools/karaoke/licenses/第三方使用说明.txt" "$destination/licenses/第三方使用说明.txt"
+    copy_file "$tools/network-third-party.txt" "$destination/licenses/network-third-party.txt"
 }
 
 pack_linux()
@@ -170,8 +197,7 @@ pack_linux()
     deploy=${LINUXDEPLOYQT:-linuxdeployqt}
     require_tool "$deploy"
     require_tool ldd
-    executable="$base/LumaPlayer"
-    [ -f "$executable" ] || executable="$base/LumaPlayer1.0"
+    executable="$base/LumaPlayer${version}"
     require_file "$executable"
     [ "$(od -An -tx1 -N4 "$executable" | tr -d ' \r\n')" = 7f454c46 ] || fail 'Linux packaging requires a native ELF player'
     machine=$(od -An -tx1 -j18 -N2 "$executable" | tr -d ' \r\n')
@@ -183,14 +209,14 @@ pack_linux()
         *) fail "Unsupported ELF machine: $machine" ;;
     esac
     require_file "$base/LumaPlayer.png"
-    require_file "$base/karaoke/libonnxruntime.so"
+    require_file "$base/libonnxruntime.so"
     stage=$(mktemp -d "$base/.luma-setup.XXXXXX")
     appdir="$stage/AppDir"
     appbin="$appdir/usr/bin"
     mkdir -p "$appbin" "$appdir/usr/lib" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
     copy_file "$executable" "$appbin/LumaPlayer"
     copy_resources "$appbin"
-    for name in CStringManager CSystem CTaskThreadManager Semaphore ReadWriteMutex IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL; do
+    for name in CStringManager CSystem CTaskThreadManager Semaphore IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL Account NetSender NetChannel NetInterface Compress ProcessWork SharedMemory CEncodeDecode CorrespondParam ProtoMessageManager Variant; do
         for library in "$base/lib$name.so"*; do
             [ ! -e "$library" ] || cp -pP "$library" "$appdir/usr/lib/"
         done
@@ -198,18 +224,18 @@ pack_linux()
     for library in "$base"/libavcodec.so* "$base"/libavformat.so* "$base"/libavutil.so* "$base"/libswresample.so* "$base"/libswscale.so*; do
         [ ! -e "$library" ] || cp -pP "$library" "$appdir/usr/lib/"
     done
-    for library in "$base/karaoke/"*.so*; do
-        [ ! -e "$library" ] || cp -pP "$library" "$appbin/karaoke/"
+    for library in "$base"/libonnxruntime*.so*; do
+        [ ! -e "$library" ] || cp -pP "$library" "$appbin/"
     done
     copy_file "$base/LumaPlayer.png" "$appdir/usr/share/icons/hicolor/256x256/apps/LumaPlayer.png"
     printf '[Desktop Entry]\nType=Application\nName=LumaPlayer\nExec=LumaPlayer %%f\nIcon=LumaPlayer\nTerminal=false\nCategories=AudioVideo;Player;\n' > "$appdir/usr/share/applications/LumaPlayer.desktop"
     LD_LIBRARY_PATH="$appdir/usr/lib:$base${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         "$deploy" "$appdir/usr/share/applications/LumaPlayer.desktop" \
-            "-executable=$appbin/karaoke/libonnxruntime.so" -bundle-non-qt-libs -no-strip -always-overwrite ||
+            "-executable=$appbin/libonnxruntime.so" -bundle-non-qt-libs -no-strip -always-overwrite ||
         fail 'Linux runtime deployment failed; verify native Qt/qmake and dependencies'
-    for binary in "$appbin/LumaPlayer" "$appbin/karaoke/"*.so* "$appdir/usr/lib/"*.so*; do
+    for binary in "$appbin/LumaPlayer" "$appbin"/libonnxruntime*.so* "$appdir/usr/lib/"*.so*; do
         [ -e "$binary" ] || continue
-        LD_LIBRARY_PATH="$appdir/usr/lib:$appbin/karaoke" \
+        LD_LIBRARY_PATH="$appdir/usr/lib:$appbin" \
             ldd "$binary" > "$stage/dependencies.txt" || fail "Dependency inspection failed: $binary"
         ! grep -q 'not found' "$stage/dependencies.txt" || fail "Unresolved dependencies: $binary"
     done
@@ -228,7 +254,7 @@ pack_linux()
         '    set -- "$@" "$argument"' \
         '    shift' \
         'done' \
-        'export LD_LIBRARY_PATH="$app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' \
+        'export LD_LIBRARY_PATH="$app/lib:$app/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' \
         'cd "$app/bin" || exit 1' \
         'exec "$app/bin/LumaPlayer" "$@"' > "$package/usr/bin/LumaPlayer"
     chmod 755 "$package/usr/bin/LumaPlayer" "$package/opt/LumaPlayer/usr/bin/LumaPlayer"
@@ -245,10 +271,9 @@ pack_macos()
     require_tool file
     deploy=${MACDEPLOYQT:-macdeployqt}
     require_tool "$deploy"
-    bundle="$base/LumaPlayer.app"
-    [ -d "$bundle" ] || bundle="$base/LumaPlayer1.0.app"
+    bundle="$base/LumaPlayer${version}.app"
     require_file "$bundle/Contents/Info.plist"
-    require_file "$base/karaoke/libonnxruntime.dylib"
+    require_file "$base/libonnxruntime.dylib"
     executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")
     case "$executable" in ''|*/*|..|.) fail 'Invalid CFBundleExecutable' ;; esac
     file "$bundle/Contents/MacOS/$executable" | grep -q 'Mach-O' || fail 'macOS packaging requires a native Mach-O bundle'
@@ -257,16 +282,16 @@ pack_macos()
     ditto "$bundle" "$app"
     appbin="$app/Contents/MacOS"
     copy_resources "$appbin"
-    for library in "$base/karaoke/"*.dylib; do
-        [ ! -e "$library" ] || cp -pP "$library" "$appbin/karaoke/"
+    for library in "$base"/libonnxruntime*.dylib; do
+        [ ! -e "$library" ] || cp -pP "$library" "$appbin/"
     done
-    for name in CStringManager CSystem CTaskThreadManager Semaphore ReadWriteMutex IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL avcodec avformat avutil swresample swscale; do
+    for name in CStringManager CSystem CTaskThreadManager Semaphore IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL Account NetSender NetChannel NetInterface Compress ProcessWork SharedMemory CEncodeDecode CorrespondParam ProtoMessageManager Variant avcodec avformat avutil swresample swscale; do
         for library in "$base/lib$name.dylib" "$base/lib$name."[0-9]*.dylib; do
             [ ! -e "$library" ] || cp -pP "$library" "$appbin/"
         done
     done
     set -- "$app" -dmg -no-strip -always-overwrite -verbose=1
-    for library in "$appbin/"*.dylib "$appbin/karaoke/"*.dylib; do
+    for library in "$appbin/"*.dylib; do
         [ ! -e "$library" ] || set -- "$@" "-executable=$library"
     done
     DYLD_LIBRARY_PATH="$base${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
@@ -282,12 +307,14 @@ case "${1:-}" in
         printf '%s\n' 'sh setup.sh: package this directory for the current OS, without compiling or installing.' \
             'Tools: Windows Inno Setup; Ubuntu linuxdeployqt/dpkg-deb; macOS macdeployqt.' \
             'Windows: QTDIR/VC120DIR select SDK runtimes; VC14DIR selects four app-local v14 DLLs.' \
+            'LUMAPLAYER_TOOLS selects repository tools for licenses and the default Windows v14 runtime.' \
             'INNO_COMPILER/LINUXDEPLOYQT/MACDEPLOYQT can select installed tools.'
         exit 0
         ;;
     '') [ "$#" -eq 0 ] || fail 'Unexpected arguments' ;;
     *) fail "Unknown option: $1" ;;
 esac
+find_tools
 case "$host" in
     MINGW*|MSYS*|CYGWIN*) pack_windows ;;
     Linux) pack_linux ;;
