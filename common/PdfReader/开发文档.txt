@@ -1,6 +1,236 @@
+2026-12-07　Windows x64 Release 1.1 已发布到 common/PdfReader。客户端从空 lib 执行 version_release.sh 准备动态依赖，VS2013 的 Release|x64 重建产品与测试程序。通过发布目录中的 40 项本地回归。NetSender 已包含 Windows 网关控制快照写入和重启恢复更新。调试符号与本批程序匹配，存放在 symbols-PdfReader-1.1-win-x64-release.7z。
+测试 EXE 仅在构建输出目录使用。发布目录保留本版本的 .7z 符号包，含产品及测试程序的 PDB。测试说明、用例与验证记录见 src/PdfReaderTest/PdfReaderTest/PdfReaderTest.h。
+安装包的第三方声明在打包时从 tools 读取。PdfReader.iss 使用 tools/PdfReader/network-third-party.txt 作为网络组件索引，逐项打包依赖的原始许可。Qt 5.5.1 和 PDFium 的声明分别归入安装目录的 licenses 子目录。可通过 PDFREADER_TOOLS_DIR 指定仓库 tools 目录。
+
+2026-12-06　PdfReader 1.1 网关及账号接入
+桌面账号请求经 NetSender、NetClientManager、NetServerManager 到达 PdfReaderServer（产品 103），再由 NetSenderServiceProxy 走内部服务 0，由 AccountServer 返回身份、订单及本产品的 VIP 权益。Qt 继续通过 PdfReaderCore 的 C 接口提交命令。
+PdfReaderAccountRuntime 在首个账号登记时启动一个 CTask。所有账号在该线程上分步准备、连接、轮询和关闭；每个账号独立保留请求、权限、退避期限和回调邮箱。关闭单个账号只等待其回调收尾，最后一个账号释放进程的自动网关登记，并推进控制回收到 NI_OK。显式网关 PID 用于诊断。启动参数冲突时保留原配置；连接入口拒绝请求时日志记录产品号、配置的 PID 和 NetSender 返回码。
+Windows 部署时将 PdfReader 与 NetClientManager 目录并列。NetSender 优先查找 ../NetClientManager/NetClientManagerGuard1.2.exe，该文件缺失时再查 PdfReader 可执行文件所在目录。Guard 和 NetClientManager1.2.exe 必须同目录。宿主禁止进程脱离 Windows 作业时，新版 NetSender 和 Guard 仅在 ERROR_ACCESS_DENIED 时沿用原登记请求改用普通方式创建一次。若宿主强制结束整个作业，其中的网关进程也可能退出。
+Core 构建默认选择桌面 NetSender。进程内构建在独立 SDK 中设置 PDFREADER_SENDER_TARGET=NetWork，准备依赖和配置 CMake 时保持一致；平台入口在创建账号前注入字节宿主和强随机。本次 Windows 上已验证两种提供方，Android、iOS、Linux、macOS 未实机验证。
+Windows x64 Release 已构建 PdfReader1.1.exe、动态及静态 PdfReaderCore 和两个 1.1 测试程序；PdfReaderServer1.1.exe 使用静态工程依赖。试验使用隔离的构建和部署目录，common 中此前的二进制交付仍为历史版本。
+
+2026-11-08 源码性能整改及第二轮独立复查，尚未编译测试及发布
+用户要求本轮只改代码并静态自查。当前实现与未验证边界见common/PdfReader/代码审查问题记录.txt同日条目；历史构建、延迟、压力和发布结果不验证这次源码。
+GUI直接提交唯一PDF执行者并经有界邮箱回报；预览先检查预算，过时渲染按代次和取消标记丢弃。PdfEngine用外部BGRA缓冲交给PDFium，减少一次整页分配与复制；仍保留原生资源RAII和尺寸溢出校验。
+账号采用NetSender/NetInterface当前C++门面，外层Qt仍用Core C API；网络准备暂态失败按配置退避恢复，用户业务不重放。回调邮箱启动时预分配，正文擦除、协议解析及字符串分配移出展示锁；终止责任覆盖最后一次观察者回调。
+Server跨线程完成使用有界LockFreeQueue和每请求独占的原子完成槽；后备发布无分配。唯一网络执行者维护预算、负载、请求索引和取消表；任务析构仅发布Drop，网络与worker停止后main才能接管。去掉原完成后备环和预算的共享mutex，单线程map/set保持普通容器。待发送vector一次预留，有限扫描后原地保留背压项；期限、代次隔离和单次终态责任保持。
+没有修改Account/AccountServer、网关、CTaskThreadManager、ProcessWork或无锁容器源码；额外修改PdfEngine的文档打开/渲染实现。后续需用匹配的新SDK重建全部消费者和两个Test，再验证GUI、网络、关闭、延迟及资源趋势。当前仅做源代码、工程XML与格式核对，未启动程序或服务，未执行任何测试或采样；common中的程序、依赖库、安装包和符号未更新。
+
+以下为历史设计及交付记录：
+
+2026-10-26 工作流结束记录
+“PdfReader新网关体系接入”已按用户“结束工作流”指令结束。五工程Windows x64 Release编译、42项客户端/Core回归、22项服务端稳定ID及发布后核验均已完成；九接口延迟与有界负载结论保留在正式测试文档。工作流目录、独占临时目录、原始报告/截图/日志/素材、试运行副本、私有SDK及临时备份按结束规则清理，不再作为可恢复流程或证据入口。历史段落中的运行中/待测/保留记录只表示当时状态；当前程序及最新符号身份以2026-10-26交付段落为准。正式源码、可复用测试、发布包和用户日志保留。
+
+2026-10-26 最新网关/Account接入、边界整改及发布（当前交付）
+依据：完整重新核对网络通信开发规范4.29（2026-10-26）、AccountServer使用说明1.4及当前公开SDK/实现；沿用已确认需求和C2-7免口令授权。新版共同17方法、回调v1和业务调用契约未变，按文档更新动态依赖闭包、重新链接静态服务，不另造旧协议兼容分支。桌面使用src/NetSender；Account借用实际Sender，request/prepared/post只执行一次。产品固定103，与101等其他产品VIP隔离。
+边界：本轮未修改Account/AccountServer/网关实现、正式INI、生产数据库或其他产品；通过既有构建入口在私有目录构建当前静态SDK和两个测试宿主。独占回环MySQL、随机库及独占节点/客户端网关，不接管其他会话正式Manager。
+
+一、客户端、Core及界面整改
+1. 不覆盖逐页导出改用CSystem既有publishFileUtf8(..., false)原子发布，覆盖策略传到最终提交层；检查后新出现的同名文件不会被替换，失败保留可恢复临时PDF，已完成的其他页不回滚。
+2. 打开/插入先校验所有页的有限、正值及最大几何尺寸，缓存完整页表后提交。GUI打开用独立候选Core生成完整快照后再交换，插入/重排提前预留页表，失败保留旧路径、页序、标题和内容。
+3. 新配置m_maxPageDimensionPoints限制PDF点边长；GUI的m_maxPageDisplayPixels限制布局换算后的像素边长。Config中的渲染排队数限制到1..128，结果备用轮询间隔10..1000毫秒，默认50毫秒；仅在有待收结果时启用。
+4. PdfReaderCoreCConfig旧二字段布局和原初始化入口不变；新增PdfReaderCoreCConfigV2（structSize/version=2）及DefaultConfigV2/InitWithConfigV2承载几何限制，旧C调用不会被新字段越界写入。Qt仅经单一API.h的C分支使用V2。C++ Config/Core布局有变化，必须使用本次配套头、导入库和DLL重编；已同步公共include/PdfReaderCore和lib下本库三件套，不替换其他库SDK。
+5. 重连后渠道首查失败会继续受控重查，身份恢复不代表渠道已取到；只有权威渠道响应才开放入口。答题返回ATTEMPTS_EXHAUSTED后把该单展示为耗尽，不继续允许作答，不在本地授予VIP，不自动重放建单/答题等写请求。
+6. 关闭首次投递失败会撤销pending/closing并允许重试；任务失败观察者抛异常被隔离。结果改为预分配有界环形队列，Qt通知失败由GUI备用收取；投递后不再并发改写共享结果。回调可能销毁窗口时立即返回；信号阻塞及刷新标记由作用域恢复。
+7. 可见页定位和拖动落点使用有序区间查找，只更新旧/新选中页样式，只释放上次持有的可见位图。每页QWidget仍存在，1000页验证不等于任意页数虚拟化已完成。
+
+二、服务端整改
+1. 串行网络回调只做有界副本/容量预留及CTask投递；worker检查信封、产品、允许操作、原剩余期限和代次，唯一网络执行者异步回包/代理AccountServer；慢业务不占回调。保留有界任务数/字节/截止期，不为背压无限缓存。
+2. 取消墓碑仅为仍在产品队列的根请求保留；取消包归还容量不误删同号待执行根，根请求终止即清理墓碑，避免正常取消积累成容量耗尽退出。旧代结果归还预算，网关离线期间也继续回收。
+3. Ready/Closed另留两个轻量容量位置，满载业务不会阻止新代注册/关闭；配置要求取消容量至少覆盖最大在途数。ProcessWork初始化失败也移除本进程预登记接收器。
+4. Signal类接收SIGINT/SIGTERM和Windows控制台意图，main统一停止网络、接收器及dispatcher；处理器不执行业务。测试验证C信号意图和stop-file真实收尾；Windows系统关闭和非Windows服务管理器未实测。
+5. 未新增abort/assert/terminate/exit强制崩溃调用。异常路径收敛不等于对任意内存耗尽或供应商缺陷保证永不崩溃。
+
+交付及读回：common/PdfReader的App/Test和完整动态闭包26模块；common/PdfReaderServer仅两个静态EXE、文档、第三方声明及一个符号包，无非系统DLL。PE递归导入/导出、Core无Qt、桌面无NetWork/NetPeer/LibuvTcp/LockFreeQueue DLL、25个仓库运行模块及两个服务EXE的PDB GUID/Age全部匹配。供应商pdfium无可用PDB，不伪造。
+符号：symbols-PdfReader-20261026-reviewed.tar.xz（25项）、symbols-PdfReaderServer-20261026-reviewed.tar.xz（27项，含服务静态编译符号），tar.xz preset9|EXTREME压缩并逐文件读回摘要。两个common目录各仅这一份，旧symbol已备份到本轮临时审计目录后删除，无裸PDB；未删除原有用户日志/数据。
+common不含Qt官方DLL及插件；实际安装包包含匹配Qt5Core/Gui/Widgets、qwindows等必要资源及VC运行时，排除Test、符号、共享Manager。正式setup.sh实际生成PdfReader-1.0-Windows-x64-Setup.exe，18248467字节，SHA256=6db0b17b8a18a39f513e142d4c87303f0e452d0bf52d32987aa19f7b58766a63；未实际安装/卸载或修改系统关联。
+发布后逐文件读回与冻结候选一致，从common精确复制到独占目录运行，以免向用户日志目录写入；真实主窗口空启动标题“PDF阅读器”、打开中文PDF后“PDF阅读器 - 中文样本.pdf”，关闭均0。Server默认10项、GUI15/41再次通过，符号数量/摘要、无裸PDB和Qt、公共Core SDK全部核验。
+产物身份：
+PdfReader1.0.exe SHA256=C6B66694A4B0D1D4D3F0CB390B8BD8F37FD580A46FB063CA270A04E948B0256B
+PdfReaderCore.dll SHA256=437B6C61DC4757753EA7A8A707A4B4DDAFDE6B9B3F7418BD76560AE57BFD11E5
+PdfReaderTest1.0.exe SHA256=90C1F71C01F7071BE40893E790B06A22B8192D6FD6BA6164C8CE631DBD6145F3
+PdfReaderServer.exe SHA256=EA2EB98AFDD7E4B85527CE18F9234C7A9F786825EDA1BD1F15AAE7AD7F88A482
+PdfReaderServerTest.exe SHA256=00D6BD7B714CC189FDF74F47BBC3D6B9064EDF82422AE1DE23C775A84C3539E2
+原始证据已按2026-10-26结束规则清理；必要的结果、产物身份及未测边界已摘录在正式文档，不再提供临时报告入口。
+
+以下为此前历史记录，旧产物名、状态及测试数字不代表当前交付：
+
+2026-10-24服务端静态交付更新：Server及ServerTest均改为只依赖系统DLL的x64 Release静态组合，已复测并发布；common/PdfReaderServer已移除旧动态Core及其他无用DLL，仅保留symbols-PdfReaderServer-20261024-static-release.tar.xz。客户端运行程序、Core DLL、安装包均未改变；新的测试/身份以common/PdfReaderServer三篇文档顶部当前节为准。该阶段状态为历史，本流程已于2026-10-26结束并清理。
+
+2026-10-24 新网关/Account R2：正式测试与common发布完成
+当前授权：用户明确允许本轮开始测试并发布，已取代上一阶段“先写代码后暂停”的限制。沿用已确认需求及阶段豁免；没有再索取C5口令，也不把自动检查记作人工确认。该阶段状态为历史，本流程已于2026-10-26结束并清理。
+接入依据：网络通信开发规范4.26、仓库使用说明2.22、工程开发规范2.28，以及AccountServer使用说明1.0、需求1.15、开发3.20和真实公开接口。桌面使用src/NetSender；Account借用实际发送器，以request/prepared/post闭环执行。未修改Account、AccountServer、网关实现、正式配置和数据库，也没有接入真实支付。
+
+一、本轮代码及构建结论
+1. 五个既有VS2013工程均通过Windows x64 Release实际构建：PdfReaderCore、PdfReader、PdfReaderTest、PdfReaderServer、PdfReaderServerTest。静态网关/服务依赖通过既有NetWorkTest准备入口在独占目录重新构建；动态消费头、导入库、DLL/PDB为本轮冻结的公共SDK，不把静态同名库混进GUI动态消费。
+2. Account显式绑定Core拥有的NetSender C句柄，prepared先登记原号，业务仅调用一次accountClientRequest；回调仅复制有界数据交唯一CTask，按产品103、代次、请求号和操作匹配唯一终态，不自动重放注册/订单等写入。旧会话撤权不会取消使用独立凭据的新登录；任意错误后从Account同步展示证明。
+3. 实链复现并修复：第一次查询渠道可能早于Account服务发现，后续登录成功时原来仍沿用渠道不可用状态。注册/登录成功后重新查询权威渠道，14及真实GUI39/40通过；不以硬编码启用充值绕过服务端渠道。
+4. Server回调只复制/投递CTask；worker固定receivedAt加原剩余期限，再检查产品、消息范围、父号及正文。超长请求只保留固定RPC头，拒绝路径也有原期限，坏信封丢弃；取消/旧代不回发。Dispatcher部分初始化异常仍回收自己的线程。
+5. 修复干净SDK准备遗漏：Server不使用Account客户端实现，移除多余Account链接；ServerTest的新公开Account接线测试需要静态Account，version先准备network，再用scope account/libraries Account准备所需库，VS缺失时明确失败。检查实际NetSender/NetInterface/Account依赖，不要求未使用的NetPeer。
+6. Core配置增加可选请求观察回调，默认关闭，测试记录原号/操作/终态和完整响应延迟；上下文活到停止收敛，回调仅有界复制。Core/App/Test按新structSize同步重编，不能和旧Core配置ABI混用。
+
+四、发布和安装包
+客户端/Test：common/PdfReader/PdfReader1.0.exe、PdfReaderTest1.0.exe及实际动态依赖。服务/Test：common/PdfReaderServer/PdfReaderServer.exe、PdfReaderServerTest.exe及测试所需依赖；不把账号服务、两个共享网关附带到产品目录。
+逐模块核对x64 PE、递归DLL及导出符号、配套PDB GUID/Age，Core不依赖Qt，桌面闭包无NetPeer/NetWork/LibuvTcp/LockFreeQueue.dll。符号tar.xz使用LZMA极限压缩并逐个读回核对摘要；common没有裸PDB。供应商pdfium沿用原DLL，没有本轮可用供应商PDB，明确不伪造符号。
+common/PdfReaderServer仅保留symbols-PdfReaderServer-20261024-gateway-account.tar.xz；本次匹配归档核验后已删除旧符号包，旧字节备份仅在本轮临时审计目录。客户端本次符号为symbols-PdfReader-20261024-gateway-account.tar.xz，客户端历史包按原有范围保留。
+common中不复制Qt官方DLL/插件，已移除之前遗留的Qt5Core/Gui/Widgets.dll；QtControls、DialogManager等仓库库照实际依赖发布。安装包从匹配Qt SDK读取Qt5Core/Gui/Widgets、图像/Windows平台插件及所需图形组件，另收录匹配VC运行库；显式清单排除Test、符号、日志、开发文档和共享网关。普通产品EXE在开发环境依赖已配置的Qt运行环境，离线完整交付使用安装包。
+setup.sh与PdfReader.iss唯一源在src/PdfReader/PdfReader，VS生成后同步到实际OutDir；CMake提供对应POST_BUILD同步，macOS放.app外同级。脚本只打包已有产物，不构建、安装或启动产品；没有set -e。Windows默认复用既有Inno IDE/cc，支持显式ISCC，缺输入先在Shell报错。Linux/macOS提供原生deb/dmg分派，但本轮没有环境执行，不能声称跨平台包已验证。
+本轮正式Shell从外部工作目录实际打包成功，成品common/PdfReader/PdfReader-1.0-Windows-x64-Setup.exe，18243983字节，SHA256=84A9BCE94D7DC3583F9CF2FEF3EF31D056B0EBFE2CBBD3B9BE0CAB484DEAA78E。来源及源码/lib/common脚本一致、成品非空、编译真实退出0、明确Qt输入已核对；未实际安装、升级、卸载或更改系统关联。
+
+本轮发布精确身份（SHA256）：
+Account.dll E9947EDA3CE4A6128EF990729FF8757574990E14675443E33778CA083EEC814D
+AtomicMath.dll 20FD28BCF8B7DBD0F266169AF3C598189F38C395A3168B70A2AC4D65AF67D643
+CDump.dll 056FF7D778AE6CAE5720C67FCF73E0444DBDFA47415A344F1C01B0F14FE3B9B4
+CStringManager.dll 38535800DBE58EC1051C9026EEB4AA11F3F6411B734C220C9067EC0E5E36A380
+CSystem.dll B1D07834F7A848286272B9586CF11EC9A9FC79A66E82640B37EA16CC902A339F
+CTaskThreadManager.dll DFC2979655B298EEDC04DB6B912EC8AD733E939AAB084D602F23BA827E308EA9
+DialogManager.dll 3C6971F911245C74A9B64E3B439EA5782F82AA55D18DEDB1FEE16C7D82AB3330
+EO_XmlSax2Parser.dll 5634B95B3ACB233E27B404D8E715258DB668EC0A911C8FD8A51ECE682AA24C79
+IntDateTime.dll 93B032D86E0794185CBA44C78B1BBD674FD988EE6FDB6BBEA0492863D3E2850C
+LogManager.dll 68FAD05AF2515487CCB0057EB41C96357B11172A5ACD95292188CDF16689C79C
+NetChannel.dll 69E98832CD1F3E60B9FDC0178A268B7E0629CB07EBB91725D322437538AF2D2D
+NetInterface.dll B7FC650FFCE55F30A4D3156401C4E71993CE659E22C57C63EEE91C6B2C2E972C
+NetSender.dll 229E03E230B98BEAAD8B8511C71DBCB26C0E43D97005157A5280C76D739410B8
+PdfEngine.dll EDB5454F23DB536538365FC01C4CB359897A4DF920F99A181ADF1267B6BE8DAB
+PdfReader1.0.exe BB8D3A98BF864CA499377B8EC222B90C0470A4B148AA8A58FE99B4F9C7E2883B
+PdfReaderCore.dll 95BEDD721B0FD6FC671FE4C5A5A637B5E2F93BF0014B46B54A7DFC285A6BA6D2
+PdfReaderServer.exe 26E2DAC49224A4F0448366C5CF060C871BD7FC4B7ED508639231A9DF9D3A2506
+PdfReaderServerTest.exe B2E3E66B2A06B33C88785E9DA7814789251DA86860B396E5301B54138FE4D2AA
+PdfReaderTest1.0.exe EE5496C50AD4BF1AAD5D52AA4C5A6C918C9B268B8C85CAE4BEDC0AFEB77B0E81
+ProcessWork.dll 536A33DF37B9CD710736C4F410B5390D16429A15164E320D9F39ABEF263B5094
+ProtoMessage.dll 05631612DB642859689F41D0EAAEE9A84447F5BAD0387B6086E7D80F6A30D6ED
+QssString.dll 25EFE47FF39176AA9080C3BD1F49BCA10128431AC96B6D89E799DE2870E73255
+QtControls.dll F440765790E598FE32584CBEDFF4FD2E982CBEF669F98A06145742BDF2A7FF82
+ReadWriteMutex.dll 97F8B54E52DD5CD2688915D7E0B68B25115EDB88911E457DC6C07881FB5BA7B8
+Semaphore.dll E25800EA44B7F29793812582C78CF24A9E071B1F413D52D8DBF3F1EF730015AF
+SharedMemory.dll B25174C946073E9D539D3356EB95AC5A9F2CD60305426C4AFDACC0A62275B61C
+Variant.dll 49624EB262C4CA521034C11FCF30A8513E307B0BE68E49ACC2ADB5D4C34284B0
+pdfium.dll CCFAC1AAD9E78624EBFB3F54F3F4DDB77AF6DB2F52803F150E2F9876BEDA49FE
+symbols-PdfReader-20261024-gateway-account.tar.xz 5E01DFE361DC53DED965494DCD9B74880B320F0FA3DFCFE31DC6715A4DCD0764
+symbols-PdfReaderServer-20261024-gateway-account.tar.xz C0661B2828A9635541317893B8A8C1EC5AAD11D379BE48D9C77506400C091F06
+
+五、边界和证据
+本轮为Windows x64 Release。其他OS、Debug、手机/微信实机、当前Wasm批次、长期压力及真实支付均NOT_RUN；没有给PdfReader新建Wasm产品。假二维码仍是演示，占位不作为Account缺口，当前没有必须新增账号接口的未解决项，不创建空需求申请。
+原始证据已按2026-10-26结束规则清理；必要的结果、产物身份及未测边界已摘录在正式文档，不再提供临时报告入口。
+本流程已于2026-10-26结束，独占临时证据按归属清理；共享GeneratedFiles、其他会话目录和正式用户数据保留。
+
+以下为前期设计、当时授权及历史组合记录；其暂停、待测和产物结论只适用于当时，不替代上方本轮当前结果。
+
+2026-10-24 新网关/账号R2：源码接入完成，当前仅静态自查，等待用户允许测试。
+用户最新指令覆盖此前停C5的顺序：Account现已交付，直接采用最新接入，不保留旧手工发送流程；这次先写代码，禁止提前编译、运行用例/服务或发布。后续目标仍是客户端/服务端详细测试、每接口延迟与资源检查、验证后发布common；当前没有任何R2通过或发布结论。
+接入依据：网络通信开发规范4.25、仓库使用说明2.22、工程开发规范2.28，以及AccountServer使用说明1.0、需求1.15、开发3.20和实际AccountC/AccountClientState/NetSender接口。未修改Account、AccountServer、正式INI/数据库、公共include/lib或其他会话的底层库。
+
+一、当前调用与所有权
+Core通过统一NetSender/NetSenderAPI.h的C分支消费已准备SDK，本次桌面使用src/NetSender。已去掉按OS/私有PDFREADER_CORE_NATIVE_NETWORK宏混入专属NetWork头的路径。手机今后由外层选配NetWork、匹配Account及统一SDK，Core源码不分另一套账号逻辑；这不是本轮移动端实测。
+账号执行者在创建实际NetSender C句柄后，通过AccountSenderCallbacks绑定begin/post/cancel及prepared。业务只编码参数并调用accountClientRequest一次，由Account管理预留、完整账号组包、post及失败取消；移除手工buildRequest/sendPending、待发正文和重复提交分支。prepared先于post登记原号，早到回调只入有界邮箱，唯一执行者之后按代次/原号/操作处理。写操作提交失败或结果不明不自动重放。
+旧会话事件交Account处理后，PdfReader只清理被撤销的旧会话工作，保留使用独立凭据的新注册/密码登录，遵循已交付Account的会话交错规则。邮箱每轮按配置限额消费，避免连续事件饿死停止/期限推进。停止、失败、回调上下文保活与唯一终态继续遵循原所有权。
+
+二、服务与错误收敛
+服务回调仍仅复制借用帧并投递CTask。worker先解析NRP2并固定receivedAt+原剩余期限，再校验产品103、40000..40019白名单（40017仅事件）、根父号和正文。超长请求只复制固定16字节信封，保持拒绝状态，由worker提取原期限；坏信封无法确定原期限则Drop。修复原拒绝路径deadline为0、可能让背压回复长期占用预算的问题；拒绝/排队/取消不重新计时。
+服务入口把Dispatcher的分配/初始化移入受控异常边界，部分初始化仍回收已取得的线程/网络。VS服务及Test移除不再需要的NetPeer/NetWork/LibuvTcp链接项，保留当前NetSender/NetInterface和服务器专用Enrollment。没有复制账号规则、SQL或网关协议。
+
+三、延迟及待执行用例
+CoreAccountConfig新增可选m_requestObserver/context，默认空；只把无秘密的POD诊断交观察者。每个已预留请求从调用Account request前记录单调起点，真实响应、未接纳、断线、停止/撤权各以原号结算一次；结果包含操作、代次、RPC状态、Account结果、elapsed_us。prepared因停止拒绝也登记取消账目。回调只在账号执行者锁外通知，不能在其中执行耗时业务、重入或销毁账号。
+ServerTest用有限4096份采集器复制记录，按代次+原号去重，原始PDF_REQUEST行与逐接口PDF_LATENCY汇总在Core退出后输出。p50/p95/p99/max以端到端微秒计算，同时保留成功/失败数；没有任何尚未测得的数值或性能保证。
+新增13统一request/失败取消接线、14九种实际账号请求闭环与延迟、15服务命令及原期限边界；14覆盖注册/登录/渠道/状态/刷新/建题/答题/查单/退出，使用本批新随机账号。Core显式刷新会话动作只调用Account现有40004，凭据仍在Account。默认瞬时新增13/15；14需独占真实服务条件。VS及filters已登记4份新测试源，CMake沿既有AUX_SOURCE_DIRECTORY纳入，不增加工程内脚本/props。
+后续还需真实账号/VIP隔离、旧会话交错、服务/网关/数据库故障、重复启停、队列上限和线程/句柄/内存趋势；KDF、查询和订单接口分别分析延迟。使用独占回环MySQL/服务数据，不拿正式AccountServer.ini作测试输入。用户提到本机可启动正式三个服务，但若已有其他会话占用单实例，先按规范复用/协调或使用隔离测试宿主，绝不擅自替换、结束他人进程。
+
+四、交付边界
+仅完成代码及静态自查；本轮未编译、测试、启动服务或更新common程序。旧R1试运行包/报告和此前SDK通过仅属历史，不能用来验证本轮。Config的C ABI结构增加回调字段，后续必须同步重编Core和所有调用方，不能单独把DLL换进旧包。正式测试/发布等待用户通知再继续，阶段豁免不覆盖本次明确的暂停执行要求。
+现有接口能表达目前PdfReader业务，未发现必须扩充AccountServer的具体缺口，因而不创建空需求申请；后续验证若发现接口缺口，再写common/PdfReader/PdfReader_AccountServer需求申请.txt并保留未解决项。
+
+静态自查补充：SDK任一结果都重新同步脱敏身份，避免传输/解析失败后显示旧合法状态；保留UID只用作在线复核提示，不是授权。定时读请求按配置重查渠道/身份，使Account晚就绪可恢复，不自动重放写请求。CMake显式选择提供方和匹配Account，并过滤旧依赖列表中的这两类库，防止同时链接不同提供方。
+
+以下为既有设计及历史批次，不作为R2验证。
+2026-10-23结束“PdfReader登录与项目VIP”：正式源码、可复用测试、资源、已发布程序及匹配符号保留；已核实旧工作流目录及其独占临时根为当轮所有，原始报告、截图、SDK、随机测试库、备份等按结束规则清理，必要结论和当批输入身份保留于本文。工程内GeneratedFiles具有共享构建用途，App已由后续构建更新，两处均保留。后续网关维护方已更新部分DLL/服务程序，旧10月17/18日结论不代表当前组合整体复测通过；旧轮C2至C7豁免不自动用于新流程。
+
 开发文档
-版本：1.4
-更新日期：2026-09-29（界面与基础库复用整改已发布，工作流已结束）
+2026-10-19网关SDK重发布（gateway-republish-20261019）：本目录按NetSender.dll真实依赖闭包更新14个Windows x64 Release网络DLL，变化模块的匹配符号位于symbols-PdfReader-20261019-network-sdk-refresh.tar.xz。现有App/Test/服务EXE及其他DLL沿用原字节；实际导入符号核对和隔离纯C接口探针通过，未重跑本产品GUI/账户/媒体全量测试，安装包二进制未重打。网络20组、原生76项和精确发布身份统一见common/NetWorkTest/测试文档.txt当前批次，不能用历史产品结果代表新组合的完整验收。
+
+版本：1.15
+更新日期：2026-10-23
+当前状态：R2源码已更新，仅静态自查，等用户允许测试；R1构建和试运行记录为历史，不代表R2通过。
+
+2026-10-23 新网关体系接入R1：C4开发期验证通过，C5待用户试运行
+本轮C1 GW01至GW09已确认；C2至C4、C6至C7免口令，用户明确只推进到C5。Account仍在开发，本轮未修改或重新编译Account/AccountServer；真实账号、GUI39/40、Server3/4/6/7/8、账号Wasm桥与VIP权威闭环均暂缓，不计通过。未启动正式C6批次、未覆盖common程序、未结束工作流。
+Windows x64 Release：五个真实VS2013工程及显式原生提供方的Core变体均构建成功；原生C接口消费探针和当前NetWorkTest工程另行构建。使用本轮冻结的公开头/导入库/DLL和既有Account客户端；输出、对象和SDK都在该阶段临时资料（已按结束规则清理），没有反造导入库或重编Account。Qt为本机5.5.1。
+基线与最终产品PDF/Core/GUI1-16、19-38均36/36、真实退出0。最终Server瞬时1/2/5/9/10/11为6/6、退出0；隔离12为1/1、618ms、退出0。只启动本轮NetWorkTestNode、NetWorkTestClient及真实PdfReaderServer，三进程均正常退出0，无强杀、无正式账号数据库或其他会话进程操作。前两次夹具分别因EXE命名和协议3不接受旧device-file参数未完成，保留失败记录；只修正夹具，未弱化产品断言。
+原生Core经正式C ABI配置真实LibuvHost/强随机，在同一隔离产品103服务上验证Windows默认电脑类别、电脑/手机协议类别、两实例独立关闭、最后句柄关闭、反复创建与连接中停止；关闭预算逐项5秒，探针真实退出0。手机类别仅为Windows宿主路径验证，不是手机OS实机结果。
+当前NetWorkTest原生79/80/90/91/94至99共10/10、退出0，覆盖三提供方契约、有限CTask并发、提交顺序、背压/超时、取消/唯一终态和宿主收尾。测试runner故意失败探针产生FAIL和退出1，确认设施能发现失败，不计产品通过数。
+消费同源生成NetPeer SDK：Wasm32与真实Memory64分别peer-contract 28项及sender-delivery 104项均通过、脚本退出0；JS先校验Wasm SHA256，使用本机已下载Node24压缩包在本轮临时目录解包，没有安装/联网下载工具。分别使用真实TCP/TLS自有宿主；不等同于PdfReader的Wasm产品、手机/微信实机或Account联调已完成。
+实际试运行EXE离线空启动、打开中文PDF及WM_CLOSE正常退出0，标题分别为“PDF阅读器”和“PDF阅读器 - 中文样本.pdf”。PE递归导入核对确认Core无Qt，桌面Core只选NetSender、原生Core选NetWork；试运行目录不复制Qt官方库/插件或LockFreeQueue.dll，pdfium显式随带。C4为自动代码/构建/运行审查，人工体验尚未发生。
+临时试运行副本已在2026-10-26结束时清理；当前程序入口为common/PdfReader/PdfReader1.0.exe，安装包与最新符号以当前交付段落为准。
+原始证据已按2026-10-26结束规则清理；必要的结果、产物身份及未测边界已摘录在正式文档，不再提供临时报告入口。
+限制：未执行正式全量C6、Account迁移后的真实业务、任意违约宿主永久拒绝Destroy的强行回收、其他OS/Debug/实机、长期压力或真实支付。关闭诊断超过预算会记录故障，但不能强释仍被回调借用的上下文；标准宿主的正常收敛已实测。
+
+新网关R1实现职责
+1. PdfReaderNetworkProvider.h按实际OS或显式宏选择唯一提供方。PdfReaderAccountNetworkHelper只转发配置/连接；桌面专用固定PID归netSenderDesktopConfigureGateway，原生拒绝正PID，共同ConnectService PID恒为0。Windows原生变体不再误报手机；Android/iOS默认手机。入口通过唯一API.h的C/C++分支调用configureNetworkHost，注入宿主表及强随机，context保活到全部实例退出。
+2. PdfReaderAccountEventQueue单独封装互斥、有界事件/字节预算与拥有型FIFO，回调只复制并唤醒。唯一AccountTask在锁外处理Account、请求/代次/身份；邮箱超限、无效正文或分配异常转本代失败。Post只表示复制接纳，不替代业务终态；取回结果按原请求/操作/代次过滤，不重放写操作。
+3. 创建重试共用原始超时预算；Connect错误也先Close并Poll到静止后重连。停止保留回调目标至Destroy成功，标准宿主有界回收；超过m_shutdownWarningMs记录诊断，不能用丢句柄掩盖永久不收敛宿主。m_callbackLimit/m_callbackBytes/m_shutdownWarningMs由CoreAccountConfig构造默认并按实例复制，C结构尺寸精确校验，需同步重编调用方。
+4. VS动态/静态Core、App/Test及ServerTest登记一致；可选PdfReaderSdkRoot/PdfReaderNativeNetwork仅定位当前构建输入，不生成自定义props、不触碰受保护rebuild。Core CMake选定一个提供方；显式进程内shell准备与CMake共用PDFREADER_CORE_NATIVE_NETWORK=1，不以ARM位宽推断手机。默认version之后仍可VS右键编译。ServerTest移除旧CookServer自定义属性表引用，使用已准备静态SDK并检查缺失，不在项目里重建依赖。
+
+一、本轮职责与调用入口
+1. Core的唯一PdfReaderCoreAPI.h继续用PDFREADERCORE_USE_C_API选择C门面，C++分支为PdfReaderAccount；Core无Qt。AccountTypes是启动参数及不含token的展示副本，AccountC负责ABI边界，AccountWire调用既有protobuf C接口，AccountCommand/Event持有并擦除副本，AccountTask唯一持有Account/NetSender句柄。不是另一套账号协议、密码存储、判题或履约实现。
+2. main在QApplication之后读取Config、日志和任务配置。PdfReaderAccountPlatformHelper正常初始化稳定设备UUID；显式非零设备号保留。配置通过启动快照传Core，所有用户身份、订单、时钟证明及在途状态均归实例，不放Config。Config::instance和g_config沿原规范，新增配置注释说明具体窗口、单位和时机。
+3. Qt只经Core的C入口提交及复制快照，不直接调Account。PdfReaderAccountBridge由main持有，窗口和托管弹窗借用；GUI关闭只通知停止，所有窗口和事件循环退出后最终销毁/回收。账号任务与原PDF任务分开，不因网络未连接阻塞本地文档。
+4. 主标题PdfReaderTitleBar继承QtControls::Widget，登录/VIP入口和系统操作按钮均为PushButton。文件名仍追加到PDF阅读器标题；长账号只缩略名称、保留等级。WindowFrameHelper保留边缘缩放和丢失按键后的释放，标题保留拖动及双击最大化/还原。
+5. PdfReaderAccountDialogParam/View扩展已有DialogFactory和DialogHelper，所有账号/充值窗口仍由DialogManager创建、登记、关闭和回收。标题高度40、关闭按钮和2像素阴影沿现有参数。内容用QtControls标签、输入框及按钮；固定码样标明DEMO及不支持付款，题目来自AccountServer，已实现基本答题赠送180秒，不含真实支付。
+
+二、线程、边界与失败处理
+1. 账号门面单槽有界提交，GUI只在短锁内复制，真实网络和Account规则在独占CTask执行。回调仅复制有限借用数据，poll返回后处理。网络原始代次与Account单调代次分开；断线、会话替换、到期和退出撤销在线证明，不能用CONNECTED或缓存UID恢复合法性。展示期限以服务端UTC加单调经过量投影，不以本机时间授权。
+2. 请求唯一编号和原期限不因背压重置，已接纳写请求不自动重放。建题未知结果保留幂等键；已履约答题后再查询真实身份。产品号固定103，Account执行请求覆盖及返回产品校验。客户端已移除旧的高于VIP1答题阻挡，等级与期限完全采用Account返回值；有效VIP3真实登录、答题后保级并追加180秒已验证。
+3. PdfReaderServer已由占位改成实际103服务。ready/frame/closed串行回调只封装拥有数据的Task交固定有限worker；校验后回有界邮箱，唯一网络执行者在回调外使用NetSenderService/Proxy异步回复。预算覆盖排队、执行和发送背压；原截止时刻包含排队，取消墓碑覆盖跨worker迟到根请求；转发器满额异步回BUSY，不占住主机预算等待内部响应而形成背压死锁。
+4. Server停止先停生产者并使连接代次失效，外层main回收网络ID，再等待已接纳有限Task并清结果；不UninitAll、不在线程回调等待自己。AccountServer维护方已实现固定数据库worker、事务外短信/KDF及同来源排队保序；源码、用例21至23及发布身份已核对。普通短事务仍受SQL锁竞争约束，不承诺任意提供商硬中断或所有请求无等待；本轮已使用维护方当前common/AccountServer程序与本产品重新隔离联调，未改账户实现或正式配置。
+5. 公共库配套只改NetInterfaceTypes.h/NetInterfaceRpc.h：同数值RpcStatus枚举从C++头移到C/C++共用Types，调用方仅包含NetInterfaceAPI.h即可解释回调。没有改Account/AccountServer、QtControls、DialogManager或Semaphore实现；其他会话修改未回退。
+
+三、构建与部署条件
+1. 正常桌面入口仍为version_debug.sh/version_release.sh准备依赖后打开原VS2013工程。新增NetSender及Account客户端依赖先于Core；MSBuild通过AccountEnableServer=false避免在客户端Account DLL编入存储。Core before登记相同依赖，only/same减少重复构建，没有加入set -e或修改rebuild_*.py。
+2. 本轮实际使用该轮临时证据（结束时清理，结论见本文），VS2013五工程、隔离头/导入库/输出及已有build_gateway_client.py --bridges-only。桥接编译已有未修改Account/NetSender源码，Core私有PDFREADER_ACCOUNT_C_BRIDGE仅表示NetInterface C ABI由既有桥接Account DLL导出；不在通用项目默认打开此宏。正常version全链未在共享lib中执行，以免覆盖其他会话产物，不能将私有构建通过宣称为所有入口实测通过。
+3. Server已将静态SDK配置直接登记到原工程；ServerTest保留既有NetStandaloneApplications.props，但注册证明源码、头文件路径和TLS宏直接登记到原工程，两者均不再引用额外的注册证明属性表。网络与CRT按现有静态SDK方式；version在Windows准备独立SDK，需Python3.8以上，可用StandalonePython选择解释器。ServerTest另外引用真实Core的C门面。CMake同步新源及注册证明和依赖；Linux/macOS/手机未编译。Account的MSBuild、原生CMake及CloudRebuild入口现已默认关闭服务端存储，纯客户端构建申请已解决；不将源码入口核对写成其他平台实编通过，也不修改受保护的Account脚本。
+4. 正常账号运行需要NetClientManager→NetServerManager→产品103的PdfReaderServer→既有AccountServer。正常启动/发现工具进程完全交NetSender，不在Qt层用QProcess另起网关；下层按网络规范执行单实例、后台启动和每代发现。显式正PID只用于诊断/隔离，禁用下层自动启动。AccountServer仍由维护方提供数据库配置及--math-vip=1，产品不启动/配置正式账户库。
+5. 启动参数：PdfReader1.0.exe [PDF路径]；--account-offline关闭本进程账号任务且不启动网关；--account-gateway-pid=N指定已有网关并禁用工具启动。两个选项冲突会拒绝；--之后仅解释为路径。离线选项不更改其他进程或持久账户权限。当轮试运行曾用临时StartTrial.cmd引用本机Qt；该脚本已结束清理，不是正式构建或运行依赖。
+6. 账户端等级保护、产品演示开关、慢操作隔离、同来源保序及纯客户端构建问题均已核对解决；原需求申请按用户要求删除，没有遗留待账户维护方处理的非支付条目。假二维码和真实支付后续统一安排，不属于本次未解决问题；相关能力及当前限制以common/AccountServer/开发文档.txt、测试文档.txt为准。删题换二维码仍不等于真实支付链路已经上线。
+
+四、本轮实际验证
+Windows x64 Release：PdfReaderCore、PdfReader、PdfReaderTest、PdfReaderServer、PdfReaderServerTest五个真实VS2013项目构建通过。当前Account/网络静态SDK及C桥由仓库既有脚本重新构建，未改Account/AccountServer实现。当前组合发布前与发布后均通过GUI瞬时36项、真实GUI39/40各1项、ServerTest瞬时1/2/5三项，以及隔离集成10组检查；均核对真实退出码。
+发布目录：common/PdfReader包含客户端和Test，common/PdfReaderServer包含Server和ServerTest；按实际PE依赖补齐必要DLL。common/PdfReaderTest的旧EXE保留为历史，不作为本轮验证或运行入口；该目录的测试文档仍是正式测试记录。
+本轮最终界面报告：该轮临时证据（结束时清理，结论见本文）
+本轮最终集成报告：该轮临时证据（结束时清理，结论见本文）
+本轮最终Server瞬时报告：该轮临时证据（结束时清理，结论见本文）
+产品实际EXE离线空启动及打开中文PDF、正常WM_CLOSE均通过：该轮临时证据（结束时清理，结论见本文）。界面验证使用本机已安装Qt5.5.1；没有复制Qt官方DLL或插件，没有启动或替换正式网关。
+符号及文件身份：该轮临时证据（结束时清理，结论见本文）；本批7个新增或重编模块PDB全部匹配自身PE GUID/Age。可取得的未变依赖符号也逐个匹配，7z LZMA2 -mx=9 solid压缩、7z t及解压哈希校验均通过；common无散装PDB、Qt官方库/插件或LockFreeQueue.dll。既有CDump.dll及第三方pdfium.dll没有取得匹配PDB，明确保留缺口，未用其他符号冒充；旧符号归档保留。
+限制：人工尚未验证，其他平台/Debug/公网正式数据库环境/长期压力/真实支付未测。到期用例使用独立数据库中数秒后到期的真实权益，自然等待并检查VIP归0且账号保持合法，没有宣称实等180秒。AccountServer单独重启时曾出现首个请求暂不可用；独立启动的渠道关闭场景通过，不据此宣称该重启恢复场景通过。
+
+以下保留此前复核与发布记录，不能作为本轮新功能证据。
+
+2026-10-16网关接入答复复核
+
+一、授权和核对对象
+用户要求逐条核实网关维护方答复，有代码依据且能解释原疑问的删除，若出现新问题再提问；可调整PdfReader、PdfReaderCore、PdfReaderTest、PdfReaderServer及PdfReaderServerTest，禁止修改Account、其他底层库和网关体系。本次实际修改仅为PdfReader讨论与开发文档，复用现有测试入口进行抽测，没有改动受限源码或发布程序。
+依据：common/AI文档/网关体系接入规范.txt（原复核基于v2.4，现归并v3.0）及common/NetWorkTest/测试文档.txt；实现以src为准，没有仅凭维护方“已修复”描述删题。
+
+二、原问题的代码依据与结论
+原1：NetClientEntry/NetGatewayEntry及两个Task的默认协议均为v3；NetSenderGateway中的connectServiceGateway与NetSenderService::connectManaged接入端到端通道，网络规范已同步。旧接口留作显式兼容，不能混搭。
+原2、3：当前两个正式网关入口使用CSystem::acquireProcessLease，每机每角色唯一；无参正常替换，有参保留已有实例而不应用新参数。NetSenderGatewayTransportFactory逐代枚举标准名并用isProcessLeaseReady筛选就绪实例，零候选可重试、多个就绪候选拒绝；指定正PID固定诊断目标。服务端NetSenderService::findGateway支持同样的就绪发现。NetSenderC.cpp的m_active/m_changing仍限制桌面一个活跃门面，客户端库不负责安装升级或多目标池。
+原4、5：NetClientSession连接/断线恢复设置30秒m_recoveryDeadline，ready清除、到期停止本轮恢复并通知NI_TIMEOUT。NetClientOpaqueGatewayPeer::onRelayClosed现在先调用owner.remoteClosed，owner先登记终态再通知本机，最后才收敛peer，不再因提前关闭标记跳过通知。
+原6、7：NetGatewayNode::open固定确切实例，公开NetGatewayClientChannel没有亲和恢复参数。NetSession::sendRequest仅在下层NI_OK后设置m_sent；断线结算旧请求，恢复协调器只重建会话，不重发已接纳请求。NI_OK仍非业务提交证明，结果未知须由业务查询或幂等处理。
+原8、9：NetInterfaceRpc.cpp的ValidRpc限制请求期限1..60000毫秒。NetEndpointRouter在成功文件控制回复中独立bindFileReply，普通RPC完成只清关联子请求，不删除独立文件映射；文件路由有最多30分钟期限。QUERY可更新映射期限，但没有给既有FileFlow续命的公开入口。原生NetFileTransfer在失败/取消后不推进后续提交，NetWxFileFlow在最终异步flush/close后再检查取消。
+原10、11：当前NetInterfaceCredit::configure及window共同校验每方向64KiB至1MiB、16KiB对齐；旧端缺协商字段时为64KiB，新客户端OPEN提出1MiB，节点选择目标服务支持的较小窗口，并在开始业务TLS前配置双方信用。每记录仍最多16KiB。NetGatewayClientChannel对业务TLS输出统一扣信用，无法让业务取消越过已经排队密文；独立管理控制预算不等于每个PDF任务有独立取消通道。
+原12、13：客户端NetClientOpaqueGateway::listenRaw和peer接纳上限仍为32，该网关全体产品共用；局部运输及信用有界，没有每产品预留。服务端connectManaged新增channels参数，0沿用limit、1..512独立控制在线通道数；NetSenderServiceGateway用channels接纳客户端并公布READY容量，limit仍用于请求协商，二者已分开。公开NetSenderService/网关接口仍未提供在线排空；正常停止会结束所属连接。
+原14、15：RPC接受有界业务正文，文件流校验每个对象自己的total/hash，未强制每个对象都必须是整份原PDF；允许服务定义独立页/区间对象。NetGatewayNativeTransport使用Libuv数值IP原生TCP，没有HTTP CONNECT、SOCKS或WebSocket替代入口。
+
+三、后续PdfReader接入须保留的前提
+明确的限制已得到答复，因此从讨论文件移除；这不表示增加了相应工具能力。桌面公开C门面仍单目标，无原实例亲和恢复、在线排空、代理出网或跨实例文件复制；单RPC最多60秒，传输窗口当前协商64KiB至1MiB，业务取消没有硬实时保证。后续若确有依赖这些能力的PDF业务，应先核对该业务的部署及恢复条件，不能把自动重连解释为原任务或本地文件自动迁移。
+
+四、上一批实际抽测
+9项原生、5组契约测试的用例、结果、环境、输入SHA256与未测范围曾在该批次的测试文档中登记。这些属于扩展前的程序，不能当作单实例/窗口协商新版本的运行结果。
+
+五、维护方后续补充复核与讨论文件清理
+本次又核对网络规范（现第二、八节），以及两个正式网关Entry、NetSenderGatewayTransport、NetSenderService::findGateway/connectManaged、NetSenderServiceGateway、NetGatewayNode、NetGatewayClientChannel和NetInterfaceCredit源码，确认单实例/替换、就绪发现、协商窗口及channels/limit分离已经有对应实现；已同步上面的接入前提。
+没有新增需要网关维护方答复的问题，按用户2026-10-16指令删除common/PdfReader/网关接入讨论.txt。亲和、在线排空、业务数据复制、代理出网等仍沿用明确的能力边界，不当成新增已实现功能。
+本次是新增补充的源码/文档复核，没有重新运行扩展版测试；第四节9项与5组结果只属于其明列哈希的先前程序。扩展版维护方测试记录以common/NetWorkTest/测试文档.txt为准，人工环境验证仍待执行。
+
+2026-09-29程序交付与历史实现记录
 状态：本轮Windows x64 Release已编译并发布至common/PdfReader和common/PdfReaderTest；发布前及发布后33项回归均通过、退出码0，产品空启动/中文PDF打开及正常关闭均通过。用户随后明确“结束工作流”；本轮人工验收未单独记录，自动验证结果不替代人工验收。
 历史状态：2026-09-29缩略图拖拽修复已编译、测试并发布到common/PdfReader及common/PdfReaderTest。发布组合与发布后全30项分别通过，退出码0；用户已查看并反馈“看着没啥问题”，随后明确结束工作流；本轮过程文件按规则清理，正式成果保留。
 2026-09-29 DialogManager日志回调接入：PdfReader及Test Release x64构建通过，PdfReaderTest ID19 1/1通过；用户确认试运行后，已将PdfReader1.0.exe、DialogManager.dll、QtControls.dll增量发布至common/PdfReader。symbols-PdfReader1.0-20260929-DialogManagerQtControls.7z包含这三个已部署模块匹配的PDB；未执行全量、压力、Debug或其他平台验证。
@@ -94,7 +324,7 @@ LockFreeQueue 只作为头文件和 inl 的构建依赖，按仓库规范不进�
 
 七、验证和发布记录
 
-当前修复的正式证据已在工作流结束后清理；最终测试规格及已验证结论见common/PdfReaderTest/测试文档.txt；原始过程报告已按结束规则清理。旧版工作流记录不随发布目录保留。
+当前修复的正式证据已在工作流结束后清理；当前测试规格及最近验证结果见 src/PdfReaderTest/PdfReaderTest/PdfReaderTest.h；原始过程报告已按结束规则清理。旧版工作流记录不随发布目录保留。
 本轮采用 VS2013、Qt 5.5.1、Windows x64 Release，依赖按 CSystem → PdfEngine → PdfReaderCore → PdfReader/Test 串行构建；QTDIR=C:/Qt/Qt5.5.1_64_2013/5.5/msvc2013_64。MSBuild 路径 C:/Program Files (x86)/MSBuild/12.0/Bin/amd64/MSBuild.exe；项目参数 /p:Configuration=Release /p:Platform=x64。
 发布测试入口：common/PdfReaderTest/PdfReaderTest1.0.exe --regression，使用用户提供的 Windows Qt 平台插件；报告须完整到 TOTAL 且 FAIL=0，进程须正常退出。测试编入真实 PdfReader 窗口和桥接源码，经鼠标、键盘及对话框入口操作，Core 从动态库调用。无需额外 QtTest 运行库。
 交付要求：同步产品 EXE、PdfReaderCore、PdfEngine、CSystem，以及桌面依赖 QtControls、DialogManager、QssString、CStringManager、EO_XmlSax2Parser 和匹配 PDB；PDB 复制到 common 后使用 7z 极限参数 -mx=9 -m0=lzma2 -ms=on 压缩并校验，随后删除 common 中的 PDB。Qt5 DLL、platforms 及 OpenGL/Qt 资源不进入发布目录，由用户运行环境提供；QtControls 是仓库自研控件库，随产品发布。LockFreeQueue.dll 不发布。
@@ -159,7 +389,7 @@ CMake 同样调用 PdfReaderIcon.sh icon；Windows 分支使用系统 PowerShell
 本次去除 PdfReaderCoreBridge 的 Utf8 转发函数，直接调用 QString::toUtf8。Core 错误分类/结果记录进入 PdfReaderCoreCResultHelper。测试样本、字节读取、Core 结果断言进入 PdfReaderTestHelper；Qt 事件和弹窗操作进入 PdfReaderTestUiHelper，配置用例复用同一断言/等待逻辑。
 历史 Shell 扩展曾将类标识与资源限额归 PdfReaderThumbnailConfig、运行状态归 PdfReaderThumbnailModuleManager；该扩展现已删除，不再构建、发布或注册到 Explorer。
 本次检查手写源文件无 cpp 类/结构体定义、无文件级 static 函数/变量；Qt moc/rcc 自动生成文件不手工修改。新增头文件中的静态成员函数均声明用途、参数和返回值。
-历史批次 20260923-120644 曾通过 18 项测试，其中内容缩略图的 17/18 已随需求取消。该历史阶段回归登记为 1..16、19 和 20，共 18 项；本轮已追加21..28，总计26项；20 覆盖正文滚动后的当前页、蓝色焦点和缩略图同步，最新正式批次、EXE 哈希及测试证据见 common/PdfReaderTest/测试文档.txt。该历史阶段仅重编产品和Test；本轮另包含Core错误信息与保存失败恢复修复，四个变更工程均已重编。其他平台仍未实际构建验证。
+历史批次 20260923-120644 曾通过 18 项测试，其中内容缩略图的 17/18 已随需求取消。该历史阶段回归登记为 1..16、19 和 20，共 18 项；本轮已追加21..28，总计26项；20 覆盖正文滚动后的当前页、蓝色焦点和缩略图同步，当时的正式批次和 EXE 哈希曾随该版本归档。该历史阶段仅重编产品和Test；本轮另包含Core错误信息与保存失败恢复修复，四个变更工程均已重编。其他平台仍未实际构建验证。
 
 固定图标验证还覆盖了历史已生成页面预览的 PDF：仅修改关联时 Windows 仍会返回旧页图缓存，随后调用 Windows Thumbnail Cache 清理器清理可重建的缓存，并通过 IShellItemImageFactory 默认模式核验与 ICONONLY 模式在 256px 下逐像素相同。没有关闭 Explorer、修改 PDF 内容或关闭其他类型的缩略图显示；其他文件缓存可按需重建。发布目录中的 register_thumbnail.ps1、原注册备份 JSON 和内容缩略图 DLL 均已移除。
 
@@ -208,7 +438,7 @@ C++ PdfReaderCoreConfig公开m_maxRenderPixels/m_exportNumberWidth，C ABI名称
 构建与验证边界
 正式入口仍是version依赖脚本后VS2013 Release|x64右键生成；本轮未改rebuild_*.py，没有增加发布脚本或set -e。新增源文件同步登记App/Test vcxproj、filters和CMake。一次性开发工具、试运行副本及日志已按结束规则清理；正式需求、设计、测试文档和可复用测试源码保留。
 
-本轮验证：Windows x64 Release四个变更工程构建成功；PdfReaderTest开发期26/26、正式26/26、发布后26/26，SplitViewerTest共享阴影184/187/191各1/1，进程退出均为0。C5人工试运行及发布已授权并完成；版本身份和未测范围见common/PdfReaderTest/测试文档.txt。
+本轮验证：Windows x64 Release四个变更工程构建成功；PdfReaderTest开发期26/26、正式26/26、发布后26/26，SplitViewerTest共享阴影184/187/191各1/1，进程退出均为0。C5人工试运行及发布已授权并完成；版本身份和未测范围曾随该批次归档。
 
 2026-09-28配置与阴影复核发布交接
 用户本轮授权“继续后面的流程啊，到发布”。产品common/PdfReader/PdfReader1.0.exe（SHA256=7165652c0464ff1108395fe71c03583b72652b48f1c90cf6a3f89552115d3993），测试common/PdfReaderTest/PdfReaderTest1.0.exe（SHA256=558fd133ed3ffa1755a025e9a7d72be5b9d7fc1be4f606ed6b8014a58514088f）。实际依赖来自已确认试运行包，按哈希仅复制变化文件；未变pdfium.dll及9项res文件原样保留，不更改用户日志或其他产品部署。
@@ -239,3 +469,35 @@ Windows x64 Release，VS2013 MSBuild12、Qt5.5.1：PdfReader及PdfReaderTest构�
 发布目录没有散装PDB、官方Qt库/插件、LockFreeQueue.dll或发布脚本。本机运行通过进程环境使用现有Qt5.5.1 x64，未更改全局PATH。产品16个和Test15个实际模块的路径及部署哈希均已核对来自对应common目录。产品空启动、打开独立测试PDF、正确标题及WM_CLOSE退出均通过，退出码0。
 最终依赖组合在临时目录全30项通过，14.383秒；发布后从common/PdfReaderTest全30项通过，61.038秒，均退出0。新增29至32覆盖长按阈值、源页上方蓝线、蒙层透内容、首尾落点、邻页4像素移动、滚轮/自动滚动及取消重建。自动截图已检查；用户发布后查看并反馈“看着没啥问题”；此反馈与自动验证分别记录，不扩展为所有硬件或平台均已人工验证。未验证Debug、Linux/macOS/手机端及多小时压力。
 用户于2026-09-29明确结束本轮工作流。工作流目录、src/temp/PdfReaderDragFix、PdfReaderTest/reports、本轮可确认的生成文件/编译中间文件及自动试运行日志已清理；临时备份和回退计划不再保留。正式源码、需求/开发/测试文档、发布程序、资源及匹配的新旧符号包保留。其他工作流、预存共享中间产物和用户试用日志未清理。
+
+2026-10-26结束前发布身份核验：
+PdfReader符号 symbols-PdfReader-20261026-reviewed.tar.xz SHA256=578DC1C84E53871F1C09B87A245421A032858AF71DB1B2FA61266BEC58DDD11C
+PdfReader/Account.dll SHA256=1EB846E9C4FE7D8B18D558F5D05A7C3C3583FB31B2BAD2A83AB8B7DA3819ED28
+PdfReader/AtomicMath.dll SHA256=20FD28BCF8B7DBD0F266169AF3C598189F38C395A3168B70A2AC4D65AF67D643
+PdfReader/CDump.dll SHA256=056FF7D778AE6CAE5720C67FCF73E0444DBDFA47415A344F1C01B0F14FE3B9B4
+PdfReader/CStringManager.dll SHA256=38535800DBE58EC1051C9026EEB4AA11F3F6411B734C220C9067EC0E5E36A380
+PdfReader/CSystem.dll SHA256=B1D07834F7A848286272B9586CF11EC9A9FC79A66E82640B37EA16CC902A339F
+PdfReader/CTaskThreadManager.dll SHA256=DFC2979655B298EEDC04DB6B912EC8AD733E939AAB084D602F23BA827E308EA9
+PdfReader/DialogManager.dll SHA256=3C6971F911245C74A9B64E3B439EA5782F82AA55D18DEDB1FEE16C7D82AB3330
+PdfReader/EO_XmlSax2Parser.dll SHA256=5634B95B3ACB233E27B404D8E715258DB668EC0A911C8FD8A51ECE682AA24C79
+PdfReader/IntDateTime.dll SHA256=93B032D86E0794185CBA44C78B1BBD674FD988EE6FDB6BBEA0492863D3E2850C
+PdfReader/LogManager.dll SHA256=68FAD05AF2515487CCB0057EB41C96357B11172A5ACD95292188CDF16689C79C
+PdfReader/NetChannel.dll SHA256=92FF39F20016ACC2F72DCBCF2134EC7188EBEF8E8FC7CE52F2523377C57D7F3C
+PdfReader/NetInterface.dll SHA256=D37D37AAEB8B90CE26D09B49375D53FFA97653F3FA9D1162E7EB1382E3B740F5
+PdfReader/NetSender.dll SHA256=1F75BC81981C2A0B906F8BD900C6A757247406E60E5361F67731AFB1345533A9
+PdfReader/PdfEngine.dll SHA256=EDB5454F23DB536538365FC01C4CB359897A4DF920F99A181ADF1267B6BE8DAB
+PdfReader/PdfReader1.0.exe SHA256=C6B66694A4B0D1D4D3F0CB390B8BD8F37FD580A46FB063CA270A04E948B0256B
+PdfReader/PdfReaderCore.dll SHA256=437B6C61DC4757753EA7A8A707A4B4DDAFDE6B9B3F7418BD76560AE57BFD11E5
+PdfReader/PdfReaderTest1.0.exe SHA256=90C1F71C01F7071BE40893E790B06A22B8192D6FD6BA6164C8CE631DBD6145F3
+PdfReader/ProcessWork.dll SHA256=8E067E613C66E1C55FE1D64B95BEB56025CAE6CA2D80F325F40BC9603222934A
+PdfReader/ProtoMessage.dll SHA256=05631612DB642859689F41D0EAAEE9A84447F5BAD0387B6086E7D80F6A30D6ED
+PdfReader/QssString.dll SHA256=25EFE47FF39176AA9080C3BD1F49BCA10128431AC96B6D89E799DE2870E73255
+PdfReader/QtControls.dll SHA256=F440765790E598FE32584CBEDFF4FD2E982CBEF669F98A06145742BDF2A7FF82
+PdfReader/ReadWriteMutex.dll SHA256=97F8B54E52DD5CD2688915D7E0B68B25115EDB88911E457DC6C07881FB5BA7B8
+PdfReader/Semaphore.dll SHA256=E25800EA44B7F29793812582C78CF24A9E071B1F413D52D8DBF3F1EF730015AF
+PdfReader/SharedMemory.dll SHA256=B25174C946073E9D539D3356EB95AC5A9F2CD60305426C4AFDACC0A62275B61C
+PdfReader/Variant.dll SHA256=49624EB262C4CA521034C11FCF30A8513E307B0BE68E49ACC2ADB5D4C34284B0
+PdfReader/pdfium.dll SHA256=CCFAC1AAD9E78624EBFB3F54F3F4DDB77AF6DB2F52803F150E2F9876BEDA49FE
+PdfReaderServer符号 symbols-PdfReaderServer-20261026-reviewed.tar.xz SHA256=D5DD1263E788644AEDD5A35175D625485ACA40E5F8E27A049D65299FCC71936E
+PdfReaderServer/PdfReaderServer.exe SHA256=EA2EB98AFDD7E4B85527CE18F9234C7A9F786825EDA1BD1F15AAE7AD7F88A482
+PdfReaderServer/PdfReaderServerTest.exe SHA256=00D6BD7B714CC189FDF74F47BBC3D6B9064EDF82422AE1DE23C775A84C3539E2
