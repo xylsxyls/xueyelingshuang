@@ -6,12 +6,12 @@ const { escapeHtml } = require('../lib/report')
 async function run() {
   const files = fs.readdirSync(__dirname).filter(name => name.endsWith('.test.js')).sort().map(name => path.join(__dirname, name))
   if (!files.length) throw new Error('设施自检用例为空')
-  const root = path.resolve(__dirname, '../reports')
+  const root = path.resolve(__dirname, '../../temp/CookWxTest/reports')
   const directory = path.join(root, 'selfcheck-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid)
   fs.mkdirSync(directory, { recursive: true })
   const outputFile = path.join(directory, 'selfcheck.tap')
   const log = fs.openSync(outputFile, 'wx')
-  const child = spawn(process.execPath, ['--test', ...files], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...files], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   let canceled = false
   let startupError
   const cancel = () => { canceled = true; child.kill() }

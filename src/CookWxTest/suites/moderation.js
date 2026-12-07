@@ -85,7 +85,7 @@ module.exports = {
     for (const entry of fs.readdirSync(oldProgram, { withFileTypes: true })) {
       if (entry.isFile() && /\.(exe|dll|ini)$/i.test(entry.name)) fs.copyFileSync(path.join(oldProgram, entry.name), path.join(newProgram, entry.name))
     }
-    env.serverPath = newProgram; env.serverExecutablePath = path.join(newProgram, 'CookServer1.0.exe')
+    env.serverPath = newProgram; env.serverExecutablePath = path.join(newProgram, 'CookServer1.1.exe')
     await storage.startOwnedBackend(context)
     const after = await http.request('/api/videos/file?videoId=' + encodeURIComponent(id), { token: login.token })
     assert.equal(after.status, 200); assert.deepEqual(after.data, before.data)

@@ -33,8 +33,16 @@ function createCache(settings = {}) {
       return { onHeadersReceived: callback => { listener = callback }, offHeadersReceived() {} }
     }
   }
-  const sandbox = { wx, module: { exports: {} }, require: name => name === './config' ? { VIDEO_CACHE_MAX_BYTES: 10 * 1024 * 1024, VIDEO_CACHE_DOWNLOAD_START_DELAY_MS: 0, ...settings } : require('../../CookWx/utils/' + name.slice(2)), console, queueMicrotask }
-  const source = fs.readFileSync(path.resolve(__dirname, '../../CookWx/utils/videoSegmentCache.js'), 'utf8')
+  const configuration = { NETWORK_TRANSPORT: 'gateway', VIDEO_CACHE_MAX_BYTES: 10 * 1024 * 1024, VIDEO_CACHE_DOWNLOAD_START_DELAY_MS: 0, ...settings }
+  const download = { module: { exports: {} }, require: name => {
+    if (name === './config') return configuration
+    if (name === './api') return { TOKEN_KEY: 'test-token' }
+    if (name === './cookGateway') return wx
+    throw new Error('Unexpected download dependency: ' + name)
+  } }
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../fixtures/legacy-video/videoSegmentDownload.js'), 'utf8'), download)
+  const sandbox = { wx, module: { exports: {} }, require: name => name === './config' ? configuration : name === './videoSegmentDownload' ? download.module.exports : require('../fixtures/legacy-video/' + name.slice(2)), console, queueMicrotask }
+  const source = fs.readFileSync(path.resolve(__dirname, '../fixtures/legacy-video/videoSegmentCache.js'), 'utf8')
   vm.runInNewContext(source, sandbox, { filename: 'videoSegmentCache.js' })
   return { cache: sandbox.module.exports, files, storage, request: () => captured }
 }
@@ -54,6 +62,19 @@ test('真实缓存模块 3 秒首段、后续 5 秒及边界映射', () => {
   assert.equal(cache.segmentStartFor(15), 13)
   assert.equal(cache.segmentDurationFor(0), 3)
   assert.equal(cache.segmentDurationFor(3), 5)
+})
+
+test('模拟器冷跳转先下载三秒且后续预取保持五秒，已有片段可以复用', async () => {
+  const { cache, request } = createCache()
+  const url = 'cook://gateway/api/videos/file?videoId=video'
+  const entry = await cache.getAt('video', url, 33.8, false, () => true, 100, null, true, 3)
+  assert.equal(entry.startSeconds, 33)
+  assert.equal(entry.durationSeconds, 3)
+  assert.match(request().url, /startSeconds=33&durationSeconds=3$/)
+  assert.equal(await cache.getAt('video', url, 33.2, false, () => true, 100, null, true, 3), entry)
+  const next = await cache.getAt('video', url, 38, false, () => true, 0, null, true)
+  assert.equal(next.durationSeconds, 5)
+  assert.match(request().url, /startSeconds=38&durationSeconds=5$/)
 })
 test('LRU 清理真实算法保留 pin 文件，淘汰后实际文件和索引一致', async () => {
   const { cache, files } = createCache()

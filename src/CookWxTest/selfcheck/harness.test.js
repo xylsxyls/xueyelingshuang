@@ -9,7 +9,7 @@ const { Reporter, redact, escapeHtml } = require('../lib/report')
 const { until, sleep } = require('../lib/wait')
 const { executeCase } = require('../lib/runner')
 const { instrumentWxml, runtimeSelector } = require('../lib/selectors')
-const selfcheckRoot = path.resolve(__dirname, '../temp/selfcheck')
+const selfcheckRoot = path.resolve(__dirname, '../../temp/CookWxTest/selfcheck')
 fs.mkdirSync(selfcheckRoot, { recursive: true })
 
 test('ID 去重、升序和闭区间', () => assert.deepEqual(parseIds('3,1,2-3', catalog), [1, 2, 3]))
@@ -46,7 +46,9 @@ test('取消立即生效且不留下等待', async () => {
   await assert.rejects(waiting, { name: 'AbortError' })
 })
 test('子进程崩溃可观测', () => {
-  const result = spawnSync(process.execPath, ['-e', 'throw new Error("controlled crash")'], { encoding: 'utf8', windowsHide: true })
+  const env = Object.assign({}, process.env)
+  delete env.NODE_TEST_CONTEXT
+  const result = spawnSync(process.execPath, ['-e', 'throw new Error("controlled crash")'], { encoding: 'utf8', windowsHide: true, env })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /controlled crash/)
 })

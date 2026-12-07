@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { fixture } = require('./fixtures/cookPage')
-const runtime = require('../../CookWx/utils/planRuntime')
+const runtime = require('../lib/wasmProject').load('utils/planRuntime')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 function fixtureSync() {

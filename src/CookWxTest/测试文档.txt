@@ -1,14 +1,214 @@
 CookWxTest 测试文档
-版本：1.23（付费审核与外部资源）
-更新日期：2026-10-12
-对象：src/CookWx。使用微信官方 miniprogram-automator 驱动微信开发者工具的模拟器，真实 HTTP 连接隔离 CookServer，不连接正式服务器。
+
+测试副本、报告位于 src/temp/CookWxTest。可重建的外部测试依赖安装到 src/CookWxTest/cache/npm，提交前可整目录删除 CookWxTest/cache；下次运行“运行测试.cmd”会按 package-lock.json 恢复。常规测试读取 src/CookWx/cache 中的配套 Wasm 与 JS，执行前先运行 CookWx 的 version 脚本。隔离测试副本各自生成 cache，不再保留一份测试专用的正式 SDK。本文件同时包含 CookWx 客户端历次测试记录。
+
+2026-12-07 发布缓存整理
+删除客户端 cache 后通过 version_release.sh 重建全部 3 个 Wasm 和 5 个 JS。测试入口从空 CookWxTest/cache 安装锁定依赖。正式 wasm32 路径下 306/306 项客户端自检通过；5 项缓存创建与失败恢复测试、6 项独立 Memory64 宿主测试通过。微信模板与样式编译通过，真实网关、账号与媒体服务 19 项通过，本批 MySQL 已退出。CookServer、CookServerTest 的 Debug、Release 各保留一个跨平台入口。
+
+2026-12-07 构建入口与临时目录迁移
+10 个 Cook version 脚本逐行及 Shell 语法检查通过。Windows 上从空 SDK 执行 CookWx Release version 成功，从同一 SDK 连续两次组装同一测试副本成功。独立 CMake 入口已在 Windows 上复核。wasm32、wasm64 均在 Node 24 上完成业务消息编码和解码往返。
+客户端自检 306/306；SDK 更新与失败回滚 3/3；微信官方编译器通过 28 份模板、28 份测试插桩模板与 34 份样式。隔离的网关、AccountServer、CookServer 和 CookHttpServer 联调通过 19 项，测试 MySQL 已退出。本批未做手机真机和 Linux 宿主验证。
+
+MySQL 测试实例收尾
+启动 MySQL 8.4.13 做测试时，记录本批的 PID 和隔离数据目录。测试通过、失败或中断后，都要关闭本批启动的实例，并按数据目录复查，确认关联的 mysqld 进程全部退出后再结束本批测试。保留测试开始前已在运行的其他实例。
+Windows 下的隔离 MySQL 8.4.13 以 --no-monitor 启动。就绪时校验本批目录内 mysql/mysql.pid 的值与启动句柄一致。收尾时向本批端口发送 mysqladmin shutdown 并等待退出，正常关闭失败时只终止本批持有的进程句柄。
+
+2026-10-26 工作流结束记录：新网关接入与媒体联调
+用户已明确“结束工作流”。正式源码、可复用测试、src/CookWx/network中的SDK、common/CookServer正式程序／配置／mysql.data／两个维护CMD及最新符号保留；common/CookWx保持不存在。此后不再用原工作笔记恢复或放行开发。
+最终已验证：客户端308项，官方模板28／28和样式34项，真实网关及Cook双进程25项，受控CTask9项，CookServerTest功能88项及16线程800次压力，HTTP专项16项。目录JSON样本13666至7212字节；核验／排队等待没有明显改善，GUI本轮未完成、手机／Linux／微信Memory64未验证，现场早前HTTP15秒停滞的最初原因仍未证实。结束不等于这些未测项已通过。
+清理状态：已完成46项清理目标，原工作流目录、本流程临时构建与诊断、CookWxTest的reports、temp和node_modules均已删除；529项保留文件的SHA256全部一致。原文中的本流程src/temp与CookWxTest/temp/reports路径仅作历史批次标识，不再是可读取的证据入口。常规依赖缓存及其他工作流未清理。
+真实数据保留：服务器原始备份为src/temp/CookServer/AccountDataRepair-20261024/mysql.server-original.data；本地导入前备份为src/temp/CookServer/AccountDataRepair-20261024/import/mysql.before-import-20261024-220920-3e19111e.data。仅保留这些真实备份，账号修复目录里的探针、报告、原始SQL展开件及重复备份已回收；common/CookServer/mysql.data不删除。
+
+
+
+2026-10-26 S7补充：客户端308项及官方28／28／34编译通过，菜单局部更新、布局合并、我的独立展示及失效回调新增用例在performance-review.test.js；服务端功能／压力／双进程／语音回收及未完成GUI边界统一见common/CookServer/测试文档.txt的S7节。common/CookWx保持不存在。
+
+2026-10-26 common/CookWx重复副本清理
+删除的仅为六项与src/CookWx/network逐字相同的JS／Wasm；生产小程序从项目内network加载，服务器及其发布文件未改。prepare_network.py只更新源码SDK目录，实际文件系统回归3项通过：成功准备不创建common/CookWx、安装失败恢复原目录、回滚失败保留原始备份。以上为准备工具定向验证，不冒充微信GUI或手机回归；此前保留common副本的日期记录只代表历史。
+
+2026-10-25 S5 服务端编码与HTTP日志补测
+真实隔离Wasm／网关／Account／Cook双进程最终组合23项及HTTP专项15项通过；新用例962／963覆盖视频失败中文响应、MySQL逐字回读与恢复，964覆盖默认EXE同级日志及正常退出归档。现场空响应与15秒无进展关闭吻合，但最初停滞原因未证实，不算全部播放问题解决。具体测试、发布身份及未测边界见common/CookServer/测试文档.txt的S5节。本批未改CookWx生产代码或公共SDK。
+
+2026-10-25 S4 启动、播放器反馈和内存验证
+最终客户端303／303自检通过，官方WXML28、插桩WXML28、WXSS34项编译通过。本轮只改CookWx及CookWxTest和说明文档，公共SDK、Account、CookServer／CookHttpServer程序未改，不需要重新部署服务端。
+本轮通过Win32窗口输入与截图操作真实微信开发者工具Stable v2.01.2510290／基础库3.17.0，已实际登录、刷视频、拖动进度、进入菜单及我的、切换喜欢收藏并返回首页。没有把官方自动化RPC超时改写成成功，也没有修改账号资料、收藏或审核数据。
+失败反例：500条HOME播放／暂停日志集中在1465ms，完整播放逻辑进程约40秒从269MB增至1899MB；同一SDK仅连接网关、不播放视频的原始WXPerformance路径约20秒达1073MB。两条路径分别隔离，不能因媒体出口未满排除客户端问题。
+修复控制：JS计时适配避开高频微信桥；单一播放器控制及去重；SDK初始化单次复用；列表24条、8条历史及3张相邻媒体卡；离页先stop后卸载；图片离视口释放解码源、保留文件缓存；默认直接登录页、卸载不再setData；步骤组件按需注册。
+长一点的复核发现，仅换计时适配后，JS堆约23MB但宿主私有内存仍增长；关闭useApiHook及工具垃圾回收没有消除该增长，设置已恢复，不屏蔽诊断。新增Cook自己的空闲100ms／忙碌5ms调度，外部请求立即唤醒，活动文件流维持快速轮询，连接／请求／释放及文件忙碌边界有回归测试。
+调度复核批实际12次滑动手势记录11次swiper切换，18条feed、1个当前播放器、1个Sender、2个socket，双Wasm堆16MiB和4MiB，零在途请求／文件；当前运行日志未发现业务WARN／ERROR。3分钟分进程采样逻辑进程248.4—268.8MB，GPU261.3—291.9MB，工具宿主另记；这些不等于手机内存，也不证明无限时长无增长。最终冻结版含文件流忙碌判定：303项通过，12次手势实际12次swiper切换；18:12:31至18:15:31完整采样180秒，逻辑进程195.8—269.5MB（包括切换加载阶段），后半段约253—270MB，JS堆24.5MB，当前运行业务WARN／ERROR为零。最终同视频四次定位85—96ms且位置全部准确，首帧冷加载此例3.558秒，不混作热定位耗时。51个冻结文件逐项哈希一致，其中13个SDK文件未改。最终摘要见final-summary.json。
+真实视频21.27秒、缓冲100%时，定位70%、20%、50%、5%均返回对应位置14.889、4.254、10.635、1.0635秒，探针观察完成84—94ms，原生seek回报29—56ms。此为已缓冲同一视频的模拟器结果；冷视频首帧仍可能数秒，未宣称所有网络定位或手机都立即完成。
+已检查控制台保留的基础库灰度提示、HarmonyOS文章提示、Chromium SharedArrayBuffer弃用提示；本轮自己的全局组件、WXSS标签选择器、非原生图片观察器警告已处理。隔离探针另有微信worker的reportRealtimeAction不支持记录，正式业务没有调用这个API。没有删日志、过滤控制台或关掉error／warn来获得通过。
+证据：src/temp/CookPlaybackReliability-20261025/startup-followup下event-counts-paste-log.txt、endurance-video-metrics.json、probe-network-metrics.json、clock-probe-log.txt、poll-100-log.txt、final-selfcheck.log、pump-final-compile.log、pump-final-navigation-memory.json、pump-final-endurance-memory.json、pump-verification-log.txt、pump-seek-log.txt及对应截图。最新冻结源码、SDK哈希和补测结果见final-source-identities.json、final-summary.json。
+边界：本轮未验证手机、Linux或Memory64；没有服务器出口完整抓包，不能把剩余冷加载都断言为带宽或都断言为客户端。需要重新编译／上传src/CookWx后做手机长时间体验验证。
+
+2026-10-25 S3验证结果
+Windows x64 Release三工程构建通过，无编译警告，依赖SDK未变。冻结候选src/temp/CookPlaybackReliability-20261025/verified-bin；客户端286/286自检、官方WXML28/28、插桩WXML28/28、WXSS34项编译通过。真实新网关/Account/Cook双进程组合25组、线程控制8组、CookServerTest88项业务+16线程各50次共800请求通过；独立HTTP14组通过。
+新增950-961覆盖语音断流/过期地址/并发缓存、tabBar导航、缓存清理范围、页面恢复与诊断、排程/小图/账户并发、HTTP无进展断开和双进程日志归档。故障注入与正常路径分别记录；未删除或屏蔽真实错误。6轮排程/账户/小图并发约177-234ms，排程业务0-1ms、核验/排队60-66ms；封面13586字节。实际46389264字节视频编码结果8905393字节（约减少80.8%），这些均是本机隔离环境，不代表手机或4Mbps公网验收。
+界面自动化已尝试：官方CLI auto成功，但App.enableLog在10秒超时，未能读取/操作真实页面或核查其红黄日志；记未验证，不计通过。Linux、真机和Windows桌面点击关闭仍未测。正式GUI入口会采集console的error/warn/warning和异常，出现即不通过，不再只看app崩溃。
+原始证据：src/temp/CookPlaybackReliability-20261025下release-integration/result.json、threading-final/result.json、native-final/result.json、http-protocol.log、selfcheck-current.log、wx-compile-final.log、wechat-2.log；发布前核对三EXE身份及匹配PDB。原mysql.data、MySQL/Redis/资源未迁移或清空。首次准备遇到账号EXE文件名、并行测试锁和读取链接中的文件，均在产品启动前由夹具拒绝；已更正名称、按独占顺序执行并冻结候选，不把这些准备失败当产品通过。
+重复执行：node selfcheck/run.js；官方编译入口lib/compile.js；真实组合scripts/gateway_v3_smoke.js的--http-video --voice --reliability --recovery，线程故障单独--threading。每轮用新的output目录并串行占用runner.lock，不从正在链接的输出启动测试；不要对正式MySQL或用户数据注入故障。
+
+2026-10-24 我的页角色显示回归
+本批设施自检279／279通过，新增userPresentation角色／身份匹配及mine页面实际加载的回归；管理员身份与普通／VIP分类分开，断线和换账号不会显示旧角色。官方语法编译WXML27、插桩27、WXSS33通过；不是GUI验收。
+用户原始备份和新归档恢复副本经真实网关、AccountServer和CookServer分别5项通过；包括qmzdc／xylsxyls登录、资料角色及一条官方创作归属。原生账户库核验还覆盖错误密码拒绝、正确登录／状态／退出。服务器原登录失败未复现；未采集远端错误和Redis状态，不推定原因。详细差异、字节身份、备份及报告见src/temp/CookServer/AccountDataRepair-20261024/final-summary.json与common/CookServer/测试文档。
+
+2026-10-24 微信Wasm回调修复后的Cook接入复核
+范围：消费网关维护方已修复并交付的预编译回调SDK，不改NetPeer／Account／网关代码，不重编公共SDK或服务端。已核对生成绑定、现有驱动校验及包内字节；公开接口兼容，Cook业务调用不需改写。src/CookWx/network和common/CookWx/NetWork已是同批默认32位产物，Memory64仍独立存放，不覆盖默认小程序。
+Cook侧改动：新增selfcheck/wx-runtime.test.js，使用实际NetWxClient／AccountRuntime／cookGateway初始化以及真实编译SDK，在仅允许文件路径的受限宿主下验证双模块独立堆、Sender准备／反复释放、并发初始化及原始加载错误后的重试。gateway_v3_smoke.js按COOK_WASM_SDK_ROOT选择Peer，修复以前显式选择Memory64测试SDK时仍硬编码公共32位Peer的问题。wasm_wx_probe.js改用实际Cook初始化、统一NetSender入口和现有组装器，使用官方随包Node执行CLI；遥测不阻塞初始化，并由遥测或有界自动化读取结果，不再沿用已退役的NetInterface模块组合。
+实际结果：客户端自检277／277通过；Memory64加载／跨堆定向6／6通过。公共32位与真实Memory64两批真实TCP／TLS网关＋AccountServer＋CookServer各13／13通过，含登录渠道、密码登录、账号／业务并发、菜单／创作／排程／社交、手机替换和前台恢复后的权威身份刷新。两批均使用新建测试库、独占端口和测试账号；数据库测试子进程停止使用终止方式，不记为优雅退出。
+官方微信边界：官方CLI接受隔离项目，使用本次生产Cook初始化；60秒内没有WX阶段遥测，App.callFunction多次超时，未取得实际基础库版本或Sender成功日志。因此没有官方GUI／真机通过结论，不把受限Node通过当作微信通过。此次没有改微信设置、正式账号数据、C:\CookServerRes或服务端EXE；正式项目仍为src/CookWx，需在可正常运行的官方环境中重新编译验证登录页。
+证据：src/temp/CookWx/WasmCallbackAcceptance-20261024/acceptance.json、selfcheck.log、wx-runtime32.tap、wx-runtime64.tap、business32／result.json、business64／result.json及official32／result.json。网关维护方本轮结果单独保留在需求申请第七节，本段数字仅统计Cook本次实际执行。
+
+2026-10-24 S2最终发布结果
+状态：客户端/服务端接入与业务复核已完成，原生发布完成；官方模拟器页面调用超时，人工/手机体验未验收，不能说全部页面已测。工作流未收到独立结束指令，保留笔记与本批临时证据，未执行结束清理。
+最终末批：src/temp/CookScriptCleanup-20261024/s2-release-integration/result.json，27/27通过；http-lease-release.log对应14组通过。最终三EXE及运行DLL与该候选逐项SHA一致，产品及两项包装DLL符号GUID/Age匹配且压缩回读一致。原生88项/800请求、客户端275项、Memory64定向13项、官方语法编译及SDK回滚2项结果见上节；不跨宿主冒充GUI/手机通过。
+媒体混合负载32个Range的本机耗时中位数约64.68ms，P95约67.17ms；这些是回环HTTP读取样本，不是手机seek或4Mbps带宽下的结果。
+发布程序：common/CookServer，CookServer自动拉起/回收CookHttpServer。没有直接启动发布目录的CookServer，以免它读取正式MySQL/Redis和资源；实际启动验证使用隔离配置及复制后同SHA程序。正式CookServer.ini前后SHA256=37830284080251C94057711191BEC45FD4B715F7C2449FAEAAA3C0567D568CEE，正式数据库/Redis/CookServerRes没有修改。
+小程序入口：src/CookWx；common/CookWx仅NetWork六项配套SDK。缺SDK可先运行prepare_network.py，已发布的32位JS/Wasm与公共include/lib摘要一致。真实Memory64不自动切换，微信/手机支持仍未测。
+部署仍需已运行、已配置的新版NetServerManager和AccountServer；这两个独立公共服务不夹带到CookServer目录。本次未修改Account业务/SQL/正式配置或重新发布AccountServer；其六处构建入口仅适应通用准备工具迁移。
+最新符号：common\CookServer\symbols-CookServer-20261024-cook-account-media.tar.xz SHA256=9A2F9A6602E90E3A2F9A1395586C77BCF7111CCD7B8C228A12C1CCFB0E9459A2
+只保留这一份符号；旧符号和third-party-sources两种归档已从common移除，原始供应商包留tools。独立notice已删除，完整文本并入CookServer开发文档。保留MysqlCpp.dll及五项FFmpeg DLL的实际依赖理由见开发文档，不把导入库当静态库。
+最终运行文件身份：
+CookServer1.1.exe SHA256=B239453ED670E588CA979DBBAD4C6472B2A2C7EB2C32E710ADD9E75C34A94FBD
+CookHttpServer1.1.exe SHA256=C5953BDF5293E11C0AB12E15BB9D0D29D60CA9954B3166D4C250BA25D7277330
+CookServerTest1.1.exe SHA256=DA25697A2EB60A7E985FCA2868C99D3379860FBD781A89980A482A2797738DEC
+HiRedis.dll SHA256=48672E792C543D7C46F645E5DC45EA9AEC2F4C935884DD1849EF4C748411335D
+MysqlCpp.dll SHA256=4B846182E8993C300596521100439C215322DB4458B1900B6977DFA67DEA2B48
+libmysql.dll SHA256=EF10128A947DBC3942D49C19192FC64340033F131C95A065195559128ED42ADD
+avcodec-60.dll SHA256=3CE5E0776F12DD425112B4D8DC376863CE5D342939EEE9E1AA66EEEB5104E153
+avformat-60.dll SHA256=8A27462643502FD7CFC6D9C243A56AA560C6731638890757314870A0E5F2F0DA
+avutil-58.dll SHA256=565020069D76BEB899AD568B6107019BE46C7A5A9B3D806F75AF8C53566A7F0A
+swresample-4.dll SHA256=17A30872DC6E60C086A6BD59C48A9092AC4B37BBF1C5853CF2B34FF3C38CEC10
+swscale-7.dll SHA256=756A2205A672C861AF7AF7683F1C60C2FD61390D1BC1CEE6BA6D429508309F24
+
+2026-10-24 S2验收（以下为本轮有效证据；取代旧C5等待和A07受阻结论）
+范围：Windows x64 Release /MT，VS2013/v120，真实AccountServer公共交付、NetPeer/Account双Wasm、TCP/TLS v3网关、CookServer和独立CookHttpServer，隔离MySQL5.6/Redis7.4。未覆盖正式数据库/配置，没有向服务器部署。
+1. 三项目VS构建成功，version不被VS隐式调用，2531项私有SDK数量/大小/mtime未改变。最终构建见src/temp/CookScriptCleanup-20261024/build-result.json和三个build.log。
+2. CookWx自检275/275通过（selfcheck-final.log）；Memory64定向13/13通过（wasm64-s2.log）；官方编译器WXML27、插桩WXML27、WXSS33通过（wx-compile-final.log）。自检是平台契约证据，不是GUI/手机画面证据。
+3. 原生CookServerTest最终功能88/88、未执行0，含菜单/购买、头像/社交、创作/审核及竞争、历史差量/5菜3次、步骤结构/个人用时和媒体边界。16线程各50次共800请求全部成功；源报告s2-final-native/CookServerTest-stress.txt。该批显式使用HTTP兼容诊断宿主，不冒充统一账号链路；当前语音按实际系统能力选择，不以缺男声/关闭语音冒充已测。
+4. 真实网关组合最终27组通过：账号注册/登录/资料、并发Account与Cook使用同一Sender、菜单加入/幂等购买、简介隐私、草稿保存与独立提交/旧版本拒绝、实际灶台顺序/准备、互关私信、VIP数学题履约/幂等/取消/到期、换机/重连、视频/音频及父异常退出子进程收敛。见s2-final-integration/result.json；最终发布前的租约边界复验若另有末批，以同根末批JSON及发布清单SHA核对。
+5. 首次后台省流实际执行：s2-gateway-2/result.json，原片46389264字节，播放文件20077553字节，首次约164821毫秒；其后相同内容文件复用。末批复用的是此隔离素材的已验证成品，明确不作为首次编码性能。原片没有覆盖，处理记录存测试MySQL，INI无运行写回。
+6. 真实HTTP媒体14组通过，含完整/单Range/溢出/后缀、HEAD/ETag/If-Range/304、路径与音视频类型隔离、记录UID/产品/会话/签发者/资源/文件版本/期限及VIP边界、16客户端160次随机定位读取、取消/慢头/端口冲突/停止。见http-lease-final.log对应report.json；本地受控记录夹具不冒充Account签发，真实签发在上一条组合中单独验证。
+7. 真实组合媒体压力：8路HTTP读取与5类“我的”/菜谱网关查询同时进行，4批32个Range共16777216字节，全部206且身份保持在线；仅本机回环负载，不是4Mbps公网保证。语音实际男女声由HTTP进程合成、HTTP下载、再次播报复用本地缓存，见组合voice-events.json，不以HTTP200替代实际手机声音验证。
+8. 实际静默网络丢输入：s2-gateway-business-5/result.json，真实C++心跳断开，超过框架30秒恢复窗口后外层空闲恢复并重新取得同UID的Account证明，全程约57525毫秒；未以业务重放恢复。客户端取消、旧代次、背压另由自检和组合用例核验。
+9. SDK准备2个文件系统故障注入用例通过：安装中途失败恢复两个原目录；恢复本身失败保留原适配代码备份而不删除。真实SDK另按哈希/ABI/配置校验并同步。final-verification.json记录250项项目/依赖/SDK字节/格式/CLI检查通过。--help及未知参数立即退出，不再误连默认服务器。
+失败和修正：早批3个客户端失败来自测试引用旧Account桥/旧构建顺序；旧HTTP预启动立即停止曾取消编码，网关批已直接启动业务宿主；HTTP夹具最初未用CSystem标准正斜杠路径，修正后14组通过。新增业务夹具最初重复使用同一临时草稿ID、选中关注通知而非chat消息，以及旧恢复测试依赖已移除JS内部字段，均修正为实际契约后重验。早批失败报告保留，不累加为最终通过数。
+GUI明确受阻：官方CLI入口最初错误地用测试Node，改用开发者工具随包Node后成功连接官方自动化端口；App.enableLog超时，关闭可选日志后App.callFunction仍超时（s2-wechat-media-observe）。因此本轮没有实际页面渲染、手机视频拖动或手机声音通过证据；不改成模拟成功，不请求用户重复提供密码。真实手机、公网4Mbps、HTTPS/合法域名、Linux及微信Memory64运行均未测。
+资源峰值：本轮记录了HTTP字节/延迟、后台编码时间及原生压力耗时；未采集完整CPU/内存/句柄峰值，不将局部观察写为峰值结果。网络通用多节点能力以NetWorkTest证据为准，本轮Cook批主要是单网关实际业务。
+复跑入口：src/CookWxTest/scripts/gateway_v3_smoke.js（真实双Wasm/账号/业务）；src/CookServerTest/CookServerTest/legacy_regression_test.js（88项和压力）；同目录video_http_test.js（真实媒体进程/受控租约协议）；src/CookWxTest/selfcheck/run.js、scripts/compile.js和scripts/test_prepare_network.py。所有环境使用独立端口/新库，不指向生产配置。
+发布规则：common/CookServer三EXE/必要DLL和一份最新匹配符号，第三方源码不复制；notice完整文本并入开发文档。CookWx正式项目在src，common只NetWork六SDK文件。最终发布SHA/PDB匹配和符号回读以release-final/release.json为准。
+
+2026-10-24服务端测试入口归位：CookServerTest的JS用例现在位于src/CookServerTest/CookServerTest；gateway_v3_smoke.js与gatewayVipGui.js已同步调用，新HTTP入口的9组拒绝/生命周期用例通过。全部用例逻辑保留，完整账号/媒体业务未重跑；详细证据和一次旧原生CLI误探测中止记录见common/CookServer/测试文档.txt当前节。
+
+2026-10-23 S1开发期结果与C5交接（当前有效，非正式批次）
+用户原文：需求已全部确认无误。目前Account这块还没有完全开发好，C2-4 C6-7免口令，你先做到C5，然后我等Account这块都做好了之后让你再接着做
+当前只完成非Account接入部分，停在C5等待；不进入C6、不发布common产品、不结束/清理工作流。完整Account身份、权益及媒体授权仍受阻，未用测试放行器替代。
+当前候选：src/temp/CookGatewayIntegration-20261023/bin三程序及匹配DLL/PDB；trial/project、trial/project64为当前源代码+配套SDK。trial/C5试运行说明.txt和verification.json记录身份与限制，项目回环端口来自本轮隔离网关，服务现已停止。
+构建：VS2013/v120 Windows x64 Release三个项目分别Rebuild退出0。2531个私有SDK文件前后数量、大小、修改时间不变，证明本批VS没有生成依赖；新700/708另核对version选Account+NetPeer、非法ABI拒绝及缺SDK时三个项目明确失败。保留已有警告，不声称零警告。Debug/Win32/Linux未作为本批运行通过。
+最终设施自检：src/CookWxTest/reports/selfcheck-2026-10-22T18-22-34-689Z-18884/report.json，实际272/272 PASS、FAIL/CANCEL/SKIP为0，Node24.0.0。700至708均已执行通过。另对Memory64实际SDK执行对应ABI及新增接入检查13/13，报告src/temp/CookGatewayIntegration-20261023/wasm64-final.tap。Account ABI/可控结果不代表AccountServer登录或VIP验收。
+最终真实网关：transport-final32/result.json和transport-final64/result.json，各6组PASS（720至725），均为实际生成NetPeer+独立Account模块、真实TCP/TLS/ProcessWork、CookServer/CookHttpServer及独占MySQL/Redis。公开health到达真实业务Task、两客户端各8个同时读、取消/唯一结果、缺账号时保护业务失败、停止与重启服务换代、父异常退出收敛媒体均通过；两ABI分别执行，不把Node当微信GUI/手机。未启动AccountServer，不含登录或媒体正向。
+最终HTTP：src/CookWxTest/temp/video-http-1792693692251-31736/report.json，显式--authorization-unavailable模式9组PASS。包含无父通道拒绝、745监听冲突、740 ready授权0、741 GET/HEAD/Range 503零正文、742条件和重试不绕过、743音频拒绝、744非法/过期/越界、746有限16请求并发和头分片/慢头回收、747停止0且监听关闭。748的诊断随真实网关720核对，报告scope/Account NOT_RUN/媒体BLOCKED另在交接审核中核对，不另凑执行数。原授权成功/播放用例保留，Account交付前BLOCKED；没有将旧预期206失败改成视频成功。
+官方编译器：WXML27、插桩WXML27、WXSS33，均通过；wx-compile.log记录真实入口，仅语法，不代替GUI/触控/音视频。
+收尾：最后本轮拥有路径的进程检查为0，process-cleanup-check.json；保留隔离数据/原始报告供后续复核，不删其他流程资料，不停止共享网关或正式数据库。
+程序身份：CookServer1.1.exe SHA256=50CAFD43815B0E10BD2B1646E5D8FA5BE71A9AA827153A2633AC8B776AC469CB；CookHttpServer1.1.exe=D76784DA169B931DBAAF8BB9F8AFEE7A6517F4E4163ABF3931FD01D00B175AD7；CookServerTest1.1.exe=738144B5501221DCBBD4F16CAD07744EC2BE741D00E40C332E77128D365594A6。两个最终网关报告实际服务/媒体哈希与候选相同；依赖、产品PDB、SDK配套及15个本轮源文件的完整哈希在verification.json。
+失败历史：初次新增上层反例702/704检出旧代次误消费与旧连接成功问题，705旧实现超时；修复后通过。第一次现有设施自检266/269，三项源于组装WinError5并缓存失败路径；修复唯一目录/缓存后另一批261/262仍遇目录rename WinError5，说明不能将根因确定为PID复用。补有界Windows目录提交及永久失败反例后最终272/272。具体短时占用/权限来源未知，不凭重跑称已定位系统根因。首次原生Build缺Cook头文件失败，按既有version补齐私有SDK后通过；未以旧公共SDK绕过。原始失败报告保留。
+后续必须：用户通知Account就绪后核对服务/SDK/公开委托契约，补当前真实登录/VIP、菜单/购买/创作审核/上传的完整业务联调，以及媒体逐新请求授权、撤权/断通知、实际微信视频/语音。正式全量/容量压力、手机/公网HTTPS/微信Memory64/Linux均未执行；Account A07、域名证书及真实环境缺口不由上述结果消除。C5尚未放行，免C6不越过用户当前等待边界。
+2026-10-23 新网关接入开发期用例（S1，用例与独立预期；实际结果见上方，非正式批次）
+授权与范围：C1已确认，C2至C4/C6至C7免口令，用户要求先做到C5等待Account；当前不得进入正式测试/发布。旧批通过只代表原产物。复用真实SDK与现有Test，新增用例按下表登记，实际执行与结果见上方总结；运行环境及界限见common/CookWx/新网关接入与媒体联调/开发方案.txt。
+700 构建入口（瞬时）：32/64及Debug/Release捕获version实际命令，必须向 CookWx 构建入口传入对应位数和配置，并准备 Account 和 NetPeer；非法 WASM_BIT 由 CloudRebuild 拒绝。捕获命令不等于真实编译，另用真实SDK组装及ABI消费核验。
+701 同步完成（瞬时）：可控sender在post返回前回调，关联必须提前安装，结果只一次且原ID>2^53不截断。
+702 代次及目标匹配（瞬时）：相同ID的旧代次或错误产品/类型结果不能成功消费当前请求；失败明确，晚到正确结果不能二次完成。
+703 背压及取消（瞬时）：post入队被拒绝或构建异常后取消原ID，保留原错误，不自动重发；唯一终态与关联回收。
+704 销毁与重连（瞬时）：关闭前后旧结果不恢复页面，全部待处理Promise收敛、sender释放；就绪/关闭事件按正确代次处理。
+705 配置结果（瞬时）：prepare/connect/post非零异常不能当成功；post只接纳不冒充业务成功；文件post背压仍由原SDK等待。
+706 测试项目归属与失败恢复（瞬时）：同PID的不同生命周期分配不同目录，组装失败不缓存未生成路径，重试成功后才复用；不覆盖旧批项目。
+707 Windows目录提交（瞬时）：临时5/32/33错误在限定次数内可恢复；永久拒绝和其他错误仍失败，旧目标不丢、缓存不提前成功。实际临时占用来源不做无证据推断。
+708 原生缺SDK（瞬时）：三个VS工程指向本批不存在SDK均在编译前明确提示version并失败，不生成库或回退共享SDK；正式普通构建另用已准备SDK核验。
+720 真实32/64接入（瞬时，每ABI独立）：新网关+CookServer+CookHttpServer+隔离业务MySQL/Redis，不启动AccountServer；实际Cook客户端对公开health成功，未登录状态不升级、无账号持久写入。
+721 有限并发（瞬时）：最多两客户端，每组8个health，实际响应体/请求归属完整，无重复或串线，不作为容量压力结果。
+722 取消与期限（瞬时）：在真实生成门面提交/取消公开health及失效请求，观察唯一终态与健康连接继续可用；不重放被接受的写请求。
+723 服务重连（瞬时）：停止本批CookServer，HTTP子同步退出，重启同目录候选并重建网关连接，health恢复；不得复用旧端点/代次的结果，账号仍未认证。
+724 父异常退出（瞬时）：仅终止本批CookServer持有句柄，独立HTTP端口/子进程收敛；隔离MySQL/Redis及网关可由本批收尾，未知共享进程不动。
+725 边界与报告（瞬时）：缺Account时受保护业务失败、未升级身份；报告明确Account正向及媒体授权未交付/未执行。缺SDK、超时、失败须退出非零并保留证据，不能生成全通过报告。
+740至748 HTTP授权缺失套件归common/CookServer/测试文档.txt登记，在真实CookHttpServer生产入口执行；正向媒体套件保留原独立入口，Account交付前BLOCKED，不改为期望失败来假报播放成功。
+账号登录、VIP、购买/投稿/审核正向、真实媒体授权撤销和实际微信音视频播放，以及全面压力/手机/公网HTTPS/微信Memory64/Linux，不在当前通过范围；后续Account交付且用户允许越过C5后按正式批次执行。
+
+2026-10-23旧Wasm工作流结束：用户明确结束“Wasm构建与CookWx接入”。2026-10-19至20的源码、可复用测试、已发布SDK、工具链及62库名单保留；旧流程目录、独占临时目录及经归属核实的测试报告/副本/自产素材已清理，其他流程的报告和共享缓存保留。历史结果仅证明当时版本，不代表后续网关整改已验收；微信GUI、手机、Linux及后续新网关联调仍须按各批实际情况核验。本次只收尾和切换流程，未编译、测试、重新发布或回滚产品。
+实际清理：399个归属明确的目录，其中旧报告16批、Wasm试运行副本267个、测试自产素材/设施目录107个、已登记网关联调副本7个，以及旧工作流和独占临时目录。共享reports父目录保留，避免删除其他流程资料。
+以下R7及更早批次的临时证据已按结束规则清理，测试源码继续保留；新网关联调尚未执行。
+
+R7 Compress仅C++接口（2026-10-20）：新增scripts/CompressCppWasmTest.cpp和scripts/compress_cpp_wasm_test.py，直接消费公开C++ SDK；4种Wasm配置、32/64旧CMake目标兼容和VS2013原生共7组，每组264项通过。wasm_build_contract.py扩展至22项通过，包含静态归档ABI/哈希、旧C/JS清理、Macro保护、真实回滚和独立模块消费静态SDK。selfcheck/wasm-sdk.test.js的Compress交付契约1项通过，旧C ABI测试已由C++测试替代；WX探针只装载实际运行的Account/NetInterface，不再生成或调用Compress JS模块。
+命令：python src/CookWxTest/scripts/compress_cpp_wasm_test.py --output src/temp/<新批次>/cpp；python src/CookWxTest/scripts/wasm_build_contract.py --cloud common/CloudRebuild/CloudRebuild1.2.exe --output src/temp/<新批次>/contracts；node --test --test-name-pattern="Compress publishes" src/CookWxTest/selfcheck/wasm-sdk.test.js。需Python3.8以上、固定Emscripten3.1.74及Node24；Windows原生检查使用既有VS2013，Linux本批NOT_RUN。
+当前仅发布Compress C++头、静态归档和身份JSON，默认32位Release。没有重编/发布网关、Account/NetInterface SDK或小程序项目，没有执行网关联调、微信GUI、真机；按用户要求等网关整改后再处理。精确证据和早期测试设施失败见common/CookWx/测试文档.txt R7。以下R6及更早记录为历史，不表示本批执行。
+
+R6变量与双击安装（2026-10-20）：INSTALL_DIR默认D:/BuildTools/WebAssembly，Shell零参数；最终十二项安装回归通过，覆盖注册Python恢复、重复安装、原文件保护及32/64编译运行；工具选择十项通过。命令与证据见common/CookWx开发/测试文档，R5结果作为历史保留。
+历史账号迁移夹具清理（2026-10-19）：gateway_integration.js依赖已移除的SQLite离线迁移，现随账号历史工具删除；旧run_local_gateway.py、run_server_gateway.py也已退役。下方这些入口的既往结果仅保留历史记录，不作为当前运行指引；现行账号/MySQL及Cook业务集成入口使用scripts/gateway_v3_smoke.js，服务重启/恢复入口见common/AccountServer/开发文档.txt。本次相关Cook Redis核对5组、原生账号MySQL用例11/13两项、实际账号服务重启1项通过；未重跑完整Cook业务/微信GUI。
+R5官方工具链离线安装：scripts/wasm_installer_test.py最终9/9通过，含单参数、原文件保护、缺包/坏包、带空格路径及32/64编译/静态归档/运行；新安装工具链的构建契约13/13、定位规则10/10。来源、命令、初始失败和重跑证据见common/CookWx开发/测试文档；未重测GUI/真机/Linux。
+R4构建环境修复：新增scripts/wasm_toolchain_test.py，定位规则10项通过；固定外部工具链的无临时变量32/64实编、13项构建契约及两位数各264项Release自检通过。正式命令和路径见common/CookWx/开发文档.txt，原业务测试历史保持。
+Wasm接入补充（2026-10-19）：公共SDK从include/<库名>/<库名>API.js及lib/<库名>.wasm加载；src/CookWx不保留生成副本。TestEnvironment及Node用例统一调用src/CookWx/prepare_network.py准备独立项目。新增selfcheck/wasm-sdk.test.js、scripts/wasm_build_contract.py及scripts/wasm_wx_probe.js；公开sdk配对失败应直接失败，禁止借旧源码目录补文件。
+R3：32/64位Debug/Release各264项、Memory64 C++诊断47项、构建契约13项及32/64各15项真实业务通过。64位使用Node24.0.0；正式project默认32，project64为Memory64验证项目。微信GUI/真机及Linux未验证；详细命令、失败重跑和身份见common/CookWx/测试文档.txt。
+
+更新日期：2026-10-19
+
+2026-10-19 第三方SDK整理及原生测试运行库
+补充：tools三个库根目录仅include、lib、LICENSE和源码包，自写编译/准备脚本、README和散落配置已删除。440项SDK文件未变，两个实际源码归档逐文件核对及四项解压/失败检查通过，完整Release/Debug version复查通过。common源码材料包仅六项并完成解压回读，未因目录精简重复跑微信或旧批次业务回归。
+规则：TestEnvironment.runServerTests将本批serverPath内的DLL一并复制到独立原生Test目录，保证Test与服务使用相同FFmpeg动态库，不依赖开发机全局DLL路径。所需五个FFmpeg DLL和导入库在common/CookServer发布；HTTP媒体进程仍可独立启动且不导入这些DLL。
+验证：本轮仅执行服务端与第三方回归，CookServerTest 88/88、并发160/160，HTTP13/13及Release/Debug真实素材定位解码通过；没有重新执行微信GUI、手机或旧批次的Wasm端到端。精确发布身份和第三方16组合、TLS7项的证据见common/CookServer/测试文档.txt版本1.13。本次App前端代码未修改，以下旧批次静态FFmpeg及旧语音模型描述仅作历史记录，以当前SDK和开发文档为准。
+
+2026-10-18 当前发布回归：省流视频、两段步骤、灶台、创作草稿与心跳恢复
+平台：Windows x64 Release / VS2013 v120。最终程序发布common/CookServer，CookServer/CookHttpServer共用1.0版本号。Account/AccountServer及网关产品未修改或发布；运行时保留原HiRedis、原厂MySQL DLL及现有语音资源，INI仅作配置，资源仍在外部CookServerRes。
+结果：CookServerTest原生88/88通过，包含真实中文男女声；8线程×20轮并发160/160，失败0。实际生产双Wasm/TCP/网关/独立Account/Cook及隔离MySQL/Redis组合共15项通过，包含HTTP视频32次并发Range与我的页身份并发、正常/异常关闭媒体子进程。新专项cooking_drafts_test.js共15/15通过，另有48个并发排程预览；CookWx自检254/254通过。官方编译27个正式WXML、27个插桩WXML及33个WXSS通过。Node宿主不是微信GUI或真机运行。
+创作专项：新付费草稿不送审且仅本人可见；Save改变内容才改草稿版本；重复保存与重复提交不扣额度；显式提交才审核中并关闭按钮；审核中修改不改变旧提交，旧结果不覆盖新草稿；作者与版本越权拒绝；免费草稿显式提交后直接发布；恢复已提交内容不能再次送审。历史切换前台/后台双向回放、中文和emoji说明、MySQL重启恢复及INI字节不变通过。
+排程专项：每菜数组顺序严格串行，后台拆至少5秒前台准备与等待，所有前台互斥，后台等待期间其他菜可穿插；同菜多灶、跨步骤保持与结束释放、交叉持有防死锁通过。灶台数0/9/负数/小数/字符串/null、重复和越界灶号、结束未占灶、准备少于5秒等边界拒绝；1台不足拒绝、8台上限及独立单菜估时正确。原步骤和准备阶段的个性化及实际用时分别持久化，运行中加时、完成、跳过保留跨菜释放依赖。
+断线专项：保留生产PING/PONG；故障夹具丢弃TCP入站字节且不发送关闭通知，用注入的单调时钟触发真实心跳超时，再等待实际30秒底层重连窗口耗尽；空闲页面仍自动建立新TLS并在线刷新同UID、普通VIP0，全程不重新登录、不重放业务写操作。网络不可用/隐藏/退出/权威会话替换时的恢复抑制通过。公开服务器另做100秒匿名只读观测，心跳持续正常；这不代表已复现用户手机断线原因。
+视频专项：实际旧片46389264字节（44.24MiB，132.749秒，约59.34fps）生成20077553字节（19.15MiB，约30fps）的H.264/AAC faststart版本，减小约57%；视频约1106Kbps、音频约96.86Kbps，2秒关键帧。原片SHA256未变，原路径保留。optimizer专项11/11通过，覆盖并发排队、相同内容复用、重启、失败文件、取消和高效无音轨重封装；真实解码12次前后跳转及AAC至EOF通过。缩略图71893降至13586字节。独立HTTP专项12/12、16客户端160次随机Range为此前本轮同媒体实现的已通过测试；当前最终组合另实测HTTP视频32次Range与业务并发。
+语音专项：正常本机用户环境真实男声和女声合成完整“步骤名+操作说明”，由独立HTTP进程提供真实WAV，客户端HTTP接收并复用缓存；男声验证随包神经语音24kHz，未用女声冒充。长说明分段完整保留，覆盖连续emoji的UTF-16/UTF-8边界。受限测试账户曾因SAPI注册表0x80045040失败；枚举正常本机用户中文慧慧后，在正常用户环境重跑通过，没有修改系统注册表或放宽判定。
+修复与复测：首轮新增步骤使旧测试的固定timeline数量不再成立，已按准备阶段契约修订；旧发布回归明确执行Save与Submit两步。完整重启暴露历史差量只更新active、未更新冗余taskMode的问题；回放现从active重建taskMode，增加双向切换和重启用例，最终同一完整数据集重启通过。没有把首次失败算作通过。
+执行入口：node src/CookWxTest/selfcheck/run.js；node src/CookWxTest/scripts/compile.js；node src/CookServerTest/CookServerTest/cooking_drafts_test.js --bin=<候选程序目录> --output=<全新报告目录>；node src/CookWxTest/scripts/gateway_v3_smoke.js --http-video --voice --recovery --bin=<候选及Account测试程序目录> --output=<全新报告目录>。真实SAPI需可访问正常Windows语音配置；全部数据库、账号、端口与资源隔离，不对正式数据执行故障和并发测试。
+交付检查：最终EXE/依赖哈希、PE外部导入、PDB GUID+Age、7z解压回读及客户端无服务端签名私钥校验通过；当前3个EXE与本次最终集成测试一致。无需在服务器另装FFmpeg/OpenH264；软件编码器静态随程序发布。首次启动旧视频在后台处理，处理完成前显示进度，不提供半成品URL。4Mbps共享公网、真机拖拽体验、微信后台限制与真实外部登录/支付仍待对应环境验收，不声称已全部验证。
+报告归属：本轮原始证据曾位于src/temp/CookPlayback-20261018及CookWxTest自己reports/temp。完成交付后仅清理本轮有归属的构建、报告及隔离数据；正式可复用测试保留，本文保留结果和精确发布身份。
+CookServer1.1.exe SHA256=F4DC2D4E18B1F1A6657C459003585340CCF2184DB1FE15F24F45C8987A7C3C9E
+CookHttpServer1.1.exe SHA256=E10584835006C8764EEC22C94EE7CC1BD23B4ED390F4AB48DBF92E872298F4E7
+CookServerTest1.1.exe SHA256=6980E51FDA8AA9DA1CE37E54EB5D933026D78BEBB3767D02129AE49B896260D5
+HiRedis.dll SHA256=457A8DA690AE77DDDE950A5FC2FDAB67BBFFDBD490E1E43B992EDF570E290898
+libmysql.dll SHA256=EF10128A947DBC3942D49C19192FC64340033F131C95A065195559128ED42ADD
+symbols-CookServer-20261018-playback-cooking-drafts.7z SHA256=AAF671D93D16C4664BC33570DBDDEBEAA3B21C2B3EA832131D41E158D589C299
+
+以下为历史记录，不表示本轮再次重跑。
+
+CookWxTest 测试文档
+2026-10-18 登录与会员回归入口
+新增selfcheck/account-vip.test.js和vip-page.test.js，稳定场景227至239，完整自检232/232通过；使用共享消息Wasm及受控Account/页面回报，覆盖原创建意图幂等、在途切账号、答案边界、履约与身份分别确认、保守到期、隐藏与重复点击、微信ArrayBuffer强随机源。替身不代表Account鉴权或真实网络成功。
+真实入口：node src/CookWxTest/scripts/gateway_v3_smoke.js --bin=<Cook及Account程序目录> --output=<新报告目录> --gateway-test-host=<NetGatewayTestNode.exe> --server-port=<独占端口> --mysql-port=<独占端口> --redis-port=<独占端口> --vip --http-video。会员服务场景94至100复用src/CookServerTest/CookServerTest/gateway_account_test.js，必须是本夹具独占回环MySQL；禁止把受控到期操作用于正式账号。最终published-regression 18项PASS，含CookServerTest功能87通过/1语音关闭未执行、8×20并发160/160及HTTP负载/媒体子进程生命周期；独立发布版HTTP12/12。详见common/CookServer/测试文档.txt当前节。
+--vip --wechat保留实际微信会员操作101/102：从我的入口创建订单、提交当前题目答案、确认权威VIP1和切回我的同步。该完整GUI本轮未通过，不能作为已验证功能写入报告。早期登录及账号安全页曾通过，后续失败为日志、返回导航及App.callFunction超时；最终gui-20261018在项目归属校验处超时。--vip不调用会超时的App.enableLog，使用本批副本wx.onError/onUnhandledRejection观察异常，consoleCaptured=false如实保留。没有修改产品身份或网络结果让测试通过；真机/公网/实际180秒完整等待未执行。
+官方编译26个正式模板、26个插桩模板和32个样式均通过。源码改动、发布身份及限制已归档，原始报告均在src/temp/CookAccountVip-20261017或本测试工程reports/temp，不放common。以下为历史记录。
+
+2026-10-16工作流结束说明：用户要求结束全部工作流。网络初版与网关集群两条流程的成果已归位到正式源码、发布程序和需求/开发/测试文档；原始报告、日志、截图、临时工具链、隔离测试数据、构建中间文件及旧版本过程备份按规则清理。下文历史批次名和报告文件名仅标识当时验证范围，不再作为可访问文件；最后发布身份及验证摘要以common/NetWorkTest/测试文档.txt第七、八节为准。正式源码、可复用测试、当前程序及匹配符号、配置和语音资源保留。迁移备份曾在结束时保留；CookServer中的旧迁移源、备份及工具已按用户后续指令移除，真实数据库未删除。本次结束不新增功能或目标系统验收。
+版本：1.3
+更新日期：2026-10-16
+对象：src/CookWx。新增真实Wasm/TCP/网关/Cook/Account集成入口，使用微信官方miniprogram-automator驱动实际开发者工具；历史HTTP回归保留，不连接正式服务器。
+
+网关答复复核（2026-10-16，本轮范围）
+只调整Cook调用方及其测试，不修改Account、公共网络库或网关。selfcheck/gateway-session.test.js新增211至225号瞬时回归：主动取消与普通失败保留仍有效的在线身份；换账号、同一协调器重连和旧恢复回报不能清空或覆盖新会话；当前账号认证拒绝、时钟错误仍失效；前台恢复使用内存凭据重新核验，临时失败可重试，冷启动不凭缓存恢复身份。测试通过真实Cook适配入口和受控传输/Account回报安排交错，不代替Account鉴权、真实TCP、微信GUI或真机验收。先记录改前结果，再以相同断言复测；gateway_v3_smoke另补真实在途预检取消及内存凭据重建TLS后的在线恢复，实际执行结论另记。
+改前受控211至222场景为3通过、9失败；修正并补齐时钟/SDK取消/直接核验反例后，新增15场景均通过。完整selfcheck最终225/225，0失败/取消/跳过，Node18.20.8，约3.15秒；报告reports/selfcheck-2026-10-16T07-39-03-309Z-2760/report.json。这些固定场景号可用Node --test-name-pattern选择，不是index.js的GUI业务编号。
+真实文件宿主：生产CookWx NetInterface.js/.wasm与共享NetWxFileFlow，14/14通过，包括最终flush/close期间取消不能发布；CookWx复制的共享JS与源头逐文件哈希一致。报告temp/gateway-review-20261016/file-host.json，属于Node WebAssembly与异步本机文件系统，不是微信文件系统或手机验收。
+真实服务集成：最终7/7通过，报告temp/gateway-review-20261016/integration-final-isolated/result.json。使用已发布CookServer1.1.exe（SHA256=03D6233D2B131539C95B2B70F0CED211477E9099A9A3CDD388619ABC773ECAFA）、AccountServer及两个独立网关，隔离MySQL/Redis；验证注册、密码登录保留UID、菜谱、真实在途预检取消保留在线身份、断开后新TLS及Account在线恢复、两个视频区间和JPEG文件/时间头、手机会话替换。首段0+3秒1,290,924字节，3+5秒2,993,929字节；媒体三文件本机合计约2.51秒，不作为公网RTT或解码流畅性数据。首次只含原5个检查点的集成5/5通过；补齐断言后一次尝试因13316被其他进程占用在业务执行前失败，改用19207/19116/19389后完成7/7，没有终止占用旧端口的进程。
+复现：node scripts/gateway_v3_smoke.js --bin=<含匹配CookServer、AccountServer、NetServerManager及Cook依赖DLL的独立目录> --output=<不存在的新报告目录> --media --split-node。可用--server-port、--mysql-port、--redis-port覆盖本机隔离端口，范围1024至65535且不得重复；占用仍失败，不接管已有实例。所有真实数据库仅在本工程temp中创建，正式CookServerRes只读作素材。未修改或重编服务端、Account及网络库，未发布到common；本轮未执行微信GUI、真机、公网高RTT和32/128通道容量压力测试。
+
+本轮网关入口：node scripts/gateway_integration.js --wechat --quick-files --voice，仓库根运行时路径为src/CookWxTest/scripts/gateway_integration.js。默认未传--quick-files则使用46,389,264字节原始视频完成下载、上传及再次下载，所有实际文件摘要相等；--voice使用真实Windows SAPI并在微信加载本地音频。环境自有SQL、Redis、证书、网关、AccountServer及CookServer，原生进程注册和Account A/B回程均真实执行。
+最终2026-10-14网关17/17通过，报告历史批次T6-cook-gateway（原始报告已清理）。包括64字节UTF8旧账号保留UID、初始非法、查询后普通、手机替换、错误密码、注册、伪造VIP无效、隔离账号180秒VIP、断线非法、媒体摘要、超限取消/句柄收敛、实际微信普通用户、视频片段上传下载、合法头像上传/再次下载和原生图片load、真实语音及音频canplay。大文件完整循环报告为2026-10-13T20-44-08-160Z-19444批次结果（原始报告已清理），15/15。
+微信测试通过真实Page.submit登录，通过实际SDK获取状态，不用setData伪造成功或mock网络。组件验证由原生image load及本地文件路径判定。截图选项--screenshots非必须，本工具曾captureScreenshot超时，不能将未截图说成已保存截图。正方形测试头像不是相机、触摸或裁剪GUI验收；canplay不是人工听感验证。微信3.17.0开发者工具成功不代表Android/iOS真实手机成功。
+HTTP兼容入口scripts/legacy_http_regression.js在最新Cook二进制上85通过、1项语音关闭未执行；报告历史批次T6-http-regression（原始报告已清理）。历史runner默认在隔离副本显式选择http，新网关入口显式选择gateway，不能因正式配置改为网关就把原HTTP测试连到错误服务。
+官方wcc/wcsc编译25原模板、25仪表模板、31样式通过。Account服务七项及Account.cpp客户端自测通过；没有AccountTest工程。客户端与服务静态配置、文件预算、渠道和目标平台边界见common/CookWx/开发文档.txt、common/CookServer/本地网关使用.txt。
+
+以下2026-10-12及更早结果为原版本历史记录，不替代本轮证据。
 
 历史实际结果与验收边界（2026-10-10，头像上传）
 Node18.20.8，最终selfcheck-2026-10-10T09-52-20-645Z-13916：159/159通过，0失败/取消/跳过，3120.224ms。新增14项头像辅助覆盖正方形边界、移动/角点/双指缩放、8种方向矩阵、输出映射、原图限额、生成文件归属与清理、导出大小在读取前拒绝、旧图片/旧账号/卸载后回调隔离；真实Page和原生API契约替身不证明微信Canvas/照片方向或触摸行为已通过。
 官方随包wcc/wcsc编译21个正式WXML、21个插桩WXML、27个WXSS通过；另检查客户端与测试JS语法、25个小程序JSON、19个页面四文件完整性、工程登记和本轮文件编码/行尾。
 50号实际GUI尝试批次2026-10-10T09-41-28-922Z-29688：官方CLI连接后，freshAccount登录前置的.ghost-btn查询超时，未进入裁剪步骤，没有任何头像GUI成功断言，报告失败。未用setData伪造成功，也未把辅助/编译当作模拟器验收。官方CLI已close测试副本并open正式src/CookWx。
 51号最终批次2026-10-10T09-56-09-760Z-21648通过真实MySQL+空Redis冷恢复、旧system整体迁移、旧token/头像/作品/私信/关注/个性化/幂等恢复、xylsxyls原内部ID保留和admin角色、普通角色、重复启动不重置及账号名冲突拒绝且旧SQL不覆盖。用户ID属于数据库真实身份，未根据前端显示名伪造关系。仅写隔离数据；生产数据由更新服务器首次启动时迁移。
-本轮服务端最终69/69、短压力160/160与发布后健康检查通过，EXE和符号信息见common/CookServerTest/测试文档.txt；更新CookServer完整目录并保留原INI/数据库/data，重启CookServer1.0.exe后重新编译CookWx。真实验收建议：相册横/竖照片和含旋转信息照片、拍照取消/权限拒绝、选框四边移动/角点缩放/双指切换、重新选图/退出中回调、保存成功后本人/视频/公开头像一致、冷重启后头像保留、普通账号不能改他人头像；Android/iOS性能、真实声音和低空间场景分别记录，不由本次短压力补通过。
+本轮服务端最终69/69、短压力160/160与发布后健康检查通过，EXE和符号信息见common/CookServer/测试文档.txt；更新CookServer完整目录并保留原INI/数据库/data，重启CookServer1.1.exe后重新编译CookWx。真实验收建议：相册横/竖照片和含旋转信息照片、拍照取消/权限拒绝、选框四边移动/角点缩放/双指切换、重新选图/退出中回调、保存成功后本人/视频/公开头像一致、冷重启后头像保留、普通账号不能改他人头像；Android/iOS性能、真实声音和低空间场景分别记录，不由本次短压力补通过。
 可重复入口：运行测试.cmd --selfcheck；--compile；--ids=50；--backend-only --ids=51；实际服务端全量及压力--backend-only --ids=34,36。本机SAPI需在能读取Windows语音注册表的正常权限进程运行；voiceProvider=disabled仅能将真实语音标未执行，不能记通过。
 本次报告/日志/隔离数据库和运行副本只为测试自产材料；归档上述实际结论后按既有清理授权删除node_modules、reports、temp和一次性任务脚本，保留源码、锁文件、config.local.json及正式文档。后续运行测试入口按锁文件重新安装。实际已删除本轮node_modules、reports、所有隔离数据库/副本文件、安装缓存及两工程编译中间目录；temp/project空目录被开发者工具持有，故保留无文件的目录壳，不强制结束用户工具。空目录不会提交Git。
 
@@ -110,8 +310,8 @@ CookWxTest代码、测试文档和运行产物统一归入src/CookWxTest：测�
 2026-10-09 提交前清理
 按用户要求删除本轮原始报告、临时副本/数据库、日志、一次性安装与诊断脚本、构建中间文件、发布前备份及node_modules下载依赖。上文批次编号仅为历史测试标识，原始TAP/JSON/HTML及迁移清单已清理，不提供失效文件索引。正式测试代码、package.json、package-lock.json、测试文档及common发布产物保留；config.local.json为仍需使用的本机端口配置，不提交Git。当前工作笔记保留在本机并忽略，流程尚有真实微信界面验收待完成。后续运行“运行测试.cmd”会按锁文件自动重新安装依赖并生成工程内temp/reports，不依赖已删除的src/temp/CookWxTestSetup；首次恢复依赖需能访问npm下载源。
 
-2026-10-09 服务端发布名称统一：正式发布名与VS Release配置一致，为CookServer1.0.exe。隔离环境按该名称复制、记录哈希和启动；serverExecutable指定的候选EXE也复制到这一测试入口，不依赖无版本号副本。此次仅统一文件名，服务端功能二进制未改。
-默认发布文件与serverExecutable候选覆盖两条隔离准备路径实际核对通过：生成CookServer1.0.exe、记录的路径/哈希与正式发布文件一致、没有无版本号副本。该检查未启动数据库、服务端或小程序，不重算为功能/压力通过；验证临时副本已立即清理。
+2026-10-09 服务端发布名称统一：正式发布名与VS Release配置一致，为CookServer1.1.exe。隔离环境按该名称复制、记录哈希和启动；serverExecutable指定的候选EXE也复制到这一测试入口，不依赖无版本号副本。此次仅统一文件名，服务端功能二进制未改。
+默认发布文件与serverExecutable候选覆盖两条隔离准备路径实际核对通过：生成CookServer1.1.exe、记录的路径/哈希与正式发布文件一致、没有无版本号副本。该检查未启动数据库、服务端或小程序，不重算为功能/压力通过；验证临时副本已立即清理。
 
 2026-10-09 视频黑屏回归设计（修复前登记）
 真实开发者工具Stable v2.01.2510290、基础库3.17.0：官方CLI打开正式CookWx工程自动化模式，直接读取组件得到WebGL上下文存在但supported不为true，状态为“当前基础库不支持 Canvas 视频渲染”。官方自动化模式登录态与原普通模式隔离；诊断只打开报错的cook_000002公开视频播放页，不注册账号、不改服务器配置或业务数据。另在模拟器USER_DATA_PATH创建并立即删除10字节统计文件，statSync实际返回Stats且size=10，排除文件大小读取猜测。
@@ -131,7 +331,7 @@ CookWxTest代码、测试文档和运行产物统一归入src/CookWxTest：测�
 2026-10-09 我的媒体封面与收藏去重验证
 新增mine-assets七项辅助测试，完整辅助自检68/68通过、0失败、0跳过，Node18.20.8，最终产品代码批次selfcheck-2026-10-09T08-32-51-598Z-12408。此后24号元数据扩为SOCIAL/VOICE、用例版本2，设施harness另复测11/11通过；mine页与GUI用例JS语法通过。范围为实际Page和媒体转换逻辑的契约、异步边界，不能当作微信渲染或触摸通过。
 真实模拟器入口批次2026-10-09T08-31-55-023Z-30112，仅选24号。CLI auto成功，App.enableLog响应超时，24号not-run、总状态blocked，不能宣称GUI通过。后续独立官方页面函数观察先遇到CLI成功早于端口监听（2026-10-09T08-36-10-684Z-668），加入有界等待后在App.callFunction超时（2026-10-09T08-37-14-175Z-5340），实际封面尺寸没有取得；两次观察均失败，不作成功证据。正式SDK入口与测试函数保留，未放宽成功标准或跳过日志接口冒充完整GUI用例。
-服务端53/53及160/160短压力真实通过，详见common/CookServerTest/测试文档.txt。封面裁切、三列实际排列、图片带声作品和真机效果仍由用户在微信工具/手机验收。开发者工具已通过官方CLI恢复到src/CookWx正式工程。必要结论记录后按用户此前清理要求删除本轮原始报告、临时副本/数据库、node_modules及一次性观察脚本；保留正式源码、依赖锁、本地配置和匹配符号。
+服务端53/53及160/160短压力真实通过，详见common/CookServer/测试文档.txt。封面裁切、三列实际排列、图片带声作品和真机效果仍由用户在微信工具/手机验收。开发者工具已通过官方CLI恢复到src/CookWx正式工程。必要结论记录后按用户此前清理要求删除本轮原始报告、临时副本/数据库、node_modules及一次性观察脚本；保留正式源码、依赖锁、本地配置和匹配符号。
 临时清理实际状态：node_modules、reports、安装缓存、临时数据库和所有测试副本文件已删除。官方CLI已关闭测试副本并恢复正式工程，但微信工具仍持有空temp/project目录句柄，空目录与project.owner.json归属标记暂留并被Git忽略，防止下次测试缺少归属标记而拒绝复用；没有测试数据或依赖遗留。
 
 2026-10-09 本地视频文件存储超限修复与验证
@@ -158,12 +358,12 @@ CookWxTest代码、测试文档和运行产物统一归入src/CookWxTest：测�
 新增scripts/compile.js及lib/compile.js使用本机开发者工具随包wcc.exe/wcsc.exe，--compile不安装npm依赖，入口运行测试.cmd选9，或scripts/run.ps1 --compile。编译正式19个WXML、19个插桩WXML、20个WXSS（含import依赖），只证明语法可编译。CLI auto须实际退出成功后连接，避免开发者工具重新编译关闭旧socket；默认测试端口被既有实例占用时仍拒绝接管，可在本机配置选其他空闲端口。
 最终辅助批次selfcheck-2026-10-09T16-36-36-494Z-26536：Node18.20.8，123/123通过，0失败/取消/跳过，3138.066ms。正式源码与插桩共38个WXML及20个WXSS官方编译全部通过。44号批次2026-10-09T15-58-12-989Z-32040实际通过，重启恢复包括菜单排序、移除、互关、钱包和已读；后续16-04-55批次再次通过。
 真实GUI失败边界：15-54-38批次App.enableLog超时，普通窗口显示conversation插桩编译错误；修复后16-04-55批次SDK已取得基础库3.17.0系统信息和隔离BASE_URL，但CLI尚在启动导致连接关闭，12项未到业务成功断言。等待CLI完成后16-08-48-712Z-6968批次登录页实际渲染，5号元素.ghost-btn查询超时，后续11项连接关闭，0项GUI通过；独立只读Page.getElement查询也超时，不能把登录页或编译成功算成全功能GUI通过。一次受限CLI读用户目录.cli被EPERM拒绝，正常Windows权限可启动；两个旧端口被占用时没有接管或查杀既有工具。触摸、真实布局尺寸、发布页选图、真机语音和性能仍需用户验收。
-服务端最终62/62及160/160真实通过，必要批次和发布哈希见common/CookServerTest/测试文档.txt。UI新代码未生成假帧、假登录或成功状态；本轮全部测试数据只写127.0.0.1隔离服务。
+服务端最终62/62及160/160真实通过，必要批次和发布哈希见common/CookServer/测试文档.txt。UI新代码未生成假帧、假登录或成功状态；本轮全部测试数据只写127.0.0.1隔离服务。
 最后自查修正我的菜单动作：资产行id带recipe_前缀，购买/移出必须优先传recipeId；新增确认购买真实ID、确认移出真实ID与本顿选择清理/重复点击两项回归。我的菜单也排除本人免费创作，仅在创作区保留本人作品；旧路由fixture使用本人免费菜不再符合当前菜单规则，122通过/1失败批次如实未计通过，改为他人已加入免费菜后最终123全部通过。没有降低断言或改成同进程恢复。测试原始报告仅为历史批次标识，归档结论后清理；后续入口可重建隔离环境。
 
 上一版选菜及头像样式结果与边界（2026-10-10，早于头像上传）
 Node18.20.8辅助selfcheck-2026-10-10T04-19-32-896Z-3540：144/144通过，0失败/取消/跳过，3130.5575ms。此前137项保留，新增7项为菜单所有详情入口上下文、不自动选菜；长期已加入但本次未选可选/重复幂等/其他菜保留/旧预览清除；减去后重开恢复；普通入口长期加入及失败重试；未买/隐藏不选菜不购买；迟到详情/加入不得污染新选择；system/中文/Unicode在视频、本人与公开页使用同首字和URL。目标旧代码21项辅助基线15通过、6失败，修改后21/21；更新新路由预期、真实共享模块加载后全量通过。辅助为真实Page模块的平台契约替身，不等于微信界面通过。
-官方随包wcc/wcsc编译正式20 WXML、插桩20 WXML、26 WXSS通过。此前C++66/66及短压力160/160、44号MySQL实际冷恢复仍为历史服务端证据，产物哈希见common/CookServerTest/测试文档；本次服务端和发布包均未改，不重计服务端测试。
+官方随包wcc/wcsc编译正式20 WXML、插桩20 WXML、26 WXSS通过。此前C++66/66及短压力160/160、44号MySQL实际冷恢复仍为历史服务端证据，产物哈希见common/CookServer/测试文档；本次服务端和发布包均未改，不重计服务端测试。
 真实GUI批次2026-10-10T04-20-13-818Z-10040：选择48/49，官方CLI auto与隔离目标连接成功，48执行40035ms后SDK报Uncaught [object Object]，随后Connection closed；实际1项执行/失败，0通过、0取消，49未执行。未完成业务成功断言，不由辅助或官方编译补通过；本批未访问正式服务器，隔离CookServer/MySQL/Redis均已收尾。工具close本轮副本并open正式src/CookWx，未删除用户账号/播放缓存。菜名右侧价格的实际窄屏布局、头像颜色及资料几何仍待开发者工具/真机验收。
 提交清理沿用此前约定：删除本轮node_modules、reports、temp中的测试副本/数据库及下载工具、一次性脚本；保留package-lock和config.local.json。运行测试.cmd会按锁文件重新安装和生成测试材料；--ids=48-49复测本轮界面，--ids=45-47复测上一版，--backend-only --ids=44可独立复测冷恢复。
 
@@ -176,7 +376,7 @@ Node18.20.8辅助selfcheck-2026-10-10T04-19-32-896Z-3540：144/144通过，0失�
 
 2026-10-12最终实际结果
 Node18.20.8全量批次selfcheck-2026-10-12T04-51-23-612Z-2768：180/180通过，0失败/取消/跳过，3144.7457ms。真实组件逻辑配合平台契约替身检查默认真机选本地原生节点、预加载暂停静音并重新定位到起点（不跳过预加载确认时已前进的画面）/有界节点/引用交接、未就绪预取不等待15秒超时、同片段多次逆向定位只确认最新目标、隐藏释放两段、终点先ended不丢完成、预加载出错不打断当前播放、错误使用操作代次；实际缓存模块在受控文件系统/DownloadTask下验证同视频在途下载保留、反复读取不产生新网络请求、排队过期取消、隐藏取消、容量/半成品清理。以上不是实际视频解码或手机帧率证据。
-作者编辑检查自己的小图列表、关联菜谱不重复/纯视频保留、只提交可编辑字段、八字与24小时边界、失败保留草稿、旧页面/旧弹框隔离，以及保存途中隐藏后成功仍识别并在回到页面时读取新版本。真实服务端功能72/72及160/160压力通过；52号验证真实MySQL冷恢复与个性化隔离，51号旧身份迁移复测通过。详细批次见common/CookServerTest/测试文档.txt。正式入口运行测试.cmd选8包含34,36,44,51,52，或scripts/run.ps1 --backend-only --ids=52单测作者恢复。
+作者编辑检查自己的小图列表、关联菜谱不重复/纯视频保留、只提交可编辑字段、八字与24小时边界、失败保留草稿、旧页面/旧弹框隔离，以及保存途中隐藏后成功仍识别并在回到页面时读取新版本。真实服务端功能72/72及160/160压力通过；52号验证真实MySQL冷恢复与个性化隔离，51号旧身份迁移复测通过。详细批次见common/CookServer/测试文档.txt。正式入口运行测试.cmd选8包含34,36,44,51,52，或scripts/run.ps1 --backend-only --ids=52单测作者恢复。
 官方wcc/wcsc再次编译正式22个与插桩22个WXML、28个WXSS全部通过；只证明语法。初始Promise无事件回归在旧代码实际超时，修补后通过；未安装ws时的一次自检失败、npm旧编码导致PowerShell启动解析失败均不计通过，修正UTF8 BOM并恢复锁定依赖后使用上述最终完整通过批次。没有新增模拟器GUI通过结果，既有查询超时问题仍列边界。
 人工验收：手机首页连续看跨3→8→13秒边界、反复拖回已缓存位置、同片段来回定位、拖未缓存位置后迅速拖回、暂停/切后台/切视频/重新进入，核对实际画面位置、声音、切段延迟及下载次数；已有完整且未回收的片段再次访问应没有新的segment请求，首次未缓存位置仍受网络和设备解码影响。缓存有限且LRU可回收，不保证所有历史视频永久零请求。创作打开原视频、编辑保存后返回、隐藏途中保存、重新登录与服务器重启后再次读取也需页面验收。
 结论摘录后删除本轮node_modules、reports、归属明确的temp及构建中间文件，保留测试源码/配置/锁文件和文档；下次运行按锁文件重装。禁止创建.gitignore、.gitattributes或隐蔽Git排除规则。
@@ -188,7 +388,7 @@ Node18.20.8全量批次selfcheck-2026-10-12T04-51-23-612Z-2768：180/180通过�
 创作加载与定价最终实际结果（2026-10-12）
 线上只读诊断：使用既有qmzdc凭据登录成功，配置服务器的cook_000001/cook_000007创作详情均HTTP404；未修改任何线上菜谱或定价，未输出token。新客户端保留HTTP状态并显示更新CookServer/重试提示，缺少ID/身份也有明确错误。旧接口如果返回成功但实际忽略定价，不显示成功，保留编辑草稿并更新已写入的真实版本后重试。
 Node18.20.8最终批次selfcheck-2026-10-12T06-02-22-952Z-19500：184/184通过，0失败/取消/跳过，3137.656ms；新增三计价/1与2147483647/非法输入、真实读取及保存定价、撤销恢复步骤和价格、HTTP404可重试、ID/账号缺失、旧服务器忽略定价保留草稿与新版本。官方22个正式+22个插桩WXML、28个WXSS编译通过。后续仅归一已改文件的编码/换行，未改变业务行为。
-服务端最终74/74、短并发160/160、作者定价MySQL冷恢复及旧账号迁移通过；结果、精确哈希及common发布组合见common/CookServerTest/测试文档.txt。这些结果不代替微信模拟器渲染或真机。人工验收需先升级并重启服务端，重新编译CookWx，qmzdc→我的→创作→任意菜谱，检查渐变封面/播放入口/全部步骤及当前真实定价，三种定价保存重开一致，其他账号收费权限与已有购买者保留；网络错误有提示/重试、保存失败不丢草稿。
+服务端最终74/74、短并发160/160、作者定价MySQL冷恢复及旧账号迁移通过；结果、精确哈希及common发布组合见common/CookServer/测试文档.txt。这些结果不代替微信模拟器渲染或真机。人工验收需先升级并重启服务端，重新编译CookWx，qmzdc→我的→创作→任意菜谱，检查渐变封面/播放入口/全部步骤及当前真实定价，三种定价保存重开一致，其他账号收费权限与已有购买者保留；网络错误有提示/重试、保存失败不丢草稿。
 本轮报告、隔离数据、node_modules和编译中间文件在结论摘录后清理，保留源码/配置/锁文件、发布EXE及匹配符号；没有创建.gitignore/.gitattributes或隐藏Git变更。
 
 创作步骤完整编辑测试设计（2026-10-12）
@@ -197,8 +397,8 @@ Node18.20.8最终批次selfcheck-2026-10-12T06-02-22-952Z-19500：184/184通过�
 创作步骤与拖动本版最终实际结果（2026-10-12）
 Node18.20.8批次selfcheck-2026-10-12T07-22-10-786Z-7580：192/192通过，0失败/取消/跳过，3156.8097ms；新增页回归通过真实eventChannel插入/删除确认及取消/编号/最少一步/类型保存，过期子页面回调忽略，旧服务忽略类型或顺序保留草稿并采用实际版本。recipe-step-drag六项调用真实控制器与排序模块，在受控几何/计时器/wx契约下覆盖普通触摸、长按、前后插入、尾部最终坐标、百次移动限频且不传全数组、快速反向、多指、晚测量、超时、身份或步骤变化、边缘滚动与实际偏移、回中间停止、取消后无计时器、重复ID/最后一步拒绝。它们证明控制逻辑，不证明微信真实拖动、键盘收起、渲染帧率或原生textarea表现。最初限频用例把指针放在边缘滚动区，错误预期只有一个计时器，19项中1失败；改为非边缘坐标后定向19/19及最终全量192/192通过，没有将失败批次计为通过。
 官方wcc/wcsc在最终模板上编译正式22个、插桩22个WXML及28个WXSS全部通过；只证明语法。个性化目录全部8个原文件（含既有新增表单）与本轮开始的SHA-256逐一相同，未改页面行为。源码/配置编码归一后无业务修改。
-服务端77/77与8×20短压力160/160通过，52号版本2实际MySQL及空Redis恢复完整步骤结构、性质、定价、作者身份及独立个性化，51旧身份迁移另批通过，common实际发布组合再次完整52通过。详情及精确部署哈希见common/CookServerTest/测试文档.txt；可重复入口运行测试.cmd --selfcheck、--compile、--backend-only --ids=34,36,52，52不连接线上库。
-人工验收：更新common/CookServer并重启CookServer1.0.exe，重新编译CookWx，qmzdc→我的→创作→菜谱。核对头图/渐变/播放三角/工具栏与个性化样式，步骤名与序号同行、右侧前后台与三个点、说明框、时分秒及删除，无禁用；新增到指定步之前/之后、删除取消/确认/最后一步、重置草稿及三种计价；长按三个点拖头中尾、靠边跨屏、快速反向、松手编号、键盘打开后拖、旋转屏幕、多指和切页取消。保存后重开和服务器重启读取真实顺序/类型/内容，下一次排程也使用新流程，既有个性化不被丢弃。真机窄屏排版、触摸手感和流畅度尚无本版证据，由用户看效果后再调整。
+服务端77/77与8×20短压力160/160通过，52号版本2实际MySQL及空Redis恢复完整步骤结构、性质、定价、作者身份及独立个性化，51旧身份迁移另批通过，common实际发布组合再次完整52通过。详情及精确部署哈希见common/CookServer/测试文档.txt；可重复入口运行测试.cmd --selfcheck、--compile、--backend-only --ids=34,36,52，52不连接线上库。
+人工验收：更新common/CookServer并重启CookServer1.1.exe，重新编译CookWx，qmzdc→我的→创作→菜谱。核对头图/渐变/播放三角/工具栏与个性化样式，步骤名与序号同行、右侧前后台与三个点、说明框、时分秒及删除，无禁用；新增到指定步之前/之后、删除取消/确认/最后一步、重置草稿及三种计价；长按三个点拖头中尾、靠边跨屏、快速反向、松手编号、键盘打开后拖、旋转屏幕、多指和切页取消。保存后重开和服务器重启读取真实顺序/类型/内容，下一次排程也使用新流程，既有个性化不被丢弃。真机窄屏排版、触摸手感和流畅度尚无本版证据，由用户看效果后再调整。
 本轮报告、测试副本/隔离库、安装依赖和归属明确的构建中间文件按原清理授权收尾，保留测试源码/配置/package-lock及正式文档/发布符号；没有创建.gitignore/.gitattributes或隐藏Git变更。
 
 个性化时间说明验证（2026-10-12）
@@ -220,3 +420,291 @@ Node18.20.8批次selfcheck-2026-10-12T07-22-10-786Z-7580：192/192通过，0失�
 53号资源层级回归扩充：新布局为外部根recipes/video，初始夹具仍刻意使用旧程序res及旧INI验证自动升级；再构造旧外部res及3种真实历史视频路径，验证内容和修改时间一致、无冗余res；冲突必须保留两份文件和MySQL且不开放HTTP，解除冲突后重新启动、更换整个程序目录仍可读取。环境读取正式INI根下的新旧素材目录，C++ Test以--resourceRoot读取本批资源，不再为旧目录关系复制视频。
 
 资源层级本轮验证（2026-10-12）：候选批次2026-10-12T15-03-09-729Z-27428的CookServerTest功能86/86、未执行0，8线程×20短压力160/160、失败0；发布组合批次2026-10-12T15-07-18-828Z-26568的53号旧程序/旧外部res迁移、3种历史路径冷恢复、缓存URL不变、冲突和目录链接拒绝、程序目录替换均通过。资源实际14文件共139116279字节逐项SHA-256与创建/修改时间验证后放到C:\CookServerRes根下recipes/video，旧空res已移除。没有修改正式数据库或新增运行DLL，本轮不涉及小程序页面。结果归档到正式文档后清理本轮隔离副本、报告与构建中间文件。
+
+2026-10-14 正式发布组合回归
+运行gateway_integration.js --published --wechat --quick-files --voice，最新2026-10-14T02-55-50-084Z-2596报告为17/17通过，使用common/CookServer、common/NetServerManager和随Cook部署的AccountServer，不回退隔离构建目录。小程序真实登录后“我的”VIP0对应实际服务端等级0，微信原生选择器矩形宽高大于0；视频段、头像上传下载摘要一致，语音本地音频canplay成功。
+新--wechat-only只执行旧数据准备/迁移及两项实际微信用例，其他项明确notRun；不能把该模式说成17/17。自动化冷启动等待应用自行导航，切页后重新取得当前Page，避免重复reLaunch冲突。VIP节点Page.$在本工具返回空，但微信原生选择器有实际几何；失败批次保留，最后改为真实渲染几何与权威等级断言，未伪造业务状态。
+发布程序搬移/脚本启动/旧UID迁移/重启入口为scripts/published_gateway_smoke.js，使用自己的SQL/Redis、配套正式CA、独立账号数据库；不访问线上，不使用真实用户库。NetInterfaceTest本轮只运行已有桌面探针，没有修改源码或重命名。AccountServerTest正式程序/文档归common/AccountServer。
+发布搬移及正式PowerShell入口两次启动通过：历史批次T7-portable-gateway（原始报告已清理），旧UID、VIP0、真实菜谱查询、停止和重启均通过；所有数据隔离，没有访问线上。
+
+2026-10-14 静态发布组合回归
+最终静态服务正式common组合通过gateway_integration.js --published --wechat --quick-files --voice：17/17，0失败；历史批次T6-cook-gateway（原始报告已清理）。实际微信VIP0节点有有效几何，账户为Account权威普通用户；1,290,936字节视频片段及上传下载、正方形头像摘要一致，真实SAPI音频canplay。只有服务器链接及构建/发布脚本调整，没有借此声明手机播放帧率。
+两个网关与AccountServer的PE仅导入系统DLL；Cook仅导入HiRedis.dll并运行时加载保留libmysql.dll，未更换Redis后端。AccountServerTest七项与桌面探针67在历史批次T8-static-runtime（原始报告已清理），未修改NetInterfaceTest源码。
+HTTP兼容回归增加--published，明确选择common/CookServer最终程序，避免旧build/cook/bin的历史动态产物冒充当前静态程序证据。发布搬移验证仍使用published_gateway_smoke.js；测试SQL/Redis隔离，不访问175.24.198.162。
+
+本次静态最终组合补充：published_gateway_smoke.js通过搬移部署、随包Python与实际PowerShell两次启动，旧UID/VIP0/真实菜谱查询/有序停止与重启通过，历史批次T7-portable-gateway（原始报告已清理）。legacy_http_regression.js --published已有功能85通过、1项明确关闭语音未执行，历史批次T6-http-regression（原始报告已清理）；未执行压力，不拿已关闭语音当作通过，真实SAPI另有微信批次。run_local_gateway.py默认common静态程序也已在独立T8-static-runtime/local-runner完成就绪、有界停止和锁释放；最后恢复公开175.24.198.162:5203及正式CA。
+
+2026-10-16 媒体专项实测与发布（本节优先于此前未测范围）
+结论：历史批次T33-urgent-next（原始报告已清理），真实生产Wasm、wx.TCPSocket、NetServerManager、CookServer、AccountServer与隔离MySQL/Redis，12项全部PASS；未使用HTTP媒体旁路。首次非法→密码登录→普通VIP0实际可见布局通过；男女声分别真实生成119406/120366字节WAVE并经TCP下载，真实排程3376ms进入pages/cook/cook，8任务。
+真实132.748秒/46389264字节视频：三个冷缓存目标33.187/79.6488/6.6374秒，定位耗时2952/4094/5583ms；原T15-video-before-2相同三目标为14001/18109/18978ms，缩短约70%至79%。先等真实原生时间事件确认，再检查继续前进，不以用户请求位置冒充播放位置。已缓存定位1064ms。
+连续检查跨过至少两个后续分片，三代播放状态、原生节点始终不超过2、逻辑进度不倒退；这一段最长观测无进度间隔1325ms，不代表无缝播放或所有视频都已优化。冷缓存仍需完整下载并提交当前MP4，关键帧前滚、网络速度和模拟器桥接仍影响速度。没有真机帧率/公网/全量压力结论。
+Node真实TCP组1290924字节MP4及71893字节JPEG合计969ms（前T20约4.1秒）。这不是微信GUI耗时；原生普通Sleep(2)在真实服务约15.5ms，sleepPrecise后约2.8ms为本机观察，不保证各系统实时调度。
+文件宿主最终使用异步fd按偏移write与字节数检查，独立路径读回当前块后ACK，最终关闭/全长/整文件摘要和rename后成功；不使用同步文件API或每块appendFile。视频默认预算32MiB，配额失败保留原始原因、清理非固定LRU并只重试一次。T25至29曾实际失败，原报告现已清理，失败事实保留在本文，不能拿它们称连续播放通过。
+补充回归：T24-unit/player-final.tap 106/106，含24项缓存存储检查及200轮纯缓存状态切换；这不算网络压力测试。native.csv九项PASS，Wasm文件宿主6/6，微任务唤醒2/2。T32-common-desktop使用精确发布程序完成生产Wasm双服务/同号隔离、大包、真实NetSender→NetClientManager跨进程65537字节、伪造额度拒绝且正常客户端继续PASS；T32-common-mesh使用精确发布程序跨节点Cook/Account、媒体和入口故障恢复6项PASS。
+发布：历史批次T32-media-publish（原始报告已清理），9模块哈希校验及PDB匹配通过，6个产品各保留一个symbols-*-20261016-media-fix-v1.7z；旧符号包过程副本已随工作流结束删除，正式目录保留当前所需符号。Cook仍只两约定DLL，libmysql原件哈希保持；未发布数据库、配置、私钥身份或媒体数据。
+更新方法：服务器替换common/NetServerManager/NetServerManager1.2.exe及common/CookServer的CookServer1.1.exe/HiRedis.dll，保留原libmysql.dll、INI、数据库、gateway身份和CookServerRes。AccountServer本轮仅重链静态依赖，没有迁移真实账户；不要以此当作MySQL纠偏完成。小程序用src/CookWx重编，正式175.24.198.162:5203与生产Wasm哈希保持，微信不需要NetClientManager。用户部署尚未代执行。
+MySQL迁移工具另见src/AccountServerTest/AccountServerTest/AccountServerTest.h中的迁移摘要，T13/run-7实测13/13；真实mysql.data尚未收到，AccountServer MySQL持久化改造和旧账号迁移仍未完成。本轮未修改用户真实MySQL/Redis/CookServerRes。
+
+复测入口：node src/CookWxTest/scripts/gateway_v3_smoke.js --bin=<精确本批exe/dll目录> --output=<新报告目录> --media --video --voice。--video执行三次冷缓存拖动、原生连续跨片及缓存拖动，--voice验证真实SAPI和实际进入排程；--video-probe只加载隔离测试页诊断官方video行为，不是正式小程序页面。--tcp-nodelay仅供Node宿主对比诊断。配额/缓存单元使用受控文件宿主，不可冒充微信GUI。
+冷缓存测试只给缓存hash加入本批盐，保持真实URL和业务回复不变；不直接赋身份、不伪造play/seekcomplete。此前错误夹具把URL改盐后被feed刷新重置，现已改正。106项中纯缓存单测加载真实下载适配器但显式使用其受控HTTP回调宿主，以隔离存储行为；实际应用和所有实链路验证仍只走TCP网关。
+
+2026-10-16原生HTTP视频修订
+默认视频路径为http-native，历史GUI分段缓存27至33不再用于默认播放器的通过判定。selfcheck中的native-cache-player现验证官方video适配接口与回调归属，删除已不存在的组件Canvas/片段交接断言，保留独立文件I/O、缓存及解码辅助器历史单元验证。
+新增226：ACCOUNT_INVALID撤销在线证明但不删除SDK保留的凭据。新增原生HTTP检查：单次地址申请、暂停复用、连续seek只认最新目标、隐藏释放src、未激活不下载、旧源/销毁回调隔离、就绪前定位及错误后手动重试。
+推荐当前入口：gateway_v3_smoke.js --http-video --video --bin=<本批完整程序> --output=<新临时目录>；前三个数据端口可单独指定，视频端口默认为serverPort+1。该脚本只启动一个正式网关，不与用户已运行网关争抢；并发多节点须另用编译好的NetWorkTestNode测试宿主。视频下载在官方video内部，wx.request/downloadFile拦截看不到视频字节；使用HTTP服务边界测试及真实原生时间/seek回报验证，不能伪装成Canvas解码帧。
+
+本轮结果：Node自查217/217，CookServerTest 87通过/1语音未执行、短压力160/160，HTTP边界9/9且common发布后9/9。真实Wasm/TCP加HTTP并发与父进程强杀收敛通过。官方GUI一次完整批次通过原生视频及三次定位（708/317/112ms）；最终回调/错误恢复补丁仅完成Node回归，GUI复跑被App.enableLog工具超时阻止，未计通过。最终哈希与范围见common/CookServer/测试文档.txt文末。手机公网待用户验收。
+
+2026-10-16 有限任务与HTTP语音本轮验证
+产品改动限语音传输适配：语音控制仍经Cook网关认证，真实合成/缓存归HTTP子进程；voice.js对已完成的HTTP地址直接wx.downloadFile，不先voice/fetch，也不走Cook文件流。本地有效项和同文字/音色在途下载复用，下载失败不标成功；失败重试同一有效地址，避免再次合成。页面和播放控件接口未改。
+可重复入口：node scripts/gateway_v3_smoke.js --threading --bin=<Cook及配套测试依赖目录> --output=<新目录>；执行CookServerTest/CookServerTest/gateway_threading_test.js的89至93。受控TTS夹具在隔离目录复制Node、记录真实进程开始并等待释放，不能用作正式声库。节点并行运行或已有正式网关时增加--gateway-test-host=<独立编译的NetWorkTestNode.exe>；脚本只接受该测试宿主名，不能多开正式网关来争抢单实例。端口可用--server-port/--mysql-port/--redis-port指定，测试数据隔离，不操作线上。
+既有C++与网关/HTTP联合回归用--http-video；真实男女声用--voice，必须保留随包voice-runtime且使用能访问SAPI的Windows用户，不能把禁用语音或沙盒注册表错误记为真实语音成功。HTTP源边界入口为node ../CookServerTest/CookServerTest/video_http_test.js <CookServer1.1.exe>。命令中的node指已安装可用的Node，不额外下载运行时。
+最终完整selfcheck 219/219，新增HTTP语音并发合并、缓存复用、失败再试和不走网关正文；既有功能87通过/1语音未执行、160请求短压力通过，实际男女声另行通过，89至93五项并发/取消/身份/关闭测试通过，HTTP候选及common发布各11/11。详细程序哈希和批次在common/CookServer/测试文档.txt最新记录；本批临时报告与构建副本清理，未新建node_modules。
+实测同32,044字节音频HTTP 7.83ms、旧网关流319.22ms；真实男声冷准备5286.69ms但完整HTTP下载22.10ms，缓存准备127.70ms；女声冷准备215.15ms、HTTP下载17.82ms。上述是本机后端和客户端Node适配网络结果，不是微信手机播放耗时。初次男声模型生成仍可能导致等待，未掩盖此成本。
+人工验收：配套新版CookServer及CookWx，在微信真机/开发者工具测试男女声排程、首次及再次播放、前后台切换、退出后重进、断网重试和视频拖动；检查服务日志合成耗时与客户端DOWNLOAD_OK的transport/audioBytes/costMs，区分合成和下载。正式域名需同时配置视频/audio的HTTPS及平台合法域名。未声称本轮GUI、真机、公网弱网或听感通过。
+
+2026-10-17 独立HTTP进程及真实播放验证
+服务器新增CookHttpServer1.1.exe独立入口，仍在common/CookServer统一发布，版本由src/CookServer/version.txt与CookServer共用。TestEnvironment在复制测试包后要求同版本媒体EXE存在，并记录其实际SHA256；后端HTTP联合脚本实际读取子PID的Windows进程名，断言CookHttpServer1.0后才强杀本批父进程检查收敛。源码没有把CookServer改名复制来代替新程序。
+本轮219/219自查通过；精确候选的官方微信GUI通过真实登录/VIP0/安全页、HTTP原生视频连续播放、三次实际定位609/227/99ms和返回“我的”保持身份。另有87功能/1语音禁用未执行、160次短压力、89至93受控语音专项5/5、HTTP候选及发布各12/12。完整入口仍为gateway_v3_smoke.js --http-video --video，隔离节点可用--gateway-test-host指定正式测试宿主；HTTP独立入口video_http_test.js默认CookHttpServer，也兼容从CookServer路径推导同版本媒体程序。
+用户公网现场实测为失败：原生src实际是175.24.198.162:5208的HTTP视频，HEAD连接超时，native报通用Format error且无进度，5203网关可连接；已请用户检查服务器本机监听、Windows防火墙及云安全组。测试没有改线上配置，不因本机模拟器通过就宣称公网/手机恢复。密码只经本次进程环境传入页面真实输入/提交处理器，不写入源码、报告或账户资料。程序哈希、批次和证据范围见common/CookServer/测试文档.txt最新节。本批临时报告及隔离数据在归档事实后清理。
+
+CookWx 客户端测试记录
+
+2026-12-06　CookWx 网关和账号接入回归
+
+客户端自检通过 303/303。微信官方静态编译器通过 28 个 WXML 文件及对应的测试插桩版本，另通过 34 个 WXSS 文件。
+使用项目实际加载的 wasm32 SDK 与本地 NetServerManager 1.2、AccountServer 1.1、CookServer 1.1 和媒体服务联调。覆盖登录、VIP、设备替换、心跳超时恢复、媒体授权和拖回已下载片段时的缓存标识。完整链路 33/33 通过，详细场景见 common/CookServer/测试文档.txt。
+另在支持 memory64 的 V8 环境验证 4 项 wasm64 接口用例。小程序随包使用 wasm32。微信开发者工具在打开隔离测试项目时提示开发者账号需要重新登录（code 10），本轮未取得交互模拟器或手机实测结果。
+
+2026-11-08 当前源码批次：NOT_RUN（用户要求不运行测试）
+仅做源码审查和JavaScript --check语法解析；未运行测试程序、微信模拟器、真机或服务进程。新自管分段播放器、缓存和图片HTTP接入不继承历史测试通过结论。后续验收应覆盖重复片段零重下、真实定位、跨段停顿、两路解码资源上限、连续拖动、页面/账号切换、后台宽限、缓存配额/过期/文件损坏以及网关/Account故障恢复。服务端配套源码尚未构建，common里的旧二进制不能作为这批代码的可联调版本。
+本轮静态结果：13个改动JavaScript文件通过Node --check；播放器WXML结构和事件方法对应、相对模块路径、26个C++文件的编码／换行已检查。未执行任何业务代码；这些检查不等价于C++编译或播放功能验证。
+
+CookWx测试文档
+版本：4.19
+更新日期：2026-10-26
+
+2026-10-26 S7 性能审查、优化与最终回归
+本批以初始文件清单及调用链定位热点，审查重点为菜单／我的／播放／缓存／调度、资料存储、RPC业务分派、独立HTTP和语音生成；范围清单含151个客户端文件17901行和132个双服务文件27732行，不包含生成SDK。文件扫描不是所有函数已最优的证明，不宣称有限回归覆盖全部可能情况。
+客户端308／308单元和宿主契约通过；新增970至974验证过滤分组、千条菜单只更新三个选中字段（序列化小于256字节）、重复布局20次合并一轮、资料和喜欢先展示、离页晚响应不更新。既有底部留白测试改为等待异步布局完成后仍断言146像素和左栏滚动位置，没有放宽原结果。官方WXML28、插桩WXML28、WXSS34项编译通过。
+最终真实Wasm／TCP／新网关／Account／Cook双进程及隔离MySQL／Redis25项全部通过；新增服务端970验证默认完整目录与精简目录的业务字段相同，account仅不比较两次在线核验必然可能不同的serverUtc，各响应仍带有效核验时间。样本完整目录13666字节、精简7212字节，减少47.23%。兼容默认分组仍存在，精简响应明确不含重复分组。
+971混合压力为4路共80次已认证账户／菜单／预计用时RPC，同时8路共96次HTTP随机范围，所有范围与独立参考字节一致且身份保持有效。基线RPC中位128.36ms／P95 150.11ms，最终123.88ms／156.20ms；最终核验和排队中位71.00ms。HTTP完成中位7.15ms至6.62ms，P95 9.42ms至9.55ms。尾延迟存在波动，后批还启动了开发工具，不能据此宣称整体网络显著提速或保证手机不卡；TCP_NODELAY单独对照也未显著改善等待，因此本批未改相关网络策略或绕过Account核验。
+最终受控CTask9项通过：慢语音并行、两账号隔离、排队／运行中取消、旧代次、媒体并发及父子进程收尾；新增975覆盖64份已缓存语音计划重备、派发表回收后旧voiceId仍可fetch且同一文本只启动一次实际合成，超长文本失败记录也仍可查询。此项验证行为和复用，不宣称已经做多日内存耐久测量。
+CookServerTest原生88项功能全部通过，16线程各50次共800请求全部成功；这是兼容HTTP业务回归，不冒充新版Account登录测试。最终HTTP专项16项通过，覆盖授权、GET／HEAD／304、首块边界、完整文件及Range、16客户端随机定位、取消／慢读／分片头及正常日志归档。早期合并首块超过底层32KiB上限导致socket hang up，被测试捕获；修正后所有最终批次通过，失败版没有发布。
+真实GUI：原开发工具未运行，官方CLI open成功后两次截取的窗口持续空白，未取得可操作页面，故本批页面交互未完成，不以语法编译代替GUI通过。手机、Linux、Memory64未测。没有清空／过滤控制台来制造零错误。
+最终发布仅两个已测EXE及最新符号，5份PDB与部署模块GUID／Age匹配，7z极限压缩回读一致，保留的Test／DLL／INI／mysql.data／导入导出脚本13项SHA不变，源码network的13项SDK保持原字节。依赖目录2531项尺寸／mtime快照未变。没有启动common正式服务或更改正式数据。
+复现入口：CookWxTest/selfcheck/run.js；CookWxTest/scripts/compile.js；gateway_v3_smoke.js --bin=<已准备候选> --output=<新的独占目录> --http-video --performance --reliability；受控任务单独--threading；CookServerTest/CookServerTest/legacy_regression_test.js --bin=<候选> --output=<新目录>；video_http_test.js <CookHttpServer1.0.exe>。COOK_PERF_BASELINE=1仅供旧版本测量，最终批次必须清除此变量。复用预编码素材的批次只验证采用／播放和失败恢复，不声称重新测过首次编码时间。
+证据统一归src/temp/CookPerformanceReview-20261026：baseline-r2／baseline-nodelay／optimized的对照或失败、release-integration／release-threads／release-native、release-http.log、client-selfcheck.log、wechat-compile.log、build-result.json、release-tests.json、publication-final/release-audit.json和final-summary.json。GUI两次空白截图在前批startup-followup/s7-*-window.png，未删除用户旧现场日志。
+
+2026-10-25 启动、播放反馈与内存复核
+303项客户端自检和官方模板／样式编译通过，已操作真实微信模拟器登录、视频切换／定位、菜单、我的与喜欢收藏；修复重复播放控制及高频宿主计时，增加空闲轮询退让和资源上限。具体反例、内存分进程口径、冷加载／手机未验证边界统一见src/CookWxTest/测试文档.txt的S4节，不以短时测试声称长期无增长。此次服务端程序和公共SDK未变。
+
+2026-10-24 管理员显示与服务器账号数据复核
+修复我的页把Account普通／VIP状态直接当业务角色显示的问题。自检279／279通过，新增6种角色／身份组合及实际资料加载用例，覆盖管理员、超级管理员、普通用户、VIP管理员、断线及旧用户UID不匹配。官方模板与样式编译27／27／33通过，未新增真实GUI／手机通过结论。
+用户原始mysql.data中的两账号经真实隔离网关／AccountServer／CookServer可登录，返回角色正确；新导出归档恢复后同样各5项业务核验通过，复制的一条官方视频仍归qmzdc并在创作可见。未复现用户远端登录失败；数据没有丢号或改密码，qmzdc旧验证成本仅按标准登录流程升级。证据与完整范围见common/CookServer/测试文档及src/temp/CookServer/AccountDataRepair-20261024。需要重新编译上传CookWx才能得到页面文字修复，服务端程序未变。
+
+2026-10-24 S2最终发布结果
+状态：客户端/服务端接入与业务复核已完成，原生发布完成；官方模拟器页面调用超时，人工/手机体验未验收，不能说全部页面已测。工作流未收到独立结束指令，保留笔记与本批临时证据，未执行结束清理。
+最终末批：src/temp/CookScriptCleanup-20261024/s2-release-integration/result.json，27/27通过；http-lease-release.log对应14组通过。最终三EXE及运行DLL与该候选逐项SHA一致，产品及两项包装DLL符号GUID/Age匹配且压缩回读一致。原生88项/800请求、客户端275项、Memory64定向13项、官方语法编译及SDK回滚2项结果见本节后的验收摘要；不跨宿主冒充GUI/手机通过。
+媒体混合负载32个Range的本机耗时中位数约64.68ms，P95约67.17ms；这些是回环HTTP读取样本，不是手机seek或4Mbps带宽下的结果。
+发布程序：common/CookServer，CookServer自动拉起/回收CookHttpServer。没有直接启动发布目录的CookServer，以免它读取正式MySQL/Redis和资源；实际启动验证使用隔离配置及复制后同SHA程序。正式CookServer.ini前后SHA256=37830284080251C94057711191BEC45FD4B715F7C2449FAEAAA3C0567D568CEE，正式数据库/Redis/CookServerRes没有修改。
+小程序入口：src/CookWx；common/CookWx仅NetWork六项配套SDK。缺SDK可先运行prepare_network.py，已发布的32位JS/Wasm与公共include/lib摘要一致。真实Memory64不自动切换，微信/手机支持仍未测。
+部署仍需已运行、已配置的新版NetServerManager和AccountServer；这两个独立公共服务不夹带到CookServer目录。本次未修改Account业务/SQL/正式配置或重新发布AccountServer；其六处构建入口仅适应通用准备工具迁移。
+最新符号：common\CookServer\symbols-CookServer-20261024-cook-account-media.tar.xz SHA256=9A2F9A6602E90E3A2F9A1395586C77BCF7111CCD7B8C228A12C1CCFB0E9459A2
+只保留这一份符号；旧符号和third-party-sources两种归档已从common移除，原始供应商包留tools。独立notice已删除，完整文本并入CookServer开发文档。保留MysqlCpp.dll及五项FFmpeg DLL的实际依赖理由见开发文档，不把导入库当静态库。
+最终运行文件身份：
+CookServer1.0.exe SHA256=B239453ED670E588CA979DBBAD4C6472B2A2C7EB2C32E710ADD9E75C34A94FBD
+CookHttpServer1.0.exe SHA256=C5953BDF5293E11C0AB12E15BB9D0D29D60CA9954B3166D4C250BA25D7277330
+CookServerTest1.0.exe SHA256=DA25697A2EB60A7E985FCA2868C99D3379860FBD781A89980A482A2797738DEC
+HiRedis.dll SHA256=48672E792C543D7C46F645E5DC45EA9AEC2F4C935884DD1849EF4C748411335D
+MysqlCpp.dll SHA256=4B846182E8993C300596521100439C215322DB4458B1900B6977DFA67DEA2B48
+libmysql.dll SHA256=EF10128A947DBC3942D49C19192FC64340033F131C95A065195559128ED42ADD
+avcodec-60.dll SHA256=3CE5E0776F12DD425112B4D8DC376863CE5D342939EEE9E1AA66EEEB5104E153
+avformat-60.dll SHA256=8A27462643502FD7CFC6D9C243A56AA560C6731638890757314870A0E5F2F0DA
+avutil-58.dll SHA256=565020069D76BEB899AD568B6107019BE46C7A5A9B3D806F75AF8C53566A7F0A
+swresample-4.dll SHA256=17A30872DC6E60C086A6BD59C48A9092AC4B37BBF1C5853CF2B34FF3C38CEC10
+swscale-7.dll SHA256=756A2205A672C861AF7AF7683F1C60C2FD61390D1BC1CEE6BA6D429508309F24
+
+2026-10-24 S2验收（以下为本轮有效证据；取代旧C5等待和A07受阻结论）
+范围：Windows x64 Release /MT，VS2013/v120，真实AccountServer公共交付、NetPeer/Account双Wasm、TCP/TLS v3网关、CookServer和独立CookHttpServer，隔离MySQL5.6/Redis7.4。未覆盖正式数据库/配置，没有向服务器部署。
+1. 三项目VS构建成功，version不被VS隐式调用，2531项私有SDK数量/大小/mtime未改变。最终构建见src/temp/CookScriptCleanup-20261024/build-result.json和三个build.log。
+2. CookWx自检275/275通过（selfcheck-final.log）；Memory64定向13/13通过（wasm64-s2.log）；官方编译器WXML27、插桩WXML27、WXSS33通过（wx-compile-final.log）。自检是平台契约证据，不是GUI/手机画面证据。
+3. 原生CookServerTest最终功能88/88、未执行0，含菜单/购买、头像/社交、创作/审核及竞争、历史差量/5菜3次、步骤结构/个人用时和媒体边界。16线程各50次共800请求全部成功；源报告s2-final-native/CookServerTest-stress.txt。该批显式使用HTTP兼容诊断宿主，不冒充统一账号链路；当前语音按实际系统能力选择，不以缺男声/关闭语音冒充已测。
+4. 真实网关组合最终27组通过：账号注册/登录/资料、并发Account与Cook使用同一Sender、菜单加入/幂等购买、简介隐私、草稿保存与独立提交/旧版本拒绝、实际灶台顺序/准备、互关私信、VIP数学题履约/幂等/取消/到期、换机/重连、视频/音频及父异常退出子进程收敛。见s2-final-integration/result.json；最后两项租约边界修正已在s2-release-integration末批27组和http-lease-release14组复验通过，发布清单SHA与该候选一致。
+5. 首次后台省流实际执行：s2-gateway-2/result.json，原片46389264字节，播放文件20077553字节，首次约164821毫秒；其后相同内容文件复用。末批复用的是此隔离素材的已验证成品，明确不作为首次编码性能。原片没有覆盖，处理记录存测试MySQL，INI无运行写回。
+6. 真实HTTP媒体14组通过，含完整/单Range/溢出/后缀、HEAD/ETag/If-Range/304、路径与音视频类型隔离、记录UID/产品/会话/签发者/资源/文件版本/期限及VIP边界、16客户端160次随机定位读取、取消/慢头/端口冲突/停止。见http-lease-final.log对应report.json；本地受控记录夹具不冒充Account签发，真实签发在上一条组合中单独验证。
+7. 真实组合媒体压力：8路HTTP读取与5类“我的”/菜谱网关查询同时进行，4批32个Range共16777216字节，全部206且身份保持在线；仅本机回环负载，不是4Mbps公网保证。语音实际男女声由HTTP进程合成、HTTP下载、再次播报复用本地缓存，见组合voice-events.json，不以HTTP200替代实际手机声音验证。
+8. 实际静默网络丢输入：s2-gateway-business-5/result.json，真实C++心跳断开，超过框架30秒恢复窗口后外层空闲恢复并重新取得同UID的Account证明，全程约57525毫秒；未以业务重放恢复。客户端取消、旧代次、背压另由自检和组合用例核验。
+9. SDK准备2个文件系统故障注入用例通过：安装中途失败恢复两个原目录；恢复本身失败保留原适配代码备份而不删除。真实SDK另按哈希/ABI/配置校验并同步。final-verification.json记录250项项目/依赖/SDK字节/格式/CLI检查通过。--help及未知参数立即退出，不再误连默认服务器。
+失败和修正：早批3个客户端失败来自测试引用旧Account桥/旧构建顺序；旧HTTP预启动立即停止曾取消编码，网关批已直接启动业务宿主；HTTP夹具最初未用CSystem标准正斜杠路径，修正后14组通过。新增业务夹具最初重复使用同一临时草稿ID、选中关注通知而非chat消息，以及旧恢复测试依赖已移除JS内部字段，均修正为实际契约后重验。早批失败报告保留，不累加为最终通过数。
+GUI明确受阻：官方CLI入口最初错误地用测试Node，改用开发者工具随包Node后成功连接官方自动化端口；App.enableLog超时，关闭可选日志后App.callFunction仍超时（s2-wechat-media-observe）。因此本轮没有实际页面渲染、手机视频拖动或手机声音通过证据；不改成模拟成功，不请求用户重复提供密码。真实手机、公网4Mbps、HTTPS/合法域名、Linux及微信Memory64运行均未测。
+资源峰值：本轮记录了HTTP字节/延迟、后台编码时间及原生压力耗时；未采集完整CPU/内存/句柄峰值，不将局部观察写为峰值结果。网络通用多节点能力以NetWorkTest证据为准，本轮Cook批主要是单网关实际业务。
+复跑入口：src/CookWxTest/scripts/gateway_v3_smoke.js（真实双Wasm/账号/业务）；src/CookServerTest/CookServerTest/legacy_regression_test.js（88项和压力）；同目录video_http_test.js（真实媒体进程/受控租约协议）；src/CookWxTest/selfcheck/run.js、scripts/compile.js和scripts/test_prepare_network.py。所有环境使用独立端口/新库，不指向生产配置。
+发布规则：common/CookServer三EXE/必要DLL和一份最新匹配符号，第三方源码不复制；notice完整文本并入开发文档。CookWx正式项目在src，common只NetWork六SDK文件。最终发布SHA/PDB匹配和符号回读以release-final/release.json为准。
+
+2026-10-23 S1开发期结果与C5交接（当前有效，非正式批次）
+用户原文：需求已全部确认无误。目前Account这块还没有完全开发好，C2-4 C6-7免口令，你先做到C5，然后我等Account这块都做好了之后让你再接着做
+当前只完成非Account接入部分，停在C5等待；不进入C6、不发布common产品、不结束/清理工作流。完整Account身份、权益及媒体授权仍受阻，未用测试放行器替代。
+当前候选：src/temp/CookGatewayIntegration-20261023/bin三程序及匹配DLL/PDB；trial/project、trial/project64为当前源代码+配套SDK。trial/C5试运行说明.txt和verification.json记录身份与限制，项目回环端口来自本轮隔离网关，服务现已停止。
+构建：VS2013/v120 Windows x64 Release三个项目分别Rebuild退出0。2531个私有SDK文件前后数量、大小、修改时间不变，证明本批VS没有生成依赖；新700/708另核对version选Account+NetPeer、非法ABI拒绝及缺SDK时三个项目明确失败。保留已有警告，不声称零警告。Debug/Win32/Linux未作为本批运行通过。
+最终设施自检：src/CookWxTest/reports/selfcheck-2026-10-22T18-22-34-689Z-18884/report.json，实际272/272 PASS、FAIL/CANCEL/SKIP为0，Node24.0.0。700至708均已执行通过。另对Memory64实际SDK执行对应ABI及新增接入检查13/13，报告src/temp/CookGatewayIntegration-20261023/wasm64-final.tap。Account ABI/可控结果不代表AccountServer登录或VIP验收。
+最终真实网关：transport-final32/result.json和transport-final64/result.json，各6组PASS（720至725），均为实际生成NetPeer+独立Account模块、真实TCP/TLS/ProcessWork、CookServer/CookHttpServer及独占MySQL/Redis。公开health到达真实业务Task、两客户端各8个同时读、取消/唯一结果、缺账号时保护业务失败、停止与重启服务换代、父异常退出收敛媒体均通过；两ABI分别执行，不把Node当微信GUI/手机。未启动AccountServer，不含登录或媒体正向。
+最终HTTP：src/CookWxTest/temp/video-http-1792693692251-31736/report.json，显式--authorization-unavailable模式9组PASS。包含无父通道拒绝、745监听冲突、740 ready授权0、741 GET/HEAD/Range 503零正文、742条件和重试不绕过、743音频拒绝、744非法/过期/越界、746有限16请求并发和头分片/慢头回收、747停止0且监听关闭。748的诊断随真实网关720核对，报告scope/Account NOT_RUN/媒体BLOCKED另在交接审核中核对，不另凑执行数。原授权成功/播放用例保留，Account交付前BLOCKED；没有将旧预期206失败改成视频成功。
+官方编译器：WXML27、插桩WXML27、WXSS33，均通过；wx-compile.log记录真实入口，仅语法，不代替GUI/触控/音视频。
+收尾：最后本轮拥有路径的进程检查为0，process-cleanup-check.json；保留隔离数据/原始报告供后续复核，不删其他流程资料，不停止共享网关或正式数据库。
+程序身份：CookServer1.0.exe SHA256=50CAFD43815B0E10BD2B1646E5D8FA5BE71A9AA827153A2633AC8B776AC469CB；CookHttpServer1.0.exe=D76784DA169B931DBAAF8BB9F8AFEE7A6517F4E4163ABF3931FD01D00B175AD7；CookServerTest1.0.exe=738144B5501221DCBBD4F16CAD07744EC2BE741D00E40C332E77128D365594A6。两个最终网关报告实际服务/媒体哈希与候选相同；依赖、产品PDB、SDK配套及15个本轮源文件的完整哈希在verification.json。
+失败历史：初次新增上层反例702/704检出旧代次误消费与旧连接成功问题，705旧实现超时；修复后通过。第一次现有设施自检266/269，三项源于组装WinError5并缓存失败路径；修复唯一目录/缓存后另一批261/262仍遇目录rename WinError5，说明不能将根因确定为PID复用。补有界Windows目录提交及永久失败反例后最终272/272。具体短时占用/权限来源未知，不凭重跑称已定位系统根因。首次原生Build缺Cook头文件失败，按既有version补齐私有SDK后通过；未以旧公共SDK绕过。原始失败报告保留。
+后续必须：用户通知Account就绪后核对服务/SDK/公开委托契约，补当前真实登录/VIP、菜单/购买/创作审核/上传的完整业务联调，以及媒体逐新请求授权、撤权/断通知、实际微信视频/语音。正式全量/容量压力、手机/公网HTTPS/微信Memory64/Linux均未执行；Account A07、域名证书及真实环境缺口不由上述结果消除。C5尚未放行，免C6不越过用户当前等待边界。
+2026-10-23 新网关接入开发期用例（S1，用例与独立预期；实际结果见上方，非正式批次）
+授权与范围：C1已确认，C2至C4/C6至C7免口令，用户要求先做到C5等待Account；当前不得进入正式测试/发布。旧批通过只代表原产物。复用真实SDK与现有Test，新增用例按下表登记，实际执行与结果见上方总结；运行环境及界限见common/CookWx/新网关接入与媒体联调/开发方案.txt。
+700 构建入口（瞬时）：32/64及Debug/Release捕获version实际命令，必须向 CookWx 构建入口传入对应位数和配置，并准备 Account 和 NetPeer；非法 WASM_BIT 由 CloudRebuild 拒绝。捕获命令不等于真实编译，另用真实SDK组装及ABI消费核验。
+701 同步完成（瞬时）：可控sender在post返回前回调，关联必须提前安装，结果只一次且原ID>2^53不截断。
+702 代次及目标匹配（瞬时）：相同ID的旧代次或错误产品/类型结果不能成功消费当前请求；失败明确，晚到正确结果不能二次完成。
+703 背压及取消（瞬时）：post入队被拒绝或构建异常后取消原ID，保留原错误，不自动重发；唯一终态与关联回收。
+704 销毁与重连（瞬时）：关闭前后旧结果不恢复页面，全部待处理Promise收敛、sender释放；就绪/关闭事件按正确代次处理。
+705 配置结果（瞬时）：prepare/connect/post非零异常不能当成功；post只接纳不冒充业务成功；文件post背压仍由原SDK等待。
+706 测试项目归属与失败恢复（瞬时）：同PID的不同生命周期分配不同目录，组装失败不缓存未生成路径，重试成功后才复用；不覆盖旧批项目。
+707 Windows目录提交（瞬时）：临时5/32/33错误在限定次数内可恢复；永久拒绝和其他错误仍失败，旧目标不丢、缓存不提前成功。实际临时占用来源不做无证据推断。
+708 原生缺SDK（瞬时）：三个VS工程指向本批不存在SDK均在编译前明确提示version并失败，不生成库或回退共享SDK；正式普通构建另用已准备SDK核验。
+720 真实32/64接入（瞬时，每ABI独立）：新网关+CookServer+CookHttpServer+隔离业务MySQL/Redis，不启动AccountServer；实际Cook客户端对公开health成功，未登录状态不升级、无账号持久写入。
+721 有限并发（瞬时）：最多两客户端，每组8个health，实际响应体/请求归属完整，无重复或串线，不作为容量压力结果。
+722 取消与期限（瞬时）：在真实生成门面提交/取消公开health及失效请求，观察唯一终态与健康连接继续可用；不重放被接受的写请求。
+723 服务重连（瞬时）：停止本批CookServer，HTTP子同步退出，重启同目录候选并重建网关连接，health恢复；不得复用旧端点/代次的结果，账号仍未认证。
+724 父异常退出（瞬时）：仅终止本批CookServer持有句柄，独立HTTP端口/子进程收敛；隔离MySQL/Redis及网关可由本批收尾，未知共享进程不动。
+725 边界与报告（瞬时）：缺Account时受保护业务失败、未升级身份；报告明确Account正向及媒体授权未交付/未执行。缺SDK、超时、失败须退出非零并保留证据，不能生成全通过报告。
+740至748 HTTP授权缺失套件归common/CookServer/测试文档.txt登记，在真实CookHttpServer生产入口执行；正向媒体套件保留原独立入口，Account交付前BLOCKED，不改为期望失败来假报播放成功。
+账号登录、VIP、购买/投稿/审核正向、真实媒体授权撤销和实际微信音视频播放，以及全面压力/手机/公网HTTPS/微信Memory64/Linux，不在当前通过范围；后续Account交付且用户允许越过C5后按正式批次执行。
+
+2026-10-23旧Wasm工作流结束：用户明确结束“Wasm构建与CookWx接入”。2026-10-19至20的源码、可复用测试、已发布SDK、工具链及62库名单保留；旧流程目录、独占临时目录及经归属核实的测试报告/副本/自产素材已清理，其他流程的报告和共享缓存保留。历史结果仅证明当时版本，不代表后续网关整改已验收；微信GUI、手机、Linux及后续新网关联调仍须按各批实际情况核验。本次只收尾和切换流程，未编译、测试、重新发布或回滚产品。
+实际清理：399个归属明确的目录，其中旧报告16批、Wasm试运行副本267个、测试自产素材/设施目录107个、已登记网关联调副本7个，以及旧工作流和独占临时目录。共享reports父目录保留，避免删除其他流程资料。
+本页旧路径、批次名和产物摘要作为历史说明保留，不再指向可读取的旧报告；当前实现和构建以现行开发文档及网络通信开发规范为准。
+
+2026-10-20 R7 Compress仅C++接口（历史批次）
+实际调用者为NetInterfaceCompression.cpp，CookWx不直接调用Compress。删除Compress额外C包装和独立JS/Wasm运行产物；测试改为直接包含公开CompressAPI.h并调用Compress类。只发布Compress的C++头、Wasm静态归档及身份JSON，保留现有CMake目标别名；网关整改中的源码与Account/NetInterface SDK、本轮小程序交付均未重编或发布。
+C++真实回归：wasm32/Memory64×Debug/Release四组、旧CMake目标名的32/64调用者两组、VS2013 v120 x64 Release一组，合计7/7，每组264项检查，共1848项。覆盖0/1/4096/131072字节、重复/伪随机内容、0至9压缩等级、原始流和历史长度头、内嵌NUL、输入输出同一字符串、容量不足、空指针、溢出上界、截断/损坏、尾随消费长度和独立已知zlib流。Wasm使用Emscripten3.1.74和Node24.0.0；64位实际检查sizeof(void*)=8，未降级。原生实际编译器来自VS2013 amd64/cl.exe，经NMake构建运行。
+构建与发布契约22/22：非法参数、缺工具/依赖、目标/配置混配、错误供应归档ABI、空公开目录32/64别名实编、旧C/JS文件清理及原生Macro保护、归档哈希/截断/原生对象/混合ABI拒绝、发布失败回滚、真实Compress中间发布后后续依赖失败整组恢复；另有独立测试模块直接链接C++静态SDK并发布，身份只记录静态构建依赖，不要求Compress运行模块。全部在隔离小仓库执行，不修改真实网关。
+Node仅选择新的Compress静态SDK交付契约1/1通过；未执行其余账号/网关用例。最终公共SDK选中32位Release，lib/Compresswasm.a为6372字节，SHA256=1BDA805DD501D832023E6B9D76683BB766013B37A90ED146D62C81D8296F1357。Debug和位数切换仍需重新生成与身份JSON匹配的SDK，不能按残留文件名猜测。
+复现：python src/CookWxTest/scripts/compress_cpp_wasm_test.py --output src/temp/<新批次>/cpp；python src/CookWxTest/scripts/wasm_build_contract.py --cloud common/CloudRebuild/CloudRebuild1.2.exe --output src/temp/<新批次>/contracts；node --test --test-name-pattern="Compress publishes" src/CookWxTest/selfcheck/wasm-sdk.test.js。Memory64测试使用Node24以上。
+证据：旧流程临时资料（已随结束清理）及各编译/运行日志；contracts-r2/result.json及日志。前期测试设施的VS生成器已移除、Windows命令转义、NMake输出路径及诊断CMake/声明遗漏，均已修正后重跑；早期失败不计为通过；原始记录已随结束清理。
+本批未执行真实网关联调、微信GUI、手机、Linux或线上服务更新，按用户要求待网关整改后再处理接入。下面R6及更早是历史批次记录，不替代本次验证。
+
+2026-10-19 Account边界拆分补充：客户端库中服务端源码、接口和构建开关已移至AccountServer；通信继续复用动态ProtoMessage。已增量发布project/project64的Account生产配对及摘要，未重新组装业务源码或改变路由。32/64同源C++自测及两份发布模块加载通过；32位发布双模块与common AccountServer经真实TCP/MySQL的12项回归通过。完整构建、服务25项回归、产物身份和未测平台见src/AccountServerTest/AccountServerTest/AccountServerTest.h；本条不扩大下文微信真机/Linux的验证结论。
+
+2026-10-20 R6变量配置与双击安装（历史批次）
+用户明确将R5的路径参数改为脚本内变量：INSTALL_DIR默认D:/BuildTools/WebAssembly。安装入口仍只有install_wasm_windows.sh一个Shell文件，三个官方ZIP原件保持；传参改为拒绝，不额外增加CMD/BAT启动文件。
+当前Windows用户.sh的打开方式为Applications\sh.exe，命令为Git/bin/sh.exe加文件名；只读核对，未修改系统关联。交互终端实际无参数运行成功，保留到Press Enter提示后按回车退出0；另验证错误时窗口也保留。没有操作Explorer鼠标双击，以上为关联命令核对和等价交互启动证据。
+默认D:/BuildTools/WebAssembly已经有R4安装标记。脚本检查标记、文件和实际版本后显示Already installed，不重新解压或改写配置；未托管目录、残缺安装或不匹配版本拒绝覆盖。无参数从新目录离线安装仍执行32/Memory64检查。
+首次交互检查发现代理终端继承旧PATH，虽已安装Python3.13.2仍无法从PATH找到；增加内嵌PowerShell只读查询HKCU/HKLM的Python安装信息，再验证解释器不低于3.8。已在真实旧PATH下使用注册的Python完成默认目录检查，也覆盖PATH中的Python命令不可用的回归；没有写注册表、安装Python或更改全局PATH。
+最终scripts/wasm_installer_test.py十二项全部通过：外部参数拒绝、空变量、原文件保护、缺包/坏包、带空格变量路径零参数安装、重复安装不改配置、残缺安装拒绝、注册Python恢复，以及32/64 C++编译、归档、链接和运行。工具定位规则10/10通过。第一批11项通过后补上注册Python分支，最终版本十二项重新完整执行。
+证据：旧流程临时资料（已随结束清理）及逐项日志；初版记录在installation-tests。本批未重复R5的十三项构建契约，也未重测GUI业务、真机、Linux或服务端；业务源码、SDK和common小程序交付不变。该旧Wasm工作流已于2026-10-23结束。
+
+2026-10-19 R5官方原件与单文件Shell安装（历史记录；交互方式由R6替代）
+用户要求改为官方原始包加一个Shell安装文件，仅接收一个安装目录参数；不采用自制EXE，也不复制历史临时工具链充当安装包。已交付到D:\BuildTools\wasm，四个文件分别为install_wasm_windows.sh和Emscripten3.1.74、CMake3.31.6、Node24.0.0的Windows x64官方ZIP。
+Emscripten原始对象526799589字节，下载自官方emsdk 3.1.74映射的Google地址；因完整请求未返回正文，改为同一地址的连续Range分段获取并按原顺序合并，整包MD5=c8e94dc5fdd9c0cdfe7faef14c6beb3f，与官方对象ETag相同；SHA256=603b0515e0367ee2718b2f360ef0194663d23a91236910d5f4a90ac4d745a4f2。CMake46473549字节，SHA256=d163cd3ab4959b0a53fa8988f2ddbd2e6c501658201e6a154386bad9dbe4f836；Node36103521字节，SHA256=3d0fff80c87bb9a8d7f49f2f27832aa34a1477d137af46f5b14df5498be81304，后二者与官方SHA256清单一致。ZIP字节未重新打包；安装解压时不生成被禁止的Git控制文件。
+最终安装批次9/9通过：参数数量/空值、已有目录原文件保护、缺包/坏包拒绝，以及带空格路径的完整离线安装。脚本实际执行wasm32/Memory64，核对4/8字节指针；仓库Wasm.cmake下的C++编译、静态归档、链接、Node24运行两位数均通过。
+初次安装与直接编译通过，但CMake补测暴露VS2013 NMake/CMD对带空格官方.bat入口的引号问题；CMake -E env中转未解决。最终仅在Wasm.cmake的Windows且工具路径含空格分支增加cmd.exe /d /c call启动编译/归档/链接，官方ZIP和编译器本体不修改。保留两次失败日志；最终完整批次从新目录重跑通过，没有以初次失败冒充通过。
+使用最终新安装目录回归构建契约13/13，包含32/64实编、非法输入、缺工具/依赖、目标混配及真实中间发布后的失败回滚；工具选择规则10/10。只操作隔离测试仓库，未修改真实公共SDK、小程序交付、服务端程序、账号服务或线上数据。
+没有安装/替换Python、修改注册表或全局PATH；任意新目录通过CLOUD_WASM_HOME显式选用，默认固定目录选择规则保留。原setup_wasm_toolchain.py复制入口已删除，正式安装入口只有一个Shell源文件；内部Python代码内嵌，没有额外自写安装助手文件。
+证据：旧流程临时资料（已随结束清理）下的官方来源/校验文件、installer-test-r3/result.json及日志、contracts/result.json及日志、delivery.json；早期失败留在installer-test和installer-test-r2。本批不重测微信GUI、手机、Linux/macOS或业务后端，也不将历史结果写成本批验证。该旧工作流现已结束。
+
+2026-10-19 R4构建环境修复（历史记录；安装入口由R5替代）
+用户实际报错已复核：Python3.13.2正常，但正式环境未设置EMSDK；旧验证临时设置了Emscripten/CMake路径，没有完成工具链交付。此次修复在已确认范围和C2-7免口令内进行，该旧工作流现已结束。
+已将现有验证过的Emscripten3.1.74、CMake3.31.6及便携Node24.0.0复制到D:\BuildTools\WebAssembly，重新生成该位置的SDK配置并验证；没有替换Python、写注册表或改变全局PATH。编译工具不放进仓库，不再从src/temp寻找正式依赖。构建中间文件仍正常写入src/temp/WasmBuild，这不构成对历史工具目录的依赖。
+Wasm专用入口新增固定工具定位与集中预检，打印Python、EMSDK、EM_CONFIG、CMake、Make的实际路径；显式错误不静默回退。原生CloudRebuild、VS工程及原生CMake正文未改。
+在正常Windows用户上下文清除EMSDK、EM_CONFIG、CMAKE_COMMAND、WASM_MAKE_PROGRAM、CLOUD_REBUILD_PYTHON、CLOUD_WASM_HOME后，默认CookWx/version_release.sh三库完整构建通过，实际Memory64三库构建通过，再运行默认入口通过。解释器来自用户安装的Python3.13.2；编译器/CMake实际来自固定外部目录，未使用旧gateway/Cini临时路径。
+本批通过：工具定位测试10/10（模拟文件布局和命令输出，只验证选择规则，不冒充编译）；原有构建契约13/13（包含实际32/64编译和回滚）；32/64 Release实际SDK各264/264自检。未重复业务服务器、微信GUI、真机或Linux测试，不将历史结果冒充本批执行。
+更新正式32位及Memory64项目的配对SDK，公共include/lib恢复默认32位Release。相关业务与路由不变，保留并行Account边界拆分已完成的代码和说明。原始日志和结果位于旧流程临时资料（已随结束清理），工具不以这些日志或脚本为运行依赖。
+当前wasm32 Account：33826字节；SHA256=65B9743675DB6D543AB1C4D53AF23E1E7A25B64887B6A3D47570FA34989AF03D
+当前wasm32 NetInterface：522265字节；SHA256=47C7074F85454338095A2FAD7D06C3A95E30F47F97427EE5533FF258A7DFE4BE
+当前wasm64 Account：35672字节；SHA256=4202F0E80469C4FB248FA5ED34F7731CFC1EA28FDC4C47D9924FCD55C5507EA4
+当前wasm64 NetInterface：537202字节；SHA256=4C62F2E16CD33272CB93E5073D646CCBF72E96153173C3B76838E6D189CB2BC4
+
+Windows单文件安装脚本验证（2026-10-20，当前12/12通过）
+WASM-INSTALL-001至002：传入一个或多个外部参数均返回2；路径只由INSTALL_DIR控制。
+WASM-INSTALL-003：INSTALL_DIR空值返回2，不安装。
+WASM-INSTALL-004：未托管目标目录拒绝，原文件不变。
+WASM-INSTALL-005至006：缺少或损坏官方包时返回非零，不创建目标。
+WASM-INSTALL-007：仅修改脚本顶部变量，带空格的新路径无参数离线安装，实际执行32/64小程序并核对4/8字节指针。
+WASM-INSTALL-008至009：使用刚安装的工具链及既有VS2013 NMake，经共享Wasm.cmake编译、静态归档、链接、运行32/64位C++程序。
+WASM-INSTALL-010：重复无参数运行识别已有工具，配置与安装元数据字节不变。
+WASM-INSTALL-011：已有标记但缺少工具的目录拒绝，不改原元数据。
+WASM-INSTALL-012：PATH的Python命令不可用时，从真实注册表找到已有Python并完成安装检查。
+测试入口：python src/CookWxTest/scripts/wasm_installer_test.py --packages D:/BuildTools/wasm --output src/temp/<本批独占目录>。这里的参数属于测试程序；安装Shell本身零参数。测试目录须不存在，结果与日志在该目录。
+
+当前Wasm验证入口
+1. 32位使用现有Node；64位使用Node24.0.0或经验证支持Memory64/table64的运行时。node src/CookWxTest/selfcheck/run.js。Wasm接口用例位于selfcheck/wasm-sdk.test.js，直接从公共SDK装载；其他受影响测试从同一assemble入口生成隔离项目，不恢复src生成副本。
+2. python src/CookWxTest/scripts/wasm_build_contract.py --cloud <更新后CloudRebuild> --output src/temp/<任务>/构建契约。需要可定位的Emscripten/CMake/NMake或make；本机由固定工具目录自动定位，无需新增环境变量；该用例在带空格的独占仓库副本验证失败传播和整组回滚，不改真实公共SDK。
+3. 真实微信/网关联调仍使用scripts/gateway_v3_smoke.js。通过--bin指定实际CookServer/CookHttpServer/AccountServer/NetServerManager及其运行库的独占副本，--output必须全新；--wechat使用官方工具、生产WXWebAssembly和wx.TCPSocket，隔离MySQL/Redis及测试账号。
+4. Account C++自测：在Account/scripts/CMakeLists.txt开启ACCOUNT_BUILD_SELF_TEST，原生输出AccountSdkSelfTest，Wasm输出AccountProbe；运行src/NetGatewayTest/NetGatewayTest/run_wasm_test.js --module=<绝对NetInterfaceAPI.js> --account-module=<绝对AccountProbe.js>。诊断模块不进入正式小程序。
+5. 官方模板/样式编译由CookWxTest/lib/compile.js执行，不等同整应用官方编译产物、真机或发布性验证。体积使用src/CookWxTest/scripts/measure_package.py统计S/W逐文件未压缩字节；未选择官方C方案。
+
+本轮实际结果以本节末的最终核验记录为准。Linux和真机均未执行，由用户后续验证；不借历史报告冒充本次通过。
+
+最终核验记录（2026-10-19，R3补全Python与Memory64，取代R2仅32位记录）
+实际使用用户新安装的Python3.13.2；原代理终端环境早于安装，只在本次子进程刷新PATH，没有修改系统PATH或替换解释器。取消CLOUD_REBUILD_PYTHON覆盖后，已发布CloudRebuild的64位Debug和32位version入口均实际通过，日志打印安装目录下的Python3.13.2。
+编译：Account、Compress、NetInterface的wasm32/Memory64及Debug/Release均成功。64/arm64是真正8字节指针和64位线性内存，未降级；上游zlib/protobuf/Mbed TLS分别编译64位归档，原32位保留。
+接口与前端：四种组合各264/264自检通过。新增高于2^53的相邻uint64代次/请求顺序、4/8字节指针单元、邻接数据保护及高位越界拒绝。Account和NetInterface仍为独立内存，压缩/协议/账号保持原C++实现。
+C++：Memory64 NetWorkTest诊断--all 47/47，含TLS、证书、proto及有界压力；Account Memory64诊断自测返回0。最初13个TLS测试因测试EM_JS随机桥把BigInt直接交给TypedArray失败，改为有界下标后整批重跑通过，未放松TLS校验。
+构建契约13/13：32/64依赖混配拒绝、错误参数/库/模式/策略、缺依赖/工具、误放wasm32上游归档到64目录、真实中间依赖发布后失败回滚、带空格的仓库路径，以及空include/lib的arm32/arm64两目标实编。旧的“64必须报不支持”用例已替换。
+业务：32位Node18.20.8和64位Node24.0.0各15/15，使用实际CookServer、AccountServer、网关、隔离MySQL/Redis及账号。覆盖登录/VIP0、菜谱、TLS代次及重登、媒体授权与传输、VIP订单/答案/履约/隔离/取消/到期/登出和会话替换。未部署或修改正式数据库。
+并行改动：Account迁移公共协议头期间曾生成缺项常量，导致32位17项回归失败；按最新权威头重新构建，并增加关键常量缺项阻断。32及64最终Release重建和完整自检、真实业务均重新通过；不把最初失败记为通过，也不回退其他任务的Account迁移。
+官方wcc：27原模板及27插桩模板；wcsc：33样式通过。仅语法编译，不等同GUI/真机。
+当前发布：common/CookWx/project为32位Release；common/CookWx/project64为Memory64 Release验证项目。公共include/lib当前选中32位Release；32/64平铺同名，切换时必须重新生成API.js/Wasm配对。三个库均已适配，不宣称其他59库已适配；运行时仅装载Account和NetInterface，Compress静态编入NetInterface。
+宿主限制：Node24真实执行Memory64；Node18/20即使加实验参数仍因table64拒绝。微信自动化在R2阶段App.callFunction超时、探针未收到启动回报，R3没有据此伪报微信Memory64成功；Linux、手机真机、公众平台上传均NOT_RUN。默认32位交付不因64位完成而改变。
+CloudRebuild Windows工具沿用本轮已发布的Wasm分派二进制；新行为在src/CloudRebuild/scripts中。Linux用户须从新源码编译宿主工具后执行，不能直接用仓库旧Linux二进制验证新分支。
+原始执行与失败/重跑证据：旧流程临时资料（已随结束清理）及对应上层*.log/*.result.json；另有CookWxTest自有reports/temp。该旧工作流现已结束，过程资料已清理。
+wasm32交付体积：S=839229字节，W=682790字节；按未压缩逐文件口径；未采用官方C方案、未宣称手机性能收益。
+wasm64交付体积：S=839229字节，W=726138字节；按未压缩逐文件口径；未采用官方C方案、未宣称手机性能收益。
+wasm32 Account：33821字节；SHA256=70EDF2A10D3182FB0C304480154A814F8CE7DA64C6F7961A0AFD6508A705F098
+wasm32 NetInterface：522250字节；SHA256=B9FFA977C723C2806E13D0FC35CFBF5AB05F8EA2AD97179B6510A2785E13512D
+wasm64 Account：35672字节；SHA256=4202F0E80469C4FB248FA5ED34F7731CFC1EA28FDC4C47D9924FCD55C5507EA4
+wasm64 NetInterface：537202字节；SHA256=4C62F2E16CD33272CB93E5073D646CCBF72E96153173C3B76838E6D189CB2BC4
+
+既有业务测试及历史结果（历史src发布入口已由common/CookWx/project替代）
+CookWx测试文档
+2026-10-18 登录与VIP最终验证
+本轮新增我的→会员页面及AccountVip订单意图协调；账号SDK和凭据仍使用现有独立Account.wasm。本地真实双Wasm/TCP/网关/AccountServer/CookServer/MySQL/Redis18项通过，覆盖注册/密码登录、原菜谱、账号字段、断线及前台恢复、手机替换、产品100订单、错误答案/换题/取消、同单幂等、实际履约后查询身份、再次密码登录保留权益、受控到期归零及退出清理。组合内CookServerTest功能87通过、1语音关闭未执行，并发160/160；HTTP独立回归12/12。报告src/temp/CookAccountVip-20261017/published-regression/result.json，Node宿主不等于微信GUI。
+客户端自检232/232，新增227至239包括创建应答丢失后复用原幂等键、重复操作/换账号旧结果、负数答案及int32边界、答错只查不重放、已履约而身份查询失败、取消与新单分界、AUTHENTICATED标志、保守到期、页面隐藏及错误回报、微信ArrayBuffer随机源适配。官方模板26、插桩模板26、样式32编译通过。自检不授予真实身份，不代替外部短信/支付或真机验收。
+完整会员GUI未通过：此前批次微信实际密码登录及VIP0渲染、账号安全入口曾通过，但日志/返回导航接口失效及最终App.callFunction在项目归属检查处超时阻止了会员页完整操作。最终失败见src/temp/CookAccountVip-20261017/gui-20261018/result.json；未把会员101/102记为通过，也未改成模拟身份。人工需重新编译src/CookWx，在我的→会员创建测试订单，答题后确认VIP1及返回我的同步、原订单查询/取消；到期及重新登录以服务器为准。真机、公网和实际180秒完整等待本轮未执行。
+服务端已发布common/CookServer，产物身份见该目录测试文档当前节；INI、数据库和用户资源未覆盖。AccountServer需部署维护方最新版本，本轮没有重新发布账号服务。真实支付及二维码未实现，也没有为此重新创建需求申请。以下均为历史批次。
+
+2026-10-16独立Account模块交付（当前批次）
+Account.wasm、NetInterface.wasm独立实编译及内存隔离通过；Account.cpp36项、界面反例3项通过。真实Cook/Account/MySQL/Redis业务7项Node TCP测试，以及正式微信工具中的登录/VIP0可见和账户安全页2项GUI测试，共9项通过。GUI使用本批runId、生产wx.TCPSocket及两个Wasm，基础库3.17.4，未绑定手机/未配置渠道关闭/先验证再改密/返回我的页面均检查，应用error事件0；本批语音关闭。结果已归入本文及common/NetWorkTest/测试文档.txt第六节，common报告目录已清理。
+本批保留原TCP媒体路径并修复受控网络窗口；不是新一轮公网/真机播放器验收。100ms注入RTT：64KiB窗口13997ms、1MiB窗口1915ms，上传/下载各3MiB；40在线与8请求预算分离通过，详见common/NetWorkTest/测试文档.txt第二、六节。未配置真实短信/微信/QQ授权；实际平台登录不能用夹具通过替代。
+发布在src/CookWx，双Wasm和共享适配完整同步，配置恢复175.24.198.162:5203。旧自动化窗口误连及原生导航失败报告保留，重建独立窗口、独立端口并校验runId后完整通过。以下为此前历史批次。
+2026-10-16工作流结束说明：用户要求结束全部工作流。网络初版与网关集群两条流程的成果已归位到正式源码、发布程序和需求/开发/测试文档；原始报告、日志、截图、临时工具链、隔离测试数据、构建中间文件及旧版本过程备份按规则清理。下文历史批次名和报告文件名仅标识当时验证范围，不再作为可访问文件；最后发布身份及验证摘要以common/NetWorkTest/测试文档.txt第一、六、七节为准。正式源码、可复用测试、当前程序及匹配符号、配置和语音资源保留。迁移备份曾在结束时保留；CookServer中的旧迁移源、备份及工具已按用户后续指令移除，真实数据库未删除。本次结束不新增功能或目标系统验收。
+版本：1.3
+更新日期：2026-10-16
+程序和文档在src/CookWx，测试源码在src/CookWxTest，不发布common/CookWx。
+生产NetInterface.wasm为536568字节，SHA256 8401C94349CA23CB9600A7191ACC77119C54428FEDDD34F76F286995FB929CD0。当时的库桥接现已迁入调用者，旧目录不再存在；此段仅保留历史版本身份，当前入口见本文开头。
+2026-10-16 最终发布验收（本节优先于此前历史未测状态）
+T36精确发布回归：21套全部通过，含74项原生、3节点8客户端100轮压力、慢通道隔离、断线重连、30秒总恢复预算、真实IPC及上传下载；未测试跨物理服务器和长期耐久。
+common-r2-gui：官方微信真实Wasm/TCPSocket/原生视频，共12项通过，错误数组为空；非法→真实登录→普通VIP0可见，男女声真实生成并进入8任务排程。冷定位2637/3981/4416ms，缓存定位1025ms，跨分片最长观测无进度1186ms；未承诺无缝或手机真机性能。
+common-r2-cook-mesh：跨认证节点Cook/Account、媒体、入口故障恢复及手机会话替换通过。common-r2-luma：精确common的Qt标题/DialogManager注册VIP0、退出及登录通过。
+另有Wasm ASAN/UBSAN46/46、CookWx自检210/210、AccountServerTest真实MySQL11/11通过，证据见NetWorkTest测试文档。
+本次目标Windows Server2012 R2 x64：静态Unicode男声宿主和旧计时退路已验证；没有目标系统实机，实际运行证据来自开发机及强制旧分支。Ubuntu未交付完整构建/语音适配，Windows包不能直接搬过去。
+该历史发布曾逐项核对程序/PDB及语音哈希；当前身份见common/NetWorkTest/测试文档.txt第八节及voice-runtime内正式manifest。仅保留当前产品符号包，14个旧包已随流程结束删除。未改用户INI/身份/媒体/正式数据库；13个本轮独占测试库已按INI精确名单清理，6个正式账号/VIP及Cook快照前后校验相同。
+
+测试条件与使用
+官方GUI使用隔离项目副本、MySQL/Redis及媒体，不修改生产源的公网地址。页面输入处理器和真实提交调用经过真实网络，不注入身份数据；VIP0可见性以原生布局检查。播放器成功以原生timeupdate和后续进度确认，不拿请求位置冒充实际播放。
+自检210/210包含播放状态、缓存、文件批次、声音错误、页面布局更新等；单元测试不替代GUI。历史失败报告保留，四份接入讨论均已答复，本轮修复见网关接入讨论.txt及NetWorkTest开发/测试文档。
+当前network/connectionConfig.js为175.24.198.162:5203、protocol3、product100。所有媒体经TCP网关；原生播放器使用下载后的本地MP4路径，开发工具显示http://usr是本地虚拟文件地址，不是HTTP服务器旁路。
+发布后在开发工具重新编译src/CookWx；微信无需本地NetClientManager。服务器部署见common/CookServer/开发文档.txt末尾的离线语音部署与构建，必须带voice-runtime才能使用新男声。未做公网服务器部署、Android/iOS真机与长期压力验收。
+
+2026-10-16 T37最终修复、复测与发布
+本批修复6类已复现缺陷：服务满容量交接误退出；就绪回调断线误完成连接/取消恢复期限；文件最终flush/close期间取消仍发布；内部服务缺失时失败OPEN清理误断整个业务服务；排队RPC取消后仍执行；慢业务请求回调阻塞其他根并导致全服务退出。
+容量交接同时补齐两处本地/网络Link推进：消费控制帧后继续progress解出合并TLS中的下一个控制帧，控制背压或预算耗尽时不能先分发后续业务密文。service_capacity每次连续5轮，2组独立复现回归及最终整批/精确发布回归均通过，容量8始终保留7个健康客户端。
+失败及修正记录：capacity-before、wx-callback-before.log、file-before.log、cancel-before（依赖缺失）、cancel-before-2（取消仍执行）、slow-callback-before的失败事实在此保留，原始文件已清理；第一次详细回归虽通过，精确发布复测及detailed-final发现控制帧未完全推进的遗漏，修正后重新执行完整detailed-ordered，不用旧通过替代最终代码。
+最终完整回归：detailed-ordered批次结果（原始报告已清理），24/24套PASS，74项原生PASS，Wasm文件宿主14/14PASS；真实IPC/TCP、父子调用、事件、窗口/取消、30秒恢复、慢通道和集群均通过。
+集群：3节点、8客户端、100轮、800次尝试，798成功、2次主动故障注入中断，138353203字节，三个实例均实际服务。不是长期耐久或跨物理机器结果。
+精确发布复测：common-final-regression批次结果（原始报告已清理）四套PASS，覆盖回调重入、5轮容量交接、慢业务/取消/内部依赖后启动、文件取消。
+产品：common-final-gui批次结果（原始报告已清理）官方微信12项PASS、errors=[]，真实Wasm/TCPSocket、登录VIP0、视频三次冷定位/缓存定位/连续跨片、真实男女声及排程；common-cook-mesh批次结果（原始报告已清理）跨节点Cook/Account、媒体、入口故障和手机替换PASS；common-luma批次结果（原始报告已清理）真实Qt标题/DialogManager注册VIP0、退出和登录PASS。
+语音环境：第一次受限执行的SAPI返回0x80045040；独立同样调用确认正常本机权限可合成，最终GUI在正常权限下完整通过。没有为通过测试更换女声实现或跳过男女声检查。
+发布：T37最终15模块及匹配PDB的身份已摘录到common/NetWorkTest/测试文档.txt第八节，符号tag=20261016-gateway-bugs-t37r2。最终程序与完整回归所用SDK二进制逐字节一致。第一次发布不是最终版本，其过程副本已清理。Luma安装包已重新生成；14个旧符号包曾移出运行目录，现随流程结束删除；当前程序及匹配符号保留。
+保护：正式6个账号、VIP、迁移行和Cook快照前后哈希一致；仅按本轮Luma生成INI删除1个随机测试库，该次清理已核对完成，原始清单随工作流删除。既有mysql.data/SQLite/WAL备份、INI、identity、nodes.cache、媒体不作为冗余删除。
+边界：HTTP/SOCKS、多目标桌面门面、亲和、动态排空等未约定能力不扩；Mac/手机/Server2012R2没有实机，不声称跨平台实测。本轮未改Wasm二进制，只同步两份共享JS；未改ProcessWork Windows/Linux。
+本次模拟器观测：冷定位2515/3188/4749ms；缓存定位1013ms；跨片最长无进度1153ms。仅本机本批观察，不作为公网/真机时延承诺。
+
+2026-10-16：原生HTTP视频取代默认本地分片；本轮自查217/217，C++功能87通过/1语音未执行、短压力160/160、HTTP9/9及发布复核通过。官方工具曾真实播放/三次拖拽及回我的保持登录；最终回调保护补丁的GUI复跑因App.enableLog超时未完成。完整事实与交付哈希见common/CookServer/测试文档.txt文末，不能用本机结果代替手机公网验收。
+
+发布目录健康复验：使用common/CookServer/CookHttpServer1.0.exe复制至隔离目录启动，14组HTTP/租约/并发/停止全部通过（http-published.log）。未用正式INI启动CookServer，避免访问正式数据库。

@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { VideoDownloadQueue } = require('../../CookWx/utils/videoDownloadQueue')
+const { VideoDownloadQueue } = require('../fixtures/legacy-video/videoDownloadQueue')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('同一片段共享下载，新定位替换旧读者而不取消共享任务', async () => {
@@ -101,4 +101,33 @@ test('短延迟合并连续定位，最终请求前不发HTTP，不为每个拖�
   assert.deepEqual(requests, [12])
   assert.equal(outcomes[11], 12)
   assert.equal(queue.timer, null)
+})
+
+test('前台定位立即唤醒已排队预取，后台防抖定时器不阻塞用户请求', async () => {
+  const queue = new VideoDownloadQueue(1, 1000)
+  const order = []
+  const background = queue.request('shared', async () => { order.push('shared'); return 1 })
+  await Promise.resolve()
+  const foreground = queue.request('shared', () => { throw new Error('must reuse shared work') }, () => true, 100)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(order, ['shared'])
+  assert.deepEqual(await Promise.all([background, foreground]), [1, 1])
+  assert.equal(queue.timer, null)
+})
+
+test('当前播放的下一段抢占后台防抖，开始预取不依赖被节流的定时器', async () => {
+  const queue = new VideoDownloadQueue(1, 1000)
+  let wanted = true
+  const order = []
+  const background = queue.request('offscreen', async () => { order.push('offscreen') }, () => wanted)
+  await Promise.resolve()
+  assert.notEqual(queue.timer, null)
+  const next = queue.request('next', async () => { order.push('next'); return 7 }, () => true, 50)
+  assert.equal(await next, 7)
+  assert.deepEqual(order, ['next'])
+  const canceled = assert.rejects(background, error => error.code === 'VIDEO_REQUEST_CANCELED')
+  wanted = false
+  queue.prune()
+  await canceled
 })

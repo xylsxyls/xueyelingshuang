@@ -7,7 +7,7 @@ let serial = 0
 
 function guard(context) {
   const { environment: env, config } = context
-  if (!env.root.startsWith(path.join(config.projectRoot, 'temp') + path.sep) ||
+  if (!env.root.startsWith(config.tempRoot + path.sep) ||
     !env.children.some(item => item.name === 'mysql' && item.child.exitCode == null && item.child.signalCode == null)) {
     throw new Error('数据库操作仅允许本批创建的隔离MySQL')
   }

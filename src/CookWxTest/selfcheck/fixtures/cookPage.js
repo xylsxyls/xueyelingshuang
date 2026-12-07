@@ -10,6 +10,8 @@ function fixture(route, options = {}) {
     freeBlocks: [], timeSegments: [{ type: 'active', startSeconds: 0, durationSeconds: 30 }]
   }
   const recipe = { id: 'recipe', title: '测试菜', category: '家常菜', owned: true, tags: [] }
+  plan.stoveCount = plan.stoveCount || 2
+  plan.schedulingVersion = 2
   const app = { globalData: { userId: 'owner', pendingCookSyncReports: [], lastPlan: plan, lastPreview: plan, selectedRecipeIds: ['recipe'], selectedRecipes: [recipe] } }
   const calls = { enable: [], disable: [], routes: [], speaks: [], timers: new Map(), callbacks: [], toasts: [], modals: [], sync: [] }
   let nextTimer = 0

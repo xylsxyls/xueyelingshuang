@@ -22,8 +22,9 @@ function loadConfig() {
   if (!fs.existsSync(path.join(config.serverResourceRoot, 'recipes')) && !fs.existsSync(path.join(config.serverResourceRoot, 'res/recipes'))) config.serverResourceRoot = config.serverRoot
   config.serverRecipesDirectory = fs.existsSync(path.join(config.serverResourceRoot, 'recipes')) ? 'recipes' : 'res/recipes'
   config.serverVideoDirectory = fs.existsSync(path.join(config.serverResourceRoot, 'video')) ? 'video' : 'res/video'
-  config.serverTestRoot = path.join(repositoryRoot, 'common/CookServerTest')
-  config.reportRoot = path.join(projectRoot, 'reports')
+  config.serverTestRoot = path.join(repositoryRoot, 'common/CookServer')
+  config.tempRoot = path.join(repositoryRoot, 'src/temp/CookWxTest')
+  config.reportRoot = path.join(config.tempRoot, 'reports')
   config.voiceProvider = config.voiceProvider || 'disabled'
   if (!['disabled', 'windows_sapi'].includes(config.voiceProvider)) throw new Error('隔离语音仅支持 disabled/windows_sapi')
   for (const key of ['automationPort', 'serverPort', 'mysqlPort', 'redisPort']) {

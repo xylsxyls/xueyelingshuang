@@ -1,5 +1,5 @@
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
-const order = require('../../CookWx/utils/recipeStepOrder')
+const order = require('../lib/wasmProject').load('utils/recipeStepOrder')
 const entries = () => ['a','b','c'].map((id, index) => ({ id, title: id, index: index + 1, active: index !== 1, detail: '说明' + id }))
 function fixture(options = {}) {
   let callback, now = 0, serial = 0

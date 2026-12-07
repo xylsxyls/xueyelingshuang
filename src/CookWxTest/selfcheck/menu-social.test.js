@@ -3,8 +3,8 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
 const vm = require('node:vm')
-const assets = require('../../CookWx/utils/recipeAssets')
-const voice = require('../../CookWx/utils/cookVoiceText')
+const assets = require('../lib/wasmProject').load('utils/recipeAssets')
+const voice = require('../lib/wasmProject').load('utils/cookVoiceText')
 const root = path.resolve(__dirname, '../../CookWx')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
@@ -28,6 +28,7 @@ function fixture(route, apiOverrides = {}) {
   }
   const modules = new Map()
   function moduleFrom(file) {
+    if (file === path.join(root, 'utils/cookGateway.js')) return { scopeMarker: () => 'self:session', snapshot: () => ({ connected: true, userId: 'self' }), subscribe: () => () => {} }
     if (file === path.join(root, 'utils/api.js')) return api
     if (modules.has(file)) return modules.get(file).exports
     const module = { exports: {} }; modules.set(file, module)
@@ -162,9 +163,9 @@ test('菜谱原视频入口保留视频身份和URL，跳转复用缓存播放�
   assert.equal(new URLSearchParams(calls.routes[0].url.split('?')[1]).get('src'), page.data.recipe.videoUrl)
 })
 
-test('短步骤只播标题，解释与预计时间不混入，Unicode名称最多八字', () => {
-  assert.equal(voice.buildTaskVoiceText({ title: '鸡腿煎至熟透', detail: '这里是长说明', detailText: '预计五分钟。', durationSeconds: 300 }), '鸡腿煎至熟透')
-  assert.equal(voice.buildTaskVoiceText({ title: '一二三四五六七八九十', detail: '解释' }), '一二三四五六七八')
+test('步骤播报名称和具体操作，界面附加预计时间不混入，Unicode名称最多八字', () => {
+  assert.equal(voice.buildTaskVoiceText({ title: '鸡腿煎至熟透', detail: '这里是长说明', detailText: '预计五分钟。', durationSeconds: 300 }), '鸡腿煎至熟透。这里是长说明')
+  assert.equal(voice.buildTaskVoiceText({ title: '一二三四五六七八九十', detail: '解释' }), '一二三四五六七八。解释')
   assert.equal(Array.from(voice.buildTaskVoiceText({ title: '😀😀😀😀😀😀😀😀😀' })).length, 8)
 })
 

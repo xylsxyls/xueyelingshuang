@@ -14,7 +14,7 @@ module.exports = {
     const server = env.children.find(item => item.name === 'cook-server' && item.child.exitCode == null && item.child.signalCode == null)
     const redis = env.children.find(item => item.name === 'redis' && item.child.exitCode == null && item.child.signalCode == null)
     assert.ok(server && redis && server.child.pid && redis.child.pid, '只允许重启本批持有句柄的子进程')
-    assert.ok(env.root.startsWith(path.join(config.projectRoot, 'temp') + path.sep), '只允许隔离测试目录')
+    assert.ok(env.root.startsWith(config.tempRoot + path.sep), '只允许隔离测试目录')
     const name = 'persist_' + Date.now().toString(36)
     const register = suffix => http.json('/api/auth/register', { body: { account: name + suffix, password: 'CookWxPersist2026!', nickname: 'Persistence ' + suffix } })
     const a = await register('_a'), b = await register('_b')

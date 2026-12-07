@@ -1,0 +1,3 @@
+<video id="nativeProbe" src="{{path}}" controls="{{true}}" muted="{{true}}"
+  bindloadedmetadata="onEvent" bindplay="onEvent" bindtimeupdate="onEvent"
+  bindseekcomplete="onEvent" bindwaiting="onEvent" binderror="onEvent"></video>

@@ -1,177 +1,183 @@
+'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
+const root = path.resolve(__dirname, '../../CookWx')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function fixture() {
-  const root = path.resolve(__dirname, '../../CookWx'), modules = new Map(), contexts = [], events = []
-  let definition, tick, owner
-  const entries = [0, 3, 8, 13].map((start, index) => ({ path: 'wxfile://usr/cook-video-cache/v_' + start + '.mp4',
-    startSeconds: start, durationSeconds: start ? 5 : 3, actualStartMilliseconds: index ? (start - 1) * 1000 : 0, mediaDurationSeconds: 18, pins: 0 }))
-  const reads = []
-  const cache = { findAt: (id, url, time) => entries.find(entry => time >= entry.startSeconds && time < entry.startSeconds + entry.durationSeconds),
-    getAt: async (id, url, time, pin, wanted) => { reads.push(time); const entry = cache.findAt(id, url, time); if (!wanted()) throw new Error('canceled'); if (pin) entry.pins++; return entry },
-    unpin: entry => { if (entry) { entry.pins--; assert.ok(entry.pins >= 0, '不能重复释放缓存文件') } }, cancelUnused() {} }
-  const wx = { env: { USER_DATA_PATH: 'wxfile://usr' }, getDeviceInfo: () => ({ platform: 'android' }),
-    createVideoContext(id) { const context = { id, plays: 0, pauses: 0, seeks: [], play() { this.plays++ }, pause() { this.pauses++ }, seek(value) { this.seeks.push(value) } }; contexts.push(context); return context } }
-  function load(file) {
-    if (file.endsWith('videoSegmentCache.js')) return cache
-    if (file.endsWith('config.js')) return { VIDEO_PLAYER_BACKEND: 'local-native', VIDEO_CACHE_INITIAL_PREFETCH_AT_SECONDS: 1, VIDEO_CACHE_NEXT_SECONDS: 5, VIDEO_CACHE_PREFETCH_LEAD_SECONDS: 2 }
-    if (modules.has(file)) return modules.get(file).exports
-    const module = { exports: {} }; modules.set(file, module)
-    vm.runInNewContext(fs.readFileSync(file, 'utf8'), { module, wx, console, setTimeout, clearTimeout, Date, Promise, require: name => load(path.resolve(path.dirname(file), name) + '.js') })
-    return module.exports
+// Run the production component and descriptor adapter. Only the WeChat video
+// context, the gateway reply and the local file cache are supplied by the host.
+function fixture(t, options = {}) {
+  const config = require(path.join(root, 'utils/config'))
+  const state = { connected: true, userId: 'u', sessionMarker: 'u:1' }
+  let notify, component, serial = 0
+  const requests = [], files = new Map(), pins = new Set(), commands = [], events = [], timers = new Map()
+  const gateway = { snapshot: () => state, subscribe(fn) { notify = fn; return () => { notify = null } } }
+  const cache = { snapshot: () => ({}), async acquire(owner, video, record) {
+    const key = [owner, video, record.cacheKey].join('/')
+    if (!files.has(key)) files.set(key, '/local/' + files.size + '.mp4')
+    const handle = { path: files.get(key), release() { assert.ok(pins.delete(handle), 'pin released twice') } }
+    pins.add(handle); return handle
+  } }
+  const api = { getVideoPlayback(query) {
+    return new Promise((resolve, reject) => requests.push({ query, resolve, reject }))
+  } }
+  const module = { exports: {} }
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/videoClipSource.js'), 'utf8'), {
+    module, require: name => ({ './api': api, './config': config, './cookGateway': gateway, './httpMediaCache': cache })[name]
+  })
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'components/cachedVideoPlayer/cachedVideoPlayer.js'), 'utf8'), {
+    Component: value => { component = value }, require: name => ({ config, cookGateway: gateway, httpMediaCache: cache,
+      videoClipSource: module.exports })[name.split('/').pop()],
+    setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial }, clearTimeout: id => timers.delete(id),
+    wx: { createVideoContext(id) { const context = {}
+      for (const op of ['play', 'stop', 'seek', 'pause']) context[op] = () => commands.push([id, op])
+      return context
+    } }
+  })
+  const owner = { ...component.methods, properties: { videoId: 'v', index: 0, active: true, autoplay: true,
+    loop: false, ...options }, data: {}, setData(data, done) { Object.assign(this.data, data); if (done) done() },
+    triggerEvent(name, detail) { events.push({ name, detail }) } }
+  component.lifetimes.ready.call(owner)
+  const detach = () => { if (owner._alive) component.lifetimes.detached.call(owner) }
+  t.after(() => { detach(); assert.equal(pins.size, 0) })
+  async function deliver(request = requests.at(-1), override = {}) {
+    const { segmentIndex: i, initialSeconds, nextSeconds } = request.query.data
+    const start = i ? initialSeconds + (i - 1) * nextSeconds : 0
+    request.resolve({ ok: true, version: 'v1', cacheKey: 'clip' + i, segmentIndex: i, initialSeconds, nextSeconds,
+      expiresInSeconds: 300, durationMilliseconds: 18000, startMilliseconds: start * 1000,
+      endMilliseconds: Math.min(18, start + (i ? nextSeconds : initialSeconds)) * 1000,
+      actualStartMilliseconds: start * 1000, url: 'https://example.invalid/secret-ticket', ...override })
+    await flush()
   }
-  const componentFile = path.join(root, 'components/cachedVideoPlayer/cachedVideoPlayer.js')
-  vm.runInNewContext(fs.readFileSync(componentFile, 'utf8'), { Component: value => { definition = value }, wx, console, setTimeout, clearTimeout,
-    setInterval: callback => { tick = callback; return 1 }, clearInterval() {}, Date, require: name => load(path.resolve(path.dirname(componentFile), name) + '.js') })
-  owner = { ...definition.methods, properties: { videoId: 'v', videoUrl: 'https://server/api/videos/file?videoId=v', active: true, loop: false },
-    data: { previewSegments: [], status: '' }, _alive: true, _pageVisible: true, _desiredPlaying: true, _previewMode: true,
-    _readyPromise: Promise.resolve(), _generation: 1, _durationSeconds: 18, _positionSeconds: 0,
-    triggerEvent: (name, detail) => events.push({ name, detail }),
-    setData(values, callback) { Object.assign(this.data, values); assert.ok(this.data.previewSegments.length <= 2, '节点必须有界'); if (callback) callback() } }
-  function event(session, type, detail = {}) { owner.onPreviewEvent({ type, detail, currentTarget: { dataset: { generation: session.generation } } }) }
-  async function ready(session, local) { event(session, 'loadedmetadata', { width: 720, height: 1280 }); event(session, 'play'); event(session, 'timeupdate', { currentTime: local }); await flush() }
-  async function start() { const pending = owner.loadAndPlay(0); await flush(); await ready(owner._preview, 0.05); await pending }
-  return { owner, cache, entries, reads, contexts, events, definition, event, ready, start, tick: () => tick() }
+  function native(method, id = owner.data.slots.at(-1).id, currentTime = 0) {
+    owner[method]({ currentTarget: { dataset: { token: id } }, detail: { currentTime } })
+  }
+  function timer(ms) {
+    const item = [...timers].find(([, x]) => x.ms === ms)
+    assert.ok(item, 'missing timer ' + ms); timers.delete(item[0]); item[1].fn()
+  }
+  return { owner, component, requests, commands, events, pins, files, timers, config, state, native, timer, deliver,
+    notify: () => notify(state), detach }
 }
 
-test('下一本地片段提前准备后暂停静音待命，交接不重新读取或创建节点', async () => {
-  const f = fixture(); await f.start()
-  f.event(f.owner._preview, 'timeupdate', { currentTime: 1.1 }); f.tick(); await flush()
-  const next = f.owner._nextSegment
-  assert.ok(next && next.preview)
-  await f.ready(next.preview, 1.25); await next.promise
-  assert.equal(f.owner.data.previewSegments.length, 2)
-  assert.equal(f.owner.data.previewSegments[1].ready, false)
-  assert.ok(f.contexts[1].pauses > 0, '未来片段就绪后必须暂停')
-  assert.equal(f.contexts[1].seeks.length, 2, '预加载确认后要回到片段起点，不能跳过预加载时已走过的画面')
-  assert.equal(next.preview.currentPosition(), 3)
-  f.event(next.preview, 'timeupdate', { currentTime: 1.4 })
-  assert.equal(next.preview.currentPosition(), 3, '待命时的晚到时间事件不推进未来片段')
-  const readCount = f.reads.length, contextCount = f.contexts.length
-  await f.owner.onSegmentEnded(f.owner._generation)
-  assert.equal(f.reads.length, readCount)
-  assert.equal(f.contexts.length, contextCount)
-  assert.equal(f.owner.data.previewSegments.length, 1)
-  assert.equal(f.entries[0].pins, 0)
-  assert.equal(f.entries[1].pins, 1)
-  assert.ok(f.owner.currentPosition() >= 3 && f.owner.currentPosition() < 3.5)
-  f.owner.pause()
+test('解码器仅接收本地文件；重复播放、元数据及暂停恢复不重复定位、下载或切换节点', async t => {
+  const f = fixture(t); f.owner.play(); assert.equal(f.requests.length, 1)
+  await f.deliver(); const id = f.owner.data.slots[0].id
+  f.native('onMetadata', id); f.native('onTime', id, 0); f.native('onMetadata', id); f.owner.play()
+  assert.deepEqual(f.commands, [[id, 'play']]); assert.equal(f.owner.data.slots[0].path, '/local/0.mp4')
+  f.owner.pause(); f.owner.play(); assert.deepEqual(f.commands.slice(-2), [[id, 'pause'], [id, 'play']])
+  assert.equal(f.files.size, 1); assert.doesNotMatch(JSON.stringify(f.owner.resourceSnapshot()), /ticket/)
 })
 
-test('同一缓存片段内定位复用现有节点，连续反向定位只确认最新目标', async () => {
-  const f = fixture(); await f.start()
-  const session = f.owner._preview, reads = f.reads.length, count = f.contexts.length
-  f.owner.seek(2.2); f.owner.seek(0.8)
-  f.event(session, 'timeupdate', { currentTime: 2.2 }); await flush()
-  assert.equal(f.events.filter(item => item.name === 'seekcomplete').length, 1, '旧定位不能完成新目标')
-  f.event(session, 'timeupdate', { currentTime: 0.85 }); await flush()
-  assert.equal(f.reads.length, reads)
-  assert.equal(f.contexts.length, count)
-  assert.ok(f.owner.currentPosition() < 1)
-  const completed = f.events.filter(item => item.name === 'seekcomplete').pop()
-  assert.equal(completed.detail.requestedPosition, 0.8)
-  f.owner.pause()
+test('首段和后续段在配置的时刻预取，进入下一段保持整条视频时间轴', async t => {
+  const f = fixture(t); await f.deliver(); const first = f.owner.data.slots[0].id
+  f.native('onMetadata', first); f.native('onTime', first, 0); f.native('onTime', first, 1)
+  f.native('onTime', first, 2); assert.equal(f.requests.length, 2)
+  await f.deliver(); const second = f.owner.data.slots[1].id; f.native('onMetadata', second)
+  f.native('onEnded', first); assert.equal(f.owner.data.current, second); assert.equal(f.pins.size, 1)
+  f.native('onTime', second, 0); f.native('onTime', second, 3); assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].query.data.segmentIndex, 2); assert.equal(f.owner.currentPosition(), 6)
 })
 
-test('预加载原生节点尚未就绪时，前台定位不等它的15秒超时', async () => {
-  const f = fixture(); await f.start()
-  f.event(f.owner._preview, 'timeupdate', { currentTime: 1.1 }); f.tick(); await flush()
-  const warming = f.owner._nextSegment.preview
-  const pending = f.owner.onSegmentEnded(f.owner._generation); await flush()
-  assert.notEqual(f.owner._preview, warming)
-  assert.equal(warming.stopped, true)
-  assert.ok(f.owner._preview && f.contexts.length === 3, '必须立即启动前台节点而不是等待旧预加载完成')
-  await f.ready(f.owner._preview, 1.05); await pending
-  assert.equal(f.entries[1].pins, 1)
-  f.owner.pause()
+test('快速拖动只加载最终目标；旧帧不能确认新位置；回拖复用原文件', async t => {
+  const f = fixture(t); await f.deliver(); const first = f.owner.data.slots[0].id
+  f.native('onMetadata', first); f.native('onTime', first, 0)
+  f.owner.seek(5); f.owner.seek(15); f.timer(f.config.VIDEO_SEEK_PLAY_DELAY_MS)
+  assert.equal(f.requests.length, 2); assert.equal(f.requests[1].query.data.segmentIndex, 3)
+  await f.deliver(); const last = f.owner.data.slots.at(-1).id
+  assert.equal(f.owner.data.slots.at(-1).initial, 2)
+  f.native('onMetadata', last); f.native('onTime', first, 2); f.native('onTime', last, 0)
+  assert.equal(f.events.filter(e => e.name === 'seekcomplete').length, 0)
+  f.native('onTime', last, 2); assert.equal(f.events.find(e => e.name === 'seekcomplete').detail.position, 15)
+  f.owner.seek(0); f.timer(f.config.VIDEO_SEEK_PLAY_DELAY_MS); await flush()
+  assert.equal(f.files.size, 2); assert.equal(f.requests.length, 2)
 })
 
-test('切到后台同时取消预加载、释放两段文件，旧事件不能再次播放', async () => {
-  const f = fixture(); await f.start()
-  f.event(f.owner._preview, 'timeupdate', { currentTime: 1.1 }); f.tick(); await flush()
-  const warming = f.owner._nextSegment.preview, old = f.owner._preview
-  f.definition.pageLifetimes.hide.call(f.owner)
-  await flush()
-  assert.equal(f.entries[0].pins, 0)
-  assert.equal(f.entries[1].pins, 0)
-  const events = f.events.length
-  f.event(warming, 'timeupdate', { currentTime: 1.05 }); f.event(old, 'ended')
-  assert.equal(f.events.length, events)
+test('隐藏、销毁和切换视频丢弃晚到的文件，隐藏时播放及拖动都不发请求', async t => {
+  const f = fixture(t); f.owner.properties.videoId = 'other'; f.owner.changeSource()
+  assert.equal(f.requests.length, 2); await f.deliver(f.requests[0]); assert.equal(f.pins.size, 0)
+  f.component.pageLifetimes.hide.call(f.owner); await f.deliver(f.requests[1])
+  f.owner.play(); f.owner.seek(5); assert.equal(f.pins.size, 0); assert.equal(f.requests.length, 2)
+  assert.equal(f.owner.data.slots.length, 0); f.detach()
 })
 
-test('预加载就绪后解码失败只释放未来片段，正在播放的节点继续运行', async () => {
-  const f = fixture(); await f.start()
-  const current = f.owner._preview
-  f.event(current, 'timeupdate', { currentTime: 1.1 }); f.tick(); await flush()
-  const next = f.owner._nextSegment
-  await f.ready(next.preview, 1.05); await next.promise
-  f.event(next.preview, 'error', { errMsg: 'preload failed' }); await flush()
-  assert.equal(next.closed, true)
-  assert.equal(f.owner._preview, current)
-  assert.equal(f.owner._desiredPlaying, true)
-  assert.equal(f.entries[1].pins, 0)
-  assert.equal(next.take(), null)
-  f.owner.pause()
+test('断线立即释放旧用户的解码节点；恢复并换号后重新申请授权', async t => {
+  const f = fixture(t); await f.deliver(); const id = f.owner.data.slots[0].id; f.native('onMetadata', id)
+  f.state.connected = false; f.notify(); assert.equal(f.pins.size, 0); assert.equal(f.owner.data.slots.length, 0)
+  f.state.connected = true; f.state.userId = 'second'; f.state.sessionMarker = 'second:2'; f.notify()
+  await f.deliver(); assert.equal(f.files.size, 2); f.native('onError', id)
+  assert.equal(f.events.filter(e => e.name === 'error').length, 0)
 })
 
-test('同段定位后原生错误按操作代次处理，不能混用节点编号而忽略错误', async () => {
-  const f = fixture(); await f.start()
-  const current = f.owner._preview
-  f.owner.seek(0.8)
-  f.event(current, 'timeupdate', { currentTime: 0.85 }); await flush()
-  assert.notEqual(current.generation, f.owner._generation)
-  f.event(current, 'error', { errMsg: 'decode failed after seek' }); await flush()
-  assert.equal(f.owner._desiredPlaying, false)
-  assert.equal(f.owner._preview, null)
-  assert.equal(f.owner.data.status, 'decode failed after seek')
-  assert.equal(f.entries[0].pins, 0)
+test('未激活、无效返回和解码超时均不会导致自动重复下载', async t => {
+  const f = fixture(t, { active: false }); assert.equal(f.requests.length, 0)
+  f.owner.properties.active = true; f.owner.play(); await f.deliver(undefined, { endMilliseconds: -1 })
+  assert.equal(f.events.at(-1).name, 'error'); assert.equal(f.requests.length, 1); assert.equal(f.files.size, 0)
+  f.owner.play(); await f.deliver(); f.timer(f.config.VIDEO_DECODER_OPERATION_TIMEOUT_MS)
+  assert.equal(f.events.at(-1).name, 'error'); assert.equal(f.requests.length, 2)
 })
 
-test('原生路径只挂本地缓存文件；默认真机不创建Canvas解码器', async () => {
-  const f = fixture(); await f.start()
-  assert.ok(f.owner.data.previewSegments.every(item => item.path.startsWith('wxfile://usr/cook-video-cache/')))
-  assert.equal(f.owner._decoder, null)
-  f.owner.pause()
+test('后台准备有限退避，暂停取消轮询，重试成功后才把片段交给解码器', async t => {
+  const f = fixture(t); await f.deliver(undefined, { ready: false, processingState: 'processing' })
+  assert.equal(f.files.size, 0); assert.equal(f.timers.size, 1)
+  f.owner.pause(); assert.equal(f.timers.size, 0)
+  f.owner.play(); await f.deliver(undefined, { ready: false, processingState: 'queued' })
+  f.timer(3000); await f.deliver(); assert.equal(f.files.size, 1)
+  f.detach(); assert.equal(f.pins.size, 0)
 })
 
-test('Android默认选择本地原生节点而不是创建Canvas渲染器', async () => {
-  const f = fixture()
-  f.definition.lifetimes.ready.call(f.owner)
-  await f.owner._readyPromise
-  assert.equal(f.owner._previewMode, true)
-  assert.equal(f.owner.data.localPreview, true)
-  assert.equal(f.owner._renderer, null)
+test('过期片段租约不能启动解码；重新获取租约后沿用内容版本', async t => {
+  const f = fixture(t)
+  await f.deliver(undefined, { expiresInSeconds: 0 })
+  assert.equal(f.files.size, 0); assert.equal(f.owner.data.slots.length, 0)
+  f.owner.play(); await f.deliver()
+  assert.equal(f.files.size, 1); assert.equal(f.owner.data.slots.length, 1)
 })
 
-test('终点定位在可播放确认前到达ended，不得丢失完成或卡住加载', async () => {
-  const f = fixture()
-  const pending = f.owner.loadAndPlay(17.8)
-  await flush()
-  const session = f.owner._preview
-  f.event(session, 'loadedmetadata', { width: 720, height: 1280 })
-  f.event(session, 'play')
-  f.event(session, 'timeupdate', { currentTime: 5.8 })
-  f.event(session, 'ended')
-  await pending; await flush()
-  assert.ok(f.events.some(item => item.name === 'seekcomplete'))
-  assert.ok(f.events.some(item => item.name === 'ended'))
-  assert.equal(f.owner._loadInFlight, false)
-  assert.equal(f.owner._desiredPlaying, false)
+test('静默预取失败不打断当前片段，到边界再请求一次', async t => {
+  const f = fixture(t); await f.deliver(); const id = f.owner.data.slots[0].id
+  f.native('onMetadata', id); f.native('onTime', id, 0); f.native('onTime', id, 1)
+  f.requests.at(-1).reject(new Error('temporary')); await flush()
+  f.native('onTime', id, 2); assert.equal(f.requests.length, 2)
+  assert.equal(f.events.some(e => e.name === 'error'), false)
+  f.native('onEnded', id); assert.equal(f.requests.length, 3)
+  assert.equal(f.requests.at(-1).query.data.segmentIndex, 1)
 })
 
-test('按实际下载耗时提前预取，绘制限帧也持续排出旧解码帧', () => {
-  const timing = require('../../CookWx/utils/videoPlaybackTiming')
-  assert.equal(timing.prefetchLead(2, 4, true, 5), 5)
-  assert.equal(timing.prefetchLead(2, 4, false, 5), 2)
-  let remaining = 6
-  const frame = timing.latestFrame({ getFrameData() { return remaining ? { data: new ArrayBuffer(4), index: remaining-- } : null } }, 4)
-  assert.equal(frame.index, 3)
-  assert.equal(remaining, 2)
-  let previous = 1000, paints = 0
-  for (let tick = 1; tick <= 60; tick++) { const next = timing.renderTime(previous, 1000 + tick * 1000 / 60, 1000 / 30); if (next !== previous) paints++; previous = next }
-  assert.ok(paints >= 29 && paints <= 30, '60Hz绘制不能因每次丢掉小数变成20fps')
+test('手动暂停后到达的旧播放回调不能重新播放', async t => {
+  const f = fixture(t); await f.deliver(); const id = f.owner.data.slots[0].id
+  f.native('onMetadata', id); f.owner.pause(); f.native('onPlay', id)
+  assert.deepEqual(f.commands.at(-1), [id, 'pause'])
+  assert.equal(f.events.some(e => e.name === 'play'), false)
+})
+
+test('首个定位等待期间换视频，旧请求的失败不影响新的视频', async t => {
+  const f = fixture(t); const first = f.requests[0]
+  f.owner.seek(12); f.timer(f.config.VIDEO_SEEK_PLAY_DELAY_MS)
+  const oldSeek = f.requests[1]
+  f.owner.properties.videoId = 'new'; f.owner.changeSource()
+  first.reject(new Error('old first clip')); oldSeek.reject(new Error('old seek')); await f.deliver()
+  assert.equal(f.events.some(e => e.name === 'error'), false)
+  assert.equal(f.owner.data.slots.length, 1); assert.equal(f.owner.data.slots[0].initial, 0)
+})
+
+test('播放到边界时复用正在预取的分片，晚到结果只挂载一次', async t => {
+  const f = fixture(t)
+  await f.deliver()
+  const first = f.owner.data.slots[0].id
+  f.native('onMetadata', first)
+  f.native('onTime', first, 1)
+  assert.equal(f.requests.length, 2)
+  f.native('onEnded', first)
+  assert.equal(f.requests.length, 2)
+  await f.deliver(f.requests[1])
+  const next = f.owner.data.slots.at(-1).id
+  f.native('onMetadata', next)
+  assert.notEqual(next, first)
+  assert.equal(f.owner.data.current, next)
+  assert.equal(f.files.size, 2)
+  assert.equal(f.requests.length, 2)
 })

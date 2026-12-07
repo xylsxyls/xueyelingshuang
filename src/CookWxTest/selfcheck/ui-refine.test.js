@@ -3,9 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
-const flow = require('../../CookWx/utils/personalizationFlow')
-const viewport = require('../../CookWx/utils/menuViewport')
-const presentation = require('../../CookWx/utils/videoPresentation')
+const flow = require('../lib/wasmProject').load('utils/personalizationFlow')
+const viewport = require('../lib/wasmProject').load('utils/menuViewport')
+const presentation = require('../lib/wasmProject').load('utils/videoPresentation')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 test('所有登记的模拟器用例都有实际执行入口', () => {
@@ -18,6 +18,7 @@ function fixture(route, api = {}) {
   const app = { globalData: { userId: 'self', selectedRecipeIds: [] } }
   const wx = { navigateTo: options => calls.routes.push(options), switchTab: options => calls.routes.push(options), showToast: options => calls.toasts.push(options), showModal: options => { calls.modal = options } }
   function load(file) {
+    if (file === path.join(root, 'utils/cookGateway.js')) return { scopeMarker: () => 'self:session', snapshot: () => ({ connected: true, userId: 'self' }), subscribe: () => () => {} }
     if (file === path.join(root, 'utils/api.js')) return api
     if (file.endsWith('utils/debugLog.js')) return { info() {}, warn() {}, error() {} }
     if (file.endsWith('utils/tabBar.js')) return { showHome() {} }
@@ -34,6 +35,33 @@ function fixture(route, api = {}) {
   page.setData = (values, callback) => { Object.entries(values).forEach(([key, value]) => { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let target = page.data; parts.slice(0, -1).forEach(name => { target = target[name] }); target[parts.at(-1)] = value }); if (callback) callback() }
   return { page, calls, wx, app }
 }
+
+test('同一条视频的重复swiper事件不能清掉时长、拖动提示或待完成定位', () => {
+  const { page } = fixture('home/home')
+  page.data.currentIndex = 0
+  page.data.videoDurationSeconds = 132.748
+  page.data.videoCurrentSeconds = 33
+  page.data.progressHintText = '0:33/2:12'
+  page.progressDragging = true
+  const pending = page.pendingSeek = { videoId: 'v', seekSeconds: 33 }
+  page.onSwiperChange({ detail: { current: 0 } })
+  assert.equal(page.data.videoDurationSeconds, 132.748)
+  assert.equal(page.data.videoCurrentSeconds, 33)
+  assert.equal(page.data.progressHintText, '0:33/2:12')
+  assert.equal(page.progressDragging, true)
+  assert.equal(page.pendingSeek, pending)
+})
+
+test('视频时长未知时拖动显示加载状态，不显示零时长或发出零秒定位', () => {
+  const { page } = fixture('home/home')
+  page.data.videoDurationSeconds = 0
+  page.onProgressTouchStart({ currentTarget: { dataset: { index: 0 } } })
+  assert.equal(page.data.progressHintText, '视频信息加载中…')
+  assert.notEqual(page.progressDragging, true)
+  page.onProgressChanging({ detail: { value: 600 }, currentTarget: { dataset: { index: 0 } } })
+  assert.equal(page.data.progressHintText, '视频信息加载中…')
+  assert.notEqual(page.progressDragging, true)
+})
 
 test('简介输入20字、保存返回后更新，拒绝保存保留编辑草稿', async () => {
   let saved, ok = true
@@ -78,7 +106,7 @@ test('完整顺序合并、保存和重开不丢新增步骤位置或时长', ()
   const payload = flow.payload('r', steps)
   const reopened = flow.merge(base, payload, String)
   assert.deepEqual(reopened.map(flow.key), config.taskOrder); assert.equal(reopened[1].seconds, 12); assert.equal(reopened[3].disabled, true)
-  assert.ok(payload.addedTasks.every(item => item.voiceText === item.title && !Object.hasOwn(item, 'index')))
+  assert.ok(payload.addedTasks.every(item => item.voiceText === item.title + '。' + (item.detail || '') && !Object.hasOwn(item, 'index')))
 })
 
 test('新增步骤立即插入原流程，返回保持草稿、连续编号且只可删除新增项', () => {
@@ -124,12 +152,13 @@ test('五类全部显示时左栏固定，超过视口只做保持当前类可�
   assert.equal(viewport.ensureVisible({ top: 200, bottom: 250 }, 250, 100, 600), 100)
 })
 
-test('右侧内容底部留白覆盖浮动做菜栏高度，右侧切类不把五类左栏滚走', () => {
+test('右侧内容底部留白覆盖浮动做菜栏高度，右侧切类不把五类左栏滚走', async () => {
   const { page } = fixture('menu/menu')
   page.data.activeCategory = '主食'; page.categoryCurrentScrollTop = 100
   const result = [{ top: 100, bottom: 600 }, { scrollTop: 200 }, [{ top: -100 }, { top: 0 }, { top: 100 }, { top: 200 }, { top: 300 }], { top: 100, height: 500 }, { scrollTop: 0 }, [0, 1, 2, 3, 4].map(i => ({ top: 100 + i * 50, bottom: 150 + i * 50 })), { top: 470 }]
   page.createSelectorQuery = () => { const query = { select: () => query, selectAll: () => query, boundingClientRect: () => query, scrollOffset: () => query, exec: callback => callback(result) }; return query }
-  page.measureSections(); assert.equal(page.data.recipeBottomSpace, 146); assert.equal(page.categoryCurrentScrollTop, 0)
+  page.measureSections(); await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.data.recipeBottomSpace, 146); assert.equal(page.categoryCurrentScrollTop, 0)
   page.onRecipeScroll({ detail: { scrollTop: 210 } }); assert.equal(page.data.activeCategory, '蔬菜'); assert.equal(page.categoryCurrentScrollTop, 0)
 })
 

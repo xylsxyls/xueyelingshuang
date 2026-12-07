@@ -34,9 +34,17 @@ async function connectBounded(endpoint, timeoutMs, signal, requestTimeoutMs = 30
           return Promise.race([
             send(method, params),
             new Promise((_, reject) => {
-              deadline = setTimeout(() => { socket.terminate(); reject(new Error('自动化请求超时：' + method)) }, requestTimeoutMs)
+              deadline = setTimeout(() => {
+                // Some IDE versions never acknowledge this optional subscription.
+                // Keep the already verified automation socket for page observations.
+                if (method !== 'App.enableLog') socket.terminate()
+                reject(new Error('自动化请求超时：' + method))
+              }, requestTimeoutMs)
             })
-          ]).finally(() => clearTimeout(deadline))
+          ]).catch(error => {
+            error.message = method + ': ' + error.message
+            throw error
+          }).finally(() => clearTimeout(deadline))
         }
         mini = new MiniProgram(connection)
         try {

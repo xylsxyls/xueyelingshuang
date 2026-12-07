@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
-const Renderer = require('../../CookWx/utils/videoFrameRenderer')
+const Renderer = require('../fixtures/legacy-video/videoFrameRenderer')
 
 function webgl() {
   const gl = {
@@ -15,24 +15,14 @@ function webgl() {
   return gl
 }
 
-test('可用WebGL必须通过真实渲染器和组件Canvas准备，不误报基础库不支持', async () => {
+test('历史帧渲染辅助器仍可独立初始化，默认播放器不再依赖Canvas', () => {
   const gl = webgl()
   const canvas = { getContext: kind => kind === 'webgl' ? gl : null }
-  let definition
   const playerRoot = path.resolve(__dirname, '../../CookWx/components/cachedVideoPlayer')
-  vm.runInNewContext(fs.readFileSync(path.join(playerRoot, 'cachedVideoPlayer.js'), 'utf8'), {
-    Component: value => { definition = value },
-    require: name => name.includes('videoFrameRenderer') ? Renderer : {},
-    console, setTimeout, clearTimeout
-  })
-  const component = {
-    ...definition.methods,
-    createSelectorQuery: () => ({ select: () => ({ fields: () => ({ exec: callback => callback([{ node: canvas }]) }) }) })
-  }
-  await component.createCanvas()
-  assert.equal(component._renderer.supported, true)
-  assert.equal(component._renderer.gl, gl)
-  assert.equal(component._canvas, canvas)
+  const renderer = new Renderer(canvas)
+  assert.equal(renderer.supported, true)
+  assert.equal(renderer.gl, gl)
+  assert.doesNotMatch(fs.readFileSync(path.join(playerRoot, 'cachedVideoPlayer.js'), 'utf8'), /createCanvas|createVideoDecoder|videoFrameRenderer/)
 })
 
 test('无WebGL但有2D时渲染器仍可用，两种上下文均缺失时明确不可用', () => {

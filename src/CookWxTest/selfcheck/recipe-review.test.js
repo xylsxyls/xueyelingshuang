@@ -1,8 +1,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const review = require('../../CookWx/utils/recipeReview')
-const mine = require('../../CookWx/utils/mineRecipeReviews')
-const create = require('../../CookWx/utils/newCreation')
+const review = require('../lib/wasmProject').load('utils/recipeReview')
+const mine = require('../lib/wasmProject').load('utils/mineRecipeReviews')
+const create = require('../lib/wasmProject').load('utils/newCreation')
 const base = { id: 'r', title: '菜', priceType: 'coin', priceAmount: 5, mediaIds: ['first'], tasks: [
   { id: 'r.a', title: '切小块', detail: '原说明', active: true, durationSeconds: 10 },
   { id: 'r.b', title: '煮熟', detail: '原煮法', active: false, durationSeconds: 30 }

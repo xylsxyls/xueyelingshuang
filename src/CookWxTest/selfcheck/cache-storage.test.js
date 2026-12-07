@@ -9,7 +9,7 @@ const sourceUrl = 'http://fixture/api/videos/file?videoId=v'
 
 function fixture(options = {}) {
   const files = new Map()
-  const storage = { cook_video_segment_cache_v1: {} }
+  const storage = { cook_video_segment_cache_v2: {} }
   const blocked = new Set()
   const moves = []
   const downloads = []
@@ -66,14 +66,19 @@ function fixture(options = {}) {
       return { onHeadersReceived(callback) { headers = callback }, abort() { queueMicrotask(() => operation.fail({ errMsg: 'downloadFile:fail abort' })) } }
     }
   }
-  const settings = { VIDEO_CACHE_MAX_BYTES: 10 * MiB, VIDEO_CACHE_MAX_SEGMENT_BYTES: 8 * MiB, VIDEO_CACHE_DOWNLOAD_START_DELAY_MS: 0, ...options.config }
-  const sandbox = { wx, module: { exports: {} }, console: { warn() {} }, require: name => name === './config' ? settings : require('../../CookWx/utils/' + name.slice(2)) }
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../CookWx/utils/videoSegmentCache.js'), 'utf8'), sandbox)
+  const settings = { NETWORK_TRANSPORT: 'http', VIDEO_CACHE_MAX_BYTES: 10 * MiB, VIDEO_CACHE_MAX_SEGMENT_BYTES: 8 * MiB, VIDEO_CACHE_DOWNLOAD_START_DELAY_MS: 0, ...options.config }
+  // This unit fixture owns only the storage/download callback host. Load the
+  // real downloader with that host, rather than the live gateway singleton.
+  const downloadSandbox = { module: { exports: {} }, require: name => name === './config' ? settings : { TOKEN_KEY: 'token' } }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../fixtures/legacy-video/videoSegmentDownload.js'), 'utf8'), downloadSandbox)
+  const sandbox = { wx, module: { exports: {} }, console: { warn() {} }, require: name => name === './config' ? settings :
+    name === './videoSegmentDownload' ? downloadSandbox.module.exports : require('../fixtures/legacy-video/' + name.slice(2)) }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../fixtures/legacy-video/videoSegmentCache.js'), 'utf8'), sandbox)
   const cache = sandbox.module.exports
   function add(key, bytes, indexed = true, lastAccess = 0) {
     const file = folder + '/' + key + '.mp4'
     files.set(file, bytes)
-    if (indexed) storage.cook_video_segment_cache_v1[key] = { key, path: file, bytes, lastAccess }
+    if (indexed) storage.cook_video_segment_cache_v2[key] = { key, path: file, bytes, lastAccess }
     return file
   }
   return { cache, files, storage, blocked, moves, downloads, add, manager, setDirectoryMissing() { directoryExists = false }, get moving() { return moving } }
@@ -174,7 +179,7 @@ test('清理只处理本工程片段，不删除未知文件或索引指向的�
   const foreign = '/outside/private.mp4'
   env.files.set(unknown, MiB)
   env.files.set(foreign, MiB)
-  env.storage.cook_video_segment_cache_v1.unsafe = { key: 'unsafe', path: foreign, bytes: MiB }
+  env.storage.cook_video_segment_cache_v2.unsafe = { key: 'unsafe', path: foreign, bytes: MiB }
   env.add('aaaaaaaa_0_3', 2 * MiB, false)
   await env.cache.evictOldEntries('')
   assert.ok(env.files.has(unknown))
@@ -350,7 +355,7 @@ test('首次直接命中已有缓存也启动校准，不需要先下载才能�
   const videoKey = env.cache.videoKey('v', sourceUrl)
   const key = env.cache.segmentKey(videoKey, 0, 3)
   const file = env.add(key, 4 * MiB)
-  Object.assign(env.storage.cook_video_segment_cache_v1[key], { videoKey, videoId: 'v', sourceUrl, startSeconds: 0, durationSeconds: 3 })
+  Object.assign(env.storage.cook_video_segment_cache_v2[key], { videoKey, videoId: 'v', sourceUrl, startSeconds: 0, durationSeconds: 3 })
   env.add('aaaaaaaa_0_3', 6 * MiB, false)
   env.add('bbbbbbbb_0_3', 4 * MiB, false)
   const entry = await env.cache.getAt('v', sourceUrl, 0, true)

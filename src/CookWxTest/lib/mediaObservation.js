@@ -1,5 +1,27 @@
 // 只插入隔离副本，记录产品真实事件，不修改播放结果或就绪条件。
 function instrumentPlayer(source) {
+  if (source.includes("backend: 'local-segments'")) {
+    const marker = "this.emit('seekcomplete',"
+    if (!source.includes(marker)) throw new Error('本地分片定位观察入口改变')
+    return source.replace(marker, `const observed = wx.__cookTestSeeks = wx.__cookTestSeeks || []
+          observed.push({ requested, actual, at: Date.now() })
+          if (observed.length > 64) observed.shift()
+          ` + marker)
+  }
+  if (source.includes("backend: 'http-native'")) {
+    const time = 'this._position = actual'
+    const seek = "this.triggerEvent('seekcomplete',"
+    if (!source.includes(time) || !source.includes(seek)) throw new Error('原生HTTP观察入口改变')
+    // These are native playback clock events, not decoded Canvas frame counts.
+    return source.replace(time, time + `
+      const nativeEvents = wx.__cookNativeEvents = wx.__cookNativeEvents || []
+      nativeEvents.push({ name: 'timeupdate', backend: 'http-native', at: Date.now(), position: actual, videoId: this.properties.videoId })
+      if (nativeEvents.length > 2000) nativeEvents.shift()
+    `).replace(seek, `const observations = wx.__cookTestSeeks = wx.__cookTestSeeks || []
+      observations.push({ backend: 'http-native', videoId: this.properties.videoId, generation: this._generation, requested: this._requestedPosition, actual, at: Date.now() })
+      if (observations.length > 2000) observations.shift()
+      ` + seek)
+  }
   const draw = 'if (this._renderer.draw(frame)) {'
   const preview = "this.triggerEvent('frame', { backend: 'local-preview' })"
   const seek = "this.triggerEvent('seekcomplete',"

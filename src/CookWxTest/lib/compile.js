@@ -6,7 +6,7 @@ const { instrumentWxml } = require('./selectors')
 
 // 使用本机开发者工具随包的官方编译器。语法编译不代替真实页面运行。
 function compileProject(config = loadConfig()) {
-  const directory = path.join(config.projectRoot, 'temp/compile')
+  const directory = path.join(config.tempRoot, 'compile')
   fs.mkdirSync(directory, { recursive: true })
   const tools = path.join(path.dirname(config.cliPath), 'code/package.nw/node_modules/wcc-exec')
   for (const executable of ['wcc.exe', 'wcsc.exe']) if (!fs.existsSync(path.join(tools, executable))) throw new Error('没有找到官方小程序编译器：' + executable)

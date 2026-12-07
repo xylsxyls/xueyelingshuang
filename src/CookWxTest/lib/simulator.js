@@ -18,8 +18,12 @@ class Simulator {
       await portFree(this.config.automationPort)
       const cliScript = path.join(path.dirname(this.config.cliPath), 'cli.js')
       if (!fs.existsSync(cliScript)) throw new Error('缺少官方 CLI 脚本 ' + cliScript)
+      // The official CLI derives its installation path from process.execPath.
+      // Its bundled Node must run cli.js; the test runner can use another Node.
+      const cliNode = path.join(path.dirname(this.config.cliPath), 'node.exe')
+      if (!fs.existsSync(cliNode)) throw new Error('缺少官方 CLI 随包 Node ' + cliNode)
       const log = fs.openSync(path.join(this.reporter.directory, 'devtools-cli.log'), 'a')
-      this.cliProcess = spawn(this.config.nodePath, [cliScript, 'auto', '--project', projectPath, '--auto-port', String(this.config.automationPort), '--trust-project'], { windowsHide: true, stdio: ['ignore', log, log] })
+      this.cliProcess = spawn(cliNode, [cliScript, 'auto', '--project', projectPath, '--trust-project', '--auto-port', String(this.config.automationPort)], { windowsHide: true, stdio: ['ignore', log, log] })
       fs.closeSync(log)
       let spawnError
       this.cliProcess.on('error', error => { spawnError = error })
@@ -34,8 +38,13 @@ class Simulator {
       this.mini = await until(async () => {
         const logFile = path.join(this.reporter.directory, 'devtools-cli.log')
         const logText = fs.readFileSync(logFile, 'utf8')
+        if (logText.includes('[error]') && /需要重新登录|code:\s*10\b/.test(logText)) {
+          const error = new Error('微信开发者工具登录已过期（code 10）')
+          error.fatal = true
+          throw error
+        }
         if (logText.includes('[error]') && logText.includes('TypeError: d.on is not a function')) {
-          const error = new Error('微信开发者工具创建窗口失败：d.on is not a function；请手动打开 temp/project 再运行')
+          const error = new Error('微信开发者工具创建窗口失败：d.on is not a function；请手动打开 src/temp/CookWxTest/project 再运行')
           error.fatal = true
           throw error
         }
@@ -44,21 +53,60 @@ class Simulator {
           error.fatal = true
           throw error
         }
-        try { return await connectBounded(`ws://127.0.0.1:${this.config.automationPort}`, 4000, this.signal) } catch (_) { return false }
+        let candidate
+        try {
+          candidate = await connectBounded(`ws://127.0.0.1:${this.config.automationPort}`, 4000, this.signal, this.config.automationRequestTimeoutMs || 10000)
+          const runId = await candidate.evaluate(() => {
+            const app = getApp()
+            return app && app.__cookTest && app.__cookTest.runId
+          })
+          if (runId === this.reporter.runId) return candidate
+        } catch (error) {
+          this.reporter.event('等待本批小程序逻辑层就绪 ' + error.message)
+        }
+        if (candidate) candidate.disconnect()
+        return false
       }, '官方 CLI 自动化连接（日志 devtools-cli.log）', this.config.startupTimeoutMs, this.signal)
     } else {
       this.mini = await automator.launch({ cliPath: this.config.cliPath, projectPath, port: this.config.automationPort, timeout: this.config.startupTimeoutMs, trustProject: true })
     }
     if (!this.mini) throw new Error('微信官方 SDK 未返回连接；检查设置→安全→服务端口')
-    this.mini.on('exception', error => this.reporter.event('模拟器异常 ' + JSON.stringify(error)))
-    // SDK 的 on('console') 会丢弃 enableLog Promise，失败时造成未处理拒绝。
-    await this.mini.send('App.enableLog')
-    require('node:events').EventEmitter.prototype.on.call(this.mini, 'console', event => {
-      if (event.level === 'error' || event.type === 'error') this.reporter.event('模拟器错误 ' + JSON.stringify(event))
+    this.reporter.event('已连接本批官方微信自动化端口')
+    this.mini.on('exception', error => {
+      if (!this.reporter.report.runtimeDiagnostics) this.reporter.report.runtimeDiagnostics = []
+      this.reporter.report.runtimeDiagnostics.push({ level: 'error', exception: error })
+      this.reporter.event('模拟器异常 ' + JSON.stringify(error))
     })
+    this.reporter.event('开始核对模拟器项目归属')
     const target = await this.mini.evaluate(() => getApp().__cookTest && getApp().__cookTest.config.BASE_URL)
     assert.equal(target, `http://127.0.0.1:${this.config.serverPort}`, '自动化连接必须是本批隔离副本')
-    this.reporter.report.environment.systemInfo = await this.mini.systemInfo()
+    const runId = await this.mini.evaluate(() => getApp().__cookTest && getApp().__cookTest.runId)
+    this.reporter.report.environment.attachedRunId = runId === undefined ? null : runId
+    assert.equal(runId, this.reporter.runId, '自动化必须连接本批编译实例，不能沿用旧窗口')
+    // SDK 的 on('console') 会丢弃 enableLog Promise，失败时造成未处理拒绝。
+    let consoleCaptured = false
+    if (this.config.collectConsole !== false) {
+      try {
+        await this.mini.send('App.enableLog')
+        consoleCaptured = true
+      } catch (error) {
+        this.reporter.event('开发者工具控制台订阅不可用：' + error.message)
+      }
+    }
+    if (consoleCaptured) {
+      require('node:events').EventEmitter.prototype.on.call(this.mini, 'console', event => {
+        if (['error', 'warn', 'warning'].includes(event.level) || ['error', 'warn', 'warning'].includes(event.type)) {
+          if (!this.reporter.report.runtimeDiagnostics) this.reporter.report.runtimeDiagnostics = []
+          this.reporter.report.runtimeDiagnostics.push(event)
+          this.reporter.event('模拟器诊断 ' + JSON.stringify(event))
+        }
+      })
+    }
+    this.reporter.report.environment.consoleCaptured = consoleCaptured
+    this.reporter.event('本批模拟器归属已确认')
+    this.reporter.report.environment.systemInfo = await this.mini.evaluate(() => ({
+      device: wx.getDeviceInfo(), window: wx.getWindowInfo(), app: wx.getAppBaseInfo()
+    }))
     this.reporter.save()
   }
 

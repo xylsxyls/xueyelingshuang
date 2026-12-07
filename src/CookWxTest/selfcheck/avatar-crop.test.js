@@ -3,8 +3,8 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
-const cropper = require('../../CookWx/utils/avatarCrop')
-const config = require('../../CookWx/utils/config')
+const cropper = require('../lib/wasmProject').load('utils/avatarCrop')
+const config = require('../lib/wasmProject').load('utils/config')
 
 function fixture() {
   const app = { globalData: { userId: 'owner' } }
@@ -179,7 +179,7 @@ test('过期压缩结果与页面当前压缩图均会清理，原图不删除',
 })
 
 test('实际导出读取前校验字节上限并清理本次导出文件', async () => {
-  const media = require('../../CookWx/utils/avatarMedia')
+  const media = require('../lib/wasmProject').load('utils/avatarMedia')
   const previous = global.wx, removed = [], sizes = [], read = []
   let length = config.AVATAR_MAX_BYTES + 1
   const filesystem = {

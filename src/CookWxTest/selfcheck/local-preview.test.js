@@ -16,7 +16,7 @@ function fixture(options = {}) {
     }
   }
   const sandbox = { wx, module: { exports: {} }, setTimeout, clearTimeout, console }
-  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../../CookWx/utils/videoLocalPreview.js'), 'utf8'), sandbox)
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../fixtures/legacy-video/videoLocalPreview.js'), 'utf8'), sandbox)
   const owner = {
     _alive: true, _generation: 7, data: { previewSegments: [] },
     setData(values, callback) { Object.assign(this.data, values); if (callback) { if (options.delayed) render = callback; else callback() } },
@@ -55,6 +55,15 @@ test('本地预览拒绝服务器完整视频地址，不把远程URL交给video
   entry.path = 'http://example.com/api/videos/file?videoId=video'
   await assert.rejects(session.start(), /只能读取本地/)
   assert.equal(calls.length, 0)
+})
+
+test('原生时间越过片段逻辑终点时保持终点，交接不倒退', () => {
+  const { session, entry } = fixture()
+  entry.durationSeconds = 5
+  session.positionSeconds = 8.6
+  assert.equal(session.currentPosition(), 8)
+  session.positionSeconds = 7.9
+  assert.equal(session.currentPosition(), 7.9)
 })
 
 test('旧节点事件不能完成新定位，取消后晚到的渲染回调不再启动播放', async () => {

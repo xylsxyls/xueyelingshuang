@@ -1,11 +1,11 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
-const editing = require('../../CookWx/utils/creationEditing')
-const creationAssets = require('../../CookWx/utils/creationAssets')
+const editing = require('../lib/wasmProject').load('utils/creationEditing')
+const creationAssets = require('../lib/wasmProject').load('utils/creationAssets')
 const flush = () => new Promise(resolve => setImmediate(resolve))
-const recipe = () => ({ id: 'r', currentRevisionId: 'r1', title: '我的菜', authorUserId: 'self', priceType: 'coin', priceAmount: 18,
-  tasks: [{ id: 'r.cut', title: '切小块', detail: '均匀切块', durationSeconds: 10, active: true, resource: 'hands', dependsOn: [] }] })
+const recipe = () => ({ id: 'r', currentRevisionId: 'r1', title: '我的菜', authorUserId: 'self', priceType: 'coin', priceAmount: 18, canSubmit: true, status: 'draft',
+  tasks: [{ id: 'r.cut', title: '切小块', detail: '均匀切块', durationSeconds: 10, active: true, resource: 'hands', dependsOn: [], preparationSeconds: 0, stoveStarts: [], stoveEnds: [] }] })
 
 function fixture(apiOverrides = {}, options = { id: 'r' }, userId = 'self') {
   const calls = [], app = { globalData: { userId } }, platform = { showToast: options => calls.push(options), showModal: options => { calls.modal = options }, navigateTo: options => calls.push(options) }
@@ -42,7 +42,7 @@ test('作者保存发送原ID、版本、定价及步骤名说明时长，不发
   assert.equal(body.editorVersion, 2)
   assert.equal(body.priceType, 'coin')
   assert.equal(body.priceAmount, 18)
-  assert.deepEqual(body.steps[0], { id: 'r.cut', title: '小火慢煮', detail: '保持小火', durationSeconds: 123, active: true })
+  assert.deepEqual(body.steps[0], { id: 'r.cut', title: '小火慢煮', detail: '保持小火', durationSeconds: 123, active: true, preparationSeconds: 0, stoveStarts: [], stoveEnds: [] })
   assert.equal(source.tasks[0].durationSeconds, 10)
 })
 

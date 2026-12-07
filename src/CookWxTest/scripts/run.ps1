@@ -30,19 +30,26 @@ try {
         & $testNode (Join-Path $testRoot 'scripts/compile.js')
         exit $LASTEXITCODE
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $testRoot 'node_modules/miniprogram-automator/package.json'))) {
-        # npm 固定版本仅用于安装锁文件，不要求全局安装或修改 PATH。
-        $installRoot = Join-Path $testRoot 'temp/setup'
+    $installRoot = Join-Path $testRoot 'cache/npm'
+    $modules = Join-Path $installRoot 'node_modules'
+    $env:NODE_PATH = if ($env:NODE_PATH) { "$modules;$env:NODE_PATH" } else { $modules }
+    $lockFile = Join-Path $testRoot 'package-lock.json'
+    $installedLock = Join-Path $installRoot 'installed-lock.sha256'
+    $lockHash = (Get-FileHash -LiteralPath $lockFile).Hash
+    if (!(Test-Path -LiteralPath (Join-Path $modules 'miniprogram-automator/package.json')) -or
+        !(Test-Path -LiteralPath $installedLock) -or (Get-Content -LiteralPath $installedLock -Raw).Trim() -ne $lockHash) {
         New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $testRoot 'package.json'),$lockFile -Destination $installRoot -Force
         $archive = Join-Path $installRoot 'npm-10.8.2.tgz'
         if (-not (Test-Path -LiteralPath $archive)) { Invoke-WebRequest -UseBasicParsing -Uri 'https://registry.npmjs.org/npm/-/npm-10.8.2.tgz' -OutFile $archive }
         & tar.exe -xf $archive -C $installRoot '--exclude=.gitignore' '--exclude=.gitattributes' '--exclude=*/.gitignore' '--exclude=*/.gitattributes'
         if ($LASTEXITCODE -ne 0) { throw 'npm 压缩包解压失败。' }
-        Push-Location $testRoot
+        Push-Location $installRoot
         try {
             $npmCacheDirectory = Join-Path $installRoot 'npm-cache'
             & $testNode (Join-Path $installRoot 'package/bin/npm-cli.js') ci --ignore-scripts --registry=https://registry.npmjs.org "--cache=$npmCacheDirectory" --no-audit --no-fund
             if ($LASTEXITCODE -ne 0) { throw '测试依赖安装失败，检查网络后重新运行。' }
+            Set-Content -LiteralPath $installedLock -Value $lockHash
         } finally { Pop-Location }
     }
     if ($testArguments -contains '--selfcheck') {
