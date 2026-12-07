@@ -16,19 +16,19 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\SplitViewerCoreResult.h">
-      <Filter>Header Files</Filter>
+      <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\SplitViewerCoreSnapshotHelper.h">
-      <Filter>Header Files</Filter>
+      <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\SplitViewerCoreMacroLib.h">
-      <Filter>Header Files</Filter>
+      <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\SplitViewerCoreMacroDll.h">
-      <Filter>Header Files</Filter>
+      <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\SplitViewerCoreFormat.h">
-      <Filter>Header Files</Filter>
+      <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="..\src\SplitViewerCore.h">
       <Filter>头文件</Filter>
@@ -42,10 +42,10 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\SplitViewerCoreSnapshotHelper.cpp">
-      <Filter>Source Files</Filter>
+      <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="..\src\SplitViewerCoreFormat.cpp">
-      <Filter>Source Files</Filter>
+      <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="..\src\SplitViewerCore.cpp">
       <Filter>源文件</Filter>
@@ -90,5 +90,35 @@
   <ItemGroup>
     <ClCompile Include="..\src\SplitViewerCoreMoveHelper.cpp"><Filter>源文件\Geometry</Filter></ClCompile>
     <ClInclude Include="..\src\SplitViewerCoreMoveHelper.h"><Filter>头文件\Geometry</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\SplitViewerCoreAccountCommand.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountCommand.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountConfig.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountConfig.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountState.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountState.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountMessage.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountMessage.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountEvent.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountEvent.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountSession.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountSession.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountClient.h" />
+    <ClCompile Include="..\src\SplitViewerCoreAccountClient.cpp" />
+    <ClInclude Include="..\src\SplitViewerCoreAccountSdk.h" />
+  </ItemGroup>
+  <ItemGroup>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\SplitViewerCoreGatewayConfig.h" />
+    <ClInclude Include="..\src\SplitViewerCoreGatewayState.h" />
+    <ClInclude Include="..\src\SplitViewerCoreGatewayRuntime.h" />
+    <ClInclude Include="..\src\SplitViewerCoreGatewayClient.h" />
+    <ClInclude Include="..\src\SplitViewerCoreGatewaySdk.h" />
+    <ClCompile Include="..\src\SplitViewerCoreGatewayConfig.cpp" />
+    <ClCompile Include="..\src\SplitViewerCoreGatewayState.cpp" />
+    <ClCompile Include="..\src\SplitViewerCoreGatewayRuntime.cpp" />
+    <ClCompile Include="..\src\SplitViewerCoreGatewayClient.cpp" />
   </ItemGroup>
 </Project>

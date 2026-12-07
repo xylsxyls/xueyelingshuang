@@ -68,6 +68,8 @@ bool SplitViewerCorePackageHelper::buildConfigPackage(const std::vector<uint8_t>
     {
         return false;
     }
+    std::vector<uint8_t> result(thumbnailPng.begin(),
+        thumbnailPng.begin() + sizeof(SplitViewerCoreFormat::kPngSignature));
     size_t position = sizeof(SplitViewerCoreFormat::kPngSignature);
     while (thumbnailPng.size() - position >= 12)
     {
@@ -84,7 +86,6 @@ bool SplitViewerCorePackageHelper::buildConfigPackage(const std::vector<uint8_t>
             {
                 return false;
             }
-            std::vector<uint8_t> result(thumbnailPng.begin(), thumbnailPng.begin() + chunkStart);
             if (!appendChunk(result, SplitViewerCoreFormat::kConfigChunk, configBytes))
             {
                 return false;
@@ -92,6 +93,21 @@ bool SplitViewerCorePackageHelper::buildConfigPackage(const std::vector<uint8_t>
             result.insert(result.end(), thumbnailPng.begin() + chunkStart, thumbnailPng.end());
             packageBytes.swap(result);
             return true;
+        }
+        // 已有配置块必须替换；原始PNG的其他块保持原顺序和字节。
+        const uint8_t* type = &thumbnailPng[chunkStart + 4];
+        if (std::memcmp(type, SplitViewerCoreFormat::kConfigChunk, 4) == 0)
+        {
+            if (readUInt32(thumbnailPng, chunkStart + 8 + length) !=
+                chunkCrc(type, &thumbnailPng[chunkStart + 8], length))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            result.insert(result.end(), thumbnailPng.begin() + chunkStart,
+                thumbnailPng.begin() + chunkStart + static_cast<size_t>(length) + 12);
         }
         position += static_cast<size_t>(length) + 12;
     }

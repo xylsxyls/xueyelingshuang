@@ -141,7 +141,7 @@ SplitViewerCoreNode* SplitViewerCoreProfileHelper::loadNode(const SplitViewerCor
         }
         node->view.hasImage = false;
     }
-    if (!node->view.hasImage && node->view.contentKind == SPLITVIEWER_CORE_CONTENT_IMAGE)
+    if (!node->view.hasImage && node->view.path.empty() && node->view.contentKind == SPLITVIEWER_CORE_CONTENT_IMAGE)
     {
         node->view.contentKind = SPLITVIEWER_CORE_CONTENT_EMPTY;
     }

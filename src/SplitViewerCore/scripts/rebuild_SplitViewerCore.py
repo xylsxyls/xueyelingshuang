@@ -190,7 +190,7 @@ def UpdateCode():
     # put git to path first
     if not shutil.which('git.exe'):
         Logger.Log('找不到git.exe. 请确认安装git时将git\bin目录路径加入到环境变量path中!!!\n, 跳过更新代码!!!', ConsoleColor.Yellow)
-        return false
+        return False
     oldDir = os.getcwd()
     for dir in UpdateDir:
         os.chdir(dir)
@@ -198,7 +198,7 @@ def UpdateCode():
         os.chdir(oldDir)
         if ret != 0:
             Logger.Log('update {0} failed'.format(dir), ConsoleColor.Yellow)
-            return false
+            return False
     return True
 
 def BuildProject(cmd):

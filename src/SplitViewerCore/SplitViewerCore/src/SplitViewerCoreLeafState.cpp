@@ -27,5 +27,5 @@ void SplitViewerCoreLeafState::clear()
 bool SplitViewerCoreLeafState::hasContent() const
 {
     return hasImage || contentKind == SPLITVIEWER_CORE_CONTENT_EMBEDDED ||
-        (contentKind == SPLITVIEWER_CORE_CONTENT_VIDEO && !path.empty());
+        ((contentKind == SPLITVIEWER_CORE_CONTENT_VIDEO || contentKind == SPLITVIEWER_CORE_CONTENT_IMAGE) && !path.empty());
 }

@@ -1,37 +1,19 @@
-
-:<<!EOF!
-#--------------------------------------------------------------------
-DllRelyTest_bit=$1
-DllRelyTest_dlllib=$2
-DllRelyTest_debugRelease=$3
-DllRelyTest_allSame=$4
-"$CLOUD_REBUILD" DllRelyTest $DllRelyTest_bit $DllRelyTest_dlllib $DllRelyTest_debugRelease $DllRelyTest_allSame
-!EOF!
-
-#--------------------------------------------------------------------
-LogManager_bit=$1
-LogManager_dlllib=$2
-LogManager_debugRelease=$3
-LogManager_allSame=$4
-"$CLOUD_REBUILD" LogManager $LogManager_bit $LogManager_dlllib $LogManager_debugRelease $LogManager_allSame
-
-#--------------------------------------------------------------------
-CStringManager_bit=$1
-CStringManager_dlllib=$2
-CStringManager_debugRelease=$3
-CStringManager_allSame=$4
-"$CLOUD_REBUILD" CStringManager $CStringManager_bit $CStringManager_dlllib $CStringManager_debugRelease $CStringManager_allSame
-
-#--------------------------------------------------------------------
-CTaskThreadManager_bit=$1
-CTaskThreadManager_dlllib=$2
-CTaskThreadManager_debugRelease=$3
-CTaskThreadManager_allSame=$4
-"$CLOUD_REBUILD" CTaskThreadManager $CTaskThreadManager_bit $CTaskThreadManager_dlllib $CTaskThreadManager_debugRelease $CTaskThreadManager_allSame
-
-#--------------------------------------------------------------------
-LockFreeQueue_bit=$1
-LockFreeQueue_dlllib=$2
-LockFreeQueue_debugRelease=$3
-LockFreeQueue_allSame=$4
-"$CLOUD_REBUILD" LockFreeQueue $LockFreeQueue_bit $LockFreeQueue_dlllib $LockFreeQueue_debugRelease $LockFreeQueue_allSame
+#!/usr/bin/env bash
+# 仅声明本库直接使用的库；only 复用宿主准备的提供方。
+librariesrely=()
+# 原生手机宿主选择 NetWork；Wasm 采用单线程 NetPeer。
+case "$1" in
+    wasm32|wasm64) provider=NetPeer ;;
+    *) provider=${SPLITVIEWER_NETWORK_PROVIDER:-NetSender} ;;
+esac
+case "$provider" in
+    NetSender|NetWork|NetPeer) ;;
+    *) printf 'Unknown SplitViewer gateway provider: %s\n' "$provider" >&2; exit 2 ;;
+esac
+for library in CStringManager CSystem LogManager LockFreeQueue CorrespondParam NetInterface "$provider" Account; do
+    if [[ $4 != only ]]; then
+        "$CLOUD_REBUILD" "$library" "$1" "$2" "$3" "$4" || exit $?
+    fi
+    librariesrely+=($'project\t'"$library"$'\t'"$2")
+done
+printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return

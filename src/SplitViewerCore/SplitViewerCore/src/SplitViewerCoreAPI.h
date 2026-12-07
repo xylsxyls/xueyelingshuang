@@ -3,6 +3,8 @@
 #define _SplitViewerCoreAPI
 #endif
 #include "SplitViewerCore.h"
+#include "SplitViewerCoreGatewayClient.h"
+#include "SplitViewerCoreAccountClient.h"
 
 #ifdef _WIN32
 #if defined _DEBUG
