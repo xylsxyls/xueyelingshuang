@@ -1,6 +1,6 @@
 2026-12-07　Windows x64 Release 1.1 已发布到 common/PdfReader。客户端从空 lib 执行 version_release.sh 准备动态依赖，VS2013 的 Release|x64 重建产品与测试程序。通过发布目录中的 40 项本地回归。NetSender 已包含 Windows 网关控制快照写入和重启恢复更新。调试符号与本批程序匹配，存放在 symbols-PdfReader-1.1-win-x64-release.7z。
 测试 EXE 仅在构建输出目录使用。发布目录保留本版本的 .7z 符号包，含产品及测试程序的 PDB。测试说明、用例与验证记录见 src/PdfReaderTest/PdfReaderTest/PdfReaderTest.h。
-安装包的第三方声明在打包时从 tools 读取。PdfReader.iss 使用 tools/PdfReader/network-third-party.txt 作为网络组件索引，逐项打包依赖的原始许可。Qt 5.5.1 和 PDFium 的声明分别归入安装目录的 licenses 子目录。可通过 PDFREADER_TOOLS_DIR 指定仓库 tools 目录。
+安装包的第三方声明在打包时从 tools 读取。PdfReader.iss 和 setup.sh 从 tools/protobuf-3.3.0、tools/mbedtls、tools/zstandard 和 tools/pdfium 逐项读取许可。tools/pdfium/licenses 保留 PDFium 上游和内含组件的声明。Qt 5.5.1 和 PDFium 的声明分别归入安装目录的 licenses 子目录。可通过 PDFREADER_TOOLS_DIR 指定仓库 tools 目录。
 
 2026-12-06　PdfReader 1.1 网关及账号接入
 桌面账号请求经 NetSender、NetClientManager、NetServerManager 到达 PdfReaderServer（产品 103），再由 NetSenderServiceProxy 走内部服务 0，由 AccountServer 返回身份、订单及本产品的 VIP 权益。Qt 继续通过 PdfReaderCore 的 C 接口提交命令。

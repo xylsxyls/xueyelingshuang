@@ -85,24 +85,23 @@ find_tools()
         case "$host" in MINGW*|MSYS*|CYGWIN*) tools_dir=$(cygpath -u "$tools_dir") ;; esac
     else
         tools_dir=$base
-        while [ ! -f "$tools_dir/tools/network-third-party.txt" ]; do
+        while [ ! -f "$tools_dir/tools/protobuf-3.3.0/LICENSE" ]; do
             parent=$(dirname "$tools_dir")
             [ "$parent" != "$tools_dir" ] || break
             tools_dir=$parent
         done
-        if [ -f "$tools_dir/tools/network-third-party.txt" ]; then
+        if [ -f "$tools_dir/tools/protobuf-3.3.0/LICENSE" ]; then
             tools_dir="$tools_dir/tools"
         else
             tools_dir="${XUEYELINGSHUANG:-}/tools"
             case "$host" in MINGW*|MSYS*|CYGWIN*) tools_dir=$(cygpath -u "$tools_dir") ;; esac
         fi
     fi
-    require_file "$tools_dir/network-third-party.txt"
+    require_file "$tools_dir/protobuf-3.3.0/LICENSE"
 }
 
 copy_notices()
 {
-    copy_file "$tools_dir/network-third-party.txt" "$1/network-third-party.txt"
     copy_file "$tools_dir/平台库/Qt5.5.1/licenses/Qt-LICENSE.LGPLv21.txt" "$1/licenses/Qt/LICENSE.LGPLv21"
     copy_file "$tools_dir/平台库/Qt5.5.1/licenses/Qt-LICENSE.LGPLv3.txt" "$1/licenses/Qt/LICENSE.LGPLv3"
     copy_file "$tools_dir/平台库/Qt5.5.1/licenses/Qt-LGPL_EXCEPTION.txt" "$1/licenses/Qt/LGPL_EXCEPTION.txt"
@@ -117,6 +116,7 @@ copy_notices()
     copy_file "$tools_dir/平台库/Qt5.5.1/licenses/harfbuzz-ng/COPYING" "$1/licenses/Qt/harfbuzz-ng/COPYING"
     copy_file "$tools_dir/protobuf-3.3.0/LICENSE" "$1/licenses/protobuf-3.3.0/LICENSE"
     copy_file "$tools_dir/mbedtls/LICENSE" "$1/licenses/mbedtls/LICENSE"
+    copy_file "$tools_dir/mbedtls/NOTICE.txt" "$1/licenses/mbedtls/NOTICE.txt"
     copy_file "$tools_dir/libuv/LICENSE" "$1/licenses/libuv/LICENSE"
     copy_file "$tools_dir/zlib/LICENSE" "$1/licenses/zlib/LICENSE"
     copy_file "$tools_dir/zstandard/LICENSE" "$1/licenses/zstandard/LICENSE"

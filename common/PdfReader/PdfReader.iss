@@ -8,18 +8,18 @@
 #ifndef ToolsDir
   #define ToolsDir GetEnv("PDFREADER_TOOLS_DIR")
   #if ToolsDir == ""
-    #if FileExists(ProductDir + "\..\..\tools\PdfReader\network-third-party.txt")
+    #if FileExists(ProductDir + "\..\..\tools\pdfium\LICENSE")
       #define ToolsDir ProductDir + "\..\..\tools"
-    #elif FileExists(ProductDir + "\..\tools\PdfReader\network-third-party.txt")
+    #elif FileExists(ProductDir + "\..\tools\pdfium\LICENSE")
       #define ToolsDir ProductDir + "\..\tools"
-    #elif FileExists(ProductDir + "\..\..\..\tools\PdfReader\network-third-party.txt")
+    #elif FileExists(ProductDir + "\..\..\..\tools\pdfium\LICENSE")
       #define ToolsDir ProductDir + "\..\..\..\tools"
     #else
       #define ToolsDir AddBackslash(GetEnv("XUEYELINGSHUANG")) + "tools"
     #endif
   #endif
 #endif
-#if !FileExists(ToolsDir + "\PdfReader\network-third-party.txt")
+#if !FileExists(ToolsDir + "\pdfium\LICENSE")
   #error Set PDFREADER_TOOLS_DIR or /DToolsDir to the repository tools directory.
 #endif
 #ifndef QtDir
@@ -67,7 +67,6 @@ UninstallDisplayIcon={app}\PdfReader1.1.exe
 CloseApplications=yes
 CloseApplicationsFilter=PdfReader1.1.exe,*.dll
 RestartApplications=no
-InfoAfterFile={#ToolsDir}\PdfReader\network-third-party.txt
 
 [Languages]
 #if FileExists(CompilerPath + "\Languages\ChineseSimplified.isl")
@@ -106,9 +105,9 @@ Source: "{#ProductDir}\QssString.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\QtControls.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\DialogManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\EO_XmlSax2Parser.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ToolsDir}\PdfReader\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
 Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
+Source: "{#ToolsDir}\mbedtls\NOTICE.txt"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
 Source: "{#ToolsDir}\zstandard\LICENSE"; DestDir: "{app}\licenses\zstandard"; Flags: ignoreversion
 Source: "{#ToolsDir}\pdfium\LICENSE"; DestDir: "{app}\licenses\pdfium"; Flags: ignoreversion
 Source: "{#ToolsDir}\pdfium\licenses\*"; DestDir: "{app}\licenses\pdfium\upstream"; Flags: ignoreversion recursesubdirs
@@ -130,6 +129,9 @@ Source: "{#VC14Dir}\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC14Dir}\msvcp140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC14Dir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VC14Dir}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\network-third-party.txt"
 
 [INI]
 Filename: "{app}\qt.conf"; Section: "Paths"; Key: "Plugins"; String: "plugins"; Flags: uninsdeleteentry uninsdeletesectionifempty
