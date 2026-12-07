@@ -87,6 +87,11 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    if (LumaPlayerServiceTask::configureExecution() != NI_OK)
+    {
+        std::fputs("Failed to configure gateway execution host\n", stderr);
+        return 3;
+    }
     std::signal(SIGINT, LumaServiceSignal);
     std::signal(SIGTERM, LumaServiceSignal);
     std::shared_ptr<LumaPlayerServiceTask> task(new LumaPlayerServiceTask(static_cast<int32_t>(pid)));

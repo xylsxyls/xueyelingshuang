@@ -17,6 +17,11 @@ public:
     */
     explicit LumaPlayerServiceTask(int32_t gatewayPid);
 
+    /** 注册无锁事件等待宿主，在启动服务线程前调用。
+    @return NI_OK 表示成功
+    */
+    static int32_t configureExecution();
+
     /** 唯一执行者推进服务和代理；停止后清理所有借用回调
     */
     virtual void doTask();
