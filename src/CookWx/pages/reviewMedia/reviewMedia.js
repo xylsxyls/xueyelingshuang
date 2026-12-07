@@ -42,5 +42,5 @@ Page({
   onTime(event) { this.setData({ current: Number(event.detail.currentTime) || 0, duration: Number(event.detail.duration) || this.data.duration }) },
   onMetadata(event) { this.setData({ duration: Number(event.detail.duration) || 0 }) },
   seek(event) { const player = this.selectComponent('#reviewVideo'); if (player) player.seek(Number(event.detail.value) || 0) },
-  onError(event) { this.setData({ error: event.detail.message || '媒体播放失败' }) }
+  onError(event) { this.setData({ playing: false, error: event.detail.message || '媒体播放失败' }) }
 })

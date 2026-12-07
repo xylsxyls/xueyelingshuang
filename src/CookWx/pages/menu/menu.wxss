@@ -1,11 +1,14 @@
 @import "../../styles/recipeBuyButton.wxss";
 .menu-page {
-  min-height: 100vh;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
   padding: 20rpx 20rpx 160rpx;
   background: #f8f5ef;
 }
 
 .search-wrap {
+  flex-shrink: 0;
   padding-bottom: 18rpx;
 }
 
@@ -21,7 +24,8 @@
   display: grid;
   grid-template-columns: 170rpx 1fr;
   gap: 18rpx;
-  height: calc(100vh - 260rpx);
+  flex: 1;
+  min-height: 0;
 }
 
 .categories,

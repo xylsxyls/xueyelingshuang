@@ -2,7 +2,9 @@
   "navigationBarTitleText": "视频播放",
   "usingComponents": {
     "cached-video-player": "/components/cachedVideoPlayer/cachedVideoPlayer",
-    "bottom-navigation": "/components/bottomNavigation/bottomNavigation"
+    "bottom-navigation": "/components/bottomNavigation/bottomNavigation",
+    "network-status": "../../components/networkStatus/networkStatus",
+    "gateway-image": "/components/gateway-image/gateway-image"
   },
   "disableScroll": true
 }

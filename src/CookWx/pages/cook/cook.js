@@ -160,6 +160,8 @@ Page({
     }
     this.clearTicker()
     this.stopBackgroundAlarm()
+    this.voiceQueueEpoch = (this.voiceQueueEpoch || 0) + 1
+    this.instructionSpeech = null
     voice.stop()
     this.disableExitAlertBeforeUnload().catch(() => {})
   },
@@ -681,14 +683,33 @@ Page({
       voiceTexts
     })
     if (task.rest) {
+      if (this.instructionSpeech) {
+        const epoch = this.voiceQueueEpoch || 0
+        this.instructionSpeech.then(() => {
+          const current = this.data.currentTask
+          if (this.pageActive && !this.unloaded && epoch === (this.voiceQueueEpoch || 0) && current && current.id === task.id) this.speakRestPrompt(current, fallbackVoiceText)
+        }).catch(() => {})
+        return
+      }
       this.speakRestPrompt(task, fallbackVoiceText)
       return
     }
-    if (voice.speakSequence && voiceTexts.length > 1) {
-      voice.speakSequence(voiceTexts, this.getCookVoiceGender())
-      return
+    if (!voiceTexts.length) return
+    if (force && this.instructionSpeech) {
+      // An explicit repeat/next/skip replaces the previous instruction. Only
+      // automatic rest announcements wait for the current explanation.
+      this.voiceQueueEpoch = (this.voiceQueueEpoch || 0) + 1
+      this.instructionSpeech = null
+      voice.stop()
     }
-    voice.speak(fallbackVoiceText, this.getCookVoiceGender())
+    const epoch = this.voiceQueueEpoch || 0
+    const speech = Promise.resolve(this.instructionSpeech).catch(() => {}).then(() => {
+      if (!this.pageActive || this.unloaded || epoch !== (this.voiceQueueEpoch || 0) || !this.data.currentTask || this.data.currentTask.id !== task.id) return
+      return voice.speakSequence ? voice.speakSequence(voiceTexts, this.getCookVoiceGender()) : voice.speak(fallbackVoiceText, this.getCookVoiceGender())
+    })
+    this.instructionSpeech = speech
+    const clear = () => { if (this.instructionSpeech === speech) this.instructionSpeech = null }
+    speech.then(clear, clear)
   },
 
   buildVoiceText(task) {
@@ -927,6 +948,8 @@ Page({
     this.finishModalShown = true
     this.clearTicker()
     this.stopBackgroundAlarm()
+    this.voiceQueueEpoch = (this.voiceQueueEpoch || 0) + 1
+    this.instructionSpeech = null
     voice.stop()
     this.setData({
       running: false,
@@ -1015,6 +1038,8 @@ Page({
     this.cleanupDone = true
     this.clearTicker()
     this.stopBackgroundAlarm()
+    this.voiceQueueEpoch = (this.voiceQueueEpoch || 0) + 1
+    this.instructionSpeech = null
     voice.stop()
     this.disableExitAlertBeforeUnload().catch(() => {})
     const app = getApp()

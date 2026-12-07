@@ -11,4 +11,15 @@ function fromServer(value, fallback) {
   })
 }
 
-module.exports = { fromServer }
+// Cook's business role is separate from the Account service's online/VIP state.
+// Never present an old user's role while another identity is being verified.
+function accountType(account, identity) {
+  const state = identity || {}
+  const fallback = state.userCategoryText || '连接核验中'
+  if (state.userCategory === 'invalid' || !state.userId || !account || account.userId !== state.userId) return fallback
+  if (account.role === 'super_admin') return '超级管理员'
+  if (account.role === 'admin') return '管理员'
+  return fallback
+}
+
+module.exports = { fromServer, accountType }

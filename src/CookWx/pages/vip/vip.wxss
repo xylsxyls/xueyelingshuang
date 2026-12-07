@@ -1,0 +1,11 @@
+.vip-page { padding-bottom: 48rpx; }
+.vip-page .card { margin-bottom: 24rpx; }
+.vip-title { font-size: 34rpx; font-weight: 600; margin-bottom: 18rpx; }
+.vip-state { font-size: 32rpx; margin-bottom: 12rpx; }
+.vip-page .muted { font-size: 26rpx; line-height: 1.7; }
+.vip-page button { margin-top: 24rpx; }
+.order-header, .order-actions { display: flex; align-items: center; justify-content: space-between; gap: 18rpx; }
+.order-actions button { flex: 1; }
+.question { font-size: 44rpx; text-align: center; padding: 28rpx 0; }
+.vip-page .input { margin-top: 20rpx; }
+.vip-error { color: #b33c31; padding: 20rpx 0; }

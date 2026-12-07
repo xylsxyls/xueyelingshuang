@@ -1,3 +1,7 @@
 {
-  "navigationBarTitleText": "个性化菜谱"
+  "navigationBarTitleText": "个性化菜谱",
+  "usingComponents": {
+    "gateway-image": "/components/gateway-image/gateway-image",
+    "step-settings": "/components/step-settings/step-settings"
+  }
 }

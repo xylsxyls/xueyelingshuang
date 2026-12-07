@@ -29,7 +29,13 @@
   },
   "simulatorPluginLibVersion": {},
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      {"type":"folder","value":"scripts"},
+      {"type":"file","value":"需求文档.txt"},
+      {"type":"file","value":"开发文档.txt"},
+      {"type":"file","value":"version_debug.sh"},
+      {"type":"file","value":"version_release.sh"}
+    ],
     "include": []
   },
   "editorSetting": {},

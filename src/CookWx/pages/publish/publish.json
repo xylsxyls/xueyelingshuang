@@ -1,3 +1,6 @@
 {
-  "navigationBarTitleText": "发布"
+  "navigationBarTitleText": "发布",
+  "usingComponents": {
+    "gateway-image": "/components/gateway-image/gateway-image"
+  }
 }

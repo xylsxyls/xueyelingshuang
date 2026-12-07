@@ -153,11 +153,13 @@ function serverCacheEntry(key) {
 }
 
 function playableUrl(entry) {
-  return entry && (entry.localUrl || entry.remoteUrl) ? (entry.localUrl || entry.remoteUrl) : ''
+  if (!entry) return ''
+  if (entry.localUrl) return entry.localUrl
+  return config.NETWORK_TRANSPORT === 'gateway' ? '' : (entry.remoteUrl || '')
 }
 
 function isRemoteUrl(url) {
-  return /^https?:\/\//i.test(url || '')
+  return /^(https?:\/\/|cook:\/\/gateway\/|\/api\/)/i.test(url || '')
 }
 
 function estimateTextDurationSeconds(content) {
@@ -383,6 +385,13 @@ function preparePlanVoiceTexts(texts, gender, requiredCount, planId, options) {
   })
   return api.voicePrepare(contents, voiceGender, requiredCount, planId, options || {})
     .then((data) => {
+      if (!data || data.ok === false) throw new Error(data && data.message || '语音准备失败')
+      const failed = (data.items || []).find(item => item.required && item.status === 'failed')
+      if (failed && failed.message) {
+        const error = new Error(failed.message)
+        error.retryable = false
+        throw error
+      }
       updatePreparedRuntimeConfig(data)
       rememberPreparedVoices(data && data.items, voiceGender)
       debugLog.info('VOICE_PREPARE', 'REQUEST_OK', {
@@ -516,10 +525,12 @@ function requestPreparedAudioWithRetry(content, voiceGender, prepared, options, 
         })
         return delay(200).then(() => requestPreparedAudioWithRetry(content, voiceGender, prepared, options, attemptIndex + 1))
       }
-      throw new Error(data && data.message ? data.message : '语音还没有准备好')
+      const error = new Error(data && data.message ? data.message : '语音还没有准备好')
+      if (data && (data.status === 'failed' || data.ok === false)) error.retryable = false
+      throw error
     })
     .catch((err) => {
-      if (options && options.optional) throw err
+      if (err && err.retryable === false || options && options.optional) throw err
       if (attemptIndex + 1 >= maxAttempts) throw err
       debugLog.warn('VOICE_TTS', 'PREPARED_REQUEST_RETRY', {
         gender: voiceGender,
@@ -543,6 +554,15 @@ function requestServerAudioEntry(content, voiceGender, options) {
   const forceDirect = !!(options && options.direct === true)
   const prepared = preparedVoiceFor(content, voiceGender)
   const cached = serverAudioCache[key]
+  if (cached && !cached.localUrl && /^https?:\/\//i.test(cached.remoteUrl || '')) {
+    return warmDownloadServerAudio(content, voiceGender).then(localUrl => {
+      if (!localUrl && !cached.remoteUrl && !(options && options.refreshedDownload)) {
+        return requestServerAudioEntry(content, voiceGender, Object.assign({}, options, { refreshedDownload: true }))
+      }
+      if (!localUrl && options && options.propagateError) throw new Error('语音文件下载失败，请重试')
+      return localUrl ? cached : null
+    })
+  }
   if (cached && playableUrl(cached)) {
     if (wantInlineAudio && !cached.localUrl) {
       debugLog.info('VOICE_TTS', 'CACHE_INLINE_REFRESH', {
@@ -604,6 +624,7 @@ function requestServerAudioEntry(content, voiceGender, options) {
       }
       if (!url) {
         debugLog.warn('VOICE_TTS', 'REQUEST_NO_AUDIO', { gender: voiceGender, text: contentPreview(content), data })
+        if (requestOptions.propagateError) throw new Error(data && data.message || '语音没有返回可播放文件')
         return null
       }
       const entry = serverCacheEntry(key)
@@ -628,11 +649,20 @@ function requestServerAudioEntry(content, voiceGender, options) {
         }
         return entry
       }
-      if (data && data.audioBase64) {
-        return writeInlineAudioFile(entry, data.audioBase64, content, voiceGender)
-          .then(() => finishRequest())
-      }
-      return finishRequest()
+      const inlineReady = data && data.audioBase64
+        ? writeInlineAudioFile(entry, data.audioBase64, content, voiceGender)
+        : Promise.resolve()
+      return inlineReady.then(() => {
+        // The native player cannot open cook:// URLs. In gateway mode readiness
+        // includes the authenticated file transfer, even when HTTP warmup is off.
+        if (config.NETWORK_TRANSPORT === 'gateway' && !entry.localUrl) {
+          return warmDownloadServerAudio(content, voiceGender).then((localUrl) => {
+            if (!localUrl) throw new Error('语音文件下载失败，请重试')
+            return finishRequest()
+          })
+        }
+        return finishRequest()
+      })
     })
     .catch((err) => {
       if (serverAudioUrlPending[key] === pendingPromise) {
@@ -652,6 +682,7 @@ function requestServerAudioEntry(content, voiceGender, options) {
       } else {
         debugLog.error('VOICE_TTS', 'REQUEST_FAIL', failDetail)
       }
+      if (requestOptions.propagateError) throw err
       return null
     })
   serverAudioUrlPending[key] = pendingPromise
@@ -663,39 +694,58 @@ function warmDownloadServerAudio(content, voiceGender) {
   const key = serverCacheKey(content, voiceGender)
   const entry = serverCacheEntry(key)
   const url = entry.remoteUrl
-  if (!url || !isRemoteUrl(url) || !wx.downloadFile) return Promise.resolve(playableUrl(entry))
+  if (!url || !isRemoteUrl(url) || (config.NETWORK_TRANSPORT !== 'gateway' && !wx.downloadFile)) return Promise.resolve(playableUrl(entry))
   if (entry.localUrl) return Promise.resolve(entry.localUrl)
   if (serverAudioDownloadPending[key]) return serverAudioDownloadPending[key]
+  const downloadBegan = Date.now()
 
   debugLog.info('VOICE_TTS', 'DOWNLOAD_START', { gender: voiceGender, text: contentPreview(content) })
-  serverAudioDownloadPending[key] = new Promise((resolve) => {
+  const attempts = Math.max(1, Math.min(3, Number(config.VOICE_AUDIO_DOWNLOAD_MAX_ATTEMPTS) || 3))
+  const download = attempt => new Promise((resolve) => {
+    let settled = false
     const timeout = Number(config.VOICE_AUDIO_DOWNLOAD_TIMEOUT_MS) || 8000
-    wx.downloadFile({
+    // HTTP媒体地址直接下载；cook://兼容资源才使用网关文件流。
+    const transport = /^https?:\/\//i.test(url) ? wx : config.NETWORK_TRANSPORT === 'gateway' ? require('./cookGateway') : wx
+    transport.downloadFile({
       url,
       timeout,
       success(res) {
+        if (settled) return
+        settled = true
         if (res.statusCode >= 200 && res.statusCode < 300 && res.tempFilePath) {
           entry.localUrl = res.tempFilePath
-          debugLog.info('VOICE_TTS', 'DOWNLOAD_OK', { gender: voiceGender, text: contentPreview(content), statusCode: res.statusCode })
+          debugLog.info('VOICE_TTS', 'DOWNLOAD_OK', { gender: voiceGender, text: contentPreview(content), statusCode: res.statusCode,
+            transport: /^https?:\/\//i.test(url) ? 'http' : 'gateway', audioBytes: entry.audioBytes || 0,
+            costMs: Date.now() - downloadBegan })
           resolve(entry.localUrl)
           return
         }
-        debugLog.warn('VOICE_TTS', 'DOWNLOAD_HTTP_ERROR', { gender: voiceGender, text: contentPreview(content), statusCode: res.statusCode })
-        resolve(playableUrl(entry))
+        if (res.statusCode === 403 || res.statusCode === 404) entry.remoteUrl = ''
+        retryOrFinish(res.statusCode >= 500, 'HTTP ' + res.statusCode)
       },
       fail(err) {
-        debugLog.warn('VOICE_TTS', 'DOWNLOAD_FAIL', {
-          gender: voiceGender,
-          text: contentPreview(content),
-          errMsg: err && err.errMsg ? err.errMsg : ''
-        })
-        resolve(playableUrl(entry))
+        if (settled) return
+        settled = true
+        retryOrFinish(true, err && err.errMsg ? err.errMsg : '音频传输中断')
       },
-      complete() {
-        delete serverAudioDownloadPending[key]
-      }
+      complete() {}
     })
+    function retryOrFinish(retryable, reason) {
+      if (retryable && attempt < attempts) {
+        debugLog.info('VOICE_TTS', 'DOWNLOAD_RETRY', { gender: voiceGender, text: contentPreview(content), attempt, reason })
+        delay((Number(config.VOICE_AUDIO_DOWNLOAD_RETRY_DELAY_MS) || 300) * attempt)
+          .then(() => entry.localUrl || download(attempt + 1)).then(resolve)
+      } else {
+        const record = entry.remoteUrl ? debugLog.warn : debugLog.info
+        record('VOICE_TTS', entry.remoteUrl ? 'DOWNLOAD_FAIL' : 'DOWNLOAD_ADDRESS_EXPIRED', { gender: voiceGender, text: contentPreview(content), attempt, reason, costMs: Date.now() - downloadBegan })
+        resolve(playableUrl(entry))
+      }
+    }
   })
+  const pending = download(1).finally(() => {
+    if (serverAudioDownloadPending[key] === pending) delete serverAudioDownloadPending[key]
+  })
+  serverAudioDownloadPending[key] = pending
   return serverAudioDownloadPending[key]
 }
 
@@ -707,7 +757,9 @@ function timeoutPromise(timeoutMs) {
 
 function withTimeout(promise, timeoutMs) {
   if (!timeoutMs || timeoutMs <= 0) return promise
-  return Promise.race([promise, timeoutPromise(timeoutMs)])
+  let timer
+  return Promise.race([promise, new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs) })])
+    .finally(() => clearTimeout(timer))
 }
 
 function entryWithTimeout(promise, timeoutMs) {
@@ -805,13 +857,14 @@ function requestServerAudioBatch(contents, voiceGender, concurrency, options) {
   let runningCount = 0
   let completedCount = 0
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (!contents.length) {
       resolve(results)
       return
     }
+    let failed = false
     const pump = () => {
-      while (runningCount < limit && nextIndex < contents.length) {
+      while (!failed && runningCount < limit && nextIndex < contents.length) {
         const index = nextIndex
         nextIndex += 1
         runningCount += 1
@@ -819,8 +872,9 @@ function requestServerAudioBatch(contents, voiceGender, concurrency, options) {
           .then((entry) => {
             results[index] = playableUrl(entry)
           })
-          .catch(() => {
+          .catch(error => {
             results[index] = ''
+            if (options && options.propagateError) { failed = true; reject(error) }
           })
           .then(() => {
             runningCount -= 1
@@ -1256,7 +1310,7 @@ function prefetchRequired(texts, gender, options) {
     gender: voiceGender,
     count: contents.length,
     concurrency,
-    mode: 'url_only',
+    mode: 'local_audio',
     texts: contents.map((content) => contentPreview(content))
   })
   if (contents.every((content) => hasCache(content, voiceGender))) {
@@ -1267,12 +1321,11 @@ function prefetchRequired(texts, gender, options) {
     return Promise.resolve(true)
   }
   const request = requestServerAudioBatch(contents, voiceGender, concurrency, {
-    purpose: options && options.purpose ? options.purpose : 'required_voice'
+    purpose: options && options.purpose ? options.purpose : 'required_voice', propagateError: true
   })
     .then((urls) => urls.every((url) => !!url))
-    .catch(() => false)
   return withTimeout(request, timeoutMs).then((ok) => {
-    if (!ok) throw new Error('语音准备失败')
+    if (!ok) throw new Error('语音准备超时或未返回可播放文件，请检查网络后重试')
     return true
   })
 }

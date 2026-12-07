@@ -224,6 +224,7 @@
 }
 
 .feed-info {
+  color: #fffdf8;
   position: absolute;
   z-index: 4;
   left: 28rpx;

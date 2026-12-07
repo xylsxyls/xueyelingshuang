@@ -1,0 +1,238 @@
+﻿CookWx 构建入口
+在仓库根目录执行 sh -e src/CookWx/version_release.sh，调试版使用 version_debug.sh。version 每个文件只调用一次 CloudRebuild。CookWx Wasm 目标按顺序准备 NetPeer、Account 和 CookWire，再校验并更新 src/CookWx/cache。默认 wasm32；设置 WASM_BIT=64 时使用 lib/Wasm64SDK，显式 CLOUD_REBUILD_SDK_ROOT 可指定独立 SDK。CookWire.cpp 在 scripts 中，仅编译时使用。测试项目组装由 CookWxTest/scripts/assemble_project.py 负责，临时文件在 src/temp/CookWxTest，测试文档在 src/CookWxTest/测试文档.txt。
+提交前可整个删除 src/CookWx/cache。运行或上传小程序前，在仓库根目录执行 sh -e src/CookWx/version_release.sh 即可重新生成。cache 内的 Wasm 和配套 JS 必须一起打入小程序包。network 中保留手写的适配和连接配置。下文旧批次使用的 network 产物路径仅为历史记录。
+
+2026-12-07　网关连接恢复与分片播放
+连接代次结束时，CookWx 立即结束属于该连接的在途业务与账号请求，SDK 的延迟回复不能写入新会话。新的授权请求通过 NetPeer 和 Account 的公开入口发送。
+播放控件把整条视频的时间换算成分片位置，按需从 HTTP 下载，原生 video 只对本地 MP4 解码。用户播到边界而下一段仍在下载时，播放器继续等待同一个请求并复用结果。命中本地缓存时，读取可以和其他文件的清理同时进行；正在使用或准备播放的文件受引用保护。实际下载、命中、解码器个数、首帧和回拖用时可由 getApp().resourceSnapshot() 查看。测试入口和本批实测结果见 common/CookServer/测试文档.txt。
+
+2026-12-06　CookWx 对接 CookServer 1.1
+启动微信开发者工具时打开 src/CookWx。network 目录内的 NetPeer 和 Account 产物通过当前源码的 CloudRebuild 生成；连接配置在 network/connectionConfig.js。更新 SDK 用 version_release.sh 或 version_debug.sh，默认 wasm32，Memory64 通过 WASM_BIT=64 选择。
+NetSender 负责网关发现、握手、心跳、请求编号与重连。账号和业务请求使用同一连接；Cook 在预留请求编号后使用独立 Account 模块构造正文。Cook 的适配模块 CookWire 仅负责通过公开 NetInterface C++ 接口处理消息和摘要，模块间各自分配、释放内存。
+微信按包内文件路径加载各模块。业务与账户状态走网关，视频、图片与声音的字节走授权 HTTP。片段按内容版本和片段索引复用；本地播放器从整条视频时间换算到片内位置，多次元数据回调不重复定位。
+
+2026-11-08 源码整改记录（仅静态自查，尚未发布或验收）
+新路径：cachedVideoPlayer负责播放状态和两路本地解码器；videoClipSource负责固定分段、授权描述和版本；httpMediaCache负责HTTP落盘、容量、在途合并、使用计数及历史清理。没有视频帧ArrayBuffer或Canvas逐帧复制，没有把远程URL交给video。下载直接写独占.part文件，长度校验后rename；索引用交替两代文件提交，失败保留上一代。
+缓存目录cook-http-media-v1，默认总量48MiB、视频32MiB、单段8MiB、图片4MiB、条目512、闲置7天；维护间隔5分钟并在前后台切换时维护，数值均在utils/config.js。在用文件有pin，清理跳过播放、预加载、显示和在途文件。账户和内容版本组成稳定键；授权续签不改变内容键。只有经新的业务授权后才能复用磁盘文件，缓存不是登录态。旧缓存仅清理明确属于退役实现的生成文件，不扫描删除其他用户数据。
+先取3秒，首段到第1秒预取，之后按5秒分段并提前2秒预取。当前与下一片段最多两个解码器，只有当前一个播放；事件带独立节点代次，快速拖动合并至最后目标，实际timeupdate接近目标才确认定位；切换、隐藏、取消和旧结果都有回收路径。无权限、过期、版本变化及空间不足明确反馈，不在错误回调中无界重下。独立MP4仍存在关键帧前滚和原生解码器切换成本，是否足够流畅必须后续真机检查。
+过时且尚未开始的排队下载取消；已开始的小片段下载不打断，完成后保存供回看。相同版本大小或格式变化按协议错误处理，不覆盖在用缓存。移除节点的回调未执行就销毁组件时，也会释放保留的文件引用。
+图片组件按可见性取得租约和文件使用权，离屏解除解码；privateMediaCache保留调用入口但只返回受控资源标识，不再同步文件操作或串行预下载列表。业务请求队列有界，后台预取可利用空闲槽位并保留前台容量；账号证明时间变化不触发所有组件刷新，VIP及会话到期仍有精确定时处理。短暂进入后台采用15秒宽限，停止后台恢复重试，返回取消断开计时；恢复期间保留只供显示的资料，不把它当成业务授权。
+没有创建common/CookWx，没有运行模拟器、压力测试、业务单元测试，也没有更新任何Wasm或SDK。当前新客户端须配套本次CookServer/CookHttpServer源码构建，旧发布EXE不具备新图片和视频描述接口。历史测试通过数字不适用于本轮。
+
+CookWx开发文档
+版本：4.19
+更新日期：2026-10-26
+
+2026-10-26 工作流结束记录：新网关接入与媒体联调
+用户已明确“结束工作流”。正式源码、可复用测试、src/CookWx/network中的SDK、common/CookServer正式程序／配置／mysql.data／两个维护CMD及最新符号保留；common/CookWx保持不存在。此后不再用原工作笔记恢复或放行开发。
+最终已验证：客户端308项，官方模板28／28和样式34项，真实网关及Cook双进程25项，受控CTask9项，CookServerTest功能88项及16线程800次压力，HTTP专项16项。目录JSON样本13666至7212字节；核验／排队等待没有明显改善，GUI本轮未完成、手机／Linux／微信Memory64未验证，现场早前HTTP15秒停滞的最初原因仍未证实。结束不等于这些未测项已通过。
+清理状态：已完成46项清理目标，原工作流目录、本流程临时构建与诊断、CookWxTest的reports、temp和node_modules均已删除；529项保留文件的SHA256全部一致。原文中的本流程src/temp与CookWxTest/temp/reports路径仅作历史批次标识，不再是可读取的证据入口。常规依赖缓存及其他工作流未清理。
+真实数据保留：服务器原始备份为src/temp/CookServer/AccountDataRepair-20261024/mysql.server-original.data；本地导入前备份为src/temp/CookServer/AccountDataRepair-20261024/import/mysql.before-import-20261024-220920-3e19111e.data。仅保留这些真实备份，账号修复目录里的探针、报告、原始SQL展开件及重复备份已回收；common/CookServer/mysql.data不删除。
+
+
+2026-10-26 S7 菜单、列表、媒体首块和语音派发优化
+客户端getRecipes默认通过现有业务请求携带groups=0；服务端仅对该明确参数省略categoryGroups，其余recipes／categories／account语义及权限保持。旧调用不传参数仍得到完整分组，新客户端访问旧服务端仍能消费其完整响应。服务端每道可见菜只生成一次摘要，兼容分组复用该值，避免再次运行单菜排程；菜单排序先建立位置索引，未知菜单位置仍稳定排在后面。
+CookWx新增utils/menuPresentation.js，过滤时单次分组，选菜／取消只按路径发送各视图实际变化的selected字段。布局查询合并到下一轮事件，离页取消待执行查询并使旧结果失效；分类联动和底部留白的原断言继续通过。我的页面里账户／简介及当前喜欢收藏就绪后先展示，慢菜谱返回后再完成整体资产映射，保留旧代次和离页检查。
+HTTP磁盘Task在已核验并打开文件后，把响应头与首段正文在同一Task准备；两者合计严格使用原32KiB写预算，后续仍每连接一个在途块，未放开授权、缓存控制或背压。HEAD／304／错误响应没有正文，读取失败不先发送成功头。最初试版漏计头长度导致真实write拒绝和断流，专项测试发现后已修正，失败版没有发布。
+语音仅回收完成／失败的计划派发表项；语音任务、voiceId和已生成文件继续保留，fetch不依赖派发表。生成锁表改为weak_ptr，仍在同一状态互斥区取得有效共享锁；创建新锁时删除无人持有的键，正在生成／等待同一内容的调用继续共享原锁，不产生两份并行输出。不为回收元数据重新合成或下载音频。
+本批发布CookServer1.0.exe和CookHttpServer1.0.exe，保留原CookServerTest及运行库，最新匹配符号为symbols-CookServer-20261026-performance-final.7z。未改Account、网关及生成SDK、INI、真实数据库、媒体或mysql.data；没有common/CookWx副本。实际测试及性能边界见同工程测试文档S7。
+
+
+2026-10-26 CookWx交付位置修正
+common/CookWx中遗留的六项SDK与src/CookWx/network逐字一致，业务只从项目内network加载；已删除重复目录，并取消prepare_network.py对common的复制。version入口继续准备公共依赖并同步到src，隔离测试项目装配入口保持不变。本文中此前保留common/CookWx/NetWork副本的日期记录为历史，不再作为交付要求。
+
+2026-10-25 启动与内存收敛
+真实微信现场定位到两条独立路径：SDK默认WXPerformance.now高频宿主调用在无视频的隔离连接中造成GB级进程增长；完整视频又存在原生autoplay与VideoContext双重驱动、play/pause回调反写页面意图的反馈，最近500条日志可在约1.5秒内全部被播放/暂停事件占满。带宽未满不能排除这些客户端瓶颈。未改公共SDK、Account或服务端代码。
+utils/gatewayPlatform只给Cook网络加载器提供宿主适配：正常轮询在JS内以毫秒推进单调时间；系统时间回退、跨越一秒以上的间隔及挂起时由原始单调源校准，不能接受倒退的校准值。计时异常作废展示身份，定时器回调不再抛出第二个未处理错误。utils/gatewayPump仅调整NetWxClient实例的JS调度：有连接、业务请求、活动文件流或关闭排空工作时5ms推进，空闲时100ms；外部提交立即把空闲定时器缩短到5ms，每个实例始终只有一个定时器。协议、心跳、重连及帧处理仍由原SDK完成，不重写网关状态机。高频轮询还会带来微信宿主堆外开销；独立连接延长观察后仍有增长，不能把短时117MB或143MB当成长期稳定证明。
+utils/gatewayRuntime缓存两个模块的初始化Promise，包括失败，防止超时后重新分配多套堆；模块启动失败须重新启动小程序。
+播放器内层video关闭原生autoplay，仅由组件执行VideoContext指令；外层autoplay属性表示播放意图。_commanded去掉重复指令，_reported去掉重复状态回报；晚到play不能反转更新的暂停意图，初始换源暂停和定位过程不反写页面。元数据恢复位置不重复seek，定位完成保留用户较新的暂停选择。暂停保留有效源，当前视频内定位不切换URL。
+首页常态最多24条元数据、保留8条历史；进度拖动暂缓重编号，最多多留一批6条，手势结束后收敛。视图仅在当前项前后各一项内创建媒体卡，仅当前项激活视频；离页先对仍挂载的原生组件stop再清源、移除视图；释放时重置首帧标记，恢复阶段先显示封面，恢复位置绑定feedKey。裁剪时保留当前对象、定位代次及顺序，拒绝旧swiper编号回调。封面只预取下一项，保留前一项已有封面，关闭重复的隐藏图片预加载。
+gateway-image的懒加载观察持续保留：离开视口或隐藏页面清空解码源，回到视口从已有有界文件缓存恢复，不因释放解码图而删除缓存文件。使用官方nativeMode原生观察器，避免JS慢路径警告。
+默认启动页为登录页，不再先创建首页再0ms重启；自定义首页启动只在onReady校验跳转。卸载清理不再向已卸载的首页/登录页setData。组件注册下沉到实际使用的页面，步骤组件改用class样式选择器。保留原生console，runtimeErrors在SDK之前登记错误采集并脱敏；debugLog.readCurrentLogs区分旧运行记录。
+开发者可在控制台执行getApp().resourceSnapshot()读取独立堆、连接、在途任务、页面和播放器摘要，不输出URL凭据、密码或账号令牌。它是定位数据，不是手机整体内存或真实帧率。正式视频仍直接由原生控件读取HTTP媒体，原始资源/MySQL/Redis未迁移或清空。
+
+2026-10-25 S3播放/恢复实现
+home.wxss的feed-info显式使用#fffdf8，videoPlayer导入同一样式，避免依赖仅首页存在的feed-card继承。冷启动未登录的首页不调用原生tabBar更新，延后回调仍核对页面归属和凭据；没有全局屏蔽console。
+voice.js的HTTP下载共享pending，最多三次有界尝试，逐尝试只接纳一次终态；已有本地文件不重复下载。403/404清掉旧地址后只刷新一次元数据，成功恢复记录INFO，真正耗尽仍记录失败。后台业务和HTTP正文传输保持分离。
+pageRecovery只监听重新核验成功边沿，首页无列表时废弃旧请求并重读，菜单重读列表；隐藏/卸载解除订阅，不能自动重发写操作。菜单有加载与可点击错误提示，容器改为剩余高度布局；networkStatus明细浮层不撑高列表。recipeAssets优先服务端thumbnailUrl，兼容旧服务端用户方图也映射poster小图，原图字段仍保留。
+networkStatus四秒一次读取认证诊断，只在页面可见且当前身份有效时查询，使用代次及sessionMarker丢弃晚到响应。容量是配置值，速率是HTTP进程最近采样，明确不代表整台服务器总流量；业务往返和服务端两个阶段分别显示。
+
+2026-10-24 我的页面业务角色显示
+Account的userCategory仍只表示未核验／普通／VIP，Cook的account.role仍表示user／admin／super_admin，两者不混写。我的页新增accountTypeText，通过现有utils/userPresentation.accountType(account, identity)生成：只有资料UID与当前核验身份UID一致、当前身份有效，才显示管理员／超级管理员；否则沿用连接核验／未登录／普通／VIP状态文案。VIP等级仍独立显示，审核入口及服务端权限不变。
+页面在身份订阅回调及资料加载成功后都重算该字段，避免后来的普通／VIP状态刷新覆盖管理员文字；切账号、断线或未加载资料时不显示旧用户角色。没有在客户端按账号名字硬编码提权，也没有将role写入Account身份枚举。相关服务器备份核验与一次性mysql.data交付见common/CookServer开发／测试文档。
+
+2026-10-24 微信Wasm回调修复后的Cook接入复核
+范围：消费网关维护方已修复并交付的预编译回调SDK，不改NetPeer／Account／网关代码，不重编公共SDK或服务端。已核对生成绑定、现有驱动校验及包内字节；公开接口兼容，Cook业务调用不需改写。src/CookWx/network和common/CookWx/NetWork已是同批默认32位产物，Memory64仍独立存放，不覆盖默认小程序。
+Cook侧改动：新增selfcheck/wx-runtime.test.js，使用实际NetWxClient／AccountRuntime／cookGateway初始化以及真实编译SDK，在仅允许文件路径的受限宿主下验证双模块独立堆、Sender准备／反复释放、并发初始化及原始加载错误后的重试。gateway_v3_smoke.js按COOK_WASM_SDK_ROOT选择Peer，修复以前显式选择Memory64测试SDK时仍硬编码公共32位Peer的问题。wasm_wx_probe.js改用实际Cook初始化、统一NetSender入口和现有组装器，使用官方随包Node执行CLI；遥测不阻塞初始化，并由遥测或有界自动化读取结果，不再沿用已退役的NetInterface模块组合。
+实际结果：客户端自检277／277通过；Memory64加载／跨堆定向6／6通过。公共32位与真实Memory64两批真实TCP／TLS网关＋AccountServer＋CookServer各13／13通过，含登录渠道、密码登录、账号／业务并发、菜单／创作／排程／社交、手机替换和前台恢复后的权威身份刷新。两批均使用新建测试库、独占端口和测试账号；数据库测试子进程停止使用终止方式，不记为优雅退出。
+官方微信边界：官方CLI接受隔离项目，使用本次生产Cook初始化；60秒内没有WX阶段遥测，App.callFunction多次超时，未取得实际基础库版本或Sender成功日志。因此没有官方GUI／真机通过结论，不把受限Node通过当作微信通过。此次没有改微信设置、正式账号数据、C:\CookServerRes或服务端EXE；正式项目仍为src/CookWx，需在可正常运行的官方环境中重新编译验证登录页。
+证据：src/temp/CookWx/WasmCallbackAcceptance-20261024/acceptance.json、selfcheck.log、wx-runtime32.tap、wx-runtime64.tap、business32／result.json、business64／result.json及official32／result.json。网关维护方本轮结果单独保留在需求申请第七节，本段数字仅统计Cook本次实际执行。
+
+2026-10-24 S2完整整改（本节取代下文旧C5等待与A07阻塞结论）
+1. 三个scripts已删除：通用准备/发布工具移至src/NetWorkTest/scripts，Cook维护工具归CookServer源码目录，测试归CookServerTest源码目录。Account六处构建入口仅同步工具位置或内联原配置，没有修改Account业务/SQL。VS只编本应用，私有SDK不随VS生成改变，缺件提示先运行version。
+2. AccountRuntime绑定稳定的实际Sender；NetAccountClient提交时仍使用C++Account原操作和原uint64请求号，外层61000/61001由短时submission上下文提供。prepared先登记再post，响应拆出原Account证明交还C++，业务结果和账号证明不混用。并发不替换Sender，旧代次、取消及解包异常均擦除暂存证明；onPending回调异常取消本次请求，不静默遗留Promise。
+3. CookGatewayWire只从已核验Account回包填写产品号。CookApiService为每个执行实例生成不含token的grant；视频可见性先由AccountStore检查，语音grant通过固定父子ProcessWork控制信封传递。CookMediaTickets写私有、flush后原子发布的schema2记录；CookMediaLease实际注入HTTP宿主并在所有HTTP工作结束后销毁。文件只通过路径共享，媒体正文不走IPC或Wasm。
+4. 播放租约绑定UID/产品/会话代次、资源ID/版本、文件大小/修改标识、签发代次和截止；TTL受当前账号会话及必要VIP约束。HTTP每次接纳前核验，拒绝先于304/Range，原响应可完成。不保证旧租约的即时撤权；账号不可用不发新租约。refresh重签保留旧记录到原期限，容量及清理有上限。
+5. 小程序直接打开src/CookWx。version先NetPeer librely再Account only，并调用prepare_network.py同步SDK。默认32；64默认隔离到lib/Wasm64SDK，不能凭手机CPU自动启用。prepare_network.py只更新src/CookWx/network中的配套SDK，保留该目录手写宿主文件；不再向common/CookWx/NetWork输出，也不创建common/CookWx。测试整项目副本仅用prepare_network.py --project --output src/*/temp/...，不发common。
+6. 原生video保留地址截止和最后seek目标；地址有效则复用，已到期继续/拖动时重申请；普通报错不循环拉流。当前视频单一src、隐藏清源及异步代次保护保留。创作保存/提交、审核竞争与历史、菜单/钱包/社交、个性化时间、后台准备和真实灶台均已有实现，S2通过新版Account/网关新增组合回归，未发现需重做上述业务的接口缺口。
+7. 静态链接核实：当前tools/mysqlcpp/lib/x64/mysqlcppconnstatic64.lib实际含zlibVersion、compress2、inflate、deflate等符号；当前MysqlCpp.dll实际不导入libmysql.dll。它包含静态C++连接器与其zlib，直接把现有MysqlCpp静态合入EXE不能以“已有libmysql.dll”推断隔离安全。依最新网络4.25保持MysqlCpp.dll边界，网络依赖仍静态，发布补齐该DLL及配对符号。
+8. tools/ffmpeg当前提供匹配DLL及导入库，没有现成静态归档；现有转码依赖其H.264/AAC编码能力。FFmpeg动态边界沿用用户先前LGPL库使用动态库的要求和当前规范，不为去DLL换掉已有编码功能或把导入库当静态库。源码包仍在tools；本轮不重编FFmpeg或MysqlCpp第三方SDK。CookHttpServer没有数据库/FFmpeg DLL导入，视频压缩在业务后台Task，媒体读取在HTTP进程。
+9. 发布工具核对PE导入、产品PDB GUID/Age及压缩回读；三个EXE、HiRedis.dll、MysqlCpp.dll、原libmysql.dll及五个FFmpeg DLL统一common/CookServer。最新符号包验证成功后才移除旧包。第三方源码包不再复制至common，独立network-third-party.txt文本并入本开发文档，许可证不得因删除独立文件丢失。INI不改，数据库、Redis、外部CookServerRes不覆盖，用户只需启动CookServer1.0.exe。
+当前证据以测试文档S2批次为准；历史测试数字不累计为本次测试数量。
+
+2026-10-23旧Wasm工作流结束：用户明确结束“Wasm构建与CookWx接入”。2026-10-19至20的源码、可复用测试、已发布SDK、工具链及62库名单保留；旧流程目录、独占临时目录及经归属核实的测试报告/副本/自产素材已清理，其他流程的报告和共享缓存保留。历史结果仅证明当时版本，不代表后续网关整改已验收；微信GUI、手机、Linux及后续新网关联调仍须按各批实际情况核验。本次只收尾和切换流程，未编译、测试、重新发布或回滚产品。
+新流程为《新网关接入与媒体联调》，范围是CookWx、CookServer、CookHttpServer及对应测试；本轮C1已确认，后续C2至C4及C6至C7免口令，但用户明确只做到C5，等待Account后再继续；当前交接的是非Account接入部分。
+
+当前Wasm构建与SDK入口（2026-10-23）
+源码在src/CookWx，运行时宿主适配在network；小程序只直接携带生成的NetPeerAPI.js/NetPeer.wasm和AccountAPI.js/Account.wasm。NetPeer承担小程序单执行者网络门面，微信提供TCPSocket/强随机/单调时间/异步文件能力。TLS、握手、路由、心跳、请求/取消、恢复和文件协议仍由共享C++核心执行。NetWork是原生线程门面，不再作为小程序Wasm目标；旧自写NetSender.js/NetWorkRawHost.js不恢复。
+Account与NetPeer是两个独立堆，AccountRuntime按当前公开ABI复制有界消息参数并调用NetPeer提供的消息接口，不跨堆传指针或free。Account本身的内部消息实现以后若调整，依维护方配套SDK核对，不在本轮重写Account。只改调用者接线和必要边界，AccountServer独立授权/委托仍缺失。
+统一入口：执行src/CookWx/version_release.sh或version_debug.sh，准备Account和NetPeer的对应dll Wasm及before声明的静态闭包；WASM_BIT仅32或64，默认32。JS为include/<库名>/<库名>API.js，模块为SDK/lib/<库名>.wasm或Debug d.wasm；底层静态闭包由before/preparedInputs维护，不把每个.a变成独立运行模块，不新增构建驱动脚本。
+公共根SDK当前为32位Release；Memory64配套在lib/Wasm64SDK。为同时保留两ABI，构建64位时用CLOUD_REBUILD_SDK_ROOT指定独立SDK根；组装时同样显式传--sdk-root，不能把32位JS与64位Wasm混用。已有SDK可直接消费，不因本轮应用适配覆盖仍在开发的Account公共产物。
+组装32位：python src/CookWx/prepare_network.py --configuration release --bits 32 --output <独占项目目录>
+组装64位：python src/CookWx/prepare_network.py --configuration release --bits 64 --sdk-root lib/Wasm64SDK --output <独占项目目录>
+可显式传--address和--port选择本轮隔离网关；默认正式配置不改。组装先校验两个生成SDK的哈希/ABI/配置及构建锁，在临时目录整批完成后原子替换。Windows目录提交只对5/32/33错误做最多6次有界尝试；永久拒绝、其他异常或SDK混配仍失败并保留/恢复旧目标，不散拷文件假成功。本机观察到并发组装时目录rename偶发WinError5，具体占用来源未知，不能断言由杀毒程序导致。
+工具链仍使用用户安装的Python3.13.2、Emscripten3.1.74和Node24；路径/SDK身份规则以工程及网络规范为准。本轮未重新开发工具链、公共库或Account模块，也未执行Linux或微信Memory64实机。
+
+本轮接入实现与C5状态
+NetWxClient按SDK的post数值接纳契约操作，非0结果不假成功。请求在提交前登记原uint64 ID及产品/类型/连接代次，回调只消费匹配关联；旧代次或旧连接结果不成功覆盖当前请求，目标不符明确失败并关闭当前连接，取消/背压不重放。最终实际门面的metadata.m_generation由NetSenderDispatch保持原关联，已对照源码核实。
+CookServer保持原有网络Task、调度及有界工作组；connectManaged后首次poll前显式禁用含账号证明的Cook封包压缩，不将秘密与可控文本加入公开压缩白名单。CookVideoHttp启动日志补authorization=unavailable/available，监听就绪不能被解释成具备媒体授权。
+两个服务的VS依赖检查显式启用，三个工程均检查Cook头文件，缺SDK先提示version；不在VS自动编库。CMake去除业务目标对媒体目标的生成依赖，默认all仍包含两个可执行目标。既有Test工程和共享属性不另造一份；本轮未新增.props。
+CookWxTest的wasmProject为每个进程生命周期分配唯一目录，只有组装成功才发布缓存；失败不缓存不存在路径，不按复用PID覆盖旧项目。测试夹具和真实网关联调分开，新增不启动AccountServer的真实transport入口及HTTP授权缺失模式；具体编号/结果见测试文档。
+C1已确认，C2至C4及C6至C7免口令，用户明确先做到C5等待Account。本轮候选在src/temp/CookGatewayIntegration-20261023/bin和trial/project、trial/project64；C5说明及verification.json登记精确身份。common正式程序/小程序项目未替换，仅维护正式文档。现有账号、VIP、真实媒体授权及手机/公网体验均未因此变成通过。
+
+既有实现说明（业务及原生服务构建继续适用；旧Wasm路径、源码预览和发布位置由上述入口替代）
+CookWx统一网关接入开发文档
+标准VS构建入口（2026-10-19）
+Windows执行src/CookServer/version_release.sh后，打开src/CookServer/CookServer.sln选择Release|x64；Debug执行version_debug.sh后选择Debug|x64。两个工程可分别右键生成，亦可生成解决方案。Windows version仅准备两目标共用的私有静态SDK，不编译产品、不覆盖其他产品的动态SDK；默认lib/StandaloneNetwork/x64/<配置>。CookServerTest的两个version入口转调对应CookServer脚本，使用同一依赖目录。Windows入口可显式传x64或Win32，默认x64；本轮实际验证x64，非Windows保留原CloudRebuild分支且未实编。
+构建边界：三个vcxproj在导入网关应用配置前直接设置StandaloneAutoPrepareDependencies=false，禁止PrepareStandaloneNetwork在VS生成或重新生成时启动Python编译库。缺少SDK、核心库、Cook专用库或运行DLL时直接报错并提示先运行对应version；五个FFmpeg导入库和DLL由version从通用第三方SDK准备；按用户要求不保留、检查或复制FFmpeg PDB，VS只复制运行DLL到产品输出目录。依赖源码变更后必须重新运行version，VS重新生成只刷新产品自身，不能代替依赖准备。
+工程边界：删除CookServer对CookHttpServer的ProjectReference，分别右键生成时只生成选中的应用，不连带生成另一个EXE；生成解决方案则生成其中选中的两个应用。启动和发布前需要两个同版本EXE均已构建。未新增属性文件、生成前脚本或其他自动依赖入口。
+version与VS采用同一build_standalone_gateway.py和同一SDK目录；CookServer、CookHttpServer及CookServerTest的vcxproj均导入该SDK生成的standalone.props，因此普通VS构建也有完整头文件/库路径、静态宏和软件编码库配置。构建脚本的头文件复制兼容本机Python3.6，不需要指向其他任务temp中的Python。COOK_PYTHON仅为显式选择解释器的可选环境变量；本机验证未设置。发布审计工具仍按其工具要求执行，第三方源码重建使用源码包内的上游构建入口和匹配参数，不能把Windows版本脚本当Linux构建入口。
+Release保持/MT；Debug的私有SDK和应用统一/MDd，与现有hiredis Debug库一致，并排除混入的其他CRT默认库；没有忽略RuntimeLibrary不匹配或使用/FORCE。Debug仅供已安装VS开发环境使用，不随common部署。媒体Release PDB名称改用$(TargetName).pdb，不重复追加1.0。
+实际验收是MSBuild12默认工程/解决方案目标，与VS右键生成使用同一工程配置；仅传Configuration和Platform，没有StandaloneBuildRoot、ForceImportBeforeCppTargets、私人头文件路径或DependenciesReady参数。不是声称已用GUI点击VS按钮。常规构建目录内的SDK依赖可供后续IDE增量构建，测试报告和隔离数据库另行清理。
+
+源码目录归并与开发配置（2026-10-19）
+规则：媒体入口、HTTP网络任务、语音和共用控制源码共22个.h/.cpp全部归src/CookServer/CookServer，与两个vcxproj及filters同目录；src/CookHttpServer不再保留。旧目录的重复VSCode模板、VS用户数据库和单独version入口随目录删除，父工程version统一准备两个目标所需的私有静态依赖。产品仍为两个可执行进程，共同发布common/CookServer，生命周期和网络协议不变。
+规则：CMakeLists.txt直接维护两个目标。业务AUX_SOURCE_DIRECTORY排除CookHttpServer.cpp和三个媒体网络cpp，其余共用实现由同一份源码编译；媒体目标显式登记15个cpp。原媒体CMakeLists和CookMediaSources.cmake已折叠到该文件，不再引用删除目录。
+开发文件说明：scripts不是运行时依赖。build_standalone_gateway.py准备私有依赖及产品，publish_gateway.py检查导入/PDB/符号后发布。原build_video_codec.py及tools/CookVideoCodec目录已移除。tools/ffmpeg、tools/openh264、tools/mbedtls各只保留include、lib、LICENSE和一个源码压缩包，不保留自写build/prepare脚本、README和构建记录。必要的SDK配置头随include；FFmpeg不保留PDB，其他模块的符号仍按其既有约定处理；源码包内保留对应实际源码、修改和编译参数，不夹带已删除的自写脚本。应用既有version、依赖准备和发布入口仍归src。
+开发文件说明：CookServerVersion.props与CookVideoCodec.props均已删除。两个服务VS工程的Release目标名仍固定1.0。CookServer/CookServerTest只链接FFmpeg共享库，OpenH264 BSD静态库由FFmpeg的avcodec DLL内部链接；应用不直接链接OpenH264，不再使用六个静态FFmpeg库清单或CheckCookVideoCodec。FFmpegCpp的FFMPEGCPP_WINDOWS_ANSI_PATH单独保留Windows服务路径转换，库类型不再与该行为绑定。
+第三方网络依赖：tools/mbedtls的lib默认MT、lib/MD为MD，static32/static64区分位数，Debug追加d。NetInterfaceMbedTls/NetInterfaceProto包装工程已删除，before直接复制原始vendor库，项目自己的ProtoMessage、Variant沿各自既有工程编译；NetInterfaceMbedConfig.h转到同一mbedtls_sdk_config.h，TLS1.2、AEAD、证书校验和熵源规则不变。Windows version直接使用已准备的include/lib，不解压和重新编译第三方C源码；Wasm/CMake直接引用对应目标的预编译SDK，不在NetInterface内解包上游源；Mbed TLS统一源码材料为mbedtls-3.6.7-source.tar.xz，含Windows与Wasm配置，接入规则见网络通信开发规范第九节。
+
+系统语音与统一构建（2026-10-19，当前实现）
+规则：男声改用Windows系统简体中文Kangkang，女声继续使用Windows SAPI。全部产品C++源码使用VS2013 v120，不再启动CookOfflineVoice，不再要求MSVC2022、神经模型或voice-runtime。SAPI和OneCore只读枚举，male必须匹配男性、Kangkang和语言0804；不安装声音包、不修改注册表、不用女声冒充男声。服务器镜像是否安装并能使用Kangkang必须以实际运行账户检查，本开发机可用不能证明Windows Server2012 R2可用。
+规则：POST /api/voice/capabilities经原网关鉴权和语音控制Task返回femaleAvailable、maleAvailable、maleVoice及失败原因。可用性表示SAPI令牌可选择，真实合成仍可能另报错误；无男声时tts/prepare立即VOICE_UNAVAILABLE，不入合成队列、不生成替代音频。小程序每次打开计划/声音页核验，无男声时禁用选择并明确通知已有男声偏好改为女声；网络失败保留偏好、标为状态获取失败，不能据此假称服务器无男声。页面隐藏/重入用代次拒绝旧回复。
+规则：male音频缓存使用sapi-kangkang-v3命名空间，避免复用旧模型男声；女声保留sapi-selector-v2以复用原有缓存。旧外部资源中的历史WAV不在升级时批量删除，用户资源和数据库不变。语音正文由HTTP进程生成到共享外部资源目录，并直接通过HTTP发送，进程间仍只传文字、路径、键和状态。
+规则：src/CookServer/CookServer.sln为统一VS入口，包含CookServer和CookHttpServer两个不同GUID的工程；CookHttpServer.vcxproj及.filters现与CookServer.vcxproj同在src/CookServer/CookServer。媒体及共用源码全部在src/CookServer/CookServer，VS两个工程显式引用同一份文件；原src/CookHttpServer目录及独立解决方案已删除。每个工程有独立中间目录，不能把两个工程的.obj/PDB写到同一目录。VS的Release目标名分别固定为CookServer1.0与CookHttpServer1.0；version.txt继续供CMake和发布工具读取，目前同为1.0，后续升级须同步修改。
+规则：src/CookServer/CookServer/CMakeLists.txt直接定义业务和CookHttpServer两个目标，两目标默认同时构建；业务源清单排除HTTP入口和HTTP网络实现，不把两个main编进同一可执行程序。静态构建脚本已使用新的媒体vcxproj位置。CMake目标和源路径本轮自查；实际构建验证为Windows x64 Release/v120统一sln，未运行Linux/CMake编译。
+规则：保留双进程。媒体正文直接读取同一文件，不跨ProcessWork传视频/音频字节；一次共享源编译两次不表示运行时媒体处理两次。额外成本主要是常驻内存、控制消息及调度；二者仍共享机器CPU、磁盘和4Mbps出口，分进程不扩充公网带宽。
+证据与限制：本机同一视频、关闭转码、8并发32个1MiB随机Range且逐字节比对：旧同进程诊断HTTP约535.8MiB/s，独立媒体HTTP约66.9MiB/s；首响应中位9.34/5.93ms，30次缓存语音请求中位0.81/1.47ms。两种HTTP引擎不同且系统文件缓存已热，这不是纯进程切换基准，也不代表所有吞吐相等；当前4Mbps约0.5MB/s远低于两者，未见拆分导致明显用户场景损失。大带宽/更多并发需重新压测，不把本机结果当手机验收。
+CDN边界：单/双进程均可作HTTP源站，拆分本身不决定CDN接入难度。当前能力URL含随机路径且仅源站校验到期，不能直接长时间共享缓存：未来需稳定内容版本地址、边缘鉴权及缓存键规则，否则命中率低或缓存命中绕过源站到期。当前未部署CDN，跨机器还需资源共享及服务寻址，不能直接搬走HTTP进程。
+
+2026-10-18 创作草稿、两段时长、物理灶台与连接恢复
+1. AccountStoreCreationSubmission的publish=false只存m_creationDrafts；内容差量为空时保留原版本。decorateCreationNoLock比较最新不可变提交，派生canSubmit，客户端不自行判定审核权限。POST /api/recipes/creation/save保存已有菜，/api/recipes/custom/save创建私有草稿，/api/recipes/creation/submit按作者+currentRevisionId原子提交保存内容。保存不改审核队列，真正提交才创建差量历史及扣额度；历史恢复不能用已修改的草稿代替提交快照。CookRecipeDelta回放后从active重新生成taskMode，兼容旧差量未包含冗余性质标签的情况，防止后台改前台后重启无法载入。
+2. CookStepSettingsCodec统一preparationSeconds、stoveStarts、stoveEnds的JSON校验、存储、个性化覆盖与输出，拒绝非整数、重复和越界编号。旧resource=stove兼容灶台1单步占用；旧后台步骤默认准备5秒。新设置也加入历史差量字段，审核页展示新旧准备用时和灶台差异。正文和语音分别规范为UTF-8后拼接，避免中文说明和本地代码页标点混合导致乱码。
+3. CookScheduleSteps按每菜数组顺序建立完整依赖链，后台拆sourceTaskId对应的prepare和wait，普通步骤为action。最多4096原始/8192派生阶段。CookScheduleResources用单一前台时隙、物理灶台持有者及安全性检查安排任务，可保守减少并行以避免交叉持有死锁；不自动分配或改写灶台编号。后一使用节点记录上一释放阶段为依赖，planRuntime在加时、提前完成和跳过时复用依赖修复，不能只保证静态预览正确。计划完整/精简响应均带stoveCount、schedulingVersion=2、phase及sourceTaskId。
+4. 个性化用stepSettingsOverrides按原步骤保存准备/灶台覆盖，作者删除步骤时同步清理引用。实际用时同步沿原有有界durationOverrides封包：准备项用sourceTaskId+~prepare标记，服务端识别后写原步骤准备覆盖，不新建作者步骤；等待写原步骤正常时长。准备同步至少5秒，保持灶台设置。step-settings组件共用准备时间及灶台复选，复选区默认折叠，避免长菜谱同时创建大量原生checkbox；计划数量变化核对请求代次和数量，失效结果不应用。
+5. cookVoiceText按UTF-8字节和字符双上限拆操作说明，每段最多350个Unicode字符、400个UTF-16码元且1200字节，低于语音提供方450码元及服务端2048字节边界。prepare播完整操作，wait不重复；自动休息播报等待当前完整操作结束，停止、卸载后取消旧队列，旧提醒不得越过新步骤发声。
+6. CookConnectionRecovery只协调宿主生命周期，复用网关原有认证心跳与内层恢复，不复制协议。原App网络状态仅处理断网、未处理网络恢复；底层恢复30秒用尽后空闲页也缺外层恢复，现补齐foreground/networkAvailable触发和有界退避。恢复成功仍走Account REFRESH；已接受写操作不重发。真实断开原因用有界诊断记录；本机故障注入通过不等于已证明所有手机断线均为同一原因。
+
+视频与列表加载（2026-10-18，当前路径）
+规则：cachedVideoPlayer使用原生video和/api/videos/playback，ready=false时按3至10秒退避轮询，最长等待22分钟；失败停止自动重试，只有当前组件/视频/页面有效才应用响应。处理等待不设置src，不能播放临时文件；隐藏/切换释放src以停止后台视频下载，显式暂停保留已有src。
+规则：videoProcessing负责上传后的状态等待，videoUpload把上传完成的videoId与账号/本地文件绑定在有界内存表中。状态查询失败后重试同一文件直接等待已上传ID，不重新发分块；图片原流程不变。发布和创作编辑区分“上传中”和“上传完成，正在准备视频”。等待表不代替长期投稿保存，不声称重启小程序后仍保存未完成的本地发布草稿。
+规则：mine初始只取当前分区，每页9条，切换按分区记录已加载状态，迟到结果归原分区；账户应答独立更新顶部。gateway-image使用IntersectionObserver推迟网关文件下载，服务端thumbnailUrl提供240×426范围JPEG。gatewayMediaCache以用户ID和epoch隔离；短断线保留已完成文件，退出/换用户清除，旧完成不能写入新缓存。debugLog只首次同步读取，后续内存最多500条、详情最多4096字节，每秒异步合并保存；App隐藏时尝试flush。
+规则：CookGatewayClient区分未登录、恢复核验和在线身份，恢复期间仍是invalid类别，保留凭据仅供在线重验；不能把缓存身份当作权限。诊断记录连接错误码和原因，不记录密码/令牌或业务正文。账号服务实现未改；本轮不声称已复现并根治用户手机上的所有断线原因。
+检查：服务端接口、编码配置、资源路径和可重现构建以common/CookServer/开发文档.txt当前节为准。以下自管分片和自绘渲染为历史记录，当前播放器不调用这些模块。
+
+有限CTask与音视频进程（2026-10-16）
+1. 网络回调仅接纳有界参数副本，不在回调中处理数据库、FFmpeg、TTS或等待结果。CookGatewayEventTask把帧/来源和接收时刻复制到有限Task，网络推进自身也按同优先级有限重投，保留原单调deadline。所有NetSenderService的poll/send/close仍由同一个网络执行者负责。
+2. CookGatewayDispatcher只分类和PostTask。每条业务请求一个CookGatewayWorker有限CTask，默认普通业务4线程、语音等待2线程、媒体/排程计算2线程；全部由CTaskThreadManager创建，数量由[Gateway] BusinessThreads/VoiceThreads/MediaThreads配置，范围分别1至16、1至8、1至8。管理器不自动分配线程；普通业务按认证UID亲和，保留同账户已接纳操作的顺序，慢语音和媒体不占普通业务执行者。
+3. CookApiSharedState拥有唯一AccountStore、上传表和封面缓存；CookApiService每次handle/handleGateway建立轻量执行对象，身份、文件预检路径和取消标记仅属于本请求。删除服务级m_dispatchMutex；账户交易、审核决定等依旧由仓库内部锁保证原子性，不能把并行理解为允许两个相反审核都成功。封面缓存容器短锁与按视频ID分条的媒体输出锁分开，避免同一个兼容MP4片段被并行覆盖。
+4. 请求表/业务工作保持32根和4MiB正文预算；回调副本按根/文件流保序，最多32帧/4MiB，慢文件不阻塞别的根。结果返回原网络执行者，再按物理连接代次、服务代次、原请求号和deadline判断；取消、旧代和迟到回应不能复活。输入、已投递工作和输出分别持有引用，关闭先停止接纳并置取消，等待调度者、有限工作及异步文件收敛，最后注销各threadId和ProcessWork。
+5. CookVoiceProcessManager是Cook专用进程控制，不是新的公网业务入口。CookServer先按原网关认证请求，再通过NetSenderIpc的有界trySend/flushNotifications向HTTP子进程发送文字、音色、路由和请求号；不使用可能无期限等待的旧ProcessWork::send/post，不把音频base64放入IPC。接收仍由原ProcessWork承担，父进程网关宿主只初始化一次接收器；兼容HTTP宿主显式拥有自己的接收器。每个控制包最多128KiB，最多32在途请求，固定PID与本次强随机启动通道匹配，回调只复制并PostTask。
+6. HTTP子进程内的控制逻辑Task、语音执行Task、回复发送Task、HTTP网络Task及磁盘块Task分离。Voice.ControlThreads默认4、范围1至8；原Voice.WorkerThreadCount控制预生成语音工作组。真实合成和缓存文件首次写入都在HTTP进程；CookServer只收到状态、audioKey、字节数及有限期HTTP地址。两个进程共享CookServerRes的同一磁盘文件，不进行媒体正文IPC或额外文件复制。女声缓存继续复用；男声现使用系统Kangkang，不能复用旧模型声音缓存。
+7. HTTP除/video/<64字符十六进制能力>.mp4外，增加/audio/<能力>.wav或.mp3；音频和视频能力不能互换后缀，描述MIME必须匹配。能力指向已完成的根内普通文件，支持GET、HEAD、单Range、ETag，不暴露生成语音的HTTP业务接口。音频能力签发失败明确返回VOICE_HTTP_UNAVAILABLE，不能返回无法访问的假地址。显式禁用VideoHttp的旧HTTP诊断模式才保留旧语音文件路由。
+8. CookVideoHttpNetworkTask独占HTTP监听、回调、poll和send。回调只复制有界事件并设置接收背压；协议处理在回调外完成。每个请求/32KiB文件块一个有限CookVideoHttpWorker，固定磁盘组执行，写完成才派下一个块；取消连接的文件由工作Task关闭。正常回收停止接收后等待有限块真实结束，不再在析构中分配新清理任务。父进程正常或异常退出都会回收HTTP进程；不再启动外部男声进程。
+9. voice.js对HTTP音频地址使用微信downloadFile，控制请求继续走网关；已准备好的HTTP地址不再重复voice/fetch。下载按文字/音色合并在途请求，本地文件可用时直接复用；失败不计为缓存成功，重试使用原地址。初始必需语音仍在进入计时页之前准备，后续后台预取；这不等于把尚未合成的语音提前报成可播放。DOWNLOAD_OK记录transport、audioBytes和costMs；服务端分别记录合成/cacheHit/锁等待、控制IPC元数据长度和总等待。
+10. 系统声音冷合成的耗时必须与文件传输分开说明，不能用HTTP测试假称消除合成成本。手机公网、微信正式版、听感及弱网仍由对应设备验收。本轮不改AccountServer或Account接口；若以后出现其能力缺口，应另写需求申请。
+
+当前实现：2026-10-16 有限CTask并发与HTTP音视频进程
+1. 本次用户明确授权视频播放走独立HTTP进程，覆盖历史“所有视频也必须走网关”和3/1/5/2秒片段交接方案；业务、封面、头像和上传仍走原网关；语音控制经网关认证，合成和音频下载由HTTP进程承担。
+2. cachedVideoPlayer保留页面play/pause/seek/currentPosition及事件接口，内部仅一个官方video节点。经网关GET /api/videos/playback?videoId=...核验可见性并取得有限期地址；原生video直接读取HTTP，JS不再接收、校验、保存或切换视频片段。
+3. CookVideoHttp负责子进程、随机播放能力及有限期同版本URL复用；CookVideoHttpServer使用公开LibuvChannel API，TCP执行者不读文件，固定4个磁盘执行者按连接执行有限32KiB块CTask。默认64连接、8192字节请求头、15秒无进展超时，最多4096个有限期地址；不整文件分配内存。GET无Range为完整200，单Range为206，非法/越界为416，HEAD无响应体，支持ETag条件读取。
+4. HTTP进程为单独链接生成的CookHttpServer1.0.exe，由CookServer1.0.exe传入私有媒体通道参数启动，不加载数据库业务或注册网关。CookServer不再接受媒体子进程启动分支。Windows父进程持有KILL_ON_JOB_CLOSE的Job，创建时暂停、加入Job后才运行；正常退出有停止文件及等待，父进程崩溃/强杀时由内核结束子进程。子进程额外持有父进程存活句柄。控制台COOK_VIDEO_HTTP_READY记录实际子PID、端口和image=CookHttpServer1.0.exe。
+5. HTTP只接受/video/随机64字符十六进制能力名.mp4，以及同样受能力保护的/audio/音频地址，描述文件在资源根data/video-http下，不能把请求当作文件路径。能力默认7200秒；先由AccountStore按当前用户审核/作者权限核验，私人版本按用户隔离。公开版本复用URL。过期、猜测、目录穿越和根外资源拒绝；业务或数据库文件无HTTP入口。正常关闭删除本次描述，不删视频。
+6. Config的[VideoHttp]：Enabled=true，ListenHost=0.0.0.0，Port=5208，PublicBaseUrl留空时按Server.PublicIp及该端口生成HTTP地址；DiskWorkers=4，MaxConnections=64，TicketSeconds=7200，IdleMilliseconds=15000。只需替换程序并保留原INI/数据库/CookServerRes，旧INI没有该节仍采用默认值；对外直接HTTP访问还需放行5208端口。进程不能绑定监听地址/端口时CookServer明确启动失败，不静默恢复分片方案。
+7. 当前没有HTTPS域名/证书。正式小程序部署时应配可信HTTPS视频域名、微信平台合法域名，并把该域名填PublicBaseUrl；由现有站点/反向代理把/video/和/audio/转发到本机HTTP监听端口，保留Range/If-Range/If-None-Match和206/416，关闭代理整文件缓冲，不压缩/转码MP4。这里未安装或伪造证书，也未验证正式上传版的公网播放。HTTP本机测试不能代替该步骤。
+8. CookGatewayClient不再把ACCOUNT_INVALID协议异常直接当作令牌被撤销：在线身份失效但保留SDK可重新核验的凭据；只有权威UNAUTHORIZED或会话替换才清除登录。已经通过SDK核验的业务401不注销账号；网关写操作超时不自动重放，避免重复扣款、重复提交和消耗审核次数。断线仍立即撤销在线身份，新的成功证明才恢复，禁止伪造普通/VIP状态。开发工具和手机登录同一账号共占手机名额，互相替换仍是统一账号规则。
+9. common/CookServerTest已合并进common/CookServer。以后build_standalone_gateway.py --scope cook默认同时构建CookServer与CookServerTest；publish_gateway.py --products CookServer同时核验、发布两者并压缩匹配PDB。INI、资源和数据库不由发布脚本覆盖。测试报告仍只放src/CookWxTest临时/报告目录，归档摘要后可删除，不交付到common。
+10. 可重复测试：src/CookServerTest/CookServerTest/video_http_test.js为独立子进程/真实HTTP边界与并发测试；src/CookWxTest/scripts/gateway_v3_smoke.js --http-video使用真实隔离MySQL/Redis、CookServerTest程序及生产Wasm/Account/TCP；--video另测官方微信原生HTTP播放与定位。历史分段缓存GUI用例27至33不再作为当前原生HTTP播放器验收依据。真机公网、长时弱网、音画同步仍需手机验收。
+以下保留既有模块说明和历史实现记录；与当前节冲突的分片播放/发布目录约定已被替换。
+
+版本：3.8
+更新日期：2026-10-19
+
+一、接入入口
+确认：本轮仅本地接入，线上部署另行安排。
+规则：utils/config.js默认NETWORK_TRANSPORT=gateway；源码network/connectionConfig.js维护公开路由默认值；assemble.py在交付副本中填入SDK身份，包含protocol3、网关数值IP/端口、产品/服务100及Wasm哈希；固定CA公证书在Wasm核心，不附CA文件，不含私钥或服务秘密。宿主手写适配维护在src/CookWx/network；公开常量从include取得，common副本由组装产生，不维护另一份手写实现。
+步骤：按common/CookServer/开发文档.txt部署节启动独立本地服务，打开src/CookWx，启用本地调试所需开发工具设置后重新编译。Wasm依赖通过当前version/CloudRebuild入口准备，再按当前组装入口生成小程序项目；不再调用Account旧的独立编译脚本。
+检查：业务入口保持NetServerManager；只有官方video媒体源使用独立HTTP进程，不连接旧Cook业务HTTP端口。
+
+二、账户与业务
+会员页面pages/vip由我的页openVip进入；utils/accountVip按账号实例和修订管理一个内存订单意图，所有账号协议和凭据仍归独立Account模块。api仅薄转发现有40005至40010能力；创建失败保留同一强随机幂等键，显式操作一次发送一次，不后台重放写入。答题确认后另查身份，查询失败保留已完成订单供核实。页面用可见代次和用户归属拒绝旧回报，隐藏擦除答案，恢复先等旧操作收敛再刷新。
+身份应用增加AUTHENTICATED校验，vipRemainingSeconds由服务端UTC、完整请求往返和单调时钟得出，不能依赖手机墙钟延长会员。有效VIP按秒更新，过期将展示等级归零，普通身份不逐秒空刷新。退出同步重置订单；暂时失去在线证明但仍有内存凭据时，显式刷新先重新查询Account，不能自行提升身份。accountErrors统一登录和会员的错误提示，数据库失败与手机本地存储空间不足分开。
+规则：cookGatewayClient持有共享NetAccountClient和NetWxClient。登录/注册使用Account命令40000-40019（40017为事件），经Cook和内部Account子请求返回；signIn成功后查原Cook资料。库中令牌仅留Wasm内存，页面token仅为非秘密UID:generation归属标记，不保存到storage，不能代替服务端凭据。
+客户端和登录/我的页面初始为非法用户。Account SDK应用本次响应后才publish普通/VIP状态；完整往返延迟计入服务器时间上界，定时器不会把排队时间延长为额外VIP。onHide断开并取消文件，onShow用内存凭据重新核验；冷启动清除旧Cook缓存后重新登录。会话替换事件先让SDK校验并清除身份，再在微任务中关闭当前网络，避免回调中销毁自身。
+普通业务由api.js保留原请求队列、优先级、重试和失效处理，cookGateway.request提供wx.request回调形状。61000业务载荷与Account QUERY_STATE使用相同预留请求号；服务响应携带51006证明，适配器交共享SDK处理后才返回业务结果。客户端伪造userId或VIP字段不会改变服务认证结果。
+请求和REFRESH的回报同时核对Cook客户端、Account对象及低/高32位连接代次；NetWxServiceClient协调器对象在自动重连时仍然复用，不能只比较它的对象地址。旧成功不应用身份，旧失败不清除新身份，返回COOK_GATEWAY_STALE。主动取消、普通RPC超时或忙不撤销已经验证且仍未到期的在线身份；真实断线和到期仍立即失效，当前代Account明确拒绝仍清除凭据；协议无效撤销在线证明但保留SDK可重新核验的凭据，时钟错误/VIP_REQUIRED撤销在线状态。原Account SDK的鉴权、令牌及请求修订逻辑保持原样。
+canRestoreSession只检查当前应用内是否还保留可用于在线核验的凭据，不等同hasSession，不授予离线普通/VIP身份。onHide断开后，onShow据此进入新的TLS及Account核验；临时失败保留再次在线核验的机会，真实认证失效回登录，冷启动不凭持久缓存恢复。该入口不再以“已经在线”为恢复前提。
+
+三、媒体宿主
+规则：cookGatewayFiles最多2项运行、32项等待。逻辑URI为/api/...或cook://gateway/api/...，不能把外部URL和服务端路径当作文件资源。61001预检保留段实际起点等业务头；60001/60002使用共享Wasm构造文件控制，NetWxFileFlow驱动DATA、ACK、摘要、流控和终态。OPEN响应后的首块DATA可能同轮到达，安装流之前给予背压，不能直接丢弃未知首块。
+CookGatewayFileIo使用真实微信异步文件API。默认按偏移write并检查bytesWritten，通过独立路径readFile读回当前块后确认；最终关闭、核对全长及共享摘要，rename完成后才成功。缺少范围路径读取时保留close/reopen/fstat/read兼容分支。此能力不等于OS fsync，没有跨小程序重启或断电恢复承诺。取消需等在途操作及句柄收敛，再删除本任务独占拥有的临时文件。
+cookGateway.downloadFile提供abort、onHeadersReceived和onProgressUpdate回调；videoSegmentDownload、voice、privateMediaCache使用它。videoUpload保留原start/complete流程，文件数据使用60001和增量Wasm摘要，不再逐块POST JSON。缓存和解码器继续使用本地文件，不直接播放cook://地址。
+gateway-image负责把逻辑图片地址转换成真正本地文件，并保留load/error及原图mode等使用方式。gatewayMediaCache按当前在线会话隔离，最多64项、32MiB，失去身份时清除自己拥有的图片缓存。recipeAssets将相对资源地址转换成网关逻辑地址；原生图片组件不会绕过网关自行发HTTP。
+
+四、v3发现、恢复与构建
+规则：createWxClient由NetWxServiceClient负责每代创建新的低层NetWxClient；wx.TCPSocket只送字节，端到端TLS终点在真实业务服务公共库。网关平等服务发现、备用节点缓存、重连有界退避；socket关闭立即非法，新的ready只用Wasm核心中的内存令牌发REFRESH重新查询账户，不重放业务请求或旧文件流。
+默认最终connectionConfig为175.24.198.162:5203、protocol3、product/serviceId100。测试脚本只改隔离项目副本，不把正式地址留为127。微信及App共用手机名额，开发工具的新设备登录同样会替换旧手机会话。
+当前共享C++库从公共SDK使用，调用者宿主在src/CookWx/network；完整构建步骤以本文当前入口为准：
+sh -e src/CookWx/version_release.sh
+不把libuv、ProcessWork、AccountServer/SQLite编进Wasm。Account客户端独立编译成Account.wasm，通过NetInterface消息C ABI与requestWithBuilder使用网络；两个模块独立内存，不把网络实现或Qt放入Account。
+检查：network目录产物及所有桥接JS同批更新；--protocol=3不能附旧--ca配置；缺WXWebAssembly/强随机/TCP能力明确报错，不明文回退。
+
+五、网关答复的代码复核及使用边界（2026-10-16）
+1. 实例路由：NetGatewayNode::open按就绪状态、活跃通道、容量与权重选择；instance/boot固定本次通道，不提供业务亲和凭据或单写者租约。Cook当前只能登记一个可写实例；本机文件、上传检查点和业务锁不因网关发现而共享。增加网关节点不等于当前Cook写服务可直接多开。
+2. 视频附加信息：CookGatewayWire::response保留HEADERS，CookGatewayClient从同次61001回报读取时间头；PROOF是Account响应证明，不是媒体版本或文件摘要证明。60002授权的transfer/token/hash来自NFI2，不能将旧头仅按videoId任意配给新流。当前下载任务在断开时cancelAll，FileFlow固定创建它的低层TLS；视频发布生成新资源路径，切片URI包含时间区间。以后若允许原资源标识对应的内容被覆盖，须先在业务中提供不可变版本绑定，不能借Account证明代替。
+3. 取消与隔离：NetSenderServiceManaged::push移除未被业务接纳的排队取消项；NetWxFileFlow在最终flush/close后再次检查取消。wait只证明本地流和宿主I/O收敛，不证明各跳密文排空。NetGatewayNode的路由暂存和5秒无进展关闭只隔离相关通道；不承诺同TLS内取消一个文件即可撤回已排入的旧密文。批量文件宿主复测使用与CookWx逐文件哈希相同的共享JS。
+4. 多连接：createWxClient可创建独立对象，NetWxServiceClient::start为各对象调用createAttempt，微信工厂各自创建TCPSocket；当前没有公开的单物理TCP多通道门面。不同对象有独立信用和TLS，也会重新选择实例；不能据此假设它们共享同一媒体目录。本轮不为性能擅自增加认证连接。
+5. 文件期限：NetEndpointRouter::bindFileReply把OPEN结果独立绑定到连接和流，正常RPC结束不撤销文件；最大路由期限30分钟。CookGatewayFiles::start实际签发最多10分钟，客户端上传总等待也为10分钟。没有活动流就地renew；Cook的QUERY只查询本进程记录，断开后没有持久恢复检查点。答复解释了当前限制，不代表弱网大上传的无损续传已经交付；这是Cook后续授权/存储工作，不再要求网关代写业务后端。
+6. 事件与内部调用：NetSenderServiceManaged::send在普通单目标不属于m_roots时返回NI_NOT_FOUND；NI_OK只表示本地接纳。没有跨Cook实例消息总线。NetEndpointRouter::dispatch将合法子请求送内部0，NetInterfaceRequests拒绝子请求再生第三层；不支持任意非0服务图。现有私信/审核轮询保留，不把未来推送或独立媒体服务列为已实现。
+7. 维护与地址：NetSenderService的capacity/weight只在connectManaged时设置，未提供公开排空/动态更新方法；NetGatewayNodeMesh使用同一公布地址构造节点候选，没有仅内网节点角色。升级会中断旧通道，纯内网节点不能当作当前手机可达候选。第三方HTTPS接入边界按网络规范由受控适配器承担；当前公共网络入口不是通用HTTP代理。
+8. 窗口与容量已复核（2026-10-16）：NetInterfaceCredit::configure支持64KiB至1MiB、16KiB对齐，NI_GATEWAY_WINDOW在OPEN中协商，节点按客户端请求和服务能力取较小值；CookWx默认提出1MiB，旧端缺字段保持64KiB，每条记录仍最多16KiB。connectManaged已将channels与limit分离，CookGatewayNetwork采用32个在途请求、权重1、256条在线通道，仍保持单写实例。已核对网关维护方的window_rtt与channel_capacity源码及结果：100ms受控RTT下各3MiB上传/下载对比14011ms与1914ms；40条在线连接、8请求限制及取消后健康请求通过。以上为已有测试证据，本次只复核，未重新执行；不代表公网视频、真机或256终端容量验收。管理连接也占TCP预算，未登录但完成握手的通道仍占在线名额。这两项不再需要网关维护方澄清，讨论文件已删除；其他能力边界仍按本节各条处理。
+
+六、显示与验证范围
+我的页面.account-category由权威状态显示非法/普通/VIP，.vip-level普通为VIP0，非法隐藏已验证等级。登录页初始非法。页面不从storage或客户端自报字段提升会员；断线、到期、会话替换立即撤销在线证据。
+真实测试入口src/CookWxTest/scripts/gateway_v3_smoke.js：--bin=<本批程序> --output=<新目录>，可--media --failover验证真实数据库/多节点/恢复；--wechat单独使用，运行官方开发工具真实Wasm/TCP及登录页/我的VIP0可见检查。Node宿主测试不能称微信GUI，具体本轮结果见common/CookWx/测试文档.txt。
+旧2026-10-14微信17/17为protocol2历史记录，本轮v3证据分别保存，不能相互替代。其他Android/iOS设备、Mac/Linux目标编译、本地视频播放卡顿性能和全量业务回归没有在本轮全部重测；更换TCP不代表帧率优化已经完成。短信/微信/QQ平台和真实支付未配置，密码登录和180秒演示履约可用于当前联调。没有线上部署。
+
+本轮媒体修复（2026-10-16）
+规则：TCP媒体路径不变。NetWxClient和NetWxGatewaySocket即时任务使用合并微任务唤醒，不能被已安排的空闲心跳定时器延迟；背压/超预算仍用短延迟让出事件循环。NetWxFileFlow.wait()在宿主I/O结算、关闭和对象销毁后返回终态；调用者不再轮询终态。
+CookGatewayFileIo默认保留一个独占创建的写句柄，异步write按偏移写入并检查bytesWritten，readFile通过独立路径读回当前块后才确认ACK。最终关闭写句柄、检查全文件长度、完成共享C++整文件摘要/提交流程后rename；不支持路径范围读取的宿主保留close/reopen/fstat/read兼容分支。微信没有fsync保证，不把这种ACK当作断电或小程序重启恢复检查点。只删除本次成功独占创建的临时文件；EEXIST不会删除其他任务文件。宿主原始配额错误经flow.error保留，缓存层才能识别并触发一次回收重试。
+MP4服务端使用edit list隐藏关键帧前滚，X-Video-Segment-Start-Ms返回请求切片的呈现起点；服务端_edit2_与客户端缓存v2隔离旧时间轴结果。开发工具的本地video seek在实测中可能从0播放，模拟器定位改取目标整秒起点的分片；真机保留片内原生seek。小于一秒的目标偏移仍以实际原生时间事件确认，不能伪造已定位。
+原生timeupdate同时驱动预取和逻辑终点交接，避免开发工具对setInterval的节流使位置越界；currentPosition不超出当前逻辑分片终点。前台定位优先级100、当前播放下一段优先级50均立即唤醒有界队列，避免模拟器把150ms防抖放大；与当前播放无关的推测性下载优先级0仍保留延迟。默认32MiB缓存不包括其他资源目录，不能把应用整体配额等同于单一视频预算。
+voice.requestServerAudioEntry在gateway模式下即使关闭可选预取开关，也必须等warmDownloadServerAudio实际成功后才满足所需语音；否则没有可播放本地URL。男女声生成仍复用现有SAPI/语音提供商，未改服务商业务逻辑。
+
+2026-10-16 媒体与错误处理
+原生播放器继续播放TCP网关下载的本地MP4片段，不新增HTTP媒体旁路。文件接收可合并两块64KiB写回，完成独立范围读回核验后才返ACK；文件就绪用微任务立即推进，避免模拟器定时器节流。主动冷seek首段三秒，连续交接仍复用五秒预取任务，不能因key不同取消后重复下载。非tab页面不调用setTabBarItem；语音确定性错误不重复准备，原文提示。真实男声由服务器离线模型提供，小程序只接收同一WAV文件流，不下载模型。最终性能及错误数量只以测试文档实测为准。
+
+本轮账号与网络接入更新（2026-10-16）
+network目录的Account.wasm与NetInterface.wasm独立编译、加载和内存；utils/cookGateway先加载网络，再通过AccountRuntime加载账号。Account只处理业务状态，经NetInterface消息C ABI及requestWithBuilder对接，无独立TCP/Qt实现。不得再从NetInterface.module调用accountClient函数。
+登录页新增短信入口、微信授权入口、真实渠道可用性检查，QQ授权尚未配置明确禁用。我的页显示手机号/未绑定、初始密码修改提示和账号安全入口。验证码按登录、绑定、改密用途发送；改密先独立验证，成功后才显示新密码，失败清理证明界面要求重验。页面隐藏擦除输入，较旧渠道查询取消不能覆盖新登录结果。
+NetSender单实例/恢复、协商窗口与在线容量规则见网络通信开发规范第二、七、八节；Cook使用32请求/256通道及单写实例。Wasm更新用prepare_gateway.py同时传--wasm-js、--account-js；发布连接恢复175.24.198.162:5203，本地测试在隔离副本改地址。真实短信/微信/QQ厂商配置仍需服务端适配，不能仅开前端按钮冒充真实渠道。
+
+播放能力到期处理：响应给出实际剩余秒数。新播放遇到剩余有效期不足一半时签发新地址，旧描述保持到原先到期，不能提前删除仍在播放的地址；过期后再回收。
+
+独立媒体可执行程序（2026-10-17）
+规则：src/CookServer/CookServer/CookHttpServer.vcxproj是独立可执行工程，入口及宿主在同目录CookHttpServer.cpp，HTTP监听、视频/音频范围读取和真实语音实现均在同目录维护；共用媒体能力及ProcessWork控制协议也在同目录，仅显式复用启动配置/路径/文本辅助，不再通配编译CookServer业务源码。CookServer只负责鉴权、父进程生命周期和业务调用，旧占位工程已移除。VS工程与CookServer.sln配套登记；两个VS工程直接配置Release版本1.0，version.txt继续供CMake及发布工具读取，Windows Release输出CookServer1.0.exe及CookHttpServer1.0.exe。CMake同样读取该版本并提供两个目标，未在本轮执行Linux构建。
+规则：父进程按自身文件名后缀选择同目录、相同版本的CookHttpServer；缺少配套文件明确启动失败，不退回启动同名CookServer。无需CookHttpServer.ini，两个进程共用CookServer.ini和外部CookServerRes；媒体进程不能直接无参数启动，生命周期仍归父进程的Job和停止通道。
+规则：构建入口的cook范围及指定CookServer会包含CookHttpServer；按CookServer产品发布时同时审计两程序及各自PDB，common中不另设CookHttpServer目录。部署需同时替换两EXE及所需DLL；仅开放网关5203不足以播放视频，当前直连HTTP还须服务器本机监听0.0.0.0:5208、Windows入站规则及云安全组放行TCP5208。正式HTTPS代理需同时转发/video/及/audio/，具体域名仍待配置。
+定位事实：用户现有模拟器使用生产Wasm真实登录后，原生video的实际src为http://175.24.198.162:5208下的有限期视频地址；相同地址HEAD连接超时，5203网关TCP可以连接，native回报MEDIA_ELEMENT_ERROR: Format error且无时间进度。此证据说明HTTP路径已启用，但当前公网HTTP不可达；还不能仅凭外部超时区分未监听、Windows防火墙、云安全组或其他网络拦截，也不能把native通用Format error直接认定为视频编码问题。不要把本机通过写成用户服务器或手机已经恢复。

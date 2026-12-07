@@ -1,507 +1,361 @@
-const cache = require('../../utils/videoSegmentCache')
-const Renderer = require('../../utils/videoFrameRenderer')
+'use strict'
 const config = require('../../utils/config')
-const { decoderOperation } = require('../../utils/videoDecoderLifecycle')
-const { LocalVideoPreview, isDeveloperTools } = require('../../utils/videoLocalPreview')
-const timing = require('../../utils/videoPlaybackTiming')
-const PreparedLocalSegment = require('../../utils/videoSegmentPrefetch')
+const gateway = require('../../utils/cookGateway')
+const cache = require('../../utils/httpMediaCache')
+const { VideoClipSource } = require('../../utils/videoClipSource')
 
-function numberOr(value, fallback) {
-  const number = Number(value)
-  return isFinite(number) ? number : fallback
-}
-
+// Cook owns the timeline, fetching, prefetch and persistent cache. Native video
+// receives local files only, retaining hardware decode without Canvas frame copies.
 Component({
   properties: {
-    videoId: { type: String, value: '', observer: 'onSourceChanged' },
-    videoUrl: { type: String, value: '', observer: 'onSourceChanged' },
-    active: { type: Boolean, value: false, observer: 'onActiveChanged' },
-    autoplay: { type: Boolean, value: false, observer: 'onAutoplayChanged' },
-    loop: { type: Boolean, value: true },
-    index: { type: Number, value: 0 }
+    videoId: { type: String, value: '' }, videoUrl: { type: String, value: '' },
+    active: { type: Boolean, value: false }, autoplay: { type: Boolean, value: false },
+    loop: { type: Boolean, value: true }, index: { type: Number, value: 0 }
   },
-
-  data: {
-    status: '',
-    localPreview: false,
-    previewSegments: []
+  data: { slots: [], current: '', status: '' },
+  observers: {
+    'videoId, videoUrl': function () { if (this._alive) this.changeSource() },
+    'active, autoplay': function () { if (this._alive) this.updatePlayback() }
   },
-
   lifetimes: {
     ready() {
       this._alive = true
-      this._pageVisible = this._pageVisible !== false
+      this._visible = this._visible !== false
       this._generation = 0
-      this._positionSeconds = 0
-      this._durationSeconds = 0
-      this._desiredPlaying = false
-      this._canvas = null
-      this._renderer = null
-      this._renderIntervalMs = 1000 / Math.max(1, numberOr(config.VIDEO_RENDER_MAX_FPS, 30))
-      this._lastRenderAt = 0
-      this._currentEntry = null
-      this._identity = String(this.properties.videoId || '') + '|' + String(this.properties.videoUrl || '')
-      this._timeTimer = null
-      this._frameRequestId = null
-      this._renderErrorReported = false
-      this._previewMode = config.VIDEO_PLAYER_BACKEND !== 'frame' || isDeveloperTools()
-      this._readyPromise = this._previewMode
-        ? new Promise(resolve => this.setData({ localPreview: true }, resolve))
-        : this.createCanvas()
-      this._readyPromise.then(() => {
-        if (this.properties.active && this.properties.autoplay) this.play()
-      }).catch(() => this.setData({ status: '当前基础库不支持 Canvas 视频渲染' }))
-    },
-    detached() {
-      this._alive = false
-      clearTimeout(this._sourceChangeTimer)
-      this._sourceChangeTimer = null
-      this._generation += 1
-      this._desiredPlaying = false
-      this.clearPreparedSegment()
-      cache.cancelUnused()
-      this.stopDecoder()
-      cache.unpin(this._currentEntry)
-      this._currentEntry = null
-    }
-  },
-
-  pageLifetimes: {
-    hide() { this._pageVisible = false; this.pause() },
-    show() {
-      this._pageVisible = true
-      if (this.properties.active && this.properties.autoplay) this.play()
-    }
-  },
-
-  methods: {
-    createCanvas() {
-      return new Promise((resolve, reject) => {
-        this.createSelectorQuery().select('#videoCanvas').fields({ node: true, size: true }).exec((results) => {
-          const entry = results && results[0]
-          if (!entry || !entry.node) { reject(new Error('canvas unavailable')); return }
-          this._canvas = entry.node
-          this._renderer = new Renderer(entry.node)
-          if (!this._renderer.supported) { reject(new Error('canvas renderer unavailable')); return }
-          resolve()
-        })
+      this._serial = 0
+      this._slots = new Map()
+      this._retired = new Set()
+      this._position = 0
+      this._duration = 0
+      this.changeSource()
+      this._unsubscribe = gateway.subscribe(state => {
+        if (!this._alive) return
+        if (!state.connected || (this._source && !this._source.valid())) this.release()
+        else this.updatePlayback()
       })
     },
-
-    onActiveChanged(active) {
-      if (!this._alive) return
-      if (!active) {
-        this.pause()
-        return
-      }
-      if (this.properties.autoplay) this.play()
+    detached() { this._alive = false; if (this._unsubscribe) this._unsubscribe(); this.release(false) }
+  },
+  pageLifetimes: {
+    hide() { this._visible = false; if (this._alive) this.release() },
+    show() { this._visible = true; if (this._alive) this.updatePlayback() }
+  },
+  methods: {
+    usable() { return this._alive && this._visible && this.properties.active && gateway.snapshot().connected },
+    emit(name, detail) { this.triggerEvent(name, Object.assign({ index: this.properties.index }, detail || {})) },
+    changeSource() {
+      const key = this.properties.videoId
+      if (this._sourceKey === key) return
+      this._sourceKey = key
+      this.release()
+      this._position = 0; this._duration = 0; this._metadataSent = false; this._frameSent = false
+      this._metrics = { startedAt: Date.now(), waitingCount: 0, firstFrameMs: 0, seekMs: 0 }
+      this.updatePlayback()
     },
-
-    onAutoplayChanged(autoplay) {
-      if (!this._alive || !this.properties.active) return
-      if (autoplay) this.play()
+    updatePlayback() {
+      if (!this.usable()) { if (this._source) this.release(); return }
+      if (this.properties.autoplay) this.play()
       else this.pause()
     },
-
-    onSourceChanged() {
-      if (!this._alive) return
-      if (this._sourceChangeTimer) clearTimeout(this._sourceChangeTimer)
-      this._sourceChangeTimer = setTimeout(() => {
-        this._sourceChangeTimer = null
-        if (!this._alive) return
-        const identity = String(this.properties.videoId || '') + '|' + String(this.properties.videoUrl || '')
-        if (identity === this._identity) return
-        this._identity = identity
-        this._generation += 1
-        this._desiredPlaying = false
-        this.clearPreparedSegment()
-        cache.cancelUnused()
-        this._loadInFlight = false
-        this._positionSeconds = 0
-        this._durationSeconds = 0
-        this._frameReady = false
-        this._renderErrorReported = false
-        this.stopDecoder()
-        cache.unpin(this._currentEntry)
-        this._currentEntry = null
-        if (this._renderer) this._renderer.clear()
-        if (this.properties.active && this.properties.autoplay) this.play()
-      }, 0)
+    release(render = true) {
+      ++this._generation
+      this._opening = null; this._loading = null; this._transitioning = false
+      clearTimeout(this._seekTimer); this._seekTimer = null
+      clearTimeout(this._retryTimer); this._retryTimer = null
+      clearTimeout(this._operationTimer); this._operationTimer = null
+      this._loading = null; this._prefetch = null; this._wanted = false; this._current = null; this._opening = null; this._transitioning = false
+      this._requested = null
+      this._frameSent = false; this._metadataSent = false
+      if (this._source) this._source.close()
+      this._source = null
+      const previous = this._slots ? Array.from(this._slots.values()) : []
+      previous.forEach(slot => { if (slot.context) slot.context.stop(); this.retire(slot.handle) })
+      if (this._slots) this._slots.clear()
+      const retiring = this._retired ? Array.from(this._retired) : []
+      const release = () => retiring.forEach(handle => this.finishRetired(handle))
+      // Retain the pins until node removal, including detachment before the
+      // setData callback. Detached release(false) drains the same retired set.
+      if (render && this._alive) this.setData({ slots: [], current: '', status: '' }, release)
+      else release()
     },
-
-    onTap() {
-      this.triggerEvent('playertap', {})
+    ensureSource() {
+      if (!this._source) this._source = new VideoClipSource(this.properties.videoId)
+      return this._source
     },
-
-    currentPosition() {
-      if (this._preview) return this._preview.currentPosition()
-      if (this._desiredPlaying && this._decoder && this._clockStartAt) {
-        return Math.min(this._durationSeconds || Number.MAX_SAFE_INTEGER,
-          this._clockStartPosition + (Date.now() - this._clockStartAt) / 1000)
-      }
-      return this._positionSeconds || 0
+    command(slot, operation, force = false) {
+      if (!slot || !slot.context || (!force && slot.commanded === operation)) return
+      slot.commanded = operation
+      slot.context[operation]()
     },
-
+    retire(handle) { this._retired.add(handle) },
+    finishRetired(handle) { if (this._retired.delete(handle)) handle.release() },
     play() {
-      if (!this._alive || this._pageVisible === false || !this.properties.active || !this.properties.videoUrl) return
-      if (this._desiredPlaying && (this._decoder || this._preview || this._loadInFlight)) return
-      this._desiredPlaying = true
-      if (this._decoder || this._preview) return
-      this.loadAndPlay(this.currentPosition())
+      if (!this.usable() || !this.properties.videoId) return
+      this._wanted = true
+      if (this._seekTimer) return
+      if (this._opening) { this.armOpening(this._opening); return }
+      if (this._transitioning) {
+        if (this._prefetch && this._prefetch === this._prefetchPending) return
+        this.load(this._position)
+        return
+      }
+      if (!this._retryNeeded && !this._loading && this._current && this._current.ready && this._current.generation === this._generation) this.command(this._current, 'play')
+      else if (!this._loading && !this._retryTimer) this.load(this._position)
     },
-
     pause() {
-      if (!this._alive) return
-      const wasPlaying = this._desiredPlaying || !!this._decoder
-      const wasLoading = this._loadInFlight
-      this._positionSeconds = this.currentPosition()
-      this._desiredPlaying = false
-      this.clearPreparedSegment()
-      this._generation += 1
-      this._loadInFlight = false
-      cache.cancelUnused()
-      this.stopDecoder(true)
-      if (wasLoading) this.setData({ status: '' })
-      if (wasPlaying) this.triggerEvent('pause', { currentTime: this._positionSeconds, duration: this._durationSeconds })
+      this._wanted = false
+      clearTimeout(this._seekTimer); this._seekTimer = null
+      clearTimeout(this._retryTimer); this._retryTimer = null
+      clearTimeout(this._operationTimer); this._operationTimer = null
+      this.command(this._current, 'pause')
     },
-
-    seek(seconds) {
-      if (!this._alive || this._pageVisible === false || !this.properties.active) return
-      this._requestedPosition = Math.max(0, Math.min(this._durationSeconds || Number.MAX_SAFE_INTEGER, numberOr(seconds, 0)))
-      const endMargin = Math.max(0.05, numberOr(config.VIDEO_SEEK_END_MARGIN_SECONDS, 0.2))
-      this._positionSeconds = this._durationSeconds
-        ? Math.min(this._requestedPosition, Math.max(0, this._durationSeconds - endMargin)) : this._requestedPosition
-      this._desiredPlaying = true
-      this.clearPreparedSegment()
-      this.triggerEvent('waiting', { currentTime: this._positionSeconds, duration: this._durationSeconds })
-      const entry = this._currentEntry
-      if (this._preview && entry && this._preview.metadata && !this._preview.failed && this._positionSeconds >= entry.startSeconds &&
-          this._positionSeconds < entry.startSeconds + entry.durationSeconds) {
-        this.seekLocal(this._positionSeconds)
-        return
-      }
-      this.loadAndPlay(this._positionSeconds)
+    seek(value) {
+      if (!this.usable()) return
+      const seconds = Math.max(0, Number(value) || 0)
+      const target = this._duration ? Math.min(seconds, Math.max(0, this._duration - config.VIDEO_SEEK_END_MARGIN_SECONDS)) : seconds
+      this._wanted = true
+      this._seekStartedAt = Date.now()
+      this._requested = target
+      this._position = target
+      if (this._current && !this._current.accepted && this._current.generation === this._generation &&
+          Math.abs(this._current.position - target) < 0.001) return
+      // Even a seek inside the current clip gets a fresh node token. Late native
+      // callbacks from the previous seek cannot acknowledge the new position.
+      ++this._generation
+      this._opening = null; this._loading = null; this._transitioning = false
+      clearTimeout(this._seekTimer)
+      this.command(this._current, 'pause')
+      this._seekTimer = setTimeout(() => { this._seekTimer = null; if (this.usable() && this._wanted) this.load(target) }, config.VIDEO_SEEK_PLAY_DELAY_MS)
     },
-
-    async seekLocal(position) {
+    async load(position) {
+      if (!this.usable()) return
+      this._retryNeeded = false
+      this._opening = null
+      this._transitioning = false
+      const source = this.ensureSource()
       const generation = ++this._generation
-      const preview = this._preview
-      this.stopTimeUpdates()
-      this._clockStartAt = 0
-      this._loadInFlight = true
+      clearTimeout(this._retryTimer); this._retryTimer = null
+      clearTimeout(this._operationTimer); this._operationTimer = null
+      this._prefetch = null
+      this.dropStaged()
+      this.command(this._current, 'pause')
+      this.setData({ status: '正在准备本地片段…' })
+      const pending = source.acquire(source.indexAt(position), 100, () => this.usable() && generation === this._generation)
+      this._loading = pending
       try {
-        const metadata = await preview.seek(position, generation)
-        if (this._alive && generation === this._generation && this._desiredPlaying && this._preview === preview) this.finishPlayback(preview.currentPosition(), metadata, true)
-      } catch (error) { await this.handlePlaybackError(error, generation) }
-      finally { this.finishLoad(generation) }
-    },
-
-    clearPreparedSegment() {
-      const prepared = this._nextSegment
-      this._nextSegment = null
-      if (prepared) prepared.close()
-      this._prefetchKey = ''
-    },
-
-    finishLoad(generation) {
-      if (generation !== this._generation) return
-      this._loadInFlight = false
-      if (this._pendingSegmentEnd === generation) {
-        this._pendingSegmentEnd = null
-        this.onSegmentEnded(generation)
-      }
-    },
-
-    async loadAndPlay(positionSeconds) {
-      const generation = ++this._generation
-      this._loadInFlight = true
-      const videoId = this.properties.videoId
-      const videoUrl = this.properties.videoUrl
-      const wanted = () => this._alive && this._pageVisible !== false && generation === this._generation && this._desiredPlaying && this.properties.active
-      const prepared = this._nextSegment && this._nextSegment.position === positionSeconds ? this._nextSegment : null
-      if (!prepared) this.clearPreparedSegment()
-      // 先停旧时钟与旧画面，避免网络等待期间仍推进旧位置。
-      const stopped = this.stopDecoder(true)
-      if (!this._previewMode && typeof wx.createVideoDecoder !== 'function') {
-        this._loadInFlight = false
-        this.setData({ status: '当前基础库不支持逐帧视频解码' })
-        this.triggerEvent('error', { message: '当前基础库不支持逐帧视频解码' })
-        return
-      }
-      this.setData({ status: cache.findAt(videoId, videoUrl, positionSeconds) ? '' : '视频缓冲中…' })
-      let borrowedEntry = null
-      try {
-        await this._readyPromise
-        if (!wanted()) return
-        if (prepared) {
-          const ready = prepared.take()
-          this._nextSegment = null
-          if (ready) {
-            borrowedEntry = ready.entry
-            await stopped
-            if (!wanted()) { ready.preview.stop(false); return }
-            this._currentEntry = ready.entry
-            borrowedEntry = null
-            this._preview = ready.preview
-            this._durationSeconds = ready.entry.mediaDurationSeconds || this._durationSeconds
-            const metadata = await ready.preview.activate(generation)
-            if (wanted()) this.finishPlayback(ready.preview.currentPosition(), metadata, true)
+        const clip = await pending
+        if (!this.usable() || generation !== this._generation) { clip.handle.release(); return }
+        this._duration = clip.record.duration
+        this._prepareStarted = 0
+        this.install(clip, position, generation, true)
+      } catch (error) {
+        if (!this.usable() || generation !== this._generation) return
+        if (error.retryAfter && this._wanted) {
+          this._prepareStarted = this._prepareStarted || Date.now()
+          if (Date.now() - this._prepareStarted < config.VIDEO_PROCESSING_TIMEOUT_MS) {
+            this.setData({ status: '视频准备中，请稍候…' })
+            this._retryTimer = setTimeout(() => { this._retryTimer = null; if (this.usable() && generation === this._generation && this._wanted) this.load(position) },
+              Math.min(config.VIDEO_PROCESSING_POLL_MAX_MS, error.retryAfter))
             return
           }
         }
-        const request = cache.getAt(videoId, videoUrl, positionSeconds, true, wanted, 100,
-          () => this._alive && this._pageVisible !== false && this._desiredPlaying && this.properties.active &&
-            this.properties.videoId === videoId && this.properties.videoUrl === videoUrl)
-        if (prepared) prepared.close()
-        cache.cancelUnused()
-        const entry = await request
-        borrowedEntry = entry
-        if (!this._alive || generation !== this._generation || !this._desiredPlaying || !this.properties.active) return
-        await stopped
-        if (generation !== this._generation || !this._desiredPlaying) return
-        this._currentEntry = entry
-        borrowedEntry = null
-        this._durationSeconds = entry.mediaDurationSeconds || this._durationSeconds
-        const endMargin = Math.max(0.05, numberOr(config.VIDEO_SEEK_END_MARGIN_SECONDS, 0.2))
-        this._positionSeconds = Math.max(0, Math.min(numberOr(positionSeconds, 0),
-          this._durationSeconds ? Math.max(0, this._durationSeconds - endMargin) : Number.MAX_SAFE_INTEGER))
-        await this.startDecoder(entry, this._positionSeconds, generation)
-      } catch (error) {
-        await this.handlePlaybackError(error, generation)
-      } finally {
-        if (borrowedEntry) cache.unpin(borrowedEntry)
-        this.finishLoad(generation)
-      }
+        this.fail(error)
+      } finally { if (this._loading === pending) this._loading = null }
     },
-
-    async startDecoder(entry, positionSeconds, generation) {
-      if (this._previewMode) {
-        const timeout = Math.max(1000, numberOr(config.VIDEO_DECODER_OPERATION_TIMEOUT_MS, 15000))
-        const token = this._previewSequence = (this._previewSequence || 0) + 1
-        const preview = new LocalVideoPreview(this, entry, positionSeconds, token, timeout, { operationGeneration: generation })
-        this._preview = preview
-        const metadata = await preview.start()
-        if (!this._alive || generation !== this._generation || !this._desiredPlaying || this._preview !== preview) return
-        this.finishPlayback(preview.currentPosition(), metadata, true)
-        return
-      }
-      const decoder = wx.createVideoDecoder()
-      this._decoder = decoder
-      decoder.on('ended', () => this.onSegmentEnded(generation))
-      decoder.on('bufferchange', (event) => {
-        if (event && event.buffered != null) this._buffered = event.buffered
+    renderSlots(callback) {
+      const slots = Array.from(this._slots.values()).map(slot => ({ id: slot.id, path: slot.handle.path,
+        initial: Math.max(0, slot.position - slot.record.actual) }))
+      this.setData({ slots, current: this._current ? this._current.id : '' }, callback)
+    },
+    dropStaged() {
+      const removed = []
+      this._slots.forEach(slot => {
+        if (slot !== this._current) { if (slot.context) slot.context.stop(); this._slots.delete(slot.id); removed.push(slot); this.retire(slot.handle) }
       })
-      const timeout = Math.max(1000, numberOr(config.VIDEO_DECODER_OPERATION_TIMEOUT_MS, 15000))
-      const start = decoderOperation(decoder, 'start', () => decoder.start({ source: entry.path, mode: 0 }), timeout)
-      this._decoderOperation = start
-      const metadata = await start.promise
-      if (this._decoderOperation === start) this._decoderOperation = null
-      if (!this._alive || generation !== this._generation || !this._desiredPlaying) {
-        try { await decoder.stop() } catch (error) {}
-        try { await decoder.remove() } catch (error) {}
-        if (this._decoder === decoder) this._decoder = null
-        return
-      }
-      if (metadata && metadata.width && metadata.height) this._renderer.resize(metadata.width, metadata.height)
-      this._decoderBaseSeconds = entry.actualStartMilliseconds / 1000
-      const relativeMilliseconds = Math.max(0, Math.round((positionSeconds - this._decoderBaseSeconds) * 1000))
-      if (relativeMilliseconds > 0) {
-        const seek = decoderOperation(decoder, 'seek', () => decoder.seek(relativeMilliseconds), timeout)
-        this._decoderOperation = seek
-        await seek.promise
-        if (this._decoderOperation === seek) this._decoderOperation = null
-      }
-      if (!this._alive || generation !== this._generation || !this._desiredPlaying || this._decoder !== decoder) return
-      if (typeof wx.createMediaAudioPlayer === 'function') {
-        let audio
-        try {
-          audio = wx.createMediaAudioPlayer()
-          this._audio = audio
-          await audio.start()
-          await audio.addAudioSource(decoder)
-        } catch (error) {
-          if (this._audio === audio) this._audio = null
-          if (audio) {
-            try { await audio.stop() } catch (error) {}
-            try { await audio.destroy() } catch (error) {}
-          }
+      if (removed.length) this.renderSlots(() => removed.forEach(slot => this.finishRetired(slot.handle)))
+    },
+    install(clip, position, generation, activate) {
+      if (!this.usable() || generation !== this._generation) { clip.handle.release(); return }
+      const id = 'clip' + (++this._serial)
+      const slot = Object.assign(clip, { id, generation, position, ready: false, activate, accepted: false })
+      this._slots.set(id, slot)
+      if (activate) this._opening = slot
+      this.renderSlots(() => {
+        if (!this._slots.has(id) || !this.usable()) return
+        slot.context = wx.createVideoContext(id, this)
+        if (slot.ready) this.readySlot(slot)
+      })
+      if (activate) this.armOpening(slot)
+    },
+    armOpening(slot) {
+      clearTimeout(this._operationTimer)
+      if (!this._wanted) return
+      this._operationTimer = setTimeout(() => {
+        if (this.usable() && this._wanted && slot.generation === this._generation && !slot.accepted)
+          this.fail(new Error('本地视频解码超时，点击重试'))
+      }, config.VIDEO_DECODER_OPERATION_TIMEOUT_MS)
+    },
+    accepts(event) {
+      const slot = this._slots.get(String(event.currentTarget.dataset.token || ''))
+      return this.usable() && slot && slot.generation === this._generation ? slot : null
+    },
+    onMetadata(event) {
+      const slot = this.accepts(event)
+      if (!slot) return
+      slot.ready = true
+      this.readySlot(slot)
+    },
+    readySlot(slot) {
+      if (!slot.context || !slot.ready || slot.initialized || !this._slots.has(slot.id)) return
+      // The node already received the clip-relative initial-time when mounted.
+      slot.initialized = true
+      if (slot.activate) this.activateSlot(slot)
+    },
+    activateSlot(slot) {
+      if (!this.usable() || !slot.context || !slot.ready || slot.generation !== this._generation) return
+      const previous = this._current
+      if (previous && previous !== slot) { this.command(previous, 'stop'); this.retire(previous.handle) }
+      this._current = slot
+      this._prefetch = null
+      this._opening = null
+      this._transitioning = false
+      slot.activate = true
+      if (previous && previous !== slot) this._slots.delete(previous.id)
+      this.renderSlots(() => {
+        if (previous && previous !== slot) this.finishRetired(previous.handle)
+        if (!this.usable() || this._current !== slot) return
+        if (!this._metadataSent) {
+          this._metadataSent = true
+          this.emit('loadedmetadata', { duration: this._duration })
         }
-      }
-      if (!this._alive || generation !== this._generation || !this._desiredPlaying || this._decoder !== decoder) return
-      this.finishPlayback(positionSeconds, metadata, false)
-    },
-
-    finishPlayback(positionSeconds, metadata, localPreview) {
-      this._clockStartPosition = positionSeconds
-      this._clockStartAt = Date.now()
-      this._frameReady = false
-      this.setData({ status: '' })
-      this.triggerEvent('loadedmetadata', { duration: this._durationSeconds, width: metadata && metadata.width, height: metadata && metadata.height })
-      this.triggerEvent('canplay', { currentTime: positionSeconds, duration: this._durationSeconds })
-      this.triggerEvent('seekcomplete', { generation: this._generation, requestedPosition: this._requestedPosition,
-        position: positionSeconds, currentTime: positionSeconds, duration: this._durationSeconds })
-      this.triggerEvent('play', { currentTime: positionSeconds, duration: this._durationSeconds })
-      if (localPreview) {
-        this._frameReady = true
-        this.triggerEvent('frame', { backend: 'local-preview' })
-      } else this.startFrameLoop()
-      this.startTimeUpdates()
-      this.schedulePrefetch()
-    },
-
-    onPreviewEvent(event) {
-      if (this._preview) this._preview.handle(event)
-      if (this._nextSegment && this._nextSegment.preview) this._nextSegment.preview.handle(event)
-    },
-
-    async handlePlaybackError(error, generation) {
-      if (!this._alive || this._pageVisible === false || !this.properties.active || generation !== this._generation) return
-      this._desiredPlaying = false
-      this.clearPreparedSegment()
-      cache.cancelUnused()
-      await this.stopDecoder()
-      if (!this._alive || generation !== this._generation) return
-      const message = error && error.message ? error.message : '视频加载失败'
-      this.setData({ status: message })
-      this.triggerEvent('error', { message, errMsg: message })
-    },
-
-    startFrameLoop() {
-      if (!this._canvas || !this._desiredPlaying || this._frameRequestId != null) return
-      this._frameRequestId = this._canvas.requestAnimationFrame(() => {
-        this._frameRequestId = null
-        const decoder = this._decoder
-        const now = Date.now()
-        if (decoder && this._renderer && this._desiredPlaying) {
-          try {
-            const frame = timing.latestFrame(decoder, Math.max(1, numberOr(config.VIDEO_FRAME_DRAIN_LIMIT, 4)))
-            if (frame) this._pendingFrame = frame
-            const renderAt = timing.renderTime(this._lastRenderAt, now, this._renderIntervalMs)
-            if (this._pendingFrame && renderAt !== this._lastRenderAt) {
-              this._lastRenderAt = renderAt
-              const frame = this._pendingFrame
-              this._pendingFrame = null
-              if (this._renderer.draw(frame)) {
-                if (!this._frameReady) {
-                  this._frameReady = true
-                  this.triggerEvent('frame', {})
-                }
-              } else if (!this._renderErrorReported) {
-                this._renderErrorReported = true
-                this.setData({ status: '当前视频帧格式不受支持' })
-                this.triggerEvent('error', { message: '当前视频帧格式不受支持' })
-              }
-            }
-          } catch (error) {
-            this.setData({ status: '视频帧读取失败' })
-          }
-        }
-        this.startFrameLoop()
+        if (slot.generation === this._generation && this._wanted) this.command(slot, 'play')
       })
     },
-
-    stopFrameLoop() {
-      if (this._frameRequestId != null && this._canvas) this._canvas.cancelAnimationFrame(this._frameRequestId)
-      this._frameRequestId = null
-      this._pendingFrame = null
-    },
-
-    startTimeUpdates() {
-      this.stopTimeUpdates()
-      this._timeTimer = setInterval(() => {
-        if (!this._desiredPlaying || !this._currentEntry) return
-        this._positionSeconds = this.currentPosition()
-        this.triggerEvent('timeupdate', { currentTime: this._positionSeconds, duration: this._durationSeconds })
-        this.schedulePrefetch()
-        if (!this._loadInFlight && this._positionSeconds >= this._currentEntry.startSeconds + this._currentEntry.durationSeconds) this.onSegmentEnded(this._generation)
-      }, Math.max(200, numberOr(config.VIDEO_PROGRESS_UPDATE_INTERVAL_MS, 500)))
-    },
-
-    stopTimeUpdates() {
-      if (this._timeTimer) clearInterval(this._timeTimer)
-      this._timeTimer = null
-    },
-
-    schedulePrefetch() {
-      const entry = this._currentEntry
-      if (!entry || !this._desiredPlaying || !this._durationSeconds) return
-      const end = entry.startSeconds + entry.durationSeconds
-      const lead = timing.prefetchLead(Math.max(0, numberOr(config.VIDEO_CACHE_PREFETCH_LEAD_SECONDS, 2)),
-        cache.lastDownloadSeconds, config.VIDEO_CACHE_ADAPTIVE_PREFETCH !== false, entry.durationSeconds)
-      const triggerAt = entry.startSeconds === 0
-        ? Math.max(0, numberOr(config.VIDEO_CACHE_INITIAL_PREFETCH_AT_SECONDS, 1))
-        : Math.max(0, end - lead)
-      if (this.currentPosition() < triggerAt || end >= this._durationSeconds) return
-      const duration = Math.max(1, numberOr(config.VIDEO_CACHE_NEXT_SECONDS, 5))
-      const key = this._generation + ':' + end + ':' + duration
-      if (this._prefetchKey === key) return
-      this._prefetchKey = key
-      if (this._previewMode) {
-        this._nextSegment = new PreparedLocalSegment(this, cache, end,
-          Math.max(1000, numberOr(config.VIDEO_DECODER_OPERATION_TIMEOUT_MS, 15000)))
-        this._nextSegment.promise.catch(error => { if (!error || error.code !== 'VIDEO_REQUEST_CANCELED') console.warn('video prefetch failed', error && error.message) })
-        return
-      }
+    prefetch() {
+      const slot = this._current
+      if (!slot || !this._wanted || this._prefetch || slot.record.end >= this._duration || this._slots.size > 1) return
       const generation = this._generation
-      cache.getSegment(this.properties.videoId, this.properties.videoUrl, end, duration,
-        () => this._alive && this._pageVisible !== false && generation === this._generation && this._desiredPlaying && this.properties.active)
-        .catch((error) => { if (!error || error.code !== 'VIDEO_REQUEST_CANCELED') console.warn('video segment prefetch failed', error && error.message) })
-    },
-
-    async onSegmentEnded(generation) {
-      if (this._pageVisible === false || generation !== this._generation || !this._desiredPlaying || !this._currentEntry) return
-      if (this._loadInFlight) { this._pendingSegmentEnd = generation; return }
-      const nextPosition = this._currentEntry.startSeconds + this._currentEntry.durationSeconds
-      if (this._durationSeconds && nextPosition >= this._durationSeconds) {
-        this._positionSeconds = this._durationSeconds
-        await this.stopDecoder(true)
-        this.triggerEvent('ended', { currentTime: this._positionSeconds, duration: this._durationSeconds })
-        if (this.properties.loop && this.properties.active) {
-          this._positionSeconds = 0
-          this._desiredPlaying = true
-          this.loadAndPlay(0)
-        } else {
-          this._desiredPlaying = false
-          this.triggerEvent('pause', { currentTime: this._positionSeconds, duration: this._durationSeconds })
+      const pending = this._source.acquire(slot.record.index + 1, 10, () => this.usable() && this._wanted && generation === this._generation)
+      this._prefetch = pending
+      this._prefetchPending = pending
+      pending.then(clip => {
+        if (!this.usable() || generation !== this._generation || !this._wanted || this._slots.size > 1) { clip.handle.release(); return }
+        this.install(clip, clip.record.start, generation, this._transitioning)
+      }, error => {
+        // Prefetch failures do not stop a playable local clip or trigger retries on every timeupdate.
+        if (generation === this._generation) {
+          this._prefetchError = error.message
+          if (this._transitioning && this._wanted) this.load(slot.record.end)
         }
+      }).finally(() => {
+        if (this._prefetchPending === pending) this._prefetchPending = null
+      })
+      // Keep the completed marker for this clip; switching/seek resets it.
+    },
+    advance() {
+      const slot = this._current
+      if (!slot || this._loading || this._transitioning) return
+      this._transitioning = true
+      this.command(slot, 'pause')
+      if (slot.record.end >= this._duration - config.VIDEO_CLIP_BOUNDARY_SECONDS) {
+        this._position = this._duration
+        this.emit('ended')
+        if (!this.usable() || this._current !== slot) return
+        if (this.properties.loop && this._wanted) { this._position = 0; this.load(0) }
+        else { this._wanted = false; this.emit('pause') }
         return
       }
-      this._positionSeconds = nextPosition
-      return this.loadAndPlay(nextPosition)
+      const next = Array.from(this._slots.values()).find(item => item.record.index === slot.record.index + 1)
+      this._position = slot.record.end
+      if (!next && this._prefetch && this._prefetch === this._prefetchPending) {
+        this.emit('waiting')
+        return
+      }
+      this._prefetch = null
+      if (next && next.ready) this.activateSlot(next)
+      else if (next) { next.activate = true; this._opening = next; this.armOpening(next); this.setData({ status: '正在衔接下一片段…' }) }
+      else { this.emit('waiting'); this.load(this._position) }
     },
-
-    async stopDecoder(keepPreviewFrame = false) {
-      this.stopFrameLoop()
-      this.stopTimeUpdates()
-      const decoder = this._decoder
-      const audio = this._audio
-      const operation = this._decoderOperation
-      const entry = this._currentEntry
-      const preview = this._preview
-      this._preview = null
-      this._decoder = null
-      this._clockStartAt = 0
-      this._audio = null
-      this._decoderOperation = null
-      this._currentEntry = null
-      if (operation) operation.cancel()
-      const keepFrame = keepPreviewFrame && this._alive && this._pageVisible && this.properties.active
-      if (preview) preview.stop(keepFrame)
-      else if (!keepFrame && this._alive && this.data.previewSegments && this.data.previewSegments.length) {
-        this.setData({ previewSegments: [] })
+    onTime(event) {
+      const slot = this.accepts(event)
+      if (!slot || slot !== this._current) return
+      const actual = slot.record.actual + Math.max(0, Number(event.detail.currentTime) || 0)
+      if (!slot.accepted) {
+        // A fresh local clip starts at its first frame. A busy device can deliver its
+        // first timeupdate late; only a nonzero initial seek needs position confirmation.
+        const seeksWithinClip = slot.position > slot.record.actual + 0.001
+        if ((seeksWithinClip && Math.abs(actual - slot.position) > 0.75) || actual > slot.record.end + 0.75) return
+        slot.accepted = true
+        clearTimeout(this._operationTimer); this._operationTimer = null
+        this.setData({ status: '' })
+        if (this._requested !== null && this._requested !== undefined) {
+          this._metrics.seekMs = Date.now() - this._seekStartedAt
+          const requested = this._requested
+          this._requested = null
+          this.emit('seekcomplete', { generation: this._generation, position: actual, requestedPosition: requested, playing: this._wanted, backend: 'local-segments' })
+        }
       }
-      if (audio && decoder) {
-        try { await audio.removeAudioSource(decoder) } catch (error) {}
+      if (!this.usable() || slot !== this._current || slot.generation !== this._generation) return
+      this._position = Math.min(slot.record.end, actual)
+      this.emit('timeupdate', { currentTime: this._position, duration: this._duration })
+      if (!this.usable() || slot !== this._current || slot.generation !== this._generation) return
+      if (!this._frameSent) {
+        this._frameSent = true
+        if (this._metrics) this._metrics.firstFrameMs = Date.now() - this._metrics.startedAt
+        this.emit('canplay')
+        if (!this.usable() || slot !== this._current || slot.generation !== this._generation) return
+        this.emit('frame', { backend: 'local-segments' })
       }
-      if (audio) {
-        try { await audio.stop() } catch (error) {}
-        try { await audio.destroy() } catch (error) {}
+      if (!this.usable() || slot !== this._current || slot.generation !== this._generation) return
+      const trigger = slot.record.index === 0 ? config.VIDEO_CACHE_INITIAL_PREFETCH_AT_SECONDS : slot.record.end - config.VIDEO_CACHE_PREFETCH_LEAD_SECONDS
+      if (actual >= trigger) this.prefetch()
+      if (this._wanted && actual >= slot.record.end - config.VIDEO_CLIP_BOUNDARY_SECONDS) this.advance()
+    },
+    onPlay(event) {
+      const slot = this.accepts(event)
+      if (!slot || slot !== this._current) return
+      if (!this._wanted) { this.command(slot, 'pause', true); return }
+      if (!slot.playReported) { slot.playReported = true; this.emit('play') }
+    },
+    onPause(event) {
+      const slot = this.accepts(event)
+      if (!slot || slot !== this._current || this._transitioning || this._loading || !slot.accepted) return
+      slot.commanded = 'pause'
+      if (slot.playReported) {
+        slot.playReported = false
+        this._wanted = false
+        this.emit('pause')
       }
-      if (decoder) {
-        try { await decoder.stop() } catch (error) {}
-        try { await decoder.remove() } catch (error) {}
+    },
+    onEnded(event) { const slot = this.accepts(event); if (slot && slot === this._current && this._wanted) this.advance() },
+    onWaiting(event) { const slot = this.accepts(event); if (slot && slot === this._current) this.emit('waiting') },
+    onError(event) {
+      const slot = this.accepts(event)
+      if (!slot) return
+      if (slot === this._current || slot.activate) this.fail(new Error('本地视频解码失败，请重新打开视频'))
+      else this.dropStaged()
+    },
+    fail(error) {
+      this._retryNeeded = true
+      this._opening = null
+      this.pause()
+      if (error.errorCode === 'VIDEO_VERSION_CHANGED') {
+        if (this._source) this._source.close()
+        this._source = null; this._position = 0; this._metadataSent = false
       }
-      cache.unpin(entry)
+      clearTimeout(this._operationTimer); this._operationTimer = null
+      this._prefetch = null
+      this.dropStaged()
+      this.setData({ status: error.message || '视频加载失败，点击重试' })
+      this.emit('pause')
+      this.emit('error', { message: error.message || '视频加载失败' })
+    },
+    onTap() { this.emit('playertap') },
+    currentPosition() { return this._position || 0 },
+    resourceSnapshot() {
+      return Object.assign({}, this._metrics, { active: this.usable(), backend: 'local-segments',
+        decoders: this._slots ? this._slots.size : 0, position: this._position, duration: this._duration,
+        cache: cache.snapshot(), prefetchError: this._prefetchError || '' })
     }
   }
 })

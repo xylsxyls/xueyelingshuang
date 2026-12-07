@@ -1,5 +1,6 @@
 const config = require('./config')
 const order = require('./recipeStepOrder')
+const settings = require('./stepSettings')
 
 function fields(seconds) {
   const value = Math.max(0, Math.floor(Number(seconds) || 0))
@@ -7,12 +8,12 @@ function fields(seconds) {
 }
 
 function steps(recipe) {
-  return order.renumber((recipe.tasks || []).map(step => Object.assign({}, step, fields(step.durationSeconds), { active: step.active === true })))
+  return order.renumber((recipe.tasks || []).map(step => Object.assign({}, step, fields(step.durationSeconds), settings.normalize(step), { active: step.active === true })))
 }
 
 function newStep(recipeId, task) {
   const short = String(task.id || '')
-  return Object.assign({}, task, fields(task.durationSeconds), { id: recipeId + '.' + short, shortId: short, recipeId, active: task.active === true })
+  return Object.assign({}, task, fields(task.durationSeconds), settings.normalize(task), { id: recipeId + '.' + short, shortId: short, recipeId, active: task.active === true })
 }
 
 function matchesSaved(body, recipe) {
@@ -20,7 +21,10 @@ function matchesSaved(body, recipe) {
   return actual.length === body.steps.length && actual.every((task, index) => {
     const wanted = body.steps[index]
     return task.id === wanted.id && task.title === wanted.title && task.detail === wanted.detail &&
-      task.durationSeconds === wanted.durationSeconds && task.active === wanted.active
+      task.durationSeconds === wanted.durationSeconds && task.active === wanted.active &&
+      (wanted.preparationSeconds === undefined || task.preparationSeconds === wanted.preparationSeconds) &&
+      (wanted.stoveStarts === undefined || JSON.stringify(task.stoveStarts) === JSON.stringify(wanted.stoveStarts)) &&
+      (wanted.stoveEnds === undefined || JSON.stringify(task.stoveEnds) === JSON.stringify(wanted.stoveEnds))
   })
 }
 
@@ -55,7 +59,7 @@ function payload(recipe, edited, price = pricing(recipe)) {
     if (!step.id || ids.has(step.id) || !title || Array.from(title).length > 8 || Array.from(detail).length > 2000 ||
         typeof step.active !== 'boolean' || !Number.isInteger(durationSeconds) || durationSeconds < 0 || durationSeconds > 86400) throw new Error('请检查步骤名、说明和时长：步骤名最多8字，时长最多24小时')
     ids.add(step.id)
-    const item = { id: step.id, title, detail, durationSeconds, active: step.active }
+    const item = Object.assign({ id: step.id, title, detail, durationSeconds, active: step.active }, settings.payload(step))
     if (!originals.has(step.id)) Object.assign(item, { safetyLevel: step.safetyLevel || 'normal',
       backgroundWaitMode: step.backgroundWaitMode || 'watch', canLeaveKitchen: step.canLeaveKitchen === true })
     return item

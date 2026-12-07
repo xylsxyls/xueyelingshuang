@@ -1,1 +1,6 @@
-{ "navigationBarTitleText": "厨友主页" }
+{
+  "navigationBarTitleText": "厨友主页",
+  "usingComponents": {
+    "gateway-image": "/components/gateway-image/gateway-image"
+  }
+}

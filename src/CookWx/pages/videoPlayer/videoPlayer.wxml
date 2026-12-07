@@ -1,12 +1,13 @@
 <view class="standalone-shell">
+  <network-status floating="{{true}}" />
 <view class="home-page standalone-page">
-  <image wx:if="{{posterUrl && !frameReady}}" class="feed-poster" src="{{posterUrl}}" mode="aspectFill"></image>
+  <gateway-image wx:if="{{posterUrl && !frameReady}}" class="feed-poster" src="{{posterUrl}}" mode="aspectFill"></gateway-image>
   <cached-video-player id="standaloneVideoPlayer" class="feed-video" video-id="{{videoId}}" video-url="{{videoUrl}}" active="{{active}}" autoplay="{{active && !paused}}" bindplayertap="togglePlayback" bindloadedmetadata="onMetadata" bindtimeupdate="onTimeUpdate" bindplay="onPlay" bindpause="onPause" bindended="onEnded" bindframe="onFrame" binderror="onError"></cached-video-player>
   <view class="video-shade"></view>
   <view class="pause-overlay" wx:if="{{paused}}" bindtap="togglePlayback"><view class="pause-triangle"></view></view>
         <view class="feed-actions" wx:if="{{item.videoUrl}}">
           <view class="creator-action">
-            <view class="creator-avatar user-avatar" data-index="0" bindtap="openAuthor"><image wx:if="{{item.authorAvatarUrl}}" class="creator-avatar-image" src="{{item.authorAvatarUrl}}" mode="aspectFill"></image><text wx:else>{{item.authorInitial}}</text></view>
+            <view class="creator-avatar user-avatar" data-index="0" bindtap="openAuthor"><gateway-image wx:if="{{item.authorAvatarUrl}}" class="creator-avatar-image" src="{{item.authorAvatarUrl}}" mode="aspectFill"></gateway-image><text wx:else>{{item.authorInitial}}</text></view>
             <view class="creator-follow" wx:if="{{item.canFollowAuthor}}" data-index="0" bindtap="followAuthor">+</view>
             <view class="creator-follow followed" wx:elif="{{item.followConfirmVisible}}">
               <view class="check-shape"></view>

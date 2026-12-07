@@ -45,7 +45,7 @@ Page({
   },
   onCategory(event) { if (this.canEdit()) this.setData({ categoryIndex: Number(event.detail.value), dirty: true }) },
   async showPrivateCover(recipe, generation) {
-    if (!['pending', 'rejected'].includes(recipe.reviewState)) return
+    if (recipe.status !== 'draft' && !['pending', 'rejected'].includes(recipe.reviewState)) return
     const id = recipe.coverImageId || recipe.videoId || (recipe.mediaIds || [])[0]
     if (!id) return
     try { const file = await privateMedia.get(id); if (this.current(generation)) this.setData({ 'recipe.thumbnailUrl': file }) }
@@ -93,7 +93,14 @@ Page({
     if (!this.canEdit() || this.data.dragging) return
     const index = Number(event.currentTarget.dataset.index), value = Number(event.detail.value)
     if (!this.data.steps[index] || (value !== 0 && value !== 1)) return
-    this.setData({ ['steps[' + index + '].active']: value === 0, dirty: true })
+    this.setData({ ['steps[' + index + '].active']: value === 0,
+      ['steps[' + index + '].preparationSeconds']: value === 0 ? 0 : Math.max(5, this.data.steps[index].preparationSeconds || 5), dirty: true })
+  },
+  onStepSettings(event) {
+    if (!this.canEdit() || this.data.dragging) return
+    const index = Number(event.currentTarget.dataset.index)
+    if (!this.data.steps[index]) return
+    this.setData({ ['steps[' + index + ']']: Object.assign({}, this.data.steps[index], event.detail), dirty: true })
   },
   addStep() {
     if (!this.canEdit() || this.data.dragging) return
@@ -136,7 +143,7 @@ Page({
       const creating = this.data.newMode
       let publication
       if (creating) publication = newCreation.publication(this.data.recipe, body, this.data)
-      const result = creating ? await api.publishCustomRecipe(JSON.stringify(publication), { isStale: () => !this.owns(generation) }) : await api.saveCreationSteps(body, { isStale: () => !this.owns(generation) })
+      const result = creating ? await api.saveCustomRecipeDraft(JSON.stringify(publication), { isStale: () => !this.owns(generation) }) : await api.saveCreationSteps(body, { isStale: () => !this.owns(generation) })
       if (!this.owns(generation)) return
       if (!result.ok || !result.recipe) throw new Error(result.message || '保存失败')
       if (creating) {
@@ -156,9 +163,9 @@ Page({
         this.setData({ recipe: assets.normalize(result.recipe) })
         throw new Error('服务器未保存步骤顺序或性质，请更新 CookServer 后重试；修改仍保留')
       }
-      if (body.priceType !== 'free' && (!result.recipe.reviewId || result.recipe.reviewId !== result.recipe.currentRevisionId)) {
+      if (typeof result.recipe.canSubmit !== 'boolean') {
         this.setData({ recipe: assets.normalize(result.recipe) })
-        throw new Error('服务端尚未启用付费审核，请更新 CookServer 后重新查看；提交结果以服务器为准')
+        throw new Error('服务端尚未启用草稿保存，请更新 CookServer 后重试；保存结果以服务器为准')
       }
       if (body.mediaIds && JSON.stringify(body.mediaIds) !== JSON.stringify(result.recipe.mediaIds || [])) {
         this.setData({ recipe: assets.normalize(result.recipe) })
@@ -183,6 +190,6 @@ Page({
     const generation = this.generation
     wx.showModal({ title: '放弃未保存的修改？', success: result => { if (result.confirm && this.current(generation)) this.setData(Object.assign({ steps: editing.steps(this.data.recipe), dirty: false, error: '', mediaChanged: false, mediaIdsDraft: [] }, editing.pricing(this.data.recipe))) } })
   },
-  openVideo() { if (this.data.dragging) return; const recipe = this.data.recipe; if (this.data.mediaChanged && this.data.mediaIdsDraft.length) wx.navigateTo({ url: '/pages/reviewMedia/reviewMedia?mediaIds=' + encodeURIComponent(JSON.stringify(this.data.mediaIdsDraft)) }); else if (recipe && recipe.reviewId) wx.navigateTo({ url: '/pages/reviewMedia/reviewMedia?recipeId=' + encodeURIComponent(this.recipeId) + '&reviewId=' + encodeURIComponent(recipe.reviewId) }); else if (recipe && recipe.videoId) wx.navigateTo({ url: assets.videoPage(recipe) }); else wx.showToast({ title: '暂未发布原视频', icon: 'none' }) },
+  openVideo() { if (this.data.dragging) return; const recipe = this.data.recipe; if (this.data.mediaChanged && this.data.mediaIdsDraft.length) wx.navigateTo({ url: '/pages/reviewMedia/reviewMedia?mediaIds=' + encodeURIComponent(JSON.stringify(this.data.mediaIdsDraft)) }); else if (recipe && recipe.status === 'draft' && (recipe.mediaIds || []).length) wx.navigateTo({ url: '/pages/reviewMedia/reviewMedia?mediaIds=' + encodeURIComponent(JSON.stringify(recipe.mediaIds)) }); else if (recipe && recipe.reviewId) wx.navigateTo({ url: '/pages/reviewMedia/reviewMedia?recipeId=' + encodeURIComponent(this.recipeId) + '&reviewId=' + encodeURIComponent(recipe.reviewId) }); else if (recipe && recipe.videoId) wx.navigateTo({ url: assets.videoPage(recipe) }); else wx.showToast({ title: '暂未发布原视频', icon: 'none' }) },
   onCoverError(event) { if (this.data.recipe) this.setData({ recipe: assets.thumbnailFallback(this.data.recipe, event.currentTarget.dataset.url) }) }
 })

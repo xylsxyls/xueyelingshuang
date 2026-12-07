@@ -1,5 +1,5 @@
 <view class="page personalization-page" wx:if="{{recipe}}">
-  <view class="recipe-hero" bindtap="openVideo"><image wx:if="{{recipe.thumbnailUrl}}" class="recipe-hero-image" src="{{recipe.thumbnailUrl}}" mode="aspectFill" data-url="{{recipe.thumbnailUrl}}" binderror="onCoverError"></image><view class="recipe-hero-empty" wx:else>暂无视频封面</view><view class="recipe-hero-gradient"></view><view class="recipe-hero-play" wx:if="{{recipe.videoId || recipe.mediaIds.length}}"><view class="recipe-hero-triangle"></view></view></view>
+  <view class="recipe-hero" bindtap="openVideo"><gateway-image wx:if="{{recipe.thumbnailUrl}}" class="recipe-hero-image" src="{{recipe.thumbnailUrl}}" mode="aspectFill" data-url="{{recipe.thumbnailUrl}}" binderror="onCoverError"></gateway-image><view class="recipe-hero-empty" wx:else>暂无视频封面</view><view class="recipe-hero-gradient"></view><view class="recipe-hero-play" wx:if="{{recipe.videoId || recipe.mediaIds.length}}"><view class="recipe-hero-triangle"></view></view></view>
   <view class="header"><view class="title">{{recipe.title}}</view><view class="subtitle">{{recipe.subtitle}}</view></view>
 
   <view class="toolbar">
@@ -30,6 +30,9 @@
 
     <view class="detail">{{item.detail}}</view>
 
+    <step-settings active="{{item.active}}" preparation-seconds="{{item.preparationSeconds}}" stove-starts="{{item.stoveStarts}}" stove-ends="{{item.stoveEnds}}" data-index="{{index}}" bindchange="onStepSettings" disabled="{{saving || item.disabled}}"/>
+    <view class="personal-time-change" wx:if="{{!item.added && !item.active && item.preparationSeconds !== item.originalPreparationSeconds}}">已改准备时间，作者为{{item.originalPreparationSeconds}}秒</view>
+    <view class="muted" wx:if="{{!item.active}}">后台等待用时</view>
     <view class="duration-row">
       <view class="time-field">
         <input type="number" value="{{item.hours}}" data-index="{{index}}" data-field="hours" bindinput="onDurationInput" disabled="{{item.disabled}}" />

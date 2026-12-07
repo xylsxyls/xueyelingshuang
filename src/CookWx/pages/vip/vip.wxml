@@ -1,0 +1,30 @@
+<view class="page vip-page">
+  <view class="card membership">
+    <view class="vip-title">我的会员</view>
+    <view class="vip-state">{{userCategoryText}}<text wx:if="{{userCategory !== 'invalid'}}"> · VIP{{vipLevel}}</text></view>
+    <view class="muted" wx:if="{{userCategory === 'vip'}}">当前权益剩余 {{remainingText}}</view>
+    <view class="muted" wx:elif="{{userCategory === 'normal'}}">当前账户暂无有效会员</view>
+    <button wx:if="{{userCategory === 'invalid'}}" class="primary-btn" bindtap="login">登录账户</button>
+    <button class="ghost-btn" bindtap="reload" disabled="{{busy}}">刷新会员状态</button>
+  </view>
+  <view class="card" wx:if="{{userCategory !== 'invalid'}}">
+    <view class="vip-title">会员测试</view>
+    <view class="muted">当前为数学题测试渠道，不收取费用。答题成功由服务器增加180秒本产品会员时长。</view>
+    <view class="muted" wx:if="{{channelsLoaded && !mathEnabled}}">测试渠道尚未开放。</view>
+    <button class="primary-btn" bindtap="createOrder" disabled="{{busy || !mathEnabled || (order && order.state === 0)}}">{{order && order.state !== 0 ? '创建新的测试订单' : '创建测试订单'}}</button>
+  </view>
+  <view class="card" wx:if="{{order && userCategory !== 'invalid'}}">
+    <view class="order-header"><text class="vip-title">{{orderText}}</text><text class="muted">{{order.duration}}秒</text></view>
+    <block wx:if="{{order.state === 0}}">
+      <view class="question">{{order.question}}</view>
+      <view class="muted">本题剩余{{order.attempts}}次尝试</view>
+      <input class="input" value="{{answer}}" bindinput="onAnswer" placeholder="输入整数答案" maxlength="11" disabled="{{busy}}" />
+      <button class="primary-btn" bindtap="submitAnswer" disabled="{{busy || !answer}}">提交答案</button>
+      <view class="order-actions"><button class="ghost-btn" bindtap="refreshQuestion" disabled="{{busy}}">换一题</button><button class="ghost-btn" bindtap="cancelOrder" disabled="{{busy}}">取消订单</button></view>
+    </block>
+    <view class="muted" wx:elif="{{order.state === 1}}">服务器已确认该订单完成，请以顶部在线会员状态为准。</view>
+    <button class="ghost-btn" bindtap="queryOrder" disabled="{{busy}}">查询订单与会员状态</button>
+  </view>
+  <view class="vip-error" wx:if="{{error}}">{{error}}<view class="muted">结果不确定时，请刷新或查询原订单，不要重复创建订单。</view></view>
+  <view class="muted" wx:if="{{busy}}">正在向服务器确认…</view>
+</view>

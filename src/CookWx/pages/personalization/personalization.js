@@ -40,6 +40,12 @@ Page({
     step.durationSeconds = flow.seconds(step); step.durationText = time.formatDurationText(step.durationSeconds)
     steps[index] = step; this.setData({ steps })
   },
+  onStepSettings(event) {
+    if (this.data.saving) return
+    const index = Number(event.currentTarget.dataset.index)
+    if (!this.data.steps[index]) return
+    this.setData({ ['steps[' + index + ']']: Object.assign({}, this.data.steps[index], event.detail) })
+  },
   async save() {
     if (this.data.saving || !this.pageActive || !this.data.recipeId) return
     const requestId = this.loadRequestId || 0

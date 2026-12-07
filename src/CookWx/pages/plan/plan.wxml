@@ -1,5 +1,6 @@
-<view class="page plan-page" wx:if="{{plan && plan.summary}}">
-  <view class="summary card">
+<view class="page plan-page" wx:if="{{selectedRecipes.length}}">
+  <network-status />
+  <view class="summary card" wx:if="{{plan && plan.summary}}">
     <view>
       <view class="num text-num">{{plan.summary.totalText}}</view>
       <view class="label">多久能吃上</view>
@@ -16,7 +17,7 @@
 
   <view class="section-title">本顿菜单</view>
   <view class="recipe card" wx:for="{{selectedRecipes}}" wx:key="id">
-    <image wx:if="{{item.thumbnailUrl}}" class="cover" src="{{item.thumbnailUrl}}" mode="aspectFill" lazy-load="{{true}}"></image><view class="cover" wx:else>暂无封面</view>
+    <gateway-image wx:if="{{item.thumbnailUrl}}" class="cover" src="{{item.thumbnailUrl}}" mode="aspectFill" lazy-load="{{true}}"></gateway-image><view class="cover" wx:else>暂无封面</view>
     <view>
       <view class="recipe-title">{{item.title}}</view>
       <view class="muted">{{item.category}} · {{item.estimatedMinutes}} 分</view>
@@ -53,11 +54,15 @@
   <view class="voice-card card">
     <text class="voice-title">语音</text>
     <view class="voice-segments">
-      <button class="voice-option {{voiceGender === 'female' ? 'active' : ''}}" data-value="female" bindtap="chooseVoice">女声</button>
-      <button class="voice-option {{voiceGender === 'male' ? 'active' : ''}}" data-value="male" bindtap="chooseVoice">男声</button>
+      <button class="voice-option {{voiceGender === 'female' ? 'active' : ''}}" data-value="female" bindtap="chooseVoice" disabled="{{starting}}">女声</button>
+      <button class="voice-option {{voiceGender === 'male' ? 'active' : ''}}" data-value="male" bindtap="chooseVoice" disabled="{{starting || voiceOptionsLoading || !maleVoiceAvailable}}">男声{{maleVoiceStatus ? ' · ' + maleVoiceStatus : ''}}</button>
     </view>
   </view>
 
+  <view class="sync-card card">
+    <text class="voice-title">灶台数量</text><picker range="{{stoveCounts}}" value="{{stoveCount - 1}}" bindchange="onStoveCount" disabled="{{starting}}"><view class="voice-title">{{stoveCount}}个灶台 ⌄</view></picker>
+  </view>
+  <view wx:if="{{planError}}" class="card"><view>{{planError}}</view><button class="ghost-btn" bindtap="ensureTimeBlocksPlan" disabled="{{timeBlocksLoading}}">重新生成</button></view>
   <view class="sync-card card">
     <view>
       <view class="voice-title">同步个性化用时</view>
@@ -68,7 +73,7 @@
 
   <view class="actions">
     <button class="ghost-btn" bindtap="backMenu">返回菜单</button>
-    <button class="primary-btn" loading="{{starting}}" disabled="{{starting}}" bindtap="startCook">{{startButtonText}}</button>
+    <button class="primary-btn" loading="{{starting || timeBlocksLoading}}" disabled="{{starting || timeBlocksLoading || !plan || plan.stoveCount !== stoveCount}}" bindtap="startCook">{{startButtonText}}</button>
   </view>
 </view>
 

@@ -18,7 +18,8 @@ Page({
     ownedRecipes: [],
     selectedMap: {},
     publishing: false,
-    uploadProgress: 0
+    uploadProgress: 0,
+    processingVideo: false
   },
 
   onShow() {
@@ -133,8 +134,8 @@ Page({
         this.setData({ publishing: true, uploadProgress: 0 })
         const upload = this.data.uploadedVideoId
           ? Promise.resolve({ id: this.data.uploadedVideoId })
-          : videoUpload.uploadVideoFile(this.data.mediaPath, this.data.mediaFileName, this.data.mediaFileSizeBytes, (progress) => {
-            if (this.pageActive !== false) this.setData({ uploadProgress: progress })
+          : videoUpload.uploadVideoFile(this.data.mediaPath, this.data.mediaFileName, this.data.mediaFileSizeBytes, (progress, state) => {
+            if (this.pageActive !== false) this.setData({ uploadProgress: progress, processingVideo: !!state && state.phase === 'processing' })
           })
         upload
           .then(async (uploadedVideo) => {
@@ -158,7 +159,7 @@ Page({
             this.setData({ coverPath: '', coverFileSize: 0, uploadedCoverId: '', mediaPath: '', mediaFileName: '', mediaFileSizeBytes: 0, mediaType: '', uploadedVideoId: '', caption: '', selectedMap: {}, uploadProgress: 0 })
           })
           .catch((err) => wx.showToast({ title: err.message || '发布失败', icon: 'none' }))
-          .then(() => this.setData({ publishing: false }), () => this.setData({ publishing: false }))
+          .then(() => this.setData({ publishing: false, processingVideo: false }), () => this.setData({ publishing: false, processingVideo: false }))
       }
     })
   }

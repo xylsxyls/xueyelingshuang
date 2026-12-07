@@ -48,14 +48,9 @@ function isLowPriority(priority) {
   return Number(priority) <= lowPriorityValue()
 }
 
-function hasHighPriorityWorkQueuedOrRunning() {
-  if (runningRequestCount - runningLowPriorityCount > 0) return true
-  return requestQueue.some((task) => !isLowPriority(task.priority))
-}
-
 function findNextQueuedRequestIndex() {
   if (runningRequestCount >= maxRequestConcurrency()) return -1
-  const highWorkExists = hasHighPriorityWorkQueuedOrRunning()
+  const highWorkQueued = requestQueue.some(task => !isLowPriority(task.priority))
   let bestIndex = -1
   let bestPriority = -Infinity
   let bestSerial = Number.MAX_SAFE_INTEGER
@@ -63,7 +58,7 @@ function findNextQueuedRequestIndex() {
     const task = requestQueue[i]
     const low = isLowPriority(task.priority)
     if (low && runningLowPriorityCount >= maxBackgroundRequestConcurrency()) continue
-    if (low && highWorkExists) continue
+    if (low && (highWorkQueued || (maxRequestConcurrency() > 1 && runningRequestCount >= maxRequestConcurrency() - 1))) continue
     if (task.priority > bestPriority || (task.priority === bestPriority && task.queueSerial < bestSerial)) {
       bestIndex = i
       bestPriority = task.priority
@@ -110,8 +105,10 @@ function saveSession(res) {
   state.token = res.token
   state.account = res.account || {}
   state.userId = state.account.userId || ''
-  wx.setStorageSync(TOKEN_KEY, res.token)
-  wx.setStorageSync(ACCOUNT_KEY, state.account)
+  if (config.NETWORK_TRANSPORT !== 'gateway') {
+    wx.setStorageSync(TOKEN_KEY, res.token)
+    wx.setStorageSync(ACCOUNT_KEY, state.account)
+  }
 }
 
 function resetUserScopedState(state) {
@@ -133,18 +130,22 @@ function resetUserScopedState(state) {
 }
 
 function clearSession() {
+  if (config.NETWORK_TRANSPORT === 'gateway') require('./cookGateway').forget()
   require('./privateMediaCache').clear()
   const state = appState()
   resetUserScopedState(state)
   state.token = ''
   state.account = null
   state.userId = ''
+  state.userCategory = 'invalid'
+  state.userCategoryText = '未登录'
   wx.removeStorageSync(TOKEN_KEY)
   wx.removeStorageSync(ACCOUNT_KEY)
 }
 
 function token() {
   const state = appState()
+  if (config.NETWORK_TRANSPORT === 'gateway') return require('./cookGateway').scopeMarker()
   return state.token || wx.getStorageSync(TOKEN_KEY) || ''
 }
 
@@ -227,6 +228,8 @@ function request(options) {
     runningRequests: runningRequestCount
   })
   return new Promise((resolve, reject) => {
+    if (isRequestStale(safeOptions)) { reject(staleError()); return }
+    if (requestQueue.length >= config.API_REQUEST_QUEUE_LIMIT) { reject(new Error('请求队列繁忙，请稍候')); return }
     enqueueRequestTask({
       priority,
       queueSerial,
@@ -243,7 +246,8 @@ function request(options) {
           reject(staleError())
           return
         }
-        if (!isPublicRequest(safeOptions) && !currentToken) {
+        if (!isPublicRequest(safeOptions) && !currentToken &&
+          !(config.NETWORK_TRANSPORT === 'gateway' && require('./cookGateway').hasSession())) {
           const finishQueue = () => finishRequestTask(priority)
           debugLog.warn('API', 'AUTH_REQUIRED_LOCAL', {
             runId: REQUEST_RUN_ID,
@@ -262,7 +266,7 @@ function request(options) {
           reject(new Error('请先登录'))
           return
         }
-        if (currentToken) headers.Authorization = `Bearer ${currentToken}`
+        if (currentToken && config.NETWORK_TRANSPORT !== 'gateway') headers.Authorization = `Bearer ${currentToken}`
         headers['X-Cook-Run-Id'] = REQUEST_RUN_ID
         headers['X-Cook-Request-Id'] = String(requestId)
         headers['X-Cook-Attempt'] = String(attempt)
@@ -306,8 +310,9 @@ function request(options) {
         }
 
         try {
-          wx.request({
-          url: `${config.BASE_URL}${safeOptions.url}`,
+          const send = config.NETWORK_TRANSPORT === 'gateway' ? require('./cookGateway').request : wx.request
+          send({
+          url: config.NETWORK_TRANSPORT === 'gateway' ? safeOptions.url : `${config.BASE_URL}${safeOptions.url}`,
           method,
           data,
           timeout,
@@ -321,9 +326,22 @@ function request(options) {
           reject(staleError())
           return
         }
-        debugLog.info('API', 'REQUEST_DONE', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, method, url: safeOptions.url, statusCode: res.statusCode, durationMilliseconds, queueWaitMilliseconds, totalMilliseconds })
+        const responseHeaders = res.header || {}
+        const headerNumber = name => Number(responseHeaders[name] || responseHeaders[name.toLowerCase()] || 0)
+        const serverQueueMs = headerNumber('X-Cook-Queue-Ms')
+        const serverWorkMs = headerNumber('X-Cook-Work-Ms')
+        if (purpose !== 'network_diagnostics') appState().networkTiming = { totalMs: durationMilliseconds, queueMs: serverQueueMs, workMs: serverWorkMs }
+        debugLog.info('API', 'REQUEST_DONE', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, method, url: safeOptions.url, statusCode: res.statusCode, durationMilliseconds, queueWaitMilliseconds, totalMilliseconds, serverQueueMs, serverWorkMs })
         if (res.statusCode === 401) {
           debugLog.warn('API', 'UNAUTHORIZED', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, url: safeOptions.url })
+          // Account SDK has already verified the gateway envelope. A business
+          // permission/profile failure cannot revoke that authoritative login.
+          if (config.NETWORK_TRANSPORT === 'gateway' && require('./cookGateway').hasSession()) {
+            const error = new Error(res.data && res.data.message || '业务资料暂不可用，请重试')
+            error.statusCode = 401
+            reject(error)
+            return
+          }
           clearSession()
           if (shouldRedirectForAuth(safeOptions)) {
             wx.reLaunch({ url: '/pages/auth/login/login' })
@@ -339,6 +357,7 @@ function request(options) {
         debugLog.warn('API', 'HTTP_ERROR', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, url: safeOptions.url, statusCode: res.statusCode, message })
         const error = new Error(message)
         error.statusCode = res.statusCode
+        error.errorCode = res.data && res.data.errorCode
         reject(error)
       },
       fail(err) {
@@ -364,7 +383,9 @@ function request(options) {
           reject(staleError())
           return
         }
-        if (attempt < maxAttempts) {
+        // An accepted write must not be replayed after a gateway timeout/loss.
+        const retryAllowed = config.NETWORK_TRANSPORT !== 'gateway' || method === 'GET'
+        if (attempt < maxAttempts && retryAllowed && err.accountResult === undefined && err.code !== 'COOK_GATEWAY_STALE') {
           const retryDelayMs = Math.max(0, Number(safeOptions.retryDelayMs !== undefined ? safeOptions.retryDelayMs : 300))
           debugLog.warn('API', 'REQUEST_FAIL_RETRYING', Object.assign({}, failDetail, {
             attempt,
@@ -426,6 +447,9 @@ function healthCheck() {
 }
 
 function register(account, password, nickname) {
+  if (config.NETWORK_TRANSPORT === 'gateway') {
+    return require('./cookGateway').signIn(account, password, nickname, true).then(res => { saveSession(res); return res })
+  }
   return request({ url: '/api/auth/register', method: 'POST', data: { account, password, nickname } })
     .then((res) => {
       if (res.ok) saveSession(res)
@@ -434,6 +458,9 @@ function register(account, password, nickname) {
 }
 
 function login(account, password) {
+  if (config.NETWORK_TRANSPORT === 'gateway') {
+    return require('./cookGateway').signIn(account, password, '', false).then(res => { saveSession(res); return res })
+  }
   return request({ url: '/api/auth/login', method: 'POST', data: { account, password } })
     .then((res) => {
       if (res.ok) saveSession(res)
@@ -441,7 +468,34 @@ function login(account, password) {
     })
 }
 
+async function accountAction(method, ...parameters) {
+  const client = await require('./cookGateway').getClient()
+  return client[method](...parameters)
+}
+
+function accountChannels() { return accountAction('accountChannels') }
+async function vipAction(method, ...parameters) {
+  const client = await require('./cookGateway').getClient()
+  return client.vip[method](...parameters)
+}
+function getVipStatus() { return vipAction('status') }
+function getVipOrder() { return vipAction('snapshot') }
+function createVipOrder() { return vipAction('create') }
+function queryVipOrder() { return vipAction('query') }
+function refreshVipQuestion() { return vipAction('refreshQuestion') }
+function answerVipQuestion(answer) { return vipAction('answer', answer) }
+function cancelVipOrder() { return vipAction('cancel') }
+function sendAccountSms(phone, purpose) { return accountAction('sendSms', phone, purpose) }
+function loginSms(challenge, code) { return accountAction('loginSms', challenge, code).then(res => { saveSession(res); return res }) }
+function loginExternal(provider, authorization) { return accountAction('loginExternal', provider, authorization).then(res => { saveSession(res); return res }) }
+function bindPhone(challenge, code) { return accountAction('bindPhone', challenge, code) }
+function verifyPasswordSms(challenge, code) { return accountAction('verifyPasswordSms', challenge, code) }
+function resetPassword(password) { return accountAction('resetPassword', password).then(res => { clearSession(); return res }) }
+
 function logout() {
+  if (config.NETWORK_TRANSPORT === 'gateway') {
+    return require('./cookGateway').logout().finally(clearSession)
+  }
   const logoutToken = token()
   clearSession()
   if (!logoutToken) {
@@ -483,7 +537,9 @@ function markVideoWatched(videoId) {
 }
 
 function getRecipes(options) {
-  return request(Object.assign({ url: options && options.publicCatalog ? '/api/recipes?scope=public_catalog' : options && options.catalog ? '/api/recipes?scope=catalog' : '/api/recipes', maxAttempts: 3, retryDelayMs: 300 }, options || {}))
+  const settings = options || {}
+  return request(Object.assign({ url: settings.publicCatalog ? '/api/recipes?scope=public_catalog' : settings.catalog ? '/api/recipes?scope=catalog' : '/api/recipes', maxAttempts: 3, retryDelayMs: 300 }, settings,
+    { data: Object.assign({ groups: 0 }, settings.data || {}) }))
 }
 
 function getRecipeDetail(recipeId, options) {
@@ -618,6 +674,14 @@ function getCreationRecipe(recipeId, options = {}) {
   return request({ url: '/api/recipes/creation/detail?recipeId=' + encodeURIComponent(recipeId), isStale: options.isStale })
 }
 
+function saveCustomRecipeDraft(recipeJson, options = {}) {
+  return request({ url: '/api/recipes/custom/save', method: 'POST', data: { recipeJson }, maxAttempts: 1, isStale: options.isStale })
+}
+
+function submitSavedCreation(data, options = {}) {
+  return request({ url: '/api/recipes/creation/submit', method: 'POST', data, maxAttempts: 1, isStale: options.isStale })
+}
+
 function saveCreationSteps(data, options = {}) {
   return request({ url: '/api/recipes/creation/save', method: 'POST', data, maxAttempts: 1, isStale: options.isStale })
 }
@@ -745,6 +809,14 @@ function voiceFetch(voiceId, options) {
 }
 
 module.exports = {
+  getImageLease: url => request({ url: url.replace(/^cook:\/\/gateway/, ''), method: 'GET',
+    data: { delivery: 'http' }, maxAttempts: 1, purpose: 'image_lease', priority: normalPriorityValue(), silentAuthFailure: true }),
+  getNetworkStats: options => request(Object.assign({}, options, { url: '/api/diagnostics/network', method: 'GET', purpose: 'network_diagnostics', priority: lowPriorityValue(), timeout: 5000, maxAttempts: 1, silentFailure: true, silentAuthFailure: true })),
+  voiceCapabilities: () => request({ url: "/api/voice/capabilities", method: "POST", data: {}, timeout: 8000, maxAttempts: 1 }),
+  getVideoProcessing: options => request(Object.assign({}, options, { url: '/api/videos/processing', method: 'GET', maxAttempts: 1 })),
+  getVideoPlayback: options => request(Object.assign({}, options, { url: '/api/videos/playback', method: 'GET' })),
+  accountChannels, sendAccountSms, loginSms, loginExternal, bindPhone, verifyPasswordSms, resetPassword,
+  getVipStatus, getVipOrder, createVipOrder, queryVipOrder, refreshVipQuestion, answerVipQuestion, cancelVipOrder,
   getRecipeReviews, getRecipeReview, getRecipeReviewHistory, decideRecipeReview,
   uploadAvatar,
   updateIntroduction, removeMenuRecipe, getUserProfile, getUserFeed, getFans, getVideoDetail, getConversation, readConversation,
@@ -779,6 +851,8 @@ module.exports = {
   previewPlan,
   startPlan,
   publishCustomRecipe,
+  saveCustomRecipeDraft,
+  submitSavedCreation,
   getCreationRecipe,
   saveCreationSteps,
   savePersonalization,

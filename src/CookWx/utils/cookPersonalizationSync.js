@@ -11,7 +11,8 @@ function buildItems(runtime) {
     if (!isFinite(seconds) || seconds <= 0) return
     if (!completed[task.id] && runtime.elapsedSeconds < task.endSeconds) return
     if (!recipes[task.recipeId]) recipes[task.recipeId] = { recipeId: task.recipeId, durationOverrides: [] }
-    recipes[task.recipeId].durationOverrides.push({ taskId: task.id, durationSeconds: Math.floor(seconds) })
+    const source = task.sourceTaskId || task.id
+    recipes[task.recipeId].durationOverrides.push({ taskId: source + (task.phase === 'prepare' ? '~prepare' : ''), durationSeconds: task.phase === 'prepare' ? Math.max(5, seconds) : seconds })
   })
   return Object.keys(recipes).map(id => recipes[id])
 }

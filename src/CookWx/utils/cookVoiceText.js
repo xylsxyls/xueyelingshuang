@@ -21,7 +21,9 @@ function detailWithExpectedTime(task) {
 function buildTaskVoiceText(task) {
   if (!task) return ''
   if (task.rest && task.voiceText) return task.voiceText
-  return Array.from(String(task.title || '').trim()).slice(0, 8).join('')
+  if (task.phase === 'wait') return ''
+  const title = Array.from(String(task.title || '').trim()).slice(0, 8).join(''), detail = String(task.detail || '').trim()
+  return title + (detail ? '。' + detail : '')
 }
 
 function buildTaskVoiceTexts(task) {
@@ -36,7 +38,18 @@ function buildTaskVoiceTexts(task) {
     ].filter((text) => !!text)
   }
   const text = buildTaskVoiceText(task)
-  return text ? [text] : []
+  // Keep each request comfortably below the server's 2048 UTF-8 byte limit,
+  // preserving every character, including supplementary Unicode characters.
+  const chunks = []
+  let chunk = '', bytes = 0, count = 0
+  for (const character of Array.from(text)) {
+    const point = character.codePointAt(0)
+    const size = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4
+    if (bytes + size > 1200 || count >= 350 || chunk.length + character.length > 400) { chunks.push(chunk); chunk = ''; bytes = 0; count = 0 }
+    chunk += character; bytes += size; ++count
+  }
+  if (chunk) chunks.push(chunk)
+  return chunks
 }
 
 function sortPromptTasks(tasks) {

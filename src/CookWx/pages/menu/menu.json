@@ -1,4 +1,8 @@
 {
   "navigationBarTitleText": "菜单",
-  "disableScroll": true
+  "disableScroll": true,
+  "usingComponents": {
+    "network-status": "../../components/networkStatus/networkStatus",
+    "gateway-image": "/components/gateway-image/gateway-image"
+  }
 }

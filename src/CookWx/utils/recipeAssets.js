@@ -4,7 +4,7 @@ const CATEGORIES = ['荤菜', '小荤', '蔬菜', '汤饮', '主食']
 
 function url(value) {
   const text = String(value || '')
-  return text.charAt(0) === '/' ? config.BASE_URL + text : text
+  return text.charAt(0) === '/' ? (config.NETWORK_TRANSPORT === 'gateway' ? 'cook://gateway' : config.BASE_URL) + text : text
 }
 
 function normalize(recipe) {
@@ -14,12 +14,16 @@ function normalize(recipe) {
   const free = priceType === 'free' || priceAmount <= 0
   const coverImageUrl = url(item.coverImageUrl)
   const posterUrl = url(item.posterUrl)
+  const smallPoster = value => value && /\/api\/videos\/poster\?/.test(value) && !/[?&]size=thumb(?:&|$)/.test(value)
+    ? value + '&size=thumb' : value
+  const coverPreview = item.coverImageId ? url('/api/videos/poster?videoId=' + encodeURIComponent(item.coverImageId) + '&size=thumb')
+    : smallPoster(coverImageUrl.replace('/api/videos/file?', '/api/videos/poster?'))
   const categories = { '肉菜': '荤菜', '素菜': '蔬菜', '汤': '汤饮', '汤品': '汤饮', '荤素': '小荤' }
   const category = categories[item.category] || item.category
   return Object.assign({}, item, {
     category: String(category || '小荤'),
     inMenu: item.inMenu === true,
-    coverImageUrl, posterUrl, thumbnailUrl: coverImageUrl || posterUrl,
+    coverImageUrl, posterUrl, thumbnailUrl: url(item.thumbnailUrl) || coverPreview || smallPoster(posterUrl),
     videoUrl: url(item.videoUrl),
     priceAmount, priceType, free,
     accessible: !!item.owned || free,

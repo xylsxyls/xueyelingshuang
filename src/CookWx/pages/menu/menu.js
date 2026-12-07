@@ -3,10 +3,12 @@ const assets = require('../../utils/recipeAssets')
 const actions = require('../../utils/menuActions')
 const selection = require('../../utils/mealSelection')
 const viewport = require('../../utils/menuViewport')
+const presentation = require('../../utils/menuPresentation')
 const config = require('../../utils/config')
 const debugLog = require('../../utils/debugLog')
 const tabBar = require('../../utils/tabBar')
 const personalizationSync = require('../../utils/cookPersonalizationSync')
+const readRecovery = require('../../utils/pageRecovery')
 
 Page({
   data: {
@@ -25,6 +27,8 @@ Page({
     selectedRecipes: [],
     plan: {},
     planRecipeKey: '',
+    recipesLoading: false,
+    recipesError: '',
     previewError: '',
     cartOpen: false,
     previewing: false,
@@ -34,6 +38,7 @@ Page({
   onShow() {
     tabBar.showHome()
     this.pageActive = true
+    readRecovery.watch(this, () => this.loadRecipes())
     const selectedMap = {}
     ;(getApp().globalData.selectedRecipeIds || []).forEach((id) => { selectedMap[id] = true })
     this.setData({ starting: false, previewing: false, buyingRecipeId: '', cartOpen: false, selectedMap }, () => {
@@ -54,7 +59,11 @@ Page({
   },
 
   invalidatePageRequests() {
+    readRecovery.stop(this)
     this.pageActive = false
+    clearTimeout(this.measureTimer)
+    this.measureTimer = null
+    this.measureRequestId = (this.measureRequestId || 0) + 1
     this.loadRecipesRequestId = (this.loadRecipesRequestId || 0) + 1
     this.previewRequestId = (this.previewRequestId || 0) + 1
     this.openCookRequestId = (this.openCookRequestId || 0) + 1
@@ -63,6 +72,7 @@ Page({
   },
 
   loadRecipes() {
+    this.setData({ recipesLoading: true, recipesError: '' })
     debugLog.info('MENU', 'LOAD_RECIPES_START')
     this.loadRecipesRequestId = (this.loadRecipesRequestId || 0) + 1
     const requestId = this.loadRecipesRequestId
@@ -85,6 +95,7 @@ Page({
         const categories = assets.CATEGORIES.concat(Array.from(new Set(recipes.map(item => item.category))).filter(name => assets.CATEGORIES.indexOf(name) < 0))
         const activeCategory = this.chooseActiveCategory(categories, recipes)
         this.setData({
+          recipesLoading: false,
           categories,
           categoryGroups,
           recipes,
@@ -102,7 +113,7 @@ Page({
           return
         }
         debugLog.error('MENU', 'LOAD_RECIPES_FAIL', { error: err && err.message ? err.message : String(err) })
-        wx.showToast({ title: '服务器连接失败', icon: 'none' })
+        this.setData({ recipesLoading: false, recipesError: err.message || '菜单暂时无法加载' })
       })
   },
 
@@ -149,14 +160,19 @@ Page({
   },
 
   applyFilter() {
-    const key = String(this.data.keyword || '').trim()
-    const list = (this.data.recipes || []).filter(item => !key || [item.title, item.subtitle, item.category].some(text => String(text || '').indexOf(key) >= 0))
-      .map(item => Object.assign({}, item, { selected: !!this.data.selectedMap[item.id] }))
-    const menuSections = this.data.categories.map((name, index) => ({ name, id: 'menu-section-' + index, recipes: list.filter(item => item.category === name) }))
-    this.setData({ filteredRecipes: list, menuSections }, () => this.measureSections())
+    this.setData(presentation.filter(this.data.recipes || [], this.data.categories, this.data.keyword, this.data.selectedMap),
+      () => this.measureSections())
   },
 
   measureSections() {
+    if (!this.pageActive || !this.createSelectorQuery || this.measureTimer) return
+    this.measureTimer = setTimeout(() => {
+      this.measureTimer = null
+      this.measureSectionsNow()
+    }, 0)
+  },
+
+  measureSectionsNow() {
     if (!this.pageActive || !this.createSelectorQuery) return
     const requestId = this.measureRequestId = (this.measureRequestId || 0) + 1
     const query = this.createSelectorQuery()
@@ -261,11 +277,8 @@ Page({
   },
 
   refreshRecipeSelectionState() {
-    const selectedMap = this.data.selectedMap
-    const recipes = this.data.recipes.map((item) => Object.assign({}, item, {
-      selected: !!selectedMap[item.id]
-    }))
-    this.setData({ recipes }, () => this.applyFilter())
+    const patch = presentation.selectionPatch(this.data, this.data.selectedMap)
+    if (Object.keys(patch).length) this.setData(patch)
   },
 
   currentSelectedIds() {

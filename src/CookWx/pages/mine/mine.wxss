@@ -2,6 +2,7 @@
 @import "../../styles/userProfile.wxss";
 @import "../../styles/mediaGrid.wxss";
 .mine-loading { padding: 20rpx; margin-bottom: 16rpx; }
+.vip-level { display: inline-block; margin-left: 12rpx; font-weight: 700; }
 .introduction-input { flex: 1; min-width: 0; font-size: 25rpx; color: #7b746a; background: #f8f5ef; height: 52rpx; padding: 0 10rpx; border-bottom: 1rpx solid #8d4b35; }
 .introduction-action, .logout-inline { flex-shrink: 0; margin: 0; padding: 0 6rpx; line-height: 44rpx; font-size: 22rpx; background: transparent; color: #8d4b35; }
 .fans-link { color: #8d4b35; }
@@ -35,3 +36,5 @@
 .review-switch-icon view:first-child { border-right: 2rpx solid currentColor; transform: skewX(35deg); }
 .review-switch-icon view:last-child { border-left: 2rpx solid currentColor; transform: skewX(35deg); margin-top: 2rpx; }
 .review-reason { color: #a33f33; font-size: 24rpx; word-break: break-all; }
+.creation-submit { margin: 12rpx 0 0 auto; width: 180rpx; font-size: 24rpx; line-height: 60rpx; background: #18231f; color: #fff; }
+.creation-submit[disabled] { background: #e7e9e5; color: #9b9f99; }

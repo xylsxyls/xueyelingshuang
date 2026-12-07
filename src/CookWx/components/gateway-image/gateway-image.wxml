@@ -1,0 +1,1 @@
+<view class="image-anchor"><image wx:if="{{resolvedSource}}" class="image" src="{{resolvedSource}}" mode="{{mode}}" lazy-load="{{lazyLoad}}" show-menu-by-longpress="{{showMenuByLongpress}}" bindload="imageLoaded" binderror="imageFailed" /></view>

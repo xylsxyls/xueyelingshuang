@@ -1,6 +1,8 @@
 {
   "navigationBarTitleText": "会做饭",
   "usingComponents": {
-    "cached-video-player": "/components/cachedVideoPlayer/cachedVideoPlayer"
+    "cached-video-player": "/components/cachedVideoPlayer/cachedVideoPlayer",
+    "network-status": "../../components/networkStatus/networkStatus",
+    "gateway-image": "/components/gateway-image/gateway-image"
   }
 }

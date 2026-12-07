@@ -24,6 +24,12 @@ Page({
   data: {
     reviewState: 'pending',
     account: {},
+    userCategory: 'invalid',
+    userCategoryText: '连接核验中',
+    accountTypeText: '连接核验中',
+    vipLevel: 0,
+    phoneDisplay: '未绑定',
+    passwordChangeRequired: false,
     profile: {},
     editingIntroduction: false,
     introductionDraft: '',
@@ -43,18 +49,33 @@ Page({
     loading: false
   },
 
+  openAccountSecurity() { wx.navigateTo({ url: '/pages/auth/login/login?mode=security' }) },
+  openVip() { wx.navigateTo({ url: '/pages/vip/vip' }) },
+
   onShow() {
+    if (this.unsubscribeCategory) this.unsubscribeCategory()
+    if (config.NETWORK_TRANSPORT === 'gateway') this.unsubscribeCategory = require('../../utils/cookGateway').subscribe(state => {
+      const recovered = this.wasRecovering && state.connected
+      this.wasRecovering = !!state.recovering
+      this.accountIdentity = state
+      this.setData({ userCategory: state.userCategory, userCategoryText: state.userCategoryText,
+        accountTypeText: users.accountType(this.data.account, state),
+        vipLevel: state.userCategory === 'vip' ? state.vipLevel : 0, phoneDisplay: state.phoneDisplay || '未绑定',
+        passwordChangeRequired: !!state.passwordChangeRequired })
+      if (recovered && this.pageActive) this.load()
+    })
     tabBar.showHome()
     this.pageActive = true
     this.setData({ menuActionId: '', savingIntroduction: false })
     personalizationSync.showPending(getApp(), wx, api, { isActive: () => this.pageActive !== false })
     const app = getApp()
     if (this.mineOwner !== app.globalData.userId) {
+      this.creationSubmitGeneration = (this.creationSubmitGeneration || 0) + 1
       reviews.stop(this)
       this.mineOwner = app.globalData.userId
       this.createdMediaAssets = []
       this.setData({ account: {}, profile: {}, recipes: [], assetGroups: {}, assetItems: [], assetHasMore: {}, assetErrors: {},
-        assetTabs: ASSET_TABS, activeAssetTab: 'favorite', reviewState: 'pending', loadingMore: false })
+        assetTabs: ASSET_TABS, activeAssetTab: 'favorite', reviewState: 'pending', loadingMore: false, submittingCreation: '' })
     }
     const initialTab = app.globalData.mineInitialTab || ''
     if (initialTab) {
@@ -71,7 +92,29 @@ Page({
   },
   newCreation() { if (this.pageActive !== false && getApp().globalData.userId) wx.navigateTo({ url: '/pages/creationEditor/creationEditor?new=1' }) },
 
+  async submitCreation(event) {
+    const item = this.data.assetItems[Number(event.currentTarget.dataset.index)]
+    const owner = getApp().globalData.userId
+    if (!owner || this.pageActive === false || this.data.activeAssetTab !== 'created' || !item || !item.canSubmit || this.data.submittingCreation) return
+    const generation = this.creationSubmitGeneration = (this.creationSubmitGeneration || 0) + 1
+    const owns = () => getApp().globalData.userId === owner && generation === this.creationSubmitGeneration
+    this.setData({ submittingCreation: item.recipeId })
+    try {
+      const result = await api.submitSavedCreation({ recipeId: item.recipeId, currentRevisionId: item.currentRevisionId }, {
+        isStale: () => !owns()
+      })
+      if (!owns()) return
+      if (!result.ok || !result.recipe) throw new Error(result.message || '提交失败，请刷新后重试')
+      getApp().globalData.recipeStateVersion = Number(getApp().globalData.recipeStateVersion || 0) + 1
+      if (this.pageActive !== false) { wx.showToast({ title: result.message || '已提交', icon: 'none' }); this.load() }
+    } catch (error) {
+      if (owns() && this.pageActive !== false && !api.isStaleError(error)) wx.showToast({ title: error.message || '提交失败，请刷新后重试', icon: 'none' })
+    } finally { if (owns()) this.setData({ submittingCreation: '' }) }
+  },
+
   onHide() {
+    if (this.unsubscribeCategory) this.unsubscribeCategory()
+    this.unsubscribeCategory = null
     reviews.stop(this)
     this.pageActive = false
     this.loadRequestId = (this.loadRequestId || 0) + 1
@@ -80,6 +123,9 @@ Page({
   },
 
   onUnload() {
+    this.creationSubmitGeneration = (this.creationSubmitGeneration || 0) + 1
+    if (this.unsubscribeCategory) this.unsubscribeCategory()
+    this.unsubscribeCategory = null
     reviews.stop(this)
     this.pageActive = false
     this.loadRequestId = (this.loadRequestId || 0) + 1
@@ -95,8 +141,30 @@ Page({
     this.mediaLoading = false
     debugLog.info('MINE', 'LOAD_START', { requestId })
     this.setData({ loading: true, loadingMore: false })
-    const feeds = ['liked', 'favorite', 'created'].map(key => api.getFeed({ isStale, mode: mediaAssets.mediaMode(key), count }).catch(() => ({ ok: false, feed: [] })))
-    Promise.all([api.getAccount({ isStale }), api.getRecipes({ isStale, catalog: true }), ...feeds])
+    const initialTab = this.data.activeAssetTab
+    this.loadedMediaTabs = {}
+    const feeds = ['liked', 'favorite', 'created'].map(key => key === initialTab
+      ? api.getFeed({ isStale, mode: mediaAssets.mediaMode(key), count, maxAttempts: 1 }).then(res => {
+        if (!isStale()) {
+          this.loadedMediaTabs[key] = !!res.ok
+          if (res.ok && (key === 'liked' || key === 'favorite')) {
+            this.setData({ ['assetGroups.' + key]: mediaAssets.toMediaAssets(res.feed || [], key === 'liked' ? '已点赞' : '已收藏'),
+              ['assetHasMore.' + key]: (res.feed || []).length >= count, ['assetErrors.' + key]: false })
+            if (this.data.activeAssetTab === key) this.refreshAssetItems()
+          }
+        }
+        return res
+      }).catch(() => ({ ok: false, feed: [] }))
+      : Promise.resolve({ ok: true, feed: [] }))
+    const accountPromise = api.getAccount({ isStale }).then(res => {
+      if (res.ok && !isStale()) this.setData({ account: res.account || {},
+        accountTypeText: users.accountType(res.account || {}, this.accountIdentity || {
+          userId: (res.account || {}).userId, userCategory: (res.account || {}).userCategory || this.data.userCategory }),
+        profile: introductionGeneration === (this.introductionGeneration || 0)
+          ? users.fromServer(res.profile, res.account || {}) : this.data.profile })
+      return res
+    })
+    return Promise.all([accountPromise, api.getRecipes({ isStale, catalog: true }), ...feeds])
       .then(async ([accountRes, recipeRes, likedFeedRes, favoriteFeedRes, createdFeedRes]) => {
         if (!accountRes.ok || !recipeRes.ok) throw new Error('load failed')
         if (isStale()) return
@@ -122,6 +190,10 @@ Page({
         })
         this.setData({
           account,
+          accountTypeText: users.accountType(account, this.accountIdentity || {
+            userId: account.userId, userCategory: account.userCategory || this.data.userCategory,
+            userCategoryText: account.userCategoryText || this.data.userCategoryText
+          }),
           profile: introductionGeneration === (this.introductionGeneration || 0) ? users.fromServer(accountRes.profile, account) : this.data.profile,
           recipes,
           assetGroups,
@@ -131,7 +203,7 @@ Page({
         }, () => { if (!isStale()) {
           this.refreshAssetItems()
           if (this.data.activeAssetTab === 'review') { reviews.load(this); reviews.poll(this) }
-          this.loadCreationCovers(requestId)
+          this.ensureActiveMedia()
         } })
         debugLog.info('MINE', 'LOAD_OK', {
           requestId,
@@ -273,7 +345,14 @@ Page({
     reviews.stop(this)
     if (key === 'review' && !reviews.allowed(this.data.account)) return
     const reviewState = key === 'review' && this.data.activeAssetTab === 'review' ? (this.data.reviewState === 'pending' ? 'processed' : 'pending') : this.data.reviewState
-    this.setData({ activeAssetTab: key, reviewState, loadingMore: false }, () => { this.refreshAssetItems(); if (key === 'review') { reviews.load(this); reviews.poll(this) } })
+    this.setData({ activeAssetTab: key, reviewState, loadingMore: false }, () => { this.refreshAssetItems(); if (key === 'review') { reviews.load(this); reviews.poll(this) }; this.ensureActiveMedia() })
+  },
+
+  ensureActiveMedia() {
+    const key = this.data.activeAssetTab
+    if (this.pageActive === false || this.data.loading || this.mediaLoading || !mediaAssets.mediaMode(key)) return
+    if (!(this.loadedMediaTabs || {})[key]) this.loadMoreAssets(true)
+    else if (key === 'created') this.loadCreationCovers(this.loadRequestId)
   },
 
   mediaPageSize() {
@@ -295,9 +374,11 @@ Page({
     this.setData({ loadingMore: true })
     try {
       const count = this.mediaPageSize()
-      const res = await api.getFeed({ mode, count, excludeIds: previous.map(item => item.videoId), isStale })
+      const res = await api.getFeed({ mode, count, excludeIds: previous.map(item => item.videoId), isStale, maxAttempts: 1 })
       if (isStale()) return
       if (!res.ok) throw new Error(res.message || '分区加载失败')
+      if (!this.loadedMediaTabs) this.loadedMediaTabs = {}
+      this.loadedMediaTabs[key] = true
       const incoming = mediaAssets.toMediaAssets(res.feed, '', key === 'created' ? this.data.account.userId || '' : undefined)
       const previousMedia = replace ? [] : (this.createdMediaAssets || [])
       const combinedMedia = mediaAssets.appendMediaAssets(key === 'created' ? previousMedia : previous, incoming)
@@ -313,7 +394,11 @@ Page({
     } catch (error) {
       if (!isStale() && !api.isStaleError(error)) this.setData({ [`assetErrors.${key}`]: true })
     } finally {
-      if (!isStale()) { this.mediaLoading = false; this.setData({ loadingMore: false }) }
+      if (!isStale()) {
+        this.mediaLoading = false
+        this.setData({ loadingMore: false })
+        if (key !== this.data.activeAssetTab) this.ensureActiveMedia()
+      }
     }
   },
 

@@ -1,0 +1,7 @@
+<view class="settings">
+  <view wx:if="{{!active}}" class="preparation"><text>前台准备（至少5秒）</text><view class="time-fields"><input class="time-input" type="number" value="{{hours}}" data-field="hours" bindinput="onTime" disabled="{{disabled}}"/><text>时</text><input class="time-input" type="number" value="{{minutes}}" data-field="minutes" bindinput="onTime" disabled="{{disabled}}"/><text>分</text><input class="time-input" type="number" value="{{seconds}}" data-field="seconds" bindinput="onTime" disabled="{{disabled}}"/><text>秒</text></view><text>下方用时为后台等待，准备计入前台操作。</text></view>
+  <view bindtap="toggle">灶台设置 {{expanded ? '⌃' : '⌄'}}<text wx:for="{{stoveStarts}}" wx:key="*this"> · 使用{{item}}</text><text wx:for="{{stoveEnds}}" wx:key="*this"> · 结束{{item}}</text><text wx:if="{{!stoveStarts.length && !stoveEnds.length}}"> · 不改变占用</text></view>
+  <block wx:if="{{expanded}}"><checkbox-group class="stoves" data-kind="starts" bindchange="onStoves"><label class="stove-option" wx:for="{{starts}}" wx:key="id"><checkbox class="stove-check" value="{{item.id}}" checked="{{item.checked}}" disabled="{{disabled}}" color="#18231f"/>使用灶台{{item.id}}</label></checkbox-group>
+  <checkbox-group class="stoves" data-kind="ends" bindchange="onStoves"><label class="stove-option" wx:for="{{ends}}" wx:key="id"><checkbox class="stove-check" value="{{item.id}}" checked="{{item.checked}}" disabled="{{disabled}}" color="#18231f"/>结束使用灶台{{item.id}}</label></checkbox-group>
+  <view class="hint">按厨房实际编号选择，可多选；灶台从本步开始占用，到结束使用的步骤完成后释放。</view></block>
+</view>

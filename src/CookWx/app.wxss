@@ -62,3 +62,8 @@ button::after {
   border: 1rpx solid #eee6d8;
   border-radius: 8rpx;
 }
+/* 身份类别与管理员角色分开；初始非法状态由共享账号模块确认后更新。 */
+.account-category { display: inline-block; margin: 12rpx 0; padding: 5rpx 16rpx; border-radius: 20rpx; font-size: 24rpx; background: #f1f4f2; color: #65766b; }
+.account-category.invalid { background: #f5eeee; color: #a45252; }
+.account-category.normal { background: #edf6ee; color: #49714f; }
+.account-category.vip { background: #fff3d5; color: #916b24; }

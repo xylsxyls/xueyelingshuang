@@ -659,7 +659,7 @@ function decorateTask(runtime, task) {
     canSkip,
     canFinish,
     canAddTime,
-    taskTypeText: background ? (waitMode === 'free' ? '后台休息' : '后台守候') : '前台操作',
+    taskTypeText: task.phase === 'prepare' ? '前台准备' : (background ? (waitMode === 'free' ? '后台休息' : '后台守候') : '前台操作'),
     progressPercent,
     remainingSeconds,
     timelineText,

@@ -1,4 +1,5 @@
 <view class="home-page">
+  <network-status floating="{{true}}" />
   <view class="top-tabs">
     <view
       wx:for="{{tabs}}"
@@ -11,8 +12,8 @@
 
   <swiper class="feed-swiper" vertical="true" circular="{{false}}" current="{{currentIndex}}" bindchange="onSwiperChange" bindtransition="onSwiperTransition" bindanimationfinish="onSwiperAnimationFinish">
     <swiper-item wx:for="{{feed}}" wx:key="feedKey">
-      <view class="feed-card">
-        <image
+      <view class="feed-card" wx:if="{{pageVisible && index >= currentIndex - 1 && index <= currentIndex + 1}}">
+        <gateway-image
           wx:if="{{item.posterSrc && (!item.videoFrameReady || index !== currentIndex)}}"
           class="feed-poster"
           data-index="{{index}}"
@@ -20,7 +21,7 @@
           mode="aspectFill"
           bindload="onPosterLoad"
           binderror="onPosterError"
-        ></image>
+        ></gateway-image>
         <cached-video-player
           wx:if="{{item.videoUrl}}"
           id="feedPlayer{{index}}"
@@ -50,7 +51,7 @@
 
         <view class="feed-actions" wx:if="{{item.videoUrl}}">
           <view class="creator-action">
-            <view class="creator-avatar user-avatar" data-index="{{index}}" bindtap="openAuthor"><image wx:if="{{item.authorAvatarUrl}}" class="creator-avatar-image" src="{{item.authorAvatarUrl}}" mode="aspectFill"></image><text wx:else>{{item.authorInitial}}</text></view>
+            <view class="creator-avatar user-avatar" data-index="{{index}}" bindtap="openAuthor"><gateway-image wx:if="{{item.authorAvatarUrl}}" class="creator-avatar-image" src="{{item.authorAvatarUrl}}" mode="aspectFill"></gateway-image><text wx:else>{{item.authorInitial}}</text></view>
             <view class="creator-follow" wx:if="{{item.canFollowAuthor}}" data-index="{{index}}" bindtap="followAuthor">+</view>
             <view class="creator-follow followed" wx:elif="{{item.followConfirmVisible}}">
               <view class="check-shape"></view>
@@ -111,7 +112,7 @@
   </swiper>
 
   <view class="poster-preload-box" wx:if="{{posterPreloadList.length}}">
-    <image
+    <gateway-image
       wx:for="{{posterPreloadList}}"
       wx:key="feedKey"
       class="poster-preload-image"
@@ -121,11 +122,13 @@
       mode="aspectFill"
       bindload="onPosterPreloadLoad"
       binderror="onPosterPreloadError"
-    ></image>
+    ></gateway-image>
   </view>
 
+  <view class="feed-empty" wx:if="{{loading && !feed.length}}">正在加载视频列表…</view>
   <view class="feed-empty" wx:if="{{!loading && !error && !feed.length}}">
-    当前还没有可播放视频。
+    <view>{{activeTab === '关注' || activeTab === '好友' ? '这里还没有可播放作品，可切换到推荐看看' : '暂时没有可播放的视频，请刷新重试'}}</view>
+    <button bindtap="loadData">刷新视频</button>
   </view>
 
   <view class="offline" wx:if="{{error}}">

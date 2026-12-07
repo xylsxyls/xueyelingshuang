@@ -1,0 +1,3 @@
+.network-status { position: relative; padding: 6rpx 12rpx; color: #5d645f; background: rgba(238, 235, 227, .95); font-size: 20rpx; line-height: 28rpx; }
+.network-status.floating { position: absolute; z-index: 20; top: 88rpx; left: 16rpx; right: 16rpx; color: #fffdf8; background: rgba(0, 0, 0, .38); }
+.network-detail { position: absolute; z-index: 30; top: 100%; left: 0; right: 0; padding: 12rpx; color: #fffdf8; background: rgba(24, 35, 31, .95); font-size: 22rpx; line-height: 1.5; }

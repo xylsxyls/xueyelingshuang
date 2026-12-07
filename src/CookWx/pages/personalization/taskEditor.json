@@ -1,3 +1,6 @@
 {
-  "navigationBarTitleText": "新增步骤"
+  "navigationBarTitleText": "新增步骤",
+  "usingComponents": {
+    "step-settings": "/components/step-settings/step-settings"
+  }
 }

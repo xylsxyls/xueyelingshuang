@@ -1,0 +1,474 @@
+CookWx 当前 Wasm 构建要求
+小程序通过 NetPeer 和 Account SDK 接入网关与账号服务。业务消息编解码和文件摘要由 CookWire 提供。Debug 和 Release 均须支持 wasm32、wasm64 构建，微信运行能力按实际设备验证。只将运行所需的 JS 和 Wasm 放入小程序包。后文按日期保留需求演进记录。
+
+2026-11-08 需求更新（本节覆盖旧默认HTTP原生直播放条款）
+客户端自管视频片段下载、后台预取、磁盘复用、定位及历史清理，系统硬件解码只接收已完成的本地文件。沿用可配置首段3秒／首段第1秒触发／后续5秒／剩余2秒触发；相同有效内容不因重复进入、回拖或授权地址变化而重下。缓存受容量与有效期约束，不清理正在使用的文件，不允许无限占用手机空间或错误后循环重下。
+头像、视频封面、图片原件也通过经过网关核验的HTTP能力地址读取；媒体正文为未来CDN接入统一出口，CDN鉴权与正式域名配置不属于已完成部署。改善连接恢复及界面刷新开销，保留真实失败信息和身份校验。本轮只做源码整改、自查，不执行测试或发布。
+
+CookWx需求文档
+版本：4.19
+更新日期：2026-10-26
+
+2026-10-26 工作流结束记录：新网关接入与媒体联调
+用户已明确“结束工作流”。正式源码、可复用测试、src/CookWx/network中的SDK、common/CookServer正式程序／配置／mysql.data／两个维护CMD及最新符号保留；common/CookWx保持不存在。此后不再用原工作笔记恢复或放行开发。
+最终已验证：客户端308项，官方模板28／28和样式34项，真实网关及Cook双进程25项，受控CTask9项，CookServerTest功能88项及16线程800次压力，HTTP专项16项。目录JSON样本13666至7212字节；核验／排队等待没有明显改善，GUI本轮未完成、手机／Linux／微信Memory64未验证，现场早前HTTP15秒停滞的最初原因仍未证实。结束不等于这些未测项已通过。
+清理状态：已完成46项清理目标，原工作流目录、本流程临时构建与诊断、CookWxTest的reports、temp和node_modules均已删除；529项保留文件的SHA256全部一致。原文中的本流程src/temp与CookWxTest/temp/reports路径仅作历史批次标识，不再是可读取的证据入口。常规依赖缓存及其他工作流未清理。
+真实数据保留：服务器原始备份为src/temp/CookServer/AccountDataRepair-20261024/mysql.server-original.data；本地导入前备份为src/temp/CookServer/AccountDataRepair-20261024/import/mysql.before-import-20261024-220920-3e19111e.data。仅保留这些真实备份，账号修复目录里的探针、报告、原始SQL展开件及重复备份已回收；common/CookServer/mysql.data不删除。
+
+
+2026-10-26 S7 执行速度与长期运行优化
+审查CookWx、CookServer及CookHttpServer，减少菜单重复计算／数据传输／整表界面更新，已就绪的资料和喜欢收藏应先展示；已结束的内部语音派发记录和无人使用的生成锁须可回收，不删除可复用音频或改变voiceId。保持菜单归属、购买权限、草稿审核、个性化、步骤顺序、灶台和会话授权行为；以单元、功能、并发及压力测试核验。CookWx留src，双服务测试后发布common/CookServer，配置／用户数据／公共SDK保持原样。
+
+
+2026-10-25 内存与播放可靠性补充
+客户端持续播放、前后定位、刷视频及切换菜单/我的时，不能由播放/暂停事件形成无界控制和渲染反馈；只有播放意图变化或有效源变化才下发必要的原生控制。列表元数据、已解码图片、视频实例及SDK初始化都须有明确上限和退出清理。
+业务与媒体路径保持现有网关/原生HTTP分工。性能分析同时核对客户端事件、宿主计时、内存、真实播放进度和媒体速率，不能只凭带宽是否到顶推断原因。共享SDK不得仅为局部验证而修改或伪造身份；Cook可通过宿主适配消费原接口。服务器无变更时不重复发布EXE。
+
+2026-10-25 视频与弱网反馈
+视频信息区文字统一继承首页浅色与阴影；独立视频保留原生导航及底部导航。提供可点开解释的媒体出口速率、配置容量及最近接口耗时。菜单使用缩略图；断线重新核验后自动恢复可见页面的只读加载，取消旧代次结果，保留真实空态/加载态/错误重试状态。
+语音遇临时HTTP断流自动有限重试，成功片段和在途任务复用；过期地址先取新租约，不能盲重试403、重复合成或假报缓存就绪。
+
+业务角色展示（2026-10-24）：我的页对当前核验且UID匹配的Cook资料显示管理员／超级管理员，普通／VIP在线分类与业务role保持独立，VIP等级仍单列；角色和审核权限以服务端为准，断线及切账号不显示旧角色。
+
+当前授权：用户已通知恢复，要求核对并补齐既有业务，整体适配新版网关与Account，测试后发布服务端；此前停在C5等待的限制已解除，沿用C2-4/C6-7免口令。下方旧等待、旧A07及旧common项目交付内容仅是历史基线，当前以本段和G06为准。
+交付：CookWx正式项目在src/CookWx，执行prepare_network.py校验/同步已生成依赖；不再建立common/CookWx，SDK只同步到src/CookWx/network，不复制任何CookWx文件到common。三个scripts目录删除。三个原生程序统一发布common/CookServer，CookServer自动管理CookHttpServer生命周期；符号只留最新一包，第三方源码留tools不拷common，许可证文本并入开发文档。
+既有业务范围：菜单/购买与本次选菜、资料头像/社交、创作草稿和付费审核、个人用时/完整语音、步骤顺序和实际灶台、视频省流、登录/VIP及断线恢复全部保留并按对应测试验证；末尾明确排除的真实支付、CDN、语音识别、多节点数据库不扩展为本次新增承诺。
+
+本轮新网关接入需求（C1-R1，2026-10-23已确认，2026-10-24恢复完整整改、测试和发布）
+状态：用户已于2026-10-24恢复完整整改及测试发布。S2已修复新版Account组合及媒体租约接线，既有业务按覆盖索引复核；当前验收及发布身份以本轮测试文档为准，旧C5候选和历史测试不作为S2证据。
+
+G01 通信路径与SDK配套。CookWx使用生成NetPeerAPI.js与NetPeer.wasm，经微信TCPSocket以小程序平台3接入新网关，再由网关发现/选择产品100的CookServer；手机上不启动NetClientManager。Account保留独立模块和内存，身份/VIP由AccountServer权威确认。TLS、握手、路由、心跳、协议恢复及文件协议使用现成共享核心，不在JS重复实现。默认交付wasm32 Release，同时提供配套真实Memory64项目；不能按手机CPU位数自动切换，64位微信宿主实际支持须单独验证。统一version、组装、测试、发布入口及生成SDK身份；version现已统一选择Account与NetPeer，修复原入口不一致；构建失败不能冒充已生成配套SDK。
+验收：从正式version入口准备依赖，使用同一位数/配置的Account和NetPeer成功组装。缺依赖、旧SDK、混配或构建失败明确报错，保留原项目，不回退到另一ABI或旧包。旧业务入口使用同一路径，无明文业务/账号旁路。
+
+G02 请求、文件与页面生命周期。按新send/post契约接入：入队不等于发送成功，发送也不等于业务持久成功。请求关联、截止时间、取消和连接代次一致，每次请求只产生一次最终结果；背压有界，失效结果不影响新页面/新账号。头像、封面及上传保留异步文件读写、大小/摘要校验、有限并发和提交完成语义；取消、超时、关闭释放本次临时文件及句柄，不删除已提交资源。已经接受或结果不确定的写请求不得被断线恢复自动重放。
+验收：成功/失败/背压/超时/取消及快速切页、切账号、前后台切换均有明确状态；原请求号和代次不串线，旧回调不恢复旧界面。新增或上传只在服务器确认后显示成功，异常不产生重复扣款、重复投稿或虚假完成。
+
+G03 账号与恢复。断线或未核验期间显示连接恢复中/未登录，不将临时故障展示为非法账户，不伪造普通用户或VIP。恢复先重建新网关连接，再由Account核验当前凭据；权威退出、撤权、换机及过期按实际结果处理。保留UID、业务角色、产品100权益、菜单及资产，冷启动登录和同产品小程序/App共用手机名额规则不变。
+验收：空闲后进入我的、连续切喜欢/收藏、VIP查询、前后台/断网重连及服务迁移不串账号；有效凭据在核验后恢复，已撤销凭据不能恢复。其他产品的普通退出不能误伤Cook，账户级安全撤权仍须生效。
+
+G04 配套服务。CookServer、CookHttpServer和CookServerTest的配套修改要求见common/CookServer/需求文档.txt同版G04至G09。网络回调只复制必要参数并提交Task，业务、磁盘、语音和视频处理不得阻塞网络执行者；当前已有的Task分派保留并核对，不因接入重复改造整套业务。
+
+G05 媒体路径保留。继续官方video播放独立CookHttpServer的HTTP/HTTPS视频，语音正文同走媒体HTTP；播放授权/地址申请、语音任务控制及其余业务/图片/上传走网关。保留后台省流转码、同内容复用、当前视频单一激活源和按需缩略图，不恢复Canvas/手工3秒5秒切片。原视频/审核媒体及CookServerRes资源不丢失，不用进程通信复制整段音视频。
+验收：真实播放进度、连续定位、暂停/继续、切视频/页面、语音生成/下载/播放及父子进程正常/异常关闭分别验证。HTTP有流量或返回200不替代画面/声音实际播放；原生缓冲由平台负责，不承诺永久缓存或零重下。
+
+G06 有限播放租约（2026-10-24按最新网络4.25及Account交接取代原A07）。CookServer在申请地址的活父RPC内经40002核验当前UID、产品100、会话代次/期限及必要VIP，并检查具体资源可见性；随后签发受控私有播放记录。每个HTTP GET/HEAD/Range/条件请求在正文和304前本地检查schema、签发代次、临时标识、UID/产品/会话、资源/版本、文件大小/修改标识和截止时间。期限取配置、会话及必要VIP期限最早者；缺少可核实记录拒绝，不持有长期Account令牌、不逐次查询AccountServer。
+退出、换机、禁用或提前撤权不保证即时撤销未到期媒体地址；已接纳响应可完成，已下载内容无法收回。签发新地址不自动撤销旧地址，旧记录保留至原截止；账号不可达时不能新签或续期，已经签发的记录仍在原期限内有效。此为用户已接受的新边界，不声称满足已取消的即时撤权目标。
+同用户/会话/资源版本且期限足够时复用URL，显式refresh=1产生新标识。客户端有效地址直接原生seek；继续或拖动发现已知到期时保留目标并重新申请，不重传视频。原生报错只在已知到期时有界更新一次，普通网络错误等待用户明确重试。页面/视频切换废弃旧响应。语音控制通道只加传本次已核验元数据，音频仍在HTTP进程生成、落盘及读取，不通过IPC复制音频正文。
+
+G07 组合与压力验收。CookWxTest覆盖实际双Wasm/新网关/AccountServer/CookServer/CookHttpServer和隔离MySQL/Redis组合；CookServerTest覆盖服务端功能、并发及媒体HTTP边界。重点包括视频播放/拖拽同时进入我的和切分区、语音准备/下载同时查账号/菜单、头像/视频上传、投稿审核与购买幂等、取消/断开/恢复及父子进程收尾。真实微信开发者工具运行与Node宿主结果分开，手机体验由真机证据决定。记录首次画面、定位等待、业务往返、队列等待、语音合成/传输耗时、字节量和资源峰值，对照同素材/同带宽基线；不凭感觉宣称更快，也不承诺4Mbps支持任意并发。正式负载、持续时间和通过阈值在C3/C6明确。
+
+G08 工程、数据与交付。范围限CookWx、CookWxTest、CookServer（含CookHttpServer）和CookServerTest及必要配套；不改AccountServer实现，不顺手重构其他业务/基础库。若真实公共接口缺口影响需求，记录责任方和依赖状态后协调。version准备依赖，VS仅编译本工程；保留两个服务同1.0版本、同一sln、独立中间目录和CMake双目标。INI仅配置，MySQL/Redis及外部CookServerRes数据保护；不新增.gitignore、.gitattributes或其他隐藏文件机制。正式测试通过后按有效发布授权发布common/CookServer三程序及必要运行依赖/最新符号；CookWx及SDK只留src/CookWx，不建立common/CookWx，三份正式文档归位；不上传微信平台、不替用户部署服务器。
+
+G09 当前执行与外部边界。沿用已确认C1及C2-4/C6-7免口令；用户最新完整整改、测试和发布指令解除旧C5等待。当前以src/temp/CookScriptCleanup-20261024为独占批次，通过已交付公开接口执行真实隔离Wasm/TCP/Account/Cook/HTTP及MySQL/Redis验证。缺失环境或失败明确记录，不将编译/Node测试当作微信真机效果。正式HTTPS域名、证书和合法域名仍未提供；手机、公网、Linux、微信Memory64及官方自动化页面受阻范围单列，不冒充通过。
+
+此前Wasm交付要求（历史阶段；本轮按上方C1及现行规范重新核对）
+工具链以官方下载的原始包交付，按构建宿主平台选择包，不自行制作EXE安装包。本轮提供Windows x64包及一个Shell安装文件，安装路径写在脚本顶部INSTALL_DIR变量中，默认D:/BuildTools/WebAssembly，双击零参数安装，支持离线安装及wasm32/Memory64；已有匹配安装检查后复用，其他已有目录不得覆盖，Python沿用用户安装版本，不改全局PATH。正式来源、安装和选用命令见开发文档。
+此前Wasm阶段仅适配Account、Compress、NetInterface三个二次开发库。ProtoMessage、Variant实现及CorrespondParam头作为实际内部依赖使用，不扩大到其余库的.py/CMake。
+Account的目标边界是纯客户端二次开发库；账号与VIP仍由AccountServer权威处理，NetInterface仍执行协议、TLS及压缩。实际网络由调用者接入：桌面端使用NetSender，小程序Wasm使用宿主TCPSocket。既有业务、界面、视频/音频HTTP路径和网关路由保持。
+Account边界整改已实施：server目录、accountService*接口、服务端类型与构建依赖已移回AccountServer，客户端库不再提供服务端构建开关。服务端测试直接复用AccountServer实现；通信数据统一使用已有动态ProtoMessage，双方只共用协议字段、类型和结果码。已验证并增量更新common的32/64位Account模块，具体构建、回归与发布记录见common/AccountServer正式文档。
+Account、NetInterface生成JS放include/<库名>/<库名>API.js，Release Wasm放lib/<库名>.wasm，Debug放lib/<库名>d.wasm；位数同名，由当前JS内身份选择配套。Compress按用户2026-10-20要求仅公开C++接口，生成可链接的Wasm静态归档，不另设C包装或独立JS/Wasm运行模块。实际C++调用者是NetInterface，CookWx无需另写压缩实现。此次不改正在整改的网关代码，网关联调待整改完成后进行。默认发布使用32位Release；另提供Memory64验证项目，选择64时必须生成实际64位，不能降级。
+三个库支持wasm32和真实Memory64，分别支持Debug/Release；arm32等价32，arm64等价64。微信默认项目为common/CookWx/project，Memory64验证项目为common/CookWx/project64；微信Memory64实际运行能力尚未确认，不能由CPU位数推断。Linux仍按同一CMake/脚本实现，由用户后续拉取源码实测，本机NOT_RUN。
+src/CookWx只维护手写源码及宿主适配；src/Account/wx和src/NetInterface/wx移除。正式交付及三份文档改在common/CookWx，模拟器项目根为common/CookWx/project。
+编译产物未获得体积、性能及可发布性完整证据时，采用允许的源码+必要Wasm交付。不得以压缩包或删减业务冒充编译优化。
+本轮不上传微信公众平台，不更新线上数据库，不修改AccountServer业务；已确认的既有业务需求继续有效。
+
+既有产品需求（业务要求继续适用，旧构建/发布路径由当前开发文档替代）
+CookWx统一网关接入需求
+版本：2.5
+更新日期：2026-10-18
+创作草稿与提交（2026-10-18）
+规则：编辑页的保存仅写入本人账户的私有草稿，包括步骤、定价和媒体；不公开、不创建审核、不扣提交额度，也不撤销正在进行的审核。回到“我的→创作”后点击“提交审核”才提交；免费菜直接发布，金币和元宝菜进入审核中。成功提交后按钮置灰，只有与最新提交版本相比确实发生内容变化并保存后才恢复可点；重复保存或仅打开编辑页不启用按钮。改动后又恢复到最新提交内容也不能重复送审。
+规则：提交按作者和已保存草稿版本校验。审核员始终查看不可变提交版本，作者的后续草稿不影响其内容；旧版通过或不通过也不能覆盖作者的新草稿。新提交才替代尚待审的上一提交。审核时间、原因、历史差量和普通账户五菜/三次额度沿用原规则，额度在实际提交时核验。
+
+步骤顺序、准备和实际灶台（2026-10-18）
+规则：语音播步骤名和完整操作说明，步骤名仍最多八字；界面附加预计时间不混入操作内容。长说明分段播报，不能静默截断；后台准备时播操作，随后等待阶段不重复整段操作。
+规则：所有后台步骤分别设置前台准备和后台等待两段用时。准备至少5秒、最多24小时，等待0至24小时；普通前台步骤只用原前台用时。准备与其他前台步骤全局串行。每道菜按可见步骤顺序执行，后面的后台步骤不能越过尚未完成的本菜步骤；后台等待期间可穿插其他菜的前台操作。
+规则：计划页在男女声下方选择实际灶台总数，默认2台，可选1至8台；数量变化重新生成预览，旧响应不得覆盖新设置。新增及编辑步骤可多选“使用灶台N”和“结束使用灶台N”，编号代表厨房实际灶台，不按菜自动换号。一道菜可同时占用多个灶台，从使用步骤开始占用，直到结束使用步骤的完整前台/后台过程结束后释放；同菜重复使用表示继续占用。菜完成时自动释放未显式结束的占用，不能永久锁住灶台。
+规则：超过所选数量、结束未占用的灶台、非法或重复编号明确拒绝；排程避免两道菜各自占灶又相互等待的死锁。运行中加时、完成和跳过仍遵守本菜顺序及跨菜释放依赖。同步实际个性化时分别保存前台准备和后台等待用时，准备最少按5秒保存，未做和跳过的步骤不覆盖。
+
+断线检测与恢复（2026-10-18）
+规则：沿用网关现有PING/PONG：每30秒检测发送心跳，未获对应PONG持续60秒时断开。除底层30秒恢复窗口外，小程序前台有登录凭据且网络可用时继续按1至30秒上限退避恢复，网络重新可用后也主动恢复空闲页面。隐藏或断网停止额外重试；恢复必须重新取得AccountServer在线证明，不重放已接受的业务写请求。
+规则：未核验时显示“连接恢复中”或“未登录”，不把临时断网显示成非法账号；类别仍为未核验状态。权威会话替换或退出后不能恢复已撤销凭据，不伪造普通/VIP权限。
+
+
+视频省流和页面加载（2026-10-18）
+规则：继续使用官方video播放HTTP地址。旧视频与新上传视频由CookServer后台生成省流版本；客户端只在ready后启播，排队/处理进度可见，不用原片或半成品假报就绪。等待时仅发小状态请求，3至10秒退避；暂停、切换、隐藏清理播放等待。上传完成后等待和重试不重新上传该文件。
+规则：“我的”只加载当前媒体分区，每页9项，切换后再加载其余分区；账户信息先显示，不等待视频列表。列表图片进入可视区域附近才下载小缩略图；同用户断线恢复复用已有图片，退出和换账号隔离。身份未核验时显示连接状态，不给离线普通/VIP身份。日志批量异步持久化，避免播放事件阻塞JS线程。
+边界：原生video管理网络缓冲和本地缓存；不再把历史3秒/5秒自管分片方案当作当前实现。压缩后也不能保证4Mbps多人并发无缓冲，真机、公网、后台恢复仍需实际验收。
+
+一、范围
+本轮只接入CookWx及CookServer，交付本地可运行版本，不部署线上，不接入其他三个产品。原菜谱、钱包、互动、头像、视频上传、分段播放、封面和语音接口保留；语音能否生成取决于现有服务提供商配置与运行环境。
+
+二、账户类别
+客户端启动为非法用户，只有AccountServer本次认证成功后才显示普通用户或VIP用户。断线、会话被新手机替换、认证失败立即非法；缓存身份不能提升类别。原super_admin/admin/user为业务角色，与会员类别分开。现有账户不赠送VIP，数学题测试渠道成功履约为180秒，不允许离线VIP。
+账号由统一Account服务管理。小程序和手机App共占手机名额，新手机替换旧会话；桌面另有一个名额。旧Cook加盐PBKDF2账号可停机迁移，保留UID、角色和业务资产，不覆盖密码。未配置的短信、微信和QQ渠道保持关闭。
+我的页增加“会员”，展示当前已核验等级与剩余时长，开放数学题测试渠道时允许创建180秒测试订单、换题、答题、查询和取消；不收取费用，不展示假二维码。写请求失败不自动重放，创建应答丢失后显式重试沿用同一幂等键，已履约后通过重新查询账号状态更新等级。退出清除当前内存订单，换账号/隐藏后的旧页面回报不能覆盖当前界面。到期显示普通VIP0，断线立即非法，重新登录以服务端原权益为准；真实支付后续另行接入。
+
+三、网络与媒体（2026-10-16修订）
+小程序业务使用生成的NetPeer.wasm/NetPeerAPI.js、独立Account.wasm与微信TCPSocket接入新网关；具体配套及验收按本轮G01至G09。业务、头像、封面、语音和上传均不变；握手、TLS、protobuf和鉴权仍由共享C++核心负责。
+默认使用微信官方video控件直接播放独立HTTP视频进程提供的省流版本URL。缓冲、解码、音频和字节范围定位由原生播放器负责；默认播放不经过Wasm文件流，不生成或切换3秒/5秒片段，不做Canvas逐帧搬运。历史3/1/5/2秒预取方案停止作为默认实现。
+视频播放和语音音频字节走HTTP；视频权限与地址申请仍通过网关认证。菜谱、身份、社交、头像、封面、语音任务与状态及视频上传继续通过原网关，HTTP视频进程不得开放业务API、账号口令或任意文件目录。
+同一视频版本重复申请复用有限期播放地址，HTTP提供GET/HEAD、完整读取、单一bytes Range、206/416、ETag/If-Range/If-None-Match；不让小程序代码再次下载同一个片段。平台自己的缓存与淘汰由微信决定，不能承诺缓存过的位置在任何网络、设备和存储状态下都永久离线可播。
+只给当前激活视频设置src，切换或隐藏页面释放旧src和请求归属；连续拖拽只接受最新目标附近的真实原生时间回报，不用旧时间回报宣称定位成功。暂停/继续沿用同一源。出错等待用户重试，不定时循环下载。
+CookServer自动启动独立视频HTTP进程，关闭、控制台终止或异常结束均收敛该子进程。文件留在CookServerRes，不复制整段视频到程序目录或内存。HTTP磁盘任务及网络发送有界，慢客户端和取消连接不占住其他业务请求。
+发布目录统一为common/CookServer，含CookServer1.0.exe和CookServerTest1.0.exe及匹配符号；源码仍分别在src/CookServer与src/CookServerTest。
+
+协议响应异常不直接注销已登录账号；只有权威认证拒绝/替换才删除内存凭据。无有效在线证明时仍不显示已验证身份。已接受写操作超时不自动重放。
+开发工具或另一手机登录同一账号会占用同一手机名额，合法会话替换不能当作网络错误忽略。
+
+系统男声（2026-10-19）
+计划与声音页查询服务端实际Kangkang可用性；不可用明确提示并禁用男声，已选男声时明确提示切换女声。查询网络失败保留偏好和未知状态；旧页面回复不得修改新页面选择。女声仍用系统SAPI，男声不再依赖服务器额外模型。
+
+Wasm 接入需求与演进记录
+
+CookWx发布目录、CloudRebuild Wasm构建与库接入整理需求
+版本：1.8
+日期：2026-10-20
+状态：用户于本轮确认R2，C2至C7免口令，已进入实施。
+R2范围优先：本轮只做Account、Compress、NetInterface及其必要内部依赖，其余59库暂不修改。现有rebuild_*.py允许仅增量加入Wasm分派。
+R2输出优先：JS为include/<库名>/<库名>API.js，Wasm为lib/<库名>.wasm，Debug为lib/<库名>d.wasm，32/64同名；不采用后文原先的公开分层目录方案。
+R3补全优先：用户指出64位仍属于本轮范围，继续完成Memory64，不沿用先只交32的终止状态。三个库的32/64及Debug/Release已实编并做接口回归；当前默认32位，另交付project64。Linux由用户后续Git拉取实编，本机不伪报。Python安装包按用户要求放仓库根，由用户自行安装，现已使用该安装版本完成构建。
+R7接口补充（2026-10-20，按用户明确要求实施）：Compress只提供原C++接口，删除额外C包装头/源，不再生成独立CompressAPI.js和运行模块；输出include/Compress公开C++头、CompressWasmSDK.json及lib/Compresswasm.a（Debug为Compresswasmd.a），真实32/64同名。实际使用者NetInterface已直接调用Compress类，不在CookWx另写压缩实现；保留现有CMake目标兼容名。本次不改、不重编、不发布正在整改的网关及其上层接入，待整改完成再做网关联调；下文要求每库独立JS/Wasm的描述对Compress不再适用。
+下文61库清单保留为后续范围，不是本轮完成清单。当前实际入口、结果及限制见同目录需求/开发/测试文档。
+
+Account纯客户端边界补充（2026-10-19，已实施并发布）
+
+本节来自用户最新明确的架构要求，适用于原生dll/lib和Wasm，优先于下文“关闭ACCOUNT_ENABLE_SERVER即可”的旧表述。该边界已按用户后续明确授权完成源码迁移、相关构建/回归并发布common；动态通信数据继续使用ProtoMessage，不新增两端共用业务struct。实际验证、产物与未测项见common/AccountServer/开发文档.txt、测试文档.txt；不改变R2/R3的其他范围与验证安排。
+1. Account是供业务进程使用的纯客户端二次开发库。它负责登录、注册、改密、会员及订单等客户端调用、请求/响应处理和客户端会话状态；通过NetInterface复用协议能力。账号身份验证、密码校验与存储、令牌签发、会员权益裁决、订单履约、渠道校验和数据库事务属于AccountServer，不由客户端作权威判断。
+2. 实际网络收发由调用者接入：桌面业务进程使用NetSender；CookWx等Wasm调用者使用宿主TCPSocket。Account与NetInterface提供库接口及协议处理，调用者负责宿主接入和调度；不在Account中加入微信专用网络代码，也不为Wasm另写一套JS账号业务逻辑。
+3. src/Account/Account/src/server下的服务端实现必须归回src/AccountServer，由AccountServer拥有。不能仅默认禁编、只在Wasm排除、改名为internal/shared/core，或继续以“AccountServer与测试共用”为由留在客户端库中。目录移走后，Account的源码、公开SDK和构建依赖中同样不能残留服务端实现。
+4. 同步拆出AccountC.h中的AccountServiceHandle、AccountOrigin及accountService*服务端接口，以及AccountTypes.h中仅供服务端使用的取消、事务效果、渠道验证等类型和回调。AccountAPI.h不再通过ACCOUNT_INTERNAL_TEST引入server头。服务端接口和类型归AccountServer内部；客户端公开接口及其依赖仍应完整可用，不能简单删除仍被调用的声明而不迁移调用方。
+5. Account的CMake、vcxproj、filters、before及构建脚本移除ACCOUNT_ENABLE_SERVER/AccountEnableServer服务端可选构建路径及由此引入的MySQL/Cini等服务端专用依赖。AccountServer、AccountServerTest及其他调用方的构建同步改为使用AccountServer拥有的实现，不再通过“编译服务端版Account”取得服务能力。不新增自建.props。
+6. AccountServerTest的服务端测试在AccountServer边界内复用实际服务实现，不通过客户端Account暴露服务端测试接口。集成测试若以真实客户端身份使用Account客户端API，可以继续依赖客户端库；这与从Account获取数据库或服务核心是不同用途。必要的内部构建目标由AccountServer维护，不要求新增对外二次开发库。
+7. 客户端和服务端共享的协议字段、命令、结果码仍通过现有合适的协议公共层复用；逐项确认类型归属，不能为共用常量把数据库、认证实现或服务端工作线程重新放回Account，也不能复制出两套含义不同的协议定义。
+8. 验收须覆盖原生Account客户端和Wasm客户端、AccountServer及受影响测试的真实构建与相关回归。确认Account公开头/SDK及各配置构建中不再包含服务端接口、源码和服务端专用依赖；AccountServer不再为获取服务实现启用Account的服务端开关。保持既有账号协议、数据库结构和业务语义，不发布线上服务或迁移正式数据库；未完成项如实记录，不能把本需求补充当作实现或测试已经通过。
+
+以下为R1原始技术需求及后续计划存档；与开头R2冲突的范围、目录和验证安排不适用于本轮。
+
+一、任务目标与用户已确认事项
+
+1. 为CloudRebuild新增wasm构建格式，同时支持真正的wasm32和wasm64。wasm模式下arm32作为32的别名，arm64作为64的别名。Account、Compress、NetInterface均须生成可调用的Wasm库产物，由CloudRebuild自动发布到仓库include和lib；范围还包含第十五节全量检索命中的61个库，不再只限于这三个重点库。
+2. src/CookWx只维护小程序自身源码，包括由调用者负责的宿主接入、手写JS绑定、跨库桥接和调度。这里不再长期保存从二次开发库复制来的生成版JS/Wasm。
+3. Account、NetInterface等二次开发库中不再保留wx目录。现有手写运行时桥接统一迁入调用者工程，不能只把wx改名或藏到库的其他目录中。
+4. common/CookWx成为CookWx正式交付目录，包含小程序自身的可发布内容、实际需要的Wasm及配套JS依赖。依赖可统一放在network目录；src保留开发源码，common由发布入口生成，不作为第二处手工开发源头。
+5. 优先核验微信官方编译能否产生体积更小、性能不差、可以用于正式发布的产物。满足条件则common保存编译产物；不满足、无法证明或缺少可用官方发布路径时，common保存CookWx自身源码的发布副本，仍须带齐实际运行需要的Wasm及配套JS。
+6. 体积收益必须来自真正编译后的产物，按未压缩文件总字节数比较。ZIP、7z、gzip、Brotli、去空白/注释、标识符缩短、代码压缩或混淆不能替代本需求中的编译收益。性能相同可以接受，性能变差不能接受。
+7. 用户已明确同意：如果无法同时满足更小且性能不差，直接在common保存源码发布副本即可，不为避免源码与发布副本同时存在而强行改写业务、引入运行时或改变执行方式。
+
+本文完整描述本轮任务，可直接交给另一位AI实施，不需要查阅此前聊天。实施者仍须阅读实际源码及仓库通用规范；本文不代替对真实接口和工具行为的核验。
+
+二、背景、概念与当前现状
+
+仓库根目录以下用<仓库根>表示，当前工作区为D:/xueyelingshuang。所有正式脚本应通过仓库环境变量或自身位置定位，不写死这台电脑的绝对路径。
+CloudRebuild现有命令参数为ProjectName Bit DllLib DebugRelease AllSame，例如：
+    "$CLOUD_REBUILD" Account 32 dll release same
+目前DllLib主要处理dll/lib。Windows调用库的rebuild_库名.py，Linux走既有CMake/make，随后同步include。before准备依赖，same/only/librely参与依赖构建行为；现有部分system调用没有逐层检查退出码。
+
+当前Account和NetInterface各有独立scripts/build_wasm.py，基线使用Emscripten3.1.74。每个生产模块主要生成一组“库名.js＋库名.wasm”：
+    .wasm是编译后的二进制模块；.js是编译器生成的可执行加载和调用代码，不是C/C++头文件。
+    .h是已有C/C++接口声明。已有构建可能复制.h到暂存include，但不会把.h逐个编译成同名.js。
+    一个库的多个.h/.cpp可以形成同一个JS/Wasm模块，导出接口须在构建中明确保留，并非公开头文件中的所有函数自动向JS开放。
+    普通JS/WXML/WXSS组成的整个CookWx，不能直接当作C++输入交给Emscripten编成一个替代小程序的Wasm。
+
+当前Account只编Account.cpp、AccountC.cpp、AccountWire.cpp、AccountClientState.cpp四个客户端源文件，通过宿主桥接调用独立NetInterface模块，不包含账号服务存储。
+当前NetInterface构建使用自身C++协议核心，并链接为Wasm准备的zlib、protobuf、Mbed TLS静态SDK；还直接编译Compress.cpp等源文件。不能把这种内嵌实现认作已经交付了独立Compress.js/Compress.wasm。
+当前Compress主要提供C++类和静态成员函数，尚不能假定已经具备完整的独立Wasm C ABI/JS调用入口。
+当前两个库的wx目录共有15个JS文件，在src/CookWx/network已有相同副本。prepare_gateway.py仍从库目录复制这些文件，常量生成器、库自测及多个集成测试也引用旧目录。迁移须清理源码引用与生成链，不是直接删目录。
+当前CookWx的project.config.json以src/CookWx为小程序根，加载器使用/network/Account.wasm及/network/NetInterface.wasm。version_release.sh目前为空，不能假定依赖准备、独立发布已经实现。
+
+三、范围、边界与兼容性
+
+必做范围：CloudRebuild的wasm分支和ARM参数别名、Linux上真实可用的Emscripten/CMake构建链、第十五节61个库的Wasm适配及必要依赖、Account/Compress/NetInterface重点模块的独立产物与公开调用、自动产物发布、JS桥接归属迁移、CookWx version及发布入口、common/CookWx交付、相关调用方/测试/文档引用更新。
+可选优化：仅在真实核验后选择微信官方编译产物保存到common。它不能阻塞必需的库构建、桥接迁移及可运行源码发布方案。
+现有CookWx业务、账号权限、网络协议和安全机制保持语义一致。菜谱、登录/注册/改密、会员、连接恢复、上传下载、图片、视频及语音等原有功能不能因构建整理退化。真实渠道原本未配置的，继续保持实际边界，不新增假成功或假提供商。
+不改AccountServer的认证/存储业务，不替换线上服务，不迁移正式数据库。第十五节命中库的构建、接口和必要平台适配属于明确范围，不因它不被CookWx直接使用便省略；各业务App不因此扩大为整体Wasm移植。此次任务不是重做小程序UI或引入另一套JS引擎。
+本需求覆盖旧文档中“CookWx不建立common/CookWx”的约定。实施时应将相关旧规则及引用统一修正，不能留下两套相反的目录规则；本篇编写阶段不改这些文件。
+保留用户已有未提交修改。既有rebuild_*.py按仓库要求保持只读；优先在CloudRebuild及库已有脚本/CMake入口中增加Wasm分支，不重写原生构建框架，不新增自建.props。Visual Studio自带标准配置导入不属于需要删除的自建属性表。
+
+四、CloudRebuild参数和目标要求
+
+1. DllLib新增wasm，保留原有参数位置。新命令示例：
+    "$CLOUD_REBUILD" Account 32 wasm release same
+    "$CLOUD_REBUILD" Account 64 wasm release same
+    "$CLOUD_REBUILD" Compress 32 wasm release same
+    "$CLOUD_REBUILD" Compress 64 wasm release same
+    "$CLOUD_REBUILD" NetInterface 32 wasm release same
+    "$CLOUD_REBUILD" NetInterface 64 wasm release same
+    "$CLOUD_REBUILD" Account arm32 wasm release same
+    "$CLOUD_REBUILD" Account arm64 wasm release same
+以上是实施后的目标用法，不代表当前程序已经支持。
+
+2. 仅在DllLib=wasm时归一化Bit：32或arm32均表示wasm32；64或arm64均表示wasm64/Memory64。arm32/arm64在这里是用户指定的参数别名，不产生ARM专用Wasm。dll/lib模式中的arm32/arm64仍表示原生ARM目标，原有语义保持不变。
+归一化在before依赖准备、工具链选择、缓存、编译和产物发布之前完成，整个依赖链使用一致的实际Wasm位数。arm32与32共享同一个wasm32输出组合，arm64与64共享同一个wasm64输出组合，不建立多套相同产物；记录中同时写出用户输入和实际目标。直接调用库CMake入口时也接受并一致处理这些别名。
+目标不按构建电脑的Windows/x64/ARM64自动替换；wasm32也支持int64_t，不等于只能处理32位业务数字。
+32和64均是本任务最终要求，不得静默忽略位数、把64降为32、仅生成两个不同文件名或只增加参数后持续返回不支持便宣称完成。非法目标及组合应立即失败，不执行错误的原生分支。
+
+3. 编译工具链必须真实支持对应目标。两种位数分别准备匹配的全部静态依赖、C/C++ ABI、导出、内存和JS绑定。现有HEAPU32读取指针的代码不能直接套用到64位指针；指针、句柄、size_t、结构体布局、回调签名及跨模块搬运均需核对。
+不得将64位地址或整数转成可能丢精度的普通JS Number。选择明确的接口表达方式并逐库验证。32/64模块不能混用指针或通过共享原生地址假装互通。
+
+4. 区分“能编译wasm64”和“目标微信宿主能运行wasm64”。库的两个目标都须实编译并在支持它们的运行时验证；CookWx发布选择经验证受目标微信支持的一种组合，不能因手机CPU是64位就自动选wasm64。
+现有CookWx以wasm32为兼容基线。微信Memory64支持情况须核验并记录；未确认支持时保留wasm32正式发布，明确64位库已验证的宿主及微信限制。微信限制不能用来掩盖库64位构建仍未实现的情况。
+
+5. debug/release须有清晰含义和隔离产物。生产构建不导出测试main或测试专用接口。记录实际编译器版本、目标、选项和依赖身份；必要工具链调整限定于本任务，不能静默改变全仓原生工具链。
+
+6. 本任务必须适配Linux上编译，不能只完成Windows的Python构建分支。Linux上的CloudRebuild须通过现有scripts/CMakeLists.txt入口和Emscripten工具链真正生成Wasm；各命中库的CMakeLists.txt及必要before/依赖配置同步适配。Windows如有相应入口，也须选择一致的目标和产物约定，不能与Linux形成两套不同SDK。
+保留原有dll/lib、位数、配置及依赖顺序语义；only必须检查前置产物已准备。same正常准备依赖；librely在wasm下须明确其Wasm静态依赖含义或明确拒绝，不得转而链接原生.lib/.so/.a。
+库未提供Wasm入口时清楚报错，不能用原生结果或旧文件冒充。CloudRebuild负责通用调度和复制，库负责自身构建/导出/依赖配置，避免在通用工具中硬编码CookWx业务。
+本句的错误处理不能用来把第十五节要求适配的库永久标成“不支持”后认定任务完成；真实技术阻塞须逐库保留并说明，不能伪报通过或未经说明缩小范围。
+
+五、依赖模型与三个重点库的交付
+
+1. 必须区分三种依赖：
+    只需要头文件或常量的编译依赖；
+    需要链接进当前模块的Wasm静态对象/.a；
+    运行时加载的独立JS/Wasm模块。
+before中出现的每个库不必都成为独立运行模块；只有头文件常量的依赖不应为了凑列表生成空Wasm。真正的运行时依赖必须交付齐全。
+原生Windows的.lib、Linux的.a与Wasm静态.a不能凭扩展名互用；位数、工具链和相关ABI配置也须匹配。
+
+2. Account、Compress、NetInterface各自都须独立生成一组可加载、可调用的JS/Wasm产物，32/64分别通过验证。不能只提供一个空模块、链接失败的模块或没有可用导出的壳。
+Account继续复用同一客户端C++核心，服务端实现、接口和专用依赖按本文开头“Account纯客户端边界补充”移出，不再保留ACCOUNT_ENABLE_SERVER服务端构建模式。客户端请求、响应和会话状态处理继续由Account C++核心负责，不在调用者JS里另写一套；密码验证、令牌签发及权限裁决由AccountServer负责。
+Compress继续复用同一Compress C++实现，提供适合JS/Wasm使用的稳定调用接口，至少覆盖现有网关所用原始zlib流容量计算、压缩和解压。必要C ABI使用POD、句柄、字节、长度及返回码，不跨模块传递std::string或引用所有权；现有原生C++接口保留兼容。
+NetInterface继续负责协议、TLS、protobuf、RPC、请求关联、文件流、信用和目录等既有核心。不能因为桥接迁移而在JS重新实现这些规则。
+
+3. 独立模块与内嵌链接的关系必须真实、明确。三库均须有自己的产物，但CookWx实际需要加载哪些模块，由最终依赖关系决定并记录。
+若NetInterface改为运行时使用Compress.wasm，须完成宿主连接、独立内存搬运、错误和生命周期处理；若保留静态链接Wasm版Compress实现，也须交付并验证独立Compress模块，明确部署时是否还需加载它。不能把内嵌副本当作独立模块已经完成，也不能重复加载无用途模块来凑数。
+业务发布带齐实际依赖闭包；是否静态内嵌以及独立Compress的使用方式必须写入开发和测试说明，所有实际交付字节计入相应大小口径。
+
+4. 每个公开接口有明确的Wasm导出规则。可以由公开C ABI统一生成或维护可核验清单，但新增接口必须能验证未遗漏。自动生成的JS加载代码与手写宿主桥接分开归属。
+AppNameAPI等原生导出宏不等于Wasm自动导出。禁止把整个私有实现一律导出，或依赖C++名称修饰碰巧稳定。32/64的公开业务语义一致，所有新增外部依赖在加载时明确校验。
+
+六、include/lib产物布局和自动发布
+
+用户要求JS送入include对应库名目录，Wasm送入lib。为避免32/64、debug/release互相覆盖，本需求采用下列目标布局，<库名>适用于Account、Compress、NetInterface及第十五节全部适配库的相应生成产物；纯头文件/常量依赖按实际接口属性准备，不强造空模块：
+    include/<库名>/wasm32/release/<库名>.js
+    include/<库名>/wasm32/debug/<库名>.js
+    include/<库名>/wasm64/release/<库名>.js
+    include/<库名>/wasm64/debug/<库名>.js
+    lib/wasm32/release/<库名>.wasm
+    lib/wasm32/debug/<库名>.wasm
+    lib/wasm64/release/<库名>.wasm
+    lib/wasm64/debug/<库名>.wasm
+必要的SDK生成常量/接口声明放在相应include目标目录；供其他库链接的Wasm静态产物也按目标与配置隔离。已有include/<库名>下的原生.h及lib中的原生文件保留，不借Wasm发布替换原生Macro.h。
+
+每个JS与对应Wasm来自同一次成功链接，具有明确配对关系。先在独占临时目录构建和验证，再同步公共产物；失败时返回非零，保留上一组可用产物，不出现“新JS＋旧Wasm”。不要通过文件存在或历史时间戳判断本次成功。
+before、第三方准备、编译、链接及复制失败必须向上传播；缺工具、缺匹配依赖、导出或目标不符时清楚失败。共享include/lib会相互影响的发布操作须串行或受控，不能清理整个仓库公共目录。
+SDK不能反向引用src/CookWx的脚本或源码才能独立构建。编译记录、对象、缓存及测试日志留任务临时目录，不作为产品运行依赖。
+
+七、手写JS桥接迁移与源码边界
+
+1. 二次开发库最终不保留wx目录；也不能通过改名bindings/wasm等目录继续保留同一套手写运行时桥接。调用者拥有实际平台接入及模块组合，库提供公开接口、可注入导入约定、构建配置和生成的SDK产物。
+编译器自动生成的<库名>.js属于库产物，按第六节发布；不要求把编译器生成的加载代码重写为CookWx源码。
+
+2. src/CookWx/network或该工程内其他职责清楚的位置，统一维护CookWx实际使用的手写桥接。包括WXWebAssembly加载、wx.TCPSocket、随机源、时钟、持久缓存、连接/恢复调度、C接口缓冲区/句柄包装、Account/NetInterface/Compress模块装配及跨内存消息搬运。
+src/CookWx不再长期保存Account.js/Account.wasm、Compress.js/Compress.wasm、NetInterface.js/NetInterface.wasm等从SDK复制的生成产物；开发预览也使用组装后的项目目录。源码中的稳定包内路径可以仍为/network/库名.wasm及相应require，不得写成开发电脑上的include/lib绝对路径。
+
+3. 当前Account/wx中AccountRuntime.js、NetAccountClient.js须迁移或拆分，桥接实现归调用者。AccountProtocol.js和NetInterfaceGatewayProtocol.js属于从库公开头生成的接口常量，应统一从权威头生成并发布到SDK，组包时取用；不得在调用者手写第二套枚举，也不得继续把库wx目录当默认生成目标。
+账号ABI链接源已归src/Account/Account/src/AccountWasm.js，由统一CMake在链接时并入生成的AccountAPI.js；它仅将声明的NetInterface导入交给宿主注入的accountNetworkCall，不调用微信API、不执行应用调度、不反向依赖CookWx路径。实际宿主加载、独立堆搬运和网络接入仍归调用者；不能把这些调用者职责重新塞回库的链接源。
+NetInterface/wx中的NetWxClient、NetWxGatewaySocket、NetWxServiceClient、NetWxFileFlow及各NetInterface* JS包装均纳入归属清理，不只迁移文件名含Wx的几项。
+
+4. 手写桥接只执行宿主I/O、生命周期、调度和有界数据转换；算法、协议、凭据和业务状态保持在原C++实现。Wasm模块内存分别管理，禁止跨模块直接使用原始指针，禁止共享未说明的堆或在错误模块释放内存。取消、旧连接响应、异常清理、敏感缓冲擦除和容量限制不得因迁移丢失。
+库自测使用测试工程/测试宿主，不能为了删wx而把所有基础库测试改成依赖CookWx业务工程。CookWx桥接及真实组合由CookWxTest/集成测试验证；确需复用的测试宿主应归测试边界，不保留第二份生产算法。
+
+八、CookWx的version和本体发布入口
+
+version脚本负责按指定目标/配置准备依赖，通过CloudRebuild的wasm格式构建Account、Compress、NetInterface及各自实际依赖。依赖链有顺序且不会重复无效重建；不得从旧common反查SDK、手工复制历史Wasm或引用src/temp中的历史构建作为正式依赖。
+本体发布另设清楚可重复的入口，不能把整个CookWx当二次开发库交给CloudRebuild编EXE。入口从src/CookWx读取本体源码/桥接，从include/lib选择同目标、同配置、接口兼容的SDK，组装到独占暂存目录，然后按第十、十一节决定正式交付形式。
+预览、调试、发布使用的准备方式统一，不能只在最终上传前补库而让日常预览继续使用src中的旧副本。依赖缺失应指出缺项和准备命令，不暗中编译一套私有SDK来掩盖问题。
+库更新后重新准备调用者产物；调用者手写桥接不被依赖同步覆盖。prepare_gateway.py现有同目录.with_suffix('.wasm')假设需要调整，JS/Wasm来源应分别可定位。
+上传前所需文件必须真实进入待上传的小程序项目。仓库外的../../include或../../lib不能被当成手机运行时文件系统路径；不能假定require外部路径会自动收集依赖。
+
+九、common/CookWx交付形态
+
+源码发布方案的示例：
+    common/CookWx/
+        需求文档.txt、开发文档.txt、测试文档.txt
+        project.config.json
+        app.js、app.json、app.wxss
+        pages/、components/、utils/、styles/及实际业务资源
+        network/
+            调用者自己的桥接JS
+            Account.js、Account.wasm
+            Compress.js、Compress.wasm（最终依赖关系需要时）
+            NetInterface.js、NetInterface.wasm
+            生成的接口常量和实际运行配置
+以上只是交付目录示例，不要求创建无用途目录或同时部署不用的模块。所有模块的目标与配置必须一致，实际文件和加载清单必须对应。
+
+common不是新的开发源头。修改回src后重新发布；不要在common手改业务代码或编译器生成JS。正式说明文档集中维护在common/CookWx，不把“生成发布目录”当成删除需求/开发/测试文档的理由。
+源码发布副本应能按明确入口由微信官方开发工具或CI预览、编译和上传。编译产物方案则按其官方支持的发布方式组织；不能因为扩展名叫compiledResult便假定它能重新作为源码项目导入。
+JS require相对路径和Wasm包内路径在发布后有效。可继续统一network短名，由组装阶段处理SDK目标子目录；更换整个项目的外层位置不应要求逐页改路径。
+只选择实际运行文件及必要授权材料，不复制整个include/lib、测试程序、构建工具、对象、缓存、私钥、开发者私有配置、测试地址或临时报告。生产地址、产品号等配置由发布入口明确选择，不能偷偷沿用开发测试配置。
+交付目录中文档和运行文件可以共存，微信上传选择中应排除说明文档；大小比较也按同一运行文件集合计算。
+
+十、官方编译产物选择和大小计算——强制口径
+
+1. 用户要求是真正编译收益，不是压缩收益。评估官方编译时关闭代码压缩、minifyJS/minifyWXML/minifyWXSS等，以及影响比较的额外混淆/保护变换；前后配置明确可核验。若某设置由工具固定执行，必须如实说明并拆分其影响，不能把无法分离的压缩收益标为满足本需求。
+当前project.config.json已启用相关压缩设置，评估时不得不加说明继续沿用。对比用配置隔离保存，不为了实验悄悄改变正式业务行为。
+若官方接口以ZIP容器导出编译结果，必须按容器内未压缩文件内容统计；ZIP文件本身的字节数没有验收意义。不接受源码装进ZIP、仅去注释或改标识符后的JS冒充编译收益。
+不强制要求编译产物必须是二进制扩展名，微信官方编译输出仍可能含JS。JS转ES5等编译动作本身不代表已经达标，是否采用仍由实际大小、性能和可发布性共同决定。
+允许正常编译优化、链接期去除未引用内部实现等真正编译过程；须记录选项，保留公开接口和完整功能。不能把打包压缩或代码缩短当成编译优化来替代验收。
+此处禁止的是发布体积比较中的压缩替代；Compress库本来承担的协议/数据压缩属于既有业务能力，仍须保留，不为这次评估关闭或另写算法。
+
+2. 固定相同版本、功能、资源、目标、配置和业务输入，定义以下互不重叠的集合：
+    S：CookWx自身运行所需源码及资源，包括应用JS、WXML、WXSS、运行JSON、调用者手写桥接和必要业务资源。不含SDK生成JS/Wasm、文档、测试、开发工具和构建日志。
+    W：原方案完整的Wasm运行依赖，包含所有必需.wasm、编译器配套.js、SDK生成常量及其实际运行依赖；不能只统计.wasm而漏掉加载代码。
+    C：官方编译后替代CookWx自身部分的完整未压缩运行产物，包含编译带来的额外运行时、表、胶水代码及仍需保留的应用资源。不允许把额外必需文件移出统计集合。
+S和W的合集为源码发布方案的完整运行基线。各文件只算一次；若公共资源另列，必须在比较两边一致计入，不能以删除功能、资源、质量或改成在线补下载获得更小结果。
+
+3. 情形A：编译后的产物可以完全脱离原Wasm依赖运行。
+必须证明不再需要W中任何模块、配套JS或其运行时，功能等价；使用完整C与S＋W比较：
+    C的未压缩总字节数 < S的未压缩总字节数＋W的未压缩总字节数。
+编译已吸收的依赖实现及新增运行支持都在C中计入，不能漏算。满足大小、功能、发布可用性和性能条件后，common保存C；此情形允许省去被真实替代的Wasm运行文件，SDK的Wasm构建交付要求仍然保留。
+
+4. 情形B：编译后的产物仍然需要Wasm。
+固定完全相同的W，只比较官方编译产物与CookWx自身源码部分：
+    C的未压缩总字节数 < S的未压缩总字节数。
+不能把仍然需要的W算在源码一侧，却在编译产物一侧漏掉，制造虚假的体积优势。common保存C＋W。
+若候选方案改变了依赖闭包，新增的运行支持必须计入C或另做完整交付总量核验；原有W的变化须单列说明，不能隐藏在“公用依赖不比较”中。没有同等功能的完整文件集合，不得判定更小。
+
+5. 严格小于才算大小达标。等于或更大，或者无法准确判断是否脱离Wasm时，不选择编译产物；回退到S＋W源码发布。性能相同可以接受，但大小相同不能作为编译产物入选理由。
+比较结果须列出S、W、C的实际文件列表、逐文件原始字节数、合计、工具/选项和功能范围，说明采用A还是B以及依赖证据。历史内存ZIP实验中的66.65%缩减不适用本需求，不得引用为编译收益。
+
+十一、性能、功能与可发布性门槛
+
+不能只凭“编译后通常更快”或单个算法跑分判断整应用不变慢。对照是同一业务版本、同目标Wasm依赖及相同官方发布选项下的源码发布方案，候选是相应编译产物方案；固定微信版本、设备、后端、网络和输入，控制冷/热状态并重复测量。
+至少覆盖冷启动至首个可交互页面、Wasm装载/初始化、登录和账号状态、代表性页面切换/列表交互、网络请求及连接恢复、典型上传下载、视频/语音原有路径；同时观察内存和明显卡顿。不得通过关闭真实业务、减少验证、降低安全性、分辨率或功能来换取成绩。前后日志策略须一致，不能只在候选方案关闭日志来制造性能优势。
+先确定采样方法、误差范围和判定标准，再比较；报告原始数据，明确真机/模拟器、32/64、宿主版本和未测项。不能挑选一次更快的结果或用模拟器取代目标真机结论。测量误差内无法确认的应标为不确定，不能直接宣称性能不差。
+只在原有主要路径无可确认的性能回退、功能完整且大小严格更小时选择C；有性能回退、证据不足或官方发布方式不可用时选择S＋W。用户明确接受该源码回退方案。
+官方getCompiledResult等导出接口可以作为核验起点，但必须确认导出物的实际用途和可发布路径，不能把检查用包冒充已可正常预览/上传的应用。没有相应工具/环境时记录未验证，不编造结果；先交付可运行的源码＋Wasm版本。
+
+十二、失败处理、回退与引用清理
+
+暂存构建、发布和正式目录切换有清楚边界。库编译或调用者组装失败不破坏上一组公共SDK及上一份可用交付；恢复时只处理本任务拥有的文件，保留common的正式说明文档和用户文件。
+源码回退是本需求允许的正常结果，不是通过删除Wasm依赖或恢复库wx目录回避必需迁移。官方编译优化失败与Wasm基础改造未完成应分别报告。
+迁移后对有效源码、脚本和规范做引用审查：不得继续require Account/wx、NetInterface/wx或相应../wx路径；常量生成器不得重建旧目录；打包不得再复制库wx；测试不得依靠临时备份使旧路径“仍可运行”。历史报告和任务备份可保留原记录，但不能成为正式依赖。
+同步更新CookWx、AccountServer相关开发/测试说明及仓库使用、网络接入规范中的当前目录、入口和示例。旧文档业务需求不能因迁目录丢失，应归并或明确引用，避免维护两套相反结论。
+
+十三、验收清单
+
+A. Linux上的CloudRebuild及各库现有CMake入口确实支持wasm；对第四、十五节的适配范围实编译wasm32与wasm64。32与arm32、64与arm64分别选择相同实际目标和输出目录，传递依赖不走ARM原生编译器；非法参数/缺工具/缺依赖/编译失败返回非零，不误用原生结果、不降级位数。
+B. 三库32/64各有可加载、可调用的JS/Wasm配对产物，公开接口语义正确；Compress真实压缩/解压可回环且错误输入拒绝，Account同源客户端功能有效，NetInterface协议/网络相关现有测试按影响回归。不是仅存在文件。
+C. 自动产物位于第六节约定的include/lib目录，位数/配置隔离，现有原生DLL/LIB构建及调用方仍可用。失败发布不产生新旧混配。
+D. 库中wx目录及实际手写运行时桥接已按归属移走，调用者源码和测试入口已更新；不通过改名、遗留路径或反向依赖CookWx规避。
+E. src/CookWx没有长期驻留的SDK生成JS/Wasm；version可以从干净输出准备依赖，本体发布仅从src自身源码和公共SDK组装，不依赖历史temp/common副本。
+F. common/CookWx具有完整交付，可通过明确的官方入口预览/编译/准备上传；包内JS与Wasm定位正确，库与调用者业务按原语义工作，加载全部真实依赖。目标微信不支持64时明确选择已验证的32位发布，不伪报64真机通过。
+G. 官方编译分支有真实可用性判断。进行大小评估时关闭压缩，按A/B正确公式提供未压缩文件总量；保留Wasm时明确使用C对S比较。未达标或无法验证时，common提供S＋W，不能停在只交一个不可用编译包。
+H. 若选择C，必须给出无性能回退、功能完整及可发布的证据；选择源码回退时明确理由，不宣称已完成未执行的优化或真机测试。
+I. 最终说明源码变更、工具链、构建矩阵、实际测试、体积数据、性能数据、正式交付形态、已知限制及重建/回退方法。只做了构建、只做了模拟、已经本地组包和已经上传上线必须分开描述。
+J. 第十五节61个库及实施前复扫新增的命中库有逐项适配与验证记录：列实际入口、32/64目标、别名行为、依赖、产物/接口或纯头文件属性、Linux实编译与运行证据、原生兼容和阻塞。不接受只改三个库、批量添加条件却未生成真实目标，或以CMake配置成功代替完成全部适配。
+
+十四、实施阅读导航与已知陷阱
+
+以下路径用于定位实现，不表示这些文件都已改好：
+    src/CloudRebuild/CloudRebuild/CloudRebuild.cpp：参数、before、原生分支、复制与退出码。
+    src/Account/scripts/CMakeLists.txt、before_Account.sh及Account/Account/src/AccountWasm.js：统一生产/诊断配置、四个客户端源、导出和ABI导入；Account旧的独立编译脚本与存储开关均已移除。
+    src/Compress/Compress/src/Compress.h、CompressAPI.h、Compress.cpp及scripts/CMakeLists.txt、before_Compress.sh：现有C++接口和原生/Wasm第三方选择。
+    src/NetInterface/scripts/build_wasm.py、before_NetInterface.sh：导出、直接编译源、第三方Wasm静态SDK及当前平台头选择。
+    src/Account/wx、src/NetInterface/wx：待迁移/拆分的15个JS文件，不是实施后的保留目录。
+    Account协议常量由其CMake的WASM_SDK_PROTOCOL_*声明和CloudRebuild统一生成；NetInterface现有协议生成入口继续使用。
+    src/CookWx/version_release.sh、version_debug.sh、scripts/prepare_gateway.py、project.config.json：依赖准备、组装、项目根和压缩配置。
+    src/CookWx/utils/cookGateway.js、cookGatewayClient.js及network：当前包内加载路径和调用关系。
+    src/NetGatewayTest/NetGatewayTest/read_wasm.js、scripts/run_wasm_test.js：统一的Node测试加载及Wasm自测；旧Account库侧加载器与自测脚本已移除。
+    src/NetWorkTest/scripts（含账号跨进程联调）、src/CookWxTest：多个真实进程/桥接/小程序测试调用方，不只修改页面import。
+    common/AI文档/仓库使用说明.txt、网关体系接入规范.txt：目前仍有旧CloudRebuild和CookWx/wx目录约定，实施后统一更新。
+
+现有工具基线可能包含Python3.6与较新Python专用写法混用，必须检查实际解释器而非只看python命令名。Wasm工具链和第三方产物不要从历史任务路径反向固定引用。
+Emscripten能输出wasm64不等于微信已支持Memory64；编译得到JS/Wasm也不等于所有API已导出；官方生成代码包不等于体积更小，也不等于可以作为源码项目再次编译。以上均须以真实证据区分。
+
+十五、后续Linux/CMake全库计划与原检索结果（R2明确不在本轮全部实施）（2026-10-19补充）
+
+1. 用户最新要求
+本任务从“三个重点库接入”扩大到src下带有arm64/arm32等ARM编译选项的自有工程库。所有命中库都纳入wasm32/wasm64适配，库中写有这些模板选项不等于它已经能够在ARM或Wasm运行。命中清单是本次检索快照，不是以后新增命中项的豁免名单。
+Linux是必须实际验证的构建宿主。CloudRebuild本身仍是运行在Linux上的原生构建工具；它自己的ARM构建与它为库生成Wasm是不同目标。不能把在Windows用em++构建成功写成Linux CMake链路已经通过。
+
+2. 检索范围及分类
+本次检索src下自有工程的CMakeLists.txt、*.cmake及构建shell/python等入口，匹配arm32、arm64、armhf、aarch64，并核对目标类型；临时备份、node_modules、测试报告及内嵌第三方源码不作为自有库清单。
+本次盘点时共检查到95个src/<工程库>/scripts/CMakeLists.txt入口，其中62个明确包含arm32/arm64选项并定义库目标。未发现其他自有构建shell/python/cmake片段增加新的工程库命中；两个应用setup.sh中的ARM打包识别不属于库目标。
+另有30个应用/测试工程自己的CMakeLists.txt含ARM选项，其有效目标为可执行程序。它们不列为本轮必须整体移植成Wasm的库，但其原生构建和调用受影响库的兼容性需按实际影响回归。
+实施前须重新检索所有实际库入口及脚本，补入新增/其他布局的命中库，核对未带ARM字面量但作为必需传递依赖的库，不能机械地只处理下面这些名字。
+
+3. 必须纳入的61个工程库
+以下每个名字的入口均为src/<名字>/scripts/CMakeLists.txt，实际文件名大小写为CMakeLists.txt，Linux下不能误用小写cmakelists.txt。当前61项全部具有arm64分支，并同时包含arm32相关选项：
+    01 Account
+    02 AtomicMath
+    03 BatchPrinterCore
+    04 BigNumber
+    05 BigNumberBase
+    06 CBase64
+    07 CDump
+    08 CEncodeDecode
+    09 Cini
+    10 Color
+    11 CommonTask
+    12 Compress
+    13 CorrespondParam
+    14 CRandom
+    15 CStopWatch
+    16 CStringManager
+    17 CSystem
+    18 CTaskThreadManager
+    19 Ctxt
+    20 DllTest
+    21 FastNumber
+    22 FFmpegCpp
+    23 FiniteDeque
+    24 HiRedis
+    25 IntDateTime
+    26 JsonCpp
+    27 KissFFTCpp
+    28 LevelDBManager
+    29 LibuvTcp
+    30 LockFreeHashMap
+    31 LockFreeMap
+    32 LockFreeQueue
+    33 LogManager
+    34 LogSender
+    35 LumaPlayerCore
+    36 ManagerBase
+    37 MsgLinux
+    38 MxmlCpp
+    39 MysqlCpp
+    40 NetInterface
+    41 NetSender
+    42 NetWork
+    43 PdfEngine
+    44 PdfReaderCore
+    45 Point
+    46 ProcessWork
+    47 ProtoMessage
+    48 QtDllTest
+    49 RapidJsonCpp
+    50 ReadWriteMutex
+    51 Rect
+    52 Semaphore
+    53 SharedMemory
+    54 SplitViewerCore
+    55 SQLite
+    56 SqlString
+    57 Timer
+    58 TraceDataMap
+    59 Variant
+    60 WebSocketWork
+    61 ZookeeperClient
+
+4. 应用/测试命中的分类说明
+以下30项的入口是src/<名字>/<名字>/CMakeLists.txt，有效目标为可执行程序，不因为其模板中存在或注释中提到ADD_LIBRARY就将它误算为库：
+    AccountServer、AccountServerTest、BatchPrinter、BatchPrinterTest、CloudRebuild、ConsoleTest、ConsoleTest1、CookServer、CookServerTest、FileReplace、Launch、LogTest、LogTestServer、LumaPlayer、LumaPlayerServer、LumaPlayerServerTest、LumaPlayerTest、NetClientManager、NetServerManager、PdfReader、PdfReaderServer、PdfReaderServerTest、PdfReaderTest、QtTest、QtTest1、ResourceFile、SplitViewer、SplitViewerServer、SplitViewerServerTest、SplitViewerTest。
+本需求保留它们的原生用途；其底层库适配不能改变它们的现有API/ABI和功能。若后续用户另行要求这些App也编成Wasm，那是新的整体应用移植范围，不混入本次库清单。
+
+5. 每个命中库的CMake和依赖适配要求
+a) 在原有scripts/CMakeLists.txt增加真正的Wasm目标分支，不另建平行根入口。CloudRebuild传DLLLIB=wasm及归一化位数，工具链须在首次project()/enable_language前选定；直接以Emscripten工具链配置时也选择正确分支。支持32/arm32、64/arm64两组等价输入，不保留一处支持别名、另一处误走ARM编译器的差异。
+b) Wasm分支不得执行arm-linux-gnueabihf-gcc或aarch64-linux-gnu-gcc/g++、原生Qt查找、Linux系统库链接及其他只适用于原生CPU的选择。不能沿用原生x86的-m32/-m64分支推断Wasm目标，应使用所选Emscripten版本支持的wasm32/Memory64设置，并实际核验生成物。
+c) 原生dll/lib分支仍保留32/64/arm32/arm64原有语义。不得为了Wasm删除ARM原生支持、改掉所有工程的编译器，或把宿主CMAKE_SYSTEM_PROCESSOR当成实际Wasm位数。配置、缓存、中间目录、链接和SDK发布按第六节的实际目标隔离。
+d) before脚本与*.cmake片段须一同检查。优先按DLLLIB=wasm选择Wasm版第三方头和二进制，不能仅按uname/OSTYPE挑出linux/arm原生库；find_library/find_package也不能拾取宿主/usr/lib下的.so/.a。LIBRARIESRELY在Wasm分支区分头文件、Wasm静态库及独立模块，不走当前Linux“优先.so、其次.a”的原生解析规则。
+e) 依据每个库的真实公开能力提供有意义的Wasm构建及调用，不限于增加elseif。Account/Compress/NetInterface继续执行第五节重点要求；其余库按自己的公开接口和依赖分别适配。纯模板/头文件/常量依赖可作为正确的Wasm接口依赖准备，须逐项举证，不强造无用途空模块，也不能把实际有实现的库改判为纯头文件来缩小任务。
+f) FFmpegCpp、PdfEngine、MysqlCpp、HiRedis、ZookeeperClient等外部依赖库，QtDllTest等带UI依赖的库，以及LibuvTcp、NetWork、NetSender、ProcessWork、MsgLinux、SharedMemory、线程/同步相关库等，须逐库核实Wasm宿主能力与依赖SDK。原生ARM参数模板并不证明浏览器/微信具有原生进程、TCP、线程、共享内存、Qt或数据库能力。
+需要宿主注入的接入仍放到调用者，不把微信专用代码塞回库。真正无法满足的能力须列出具体接口、原因、缺少的运行时/依赖及已完成部分，标明阻塞或未完成；不得写空成功实现、偷偷删功能、遗漏该库，或者将“明确报不支持”当作该库Wasm适配完成。
+g) 本节要求这些库具备相应构建/接口能力，不要求CookWx实际加载全部61个库，也不要求把全部SDK复制到common/CookWx。CookWx仍只带其真实运行依赖，大小计算和性能门槛保持第十、十一节口径。
+
+6. Linux验证与交付记录
+在Linux上实际构建更新后的CloudRebuild，并通过它调用已有CMake入口。以代表性库先证明CloudRebuild参数、before、CMake、Emscripten、链接、产物复制整条链路，再按库依赖顺序完成全部适配项，不能只用直接调用em++的结果代替。
+至少逐库记录wasm32/wasm64的实际构建、目标/导出检查和适用运行时中的公开接口验证；对同一目标再核验32与arm32、64与arm64别名链路均成功并指向相同输出组合。debug/release选择、干净构建、only缺依赖失败、错误传播和原生兼容也需覆盖，明确哪些组合实编译运行、哪些只配置求值、哪些未测。
+测试记录应包含Linux发行版/宿主架构、CloudRebuild版本、CMake、Emscripten、Python、目标与实际编译器、依赖身份、产物位置及每库状态。源码中有分支、CMake配置成功、生成了某个文件，均不单独证明公开能力可用。
+这61个库的清单与后续逐项状态必须保留在交接说明中。遇到平台或依赖阻塞可以如实报告阶段结果，但不能把整个扩展任务标为全部完成。
+
+以下是R1确认前的待实施记录，R2实施状态以本文开头及正式三份文档为准：本次原交接仅为这份需求文档及上述检索结果。CloudRebuild参数映射、Linux/CMake全库适配、三库重点双位数产物、桥接迁移、CookWx源码清理、common运行产物、官方编译评估和性能验证均待后续实施，不得把本文描述或ARM选项命中当作已经完成的开发或测试记录。

@@ -2,6 +2,7 @@ const api = require('../../utils/api')
 const time = require('../../utils/time')
 const config = require('../../utils/config')
 const voice = require('../../utils/voice')
+const voiceOptions = require('../../utils/voiceOptions')
 const cookVoiceText = require('../../utils/cookVoiceText')
 const debugLog = require('../../utils/debugLog')
 
@@ -14,6 +15,11 @@ Page({
     startButtonText: '开始排程',
     voiceGender: 'female',
     voiceLabel: '女声',
+    maleVoiceAvailable: false,
+    voiceOptionsLoading: true,
+    maleVoiceStatus: '检查中',
+    stoveCount: 2,
+    stoveCounts: [1, 2, 3, 4, 5, 6, 7, 8],
     syncPersonalization: false
   },
 
@@ -31,6 +37,7 @@ Page({
   },
 
   onUnload() {
+    voiceOptions.cancel(this)
     this.pageActive = false
     this.timeBlocksRequestId = (this.timeBlocksRequestId || 0) + 1
     this.startRequestId = (this.startRequestId || 0) + 1
@@ -42,10 +49,22 @@ Page({
       voiceGender: gender,
       voiceLabel: voice.genderLabel(gender)
     })
+    voiceOptions.refresh(this)
+  },
+
+  onHide() {
+    voiceOptions.cancel(this)
   },
 
   recipeIdsKey(ids) {
     return (ids || []).slice().sort().join('|')
+  },
+  onStoveCount(event) {
+    if (this.data.starting) return
+    const count = Math.max(1, Math.min(8, Number(event.detail.value) + 1))
+    ++this.timeBlocksRequestId
+    getApp().globalData.lastPreview = null
+    this.setData({ stoveCount: count, plan: null, timeBlocksLoading: false }, () => this.ensureTimeBlocksPlan())
   },
 
   hasTimeBlocks(plan) {
@@ -59,18 +78,21 @@ Page({
     const app = getApp()
     const ids = (app.globalData.selectedRecipeIds || []).slice()
     const plan = app.globalData.lastPreview || this.data.plan
-    if (!ids.length || !plan || !plan.summary || this.hasTimeBlocks(plan)) return
-    const recipeKey = app.globalData.lastPreviewRecipeKey || this.recipeIdsKey(ids)
+    if (!ids.length || (plan && plan.stoveCount === this.data.stoveCount && this.hasTimeBlocks(plan))) return
+    const recipeKey = this.recipeIdsKey(ids)
+    const stoveCount = this.data.stoveCount
     this.timeBlocksRequestId = (this.timeBlocksRequestId || 0) + 1
     const requestId = this.timeBlocksRequestId
     const isStale = () => {
       return requestId !== this.timeBlocksRequestId ||
         this.pageActive === false ||
+        this.data.stoveCount !== stoveCount ||
         this.recipeIdsKey((getApp().globalData.selectedRecipeIds || [])) !== recipeKey
     }
     debugLog.info('PLAN', 'TIME_BLOCKS_REQUEST', { requestId, recipeIds: ids, recipeKey })
-    this.setData({ timeBlocksLoading: true })
+    this.setData({ timeBlocksLoading: true, planError: '' })
     api.previewPlan(ids, {
+      data: { stoveCount },
       isStale,
       summaryOnly: true,
       includeTimeBlocks: true,
@@ -100,7 +122,7 @@ Page({
           return
         }
         debugLog.warn('PLAN', 'TIME_BLOCKS_FAIL', { requestId, recipeKey, error: err && err.message ? err.message : String(err) })
-        this.setData({ timeBlocksLoading: false })
+        this.setData({ timeBlocksLoading: false, planError: err.message || '排程生成失败，请重试' })
       })
   },
 
@@ -164,6 +186,8 @@ Page({
 
   startCook() {
     if (this.data.starting) return
+    if (!voiceOptions.canSelect(this, voice.getGender())) return
+    if (this.data.timeBlocksLoading || !this.data.plan || this.data.plan.stoveCount !== this.data.stoveCount) return this.ensureTimeBlocksPlan()
     const app = getApp()
     const ids = (app.globalData.selectedRecipeIds || []).slice()
     if (!ids.length) {
@@ -177,7 +201,7 @@ Page({
     const isStartStale = () => !this.pageActive || requestId !== this.startRequestId
     const syncPersonalization = this.data.syncPersonalization
     this.setData({ starting: true, startButtonText: '生成排程...' })
-    api.startPlan(ids)
+    api.startPlan(ids, { data: { stoveCount: this.data.stoveCount } })
       .then((res) => {
         if (isStartStale()) return null
         if (!res.ok) throw new Error(res.message)
@@ -231,11 +255,14 @@ Page({
         if (api.isStaleError(err) || isStartStale()) return
         debugLog.error('PLAN', 'START_FAIL', { recipeIds: ids, error: err.message || '开始失败' })
         this.setData({ starting: false, startButtonText: '开始排程' })
-        wx.showToast({ title: err.message || '开始失败', icon: 'none' })
+        app.globalData.pendingCookVoiceTexts = []
+        app.globalData.currentCookVoiceGender = ''
+        wx.showModal({ title: '无法开始排程', content: err.message || '开始失败，请重试', showCancel: false })
       })
   },
 
   chooseVoice(e) {
+    if (this.data.starting || !voiceOptions.canSelect(this, e.currentTarget.dataset.value)) return
     const gender = voice.setGender(e.currentTarget.dataset.value)
     debugLog.info('PLAN', 'VOICE_CHOOSE', { gender })
     this.setData({

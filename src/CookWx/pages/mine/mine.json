@@ -1,3 +1,7 @@
 {
-  "navigationBarTitleText": "我的"
+  "navigationBarTitleText": "我的",
+  "usingComponents": {
+    "network-status": "../../components/networkStatus/networkStatus",
+    "gateway-image": "/components/gateway-image/gateway-image"
+  }
 }

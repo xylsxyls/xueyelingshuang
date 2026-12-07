@@ -1,10 +1,11 @@
 {
   "pages": [
+    "pages/auth/login/login",
     "pages/home/home",
     "pages/comments/comments",
     "pages/videoDecoderLab/videoDecoderLab",
     "pages/videoPlayer/videoPlayer",
-    "pages/auth/login/login",
+    "pages/vip/vip",
     "pages/menu/menu",
     "pages/plan/plan",
     "pages/cook/cook",

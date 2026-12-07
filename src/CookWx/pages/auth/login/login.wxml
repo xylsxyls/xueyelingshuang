@@ -1,12 +1,44 @@
 <view class="auth-page">
   <view class="brand">会做饭</view>
   <view class="subtitle">把菜谱、提醒和多菜排程交给程序，厨房里只做该做的下一步。</view>
-
+  <view class="account-category {{userCategory}}">{{userCategoryText}}</view>
+  <view wx:if="{{loginError}}" class="auth-error">{{loginError}}</view>
   <view class="form card">
-    <input class="input" placeholder="账号" value="{{account}}" bindinput="onAccount" />
-    <input class="input" placeholder="密码" password value="{{password}}" bindinput="onPassword" />
-    <input wx:if="{{mode === 'register'}}" class="input" placeholder="昵称" value="{{nickname}}" bindinput="onNickname" />
-    <button class="primary-btn" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submit">{{mode === 'login' ? '登录' : '注册'}}</button>
-    <button class="ghost-btn" bindtap="switchMode">{{mode === 'login' ? '注册新账号' : '已有账号登录'}}</button>
+    <block wx:if="{{mode === 'login' || mode === 'register'}}">
+      <input class="input" placeholder="唯一账号名" value="{{account}}" data-field="account" bindinput="onInput" disabled="{{submitting}}" />
+      <input class="input" placeholder="密码" password value="{{password}}" data-field="password" bindinput="onInput" disabled="{{submitting}}" />
+      <input wx:if="{{mode === 'register'}}" class="input" placeholder="昵称" value="{{nickname}}" data-field="nickname" bindinput="onInput" disabled="{{submitting}}" />
+      <button class="primary-btn" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submit">{{mode === 'login' ? '登录' : '注册'}}</button>
+      <button class="ghost-btn" data-mode="{{mode === 'login' ? 'register' : 'login'}}" bindtap="setMode" disabled="{{submitting}}">{{mode === 'login' ? '注册新账号' : '已有账号登录'}}</button>
+    </block>
+    <block wx:if="{{mode === 'sms' || mode === 'bind' || mode === 'recover'}}">
+      <view class="subtitle">{{mode === 'sms' ? '手机号首次登录将自动创建账号，登录后请设置新密码。' : (mode === 'bind' ? '验证手机号后绑定到当前账号。' : '先验证绑定手机，再设置新密码。')}}</view>
+      <block wx:if="{{!passwordVerified}}">
+        <input class="input" placeholder="手机号" type="number" maxlength="11" value="{{phone}}" data-field="phone" bindinput="onInput" disabled="{{submitting || sending}}" />
+        <button class="ghost-btn" bindtap="sendCode" loading="{{sending}}" disabled="{{sending || submitting || !channels.sms}}">{{channels.sms ? '发送验证码' : (channelsLoaded ? '短信服务暂未开通' : '正在检查短信渠道')}}</button>
+        <input class="input" placeholder="6位短信验证码" type="number" maxlength="6" value="{{code}}" data-field="code" bindinput="onInput" disabled="{{submitting || sending}}" />
+        <button class="primary-btn" bindtap="submitCode" loading="{{submitting}}" disabled="{{submitting || sending || !challenge}}">{{mode === 'sms' ? '登录 / 注册' : (mode === 'bind' ? '验证并绑定手机' : '验证手机号')}}</button>
+      </block>
+      <block wx:if="{{mode === 'recover' && passwordVerified}}">
+        <view class="subtitle">手机号验证通过，请设置新密码。</view>
+        <input class="input" placeholder="新密码（至少8个字符）" password value="{{newPassword}}" data-field="newPassword" bindinput="onInput" disabled="{{submitting}}" />
+        <input class="input" placeholder="再次填写新密码" password value="{{confirmPassword}}" data-field="confirmPassword" bindinput="onInput" disabled="{{submitting}}" />
+        <button class="primary-btn" bindtap="savePassword" loading="{{submitting}}" disabled="{{submitting}}">保存新密码</button>
+        <button class="ghost-btn" data-mode="recover" bindtap="setMode" disabled="{{submitting}}">重新验证手机</button>
+      </block>
+    </block>
+    <block wx:if="{{mode === 'security'}}">
+      <view>手机：{{phoneDisplay}}</view>
+      <view wx:if="{{passwordChangeRequired}}" class="subtitle">已自动分配账号和初始密码，请先绑定手机，再验证手机设置新密码。</view>
+      <button class="primary-btn" data-mode="bind" bindtap="setMode" disabled="{{userCategory === 'invalid'}}">绑定手机</button>
+      <button class="ghost-btn" data-mode="recover" bindtap="setMode">验证手机并修改密码</button>
+    </block>
+    <block wx:if="{{mode !== 'security'}}">
+      <button wx:if="{{mode !== 'login'}}" class="ghost-btn" data-mode="login" bindtap="setMode" disabled="{{submitting || sending}}">账号密码登录</button>
+      <button wx:if="{{mode !== 'sms'}}" class="ghost-btn" data-mode="sms" bindtap="setMode" disabled="{{submitting || sending}}">手机号验证码登录</button>
+      <button wx:if="{{mode !== 'recover'}}" class="ghost-btn" data-mode="recover" bindtap="setMode" disabled="{{submitting || sending}}">忘记 / 修改密码</button>
+      <button class="ghost-btn" bindtap="wechatLogin" disabled="{{submitting || sending || !channels.wechat}}">{{channels.wechat ? '微信登录' : '微信登录（暂未开通）'}}</button>
+      <button class="ghost-btn" disabled>QQ登录（暂未配置授权入口）</button>
+    </block>
   </view>
 </view>

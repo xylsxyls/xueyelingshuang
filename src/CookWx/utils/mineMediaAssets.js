@@ -19,7 +19,7 @@ function toMediaAssets(items, badge, ownerUserId) {
     const recipeIds = Array.isArray(item.recipeIds) ? item.recipeIds.filter(Boolean) : []
     result.push({
       type: 'feed', id: 'video_' + videoId, videoId,
-      videoUrl: item.videoUrl || '', posterUrl: item.posterUrl || item.imageUrl || '',
+      videoUrl: item.videoUrl || '', posterUrl: item.thumbnailUrl || item.posterUrl || item.imageUrl || '',
       recipeId: recipeIds[0] || '', title: item.title || '做饭动态',
       subtitle: item.description || item.caption || '', badge: badge || '', coverFailed: false,
     })

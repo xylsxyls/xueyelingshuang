@@ -1,1 +1,7 @@
-{"navigationBarTitleText":"审核原始媒体","usingComponents":{"cached-video-player":"/components/cachedVideoPlayer/cachedVideoPlayer"}}
+{
+  "navigationBarTitleText": "审核原始媒体",
+  "usingComponents": {
+    "cached-video-player": "/components/cachedVideoPlayer/cachedVideoPlayer",
+    "gateway-image": "/components/gateway-image/gateway-image"
+  }
+}

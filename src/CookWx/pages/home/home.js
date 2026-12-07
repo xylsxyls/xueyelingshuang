@@ -6,6 +6,8 @@ const config = require('../../utils/config')
 const debugLog = require('../../utils/debugLog')
 const tabBar = require('../../utils/tabBar')
 const personalizationSync = require('../../utils/cookPersonalizationSync')
+const readRecovery = require('../../utils/pageRecovery')
+const feedWindow = require('../../utils/feedWindow')
 
 function normalizeVideoId(videoId) {
   const text = videoId === undefined || videoId === null ? '' : String(videoId)
@@ -60,6 +62,7 @@ Page({
     tabs: ['推荐', '精选', '关注', '好友'],
     activeTab: '推荐',
     feed: [],
+    pageVisible: false,
     currentIndex: 0,
     error: '',
     loading: false,
@@ -75,14 +78,30 @@ Page({
     posterPreloadList: []
   },
 
+  onReady() {
+    // The normal entry is login. A developer-selected Home entry must wait
+    // for its initial render before leaving the page.
+    if (!api.token()) wx.reLaunch({ url: '/pages/auth/login/login' })
+  },
+
   onShow() {
+    if (!api.token()) return
     tabBar.showRefresh()
     const restoredFromOtherTab = this.homeHidden === true && (this.data.feed || []).length > 0
     if (restoredFromOtherTab) {
       this.suppressNextHomeTabRefreshUntil = Date.now() + 1200
+      this.resumeVideo = { key: (this.data.feed[this.data.currentIndex] || {}).feedKey,
+        position: this.data.videoCurrentSeconds || 0 }
     }
     this.homeHidden = false
     this.pageActive = true
+    this.setData({ pageVisible: true })
+    readRecovery.watch(this, () => {
+      if (!(this.data.feed || []).length) {
+        this.loadRequestId = (this.loadRequestId || 0) + 1
+        this.setData({ loading: false, error: '' }, () => this.loadData())
+      }
+    })
     personalizationSync.showPending(getApp(), wx, api, { isActive: () => this.pageActive !== false })
     this.transitionSourceIndex = -1
     this.logUserAction('PAGE_SHOW', {
@@ -119,6 +138,7 @@ Page({
   },
 
   onHide() {
+    readRecovery.stop(this)
     this.pageActive = false
     this.homeHidden = true
     this.hiddenAtMilliseconds = Date.now()
@@ -127,7 +147,10 @@ Page({
     this.pendingSeek = null
     this.progressDragging = false
     this.clearPosterPrefetchRequests()
-    this.setData({ loading: false, loadingMore: false, showProgressHint: false, progressHintText: '', posterPreloadList: [] })
+    this.pauseAllVideos(true)
+    const hidden = { pageVisible: false, loading: false, loadingMore: false, showProgressHint: false, progressHintText: '', posterPreloadList: [] }
+    if ((this.data.feed || [])[this.data.currentIndex]) hidden[`feed[${this.data.currentIndex}].videoFrameReady`] = false
+    this.setData(hidden)
     this.logUserAction('PAGE_HIDE', {
       currentIndex: this.data.currentIndex,
       feedCount: (this.data.feed || []).length,
@@ -135,10 +158,10 @@ Page({
       videoPaused: !!this.data.videoPaused
     })
     this.clearWatchTimer()
-    this.pauseAllVideos()
   },
 
   onUnload() {
+    readRecovery.stop(this)
     this.pageActive = false
     this.homeHidden = false
     this.suppressNextHomeTabRefreshUntil = 0
@@ -147,7 +170,6 @@ Page({
     this.pendingSeek = null
     this.progressDragging = false
     this.clearPosterPrefetchRequests()
-    this.setData({ loading: false, loadingMore: false, showProgressHint: false, progressHintText: '', posterPreloadList: [] })
     this.logUserAction('PAGE_UNLOAD', {
       currentIndex: this.data.currentIndex,
       feedCount: (this.data.feed || []).length
@@ -211,9 +233,9 @@ Page({
   },
 
   firstFrameSideCount() {
+    const budget = Math.max(0, Number(config.VIDEO_FEED_FIRST_FRAME_SIDE_COUNT) || 0)
     const serverCount = Number(this.posterPrefetchCount)
-    if (isFinite(serverCount) && serverCount >= 0) return Math.max(0, serverCount)
-    return Math.max(0, Number(config.VIDEO_FEED_FIRST_FRAME_SIDE_COUNT || 0))
+    return isFinite(serverCount) && serverCount >= 0 ? Math.min(budget, serverCount) : budget
   },
 
   loadedVideoIds() {
@@ -248,11 +270,12 @@ Page({
       .then((res) => {
         if (!res.ok) throw new Error(res.message || '加载失败')
         if (isStale()) return
+        if (!Array.isArray(res.feed)) throw new Error('视频列表返回异常，请重试')
         if (res.posterPrefetchCount !== undefined) this.posterPrefetchCount = Number(res.posterPrefetchCount)
         this.feedAccount = res.account || {}
         this.setData({
           tabs: res.tabs || this.data.tabs,
-          feed: this.normalizeFeed(res.feed || [], 'init'),
+          feed: this.normalizeFeed((res.feed || []).slice(0, 6), 'init'),
           currentIndex: 0,
           loading: false,
           videoPaused: false,
@@ -280,7 +303,7 @@ Page({
       .catch((err) => {
         if (api.isStaleError(err) || isStale()) return
         this.setData({
-          error: '连接服务器失败，请确认 CookServer 已在 5207 端口运行。',
+          error: err && err.message ? err.message : '视频列表暂时无法加载，请重试',
           loading: false
         })
         debugLog.warn('HOME', 'FEED_LOAD_FAIL', {
@@ -321,9 +344,13 @@ Page({
         if (isStale()) return
         if (res.posterPrefetchCount !== undefined) this.posterPrefetchCount = Number(res.posterPrefetchCount)
         this.feedAccount = res.account || this.feedAccount || {}
-        const nextFeed = this.normalizeFeed(res.feed || [], `more_${Date.now()}`)
+        const nextFeed = this.normalizeFeed((res.feed || []).slice(0, 6), `more_${Date.now()}`)
+        const window = feedWindow.append(this.data.feed || [], nextFeed, this.data.currentIndex,
+          config.VIDEO_FEED_MAX_ITEMS, config.VIDEO_FEED_HISTORY_ITEMS, this.progressDragging)
+        this.prepareFeedRebase(window)
         this.setData({
-          feed: (this.data.feed || []).concat(nextFeed),
+          feed: window.feed,
+          currentIndex: window.currentIndex,
           loadingMore: false
         }, () => {
           this.prefetchPosterImages(this.data.currentIndex)
@@ -356,6 +383,29 @@ Page({
       const result = await api.getVideoDetail(item.videoId, { isStale })
       if (result.ok && !isStale()) this.updateFeedByVideoId(item.videoId, () => presentation.interactionPatch(result.item))
     } catch (error) { if (!isStale()) debugLog.warn('HOME', 'INTERACTIONS_REFRESH_FAIL', { videoId: item.videoId, error: error.message }) }
+  },
+
+  prepareFeedRebase(window) {
+    if (!window.dropped) return
+    this.swiperRebaseIndex = window.currentIndex
+    this.transitionSourceIndex = -1
+    this.clearPosterPrefetchRequests()
+    this.lastWaitingLogByKey = {}
+    if (this.pendingSeek) this.pendingSeek.index -= window.dropped
+  },
+
+  compactFeed() {
+    if (this.progressDragging || !this.pageActive) return
+    const window = feedWindow.append(this.data.feed || [], [], this.data.currentIndex,
+      config.VIDEO_FEED_MAX_ITEMS, config.VIDEO_FEED_HISTORY_ITEMS)
+    if (!window.dropped) return
+    this.prepareFeedRebase(window)
+    this.setData({ feed: window.feed, currentIndex: window.currentIndex }, () => this.prefetchPosterImages(this.data.currentIndex))
+  },
+
+  onMemoryPressure() {
+    this.clearPosterPrefetchRequests()
+    this.compactFeed()
   },
 
   normalizeFeed(feed, batchKey) {
@@ -427,7 +477,14 @@ Page({
 
   onSwiperChange(e) {
     const currentIndex = e.detail.current
+    if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= this.data.feed.length) return
+    if (this.swiperRebaseIndex !== undefined && e.detail.source !== 'touch' && currentIndex !== this.data.currentIndex) return
+    if (e.detail.source === 'touch') this.swiperRebaseIndex = undefined
     const fromIndex = this.data.currentIndex
+    // A repeated native swiper notification is not a source change. Preserve
+    // the known duration and an in-flight seek for the same video.
+    if (currentIndex === fromIndex) return
+    this.resumeVideo = null
     const feed = this.data.feed || []
     const item = feed[currentIndex] || {}
     this.logUserAction('SWIPER_CHANGE', {
@@ -463,6 +520,7 @@ Page({
     const dy = Number(detail.dy || 0)
     const dx = Number(detail.dx || 0)
     if (Math.max(Math.abs(dy), Math.abs(dx)) < 16) return
+    this.swiperRebaseIndex = undefined
     const currentIndex = this.data.currentIndex
     if (this.transitionSourceIndex === currentIndex) return
     const feed = this.data.feed || []
@@ -489,6 +547,7 @@ Page({
   onSwiperAnimationFinish(e) {
     const detail = e.detail || {}
     const eventIndex = Number(detail.current)
+    if (this.swiperRebaseIndex !== undefined && eventIndex !== this.data.currentIndex) return
     const feed = this.data.feed || []
     const currentIndex = !isNaN(eventIndex) && eventIndex >= 0 && eventIndex < feed.length ? eventIndex : this.data.currentIndex
     this.logUserAction('SWIPER_ANIMATION_FINISH', {
@@ -520,6 +579,7 @@ Page({
     this.prefetchPosterImages(currentIndex)
     this.activateCurrentVideoSource(currentIndex, () => {
       this.syncVideoPlayback()
+      this.compactFeed()
     })
   },
 
@@ -539,6 +599,7 @@ Page({
   onVideoPause(e) {
     const index = Number(e.currentTarget.dataset.index)
     if (index === this.data.currentIndex && this.pageActive) {
+      if (this.data.videoPaused) return
       const item = this.data.feed[index] || {}
       this.setData({ videoPaused: true })
       debugLog.info('HOME', 'VIDEO_PAUSE', {
@@ -709,6 +770,10 @@ Page({
 
   onProgressTouchStart(e) {
     const index = Number(e.currentTarget.dataset.index)
+    if (!(Number(this.data.videoDurationSeconds) > 0)) {
+      this.setData({ showProgressHint: true, progressHintText: '视频信息加载中…' })
+      return
+    }
     this.progressTouchRect = null
     this.readProgressTouchPosition(e, (clientX, rect) => {
       const now = Date.now()
@@ -795,6 +860,10 @@ Page({
   },
 
   onProgressChanging(e) {
+    if (!(Number(this.data.videoDurationSeconds) > 0)) {
+      this.setData({ showProgressHint: true, progressHintText: '视频信息加载中…' })
+      return
+    }
     const now = Date.now()
     const value = clampProgressValue(e.detail && e.detail.value !== undefined ? e.detail.value : 0)
     const seekSeconds = secondsFromProgress(this.data.videoDurationSeconds, value)
@@ -842,6 +911,12 @@ Page({
     if (index === this.data.currentIndex) {
       const duration = e.detail && e.detail.duration ? Number(e.detail.duration) : 0
       if (duration > 0) this.setData({ videoDurationSeconds: duration })
+      if (this.resumeVideo && this.resumeVideo.key === item.feedKey && this.resumeVideo.position > 0) {
+        const position = this.resumeVideo.position
+        this.resumeVideo = null
+        const player = this.videoContextFor(index)
+        if (player) { player.seek(position); if (this.data.videoPaused) player.pause() }
+      }
       this.prefetchPosterImages(index)
     }
     debugLog.info('HOME', 'VIDEO_METADATA', {
@@ -898,13 +973,15 @@ Page({
     })
     if (matchedPendingSeek) {
       this.pendingSeek = null
-      this.setData({ videoPaused: false })
+      if (e.detail.playing !== false && this.data.videoPaused) this.setData({ videoPaused: false })
     }
   },
 
   onVideoFrame(e) {
     const index = Number(e.currentTarget.dataset.index)
-    if (index === this.data.currentIndex) this.markVideoFrameReady(index, e.detail && e.detail.backend === 'local-preview' ? 'local_preview' : 'canvas_frame')
+    if (index === this.data.currentIndex) this.markVideoFrameReady(index,
+      e.detail && ['http-native', 'local-segments'].includes(e.detail.backend) ? 'native_timeupdate' :
+        e.detail && e.detail.backend === 'local-preview' ? 'local_preview' : 'canvas_frame')
   },
 
   onVideoEnded(e) {
@@ -1065,7 +1142,8 @@ Page({
         running: this.posterPrefetchRunning,
         queued: this.posterPrefetchQueue.length
       })
-      const requestTask = wx.request({
+      const prefetchTransport = config.NETWORK_TRANSPORT === 'gateway' ? require('../../utils/gatewayMediaCache').prefetch : wx.request
+      const requestTask = prefetchTransport({
         url: taskInfo.posterUrl,
         method: 'GET',
         responseType: 'arraybuffer',
@@ -1104,6 +1182,11 @@ Page({
     const updates = {}
     let changed = false
     const preloadList = []
+    const wanted = new Set(indexes)
+    if (currentIndex > 0) wanted.add(currentIndex - 1)
+    feed.forEach((item, index) => {
+      if (!wanted.has(index) && item.posterSrc) { updates[`feed[${index}].posterSrc`] = ''; changed = true }
+    })
     indexes.forEach((index) => {
       const item = feed[index] || {}
       if (!item.posterUrl || item.posterFailed) return
@@ -1149,6 +1232,10 @@ Page({
     for (let i = 0; i < feed.length; i += 1) {
       const targetUrl = activeIndexes[i] ? (feed[i].rawVideoUrl || '') : ''
       if ((feed[i].videoUrl || '') !== targetUrl) {
+        if (!targetUrl && feed[i].videoUrl) {
+          const previous = this.videoContextFor(i)
+          if (previous && previous.release) previous.release()
+        }
         updates[`feed[${i}].videoUrl`] = targetUrl
         if (targetUrl) updates[`feed[${i}].videoFrameReady`] = false
         changed = true
@@ -1212,11 +1299,11 @@ Page({
     }
   },
 
-  pauseAllVideos() {
+  pauseAllVideos(release = false) {
     const feed = this.data.feed || []
     for (let i = 0; i < feed.length; i += 1) {
       const ctx = this.videoContextFor(i)
-      if (ctx) ctx.pause()
+      if (ctx) { if (release && ctx.release) ctx.release(); else ctx.pause() }
     }
   },
 

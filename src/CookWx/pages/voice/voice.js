@@ -1,9 +1,13 @@
 const voice = require('../../utils/voice')
+const voiceOptions = require('../../utils/voiceOptions')
 
 Page({
   data: {
     voiceGender: 'female',
-    providerLabel: '未启用'
+    providerLabel: '未启用',
+    maleVoiceAvailable: false,
+    voiceOptionsLoading: true,
+    maleVoiceStatus: '检查中'
   },
 
   onShow() {
@@ -11,10 +15,20 @@ Page({
       voiceGender: voice.getGender(),
       providerLabel: voice.providerLabel()
     })
+    voiceOptions.refresh(this)
+  },
+
+  onHide() {
+    voiceOptions.cancel(this)
+  },
+
+  onUnload() {
+    voiceOptions.cancel(this)
   },
 
   choose(e) {
     const value = e.currentTarget.dataset.value
+    if (!voiceOptions.canSelect(this, value)) return
     voice.setGender(value)
     this.setData({ voiceGender: value })
     const label = voice.genderLabel(value)

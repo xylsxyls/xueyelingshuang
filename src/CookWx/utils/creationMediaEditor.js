@@ -17,12 +17,12 @@ async function replace(page, kind) {
       if (!page.owns(generation)) return
       const file = files[index], name = file.path.split('/').pop().split('?')[0]
       const video = await upload.uploadVideoFile(file.path, /\.(mp4|mov|m4v|webm|png|jpe?g)$/i.test(name) ? name : kind === 'video' ? 'upload.mp4' : 'upload.jpg', file.size,
-        percent => { if (page.owns(generation)) page.setData({ uploadProgress: Math.floor((index * 100 + percent) / files.length) }) }, kind === 'video' ? 'video' : 'photo')
+        (percent, state) => { if (page.owns(generation)) page.setData({ uploadProgress: Math.floor((index * 100 + percent) / files.length), processingVideo: !!state && state.phase === 'processing' }) }, kind === 'video' ? 'video' : 'photo')
       ids.push(video.id)
     }
     if (page.owns(generation)) page.setData({ mediaIdsDraft: ids, mediaChanged: true, dirty: true, error: '', uploadProgress: 100,
       'recipe.thumbnailUrl': kind === 'video' ? files[0].thumbnail || '' : files[0].path })
   } catch (error) { if (page.owns(generation)) page.setData({ error: error.message || '媒体上传失败，已提交的作品保持原样' }) }
-  finally { if (page.owns(generation)) page.setData({ uploading: false }) }
+  finally { if (page.owns(generation)) page.setData({ uploading: false, processingVideo: false }) }
 }
 module.exports = { replace }

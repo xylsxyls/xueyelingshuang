@@ -1,1 +1,6 @@
-{ "navigationBarTitleText": "我的粉丝" }
+{
+  "navigationBarTitleText": "我的粉丝",
+  "usingComponents": {
+    "gateway-image": "/components/gateway-image/gateway-image"
+  }
+}

@@ -1,3 +1,4 @@
+const settings = require('../../utils/stepSettings')
 Page({
   data: {
     insertionSteps: [],
@@ -9,6 +10,7 @@ Page({
     hours: 0,
     minutes: 0,
     seconds: 0,
+    preparationSeconds: 5, stoveStarts: [], stoveEnds: [],
     taskModes: ['前台操作', '后台等待'],
     taskModeIndex: 0,
     safetyLevels: ['普通', '注意', '危险'],
@@ -45,8 +47,9 @@ Page({
   },
 
   onTaskModeChange(e) {
-    this.setData({ taskModeIndex: Number(e.detail.value) === 1 ? 1 : 0 })
+    this.setData({ taskModeIndex: Number(e.detail.value) === 1 ? 1 : 0, preparationSeconds: Math.max(5, this.data.preparationSeconds || 5) })
   },
+  onStepSettings(event) { this.setData(event.detail) },
 
   onSafetyChange(e) {
     this.setData({ safetyIndex: Math.max(0, Math.min(2, Number(e.detail.value) || 0)) })
@@ -72,7 +75,11 @@ Page({
     const background = this.data.taskModeIndex === 1
     const safetyLevel = this.data.safetyValues[this.data.safetyIndex] || 'normal'
     const canLeaveKitchen = background && this.data.waitModeIndex === 1 && safetyLevel === 'normal'
+    let stepSettings
+    try { stepSettings = settings.payload({ ...this.data, active: !background }) }
+    catch (error) { wx.showToast({ title: error.message, icon: 'none' }); return }
     const task = {
+      ...stepSettings,
       id: 'added_' + Date.now().toString(36) + '_' + Math.floor(Math.random() * 10000).toString(36),
       title,
       detail: (this.data.detail || '').trim(),

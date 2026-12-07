@@ -1,5 +1,12 @@
 const api = require('./api')
 const config = require('./config')
+const processing = require('./videoProcessing')
+const waitingUploads = new Map()
+
+function currentOwner() {
+  return config.NETWORK_TRANSPORT === 'gateway' ? require('./cookGateway').scopeMarker()
+    : String(typeof getApp === 'function' ? getApp().globalData.userId || '' : '')
+}
 
 function readFileChunk(fs, filePath, position, length) {
   return new Promise((resolve, reject) => {
@@ -29,6 +36,16 @@ async function uploadVideoFile(filePath, fileName, fileSizeBytes, onProgress, me
   if (!filePath || size <= 0 || size > maxBytes) throw new Error('视频文件为空或超过上传大小限制')
   if (!wx.getFileSystemManager) throw new Error('当前基础库不支持分块读取视频文件')
   const fs = wx.getFileSystemManager()
+  const owner = currentOwner()
+  const uploadKey = owner + '|' + filePath + '|' + size
+  const finishProcessing = async video => {
+    await processing.waitForVideo(video.id, owner, currentOwner, state => {
+      if (typeof onProgress === 'function') onProgress(100, { phase: 'processing', progress: state.progress || 0 })
+    })
+    waitingUploads.delete(uploadKey)
+    return video
+  }
+  if (type === 'video' && waitingUploads.has(uploadKey)) return finishProcessing(waitingUploads.get(uploadKey))
   let uploadId = ''
   try {
     const started = await api.uploadVideoStart({
@@ -39,7 +56,9 @@ async function uploadVideoFile(filePath, fileName, fileSizeBytes, onProgress, me
     if (!started || !started.ok || !started.uploadId) throw new Error(started && started.message ? started.message : '视频上传初始化失败')
     uploadId = started.uploadId
 
-    for (let offset = 0; offset < size; offset += chunkBytes) {
+    if (config.NETWORK_TRANSPORT === 'gateway') {
+      await require('./cookGateway').uploadFile(filePath, uploadId, size, onProgress)
+    } else for (let offset = 0; offset < size; offset += chunkBytes) {
       const length = Math.min(chunkBytes, size - offset)
       const data = await readFileChunk(fs, filePath, offset, length)
       const actualLength = data.byteLength !== undefined ? data.byteLength : (data.length || 0)
@@ -56,6 +75,11 @@ async function uploadVideoFile(filePath, fileName, fileSizeBytes, onProgress, me
       throw new Error(completed && completed.message ? completed.message : '视频上传确认失败')
     }
     uploadId = ''
+    if (type === 'video') {
+      if (waitingUploads.size >= 16) waitingUploads.delete(waitingUploads.keys().next().value)
+      waitingUploads.set(uploadKey, completed.video)
+      return await finishProcessing(completed.video)
+    }
     return completed.video
   } catch (error) {
     if (uploadId) api.cancelVideoUpload(uploadId).catch(() => {})

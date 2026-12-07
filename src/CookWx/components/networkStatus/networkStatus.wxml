@@ -1,0 +1,1 @@
+<view class="network-status {{floating ? 'floating' : ''}}" bindtap="toggle"><text>{{label}}</text><view class="network-detail" wx:if="{{expanded}}">{{details || '正在等待有效采样'}}</view></view>

@@ -1,1 +1,7 @@
-{"navigationBarTitleText":"编辑创作"}
+{
+  "navigationBarTitleText": "编辑创作",
+  "usingComponents": {
+    "gateway-image": "/components/gateway-image/gateway-image",
+    "step-settings": "/components/step-settings/step-settings"
+  }
+}
