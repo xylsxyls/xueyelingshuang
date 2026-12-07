@@ -135,8 +135,7 @@ ENDIF()
 
 # Desktop UI uses the shared control and dialog libraries.
 SET_PROPERTY(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
-    "${PROJECT_SOURCE_DIR}/setup.sh" "${PROJECT_SOURCE_DIR}/PdfReader.iss"
-    "${PROJECT_SOURCE_DIR}/../../../common/PdfReader/network-third-party.txt")
+    "${PROJECT_SOURCE_DIR}/setup.sh" "${PROJECT_SOURCE_DIR}/PdfReader.iss")
 IF(APPLE)
     SET(PDFREADER_PACKAGE_DIR "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/..")
 ELSE()
@@ -145,7 +144,6 @@ ENDIF()
 ADD_CUSTOM_COMMAND(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/setup.sh" "${PDFREADER_PACKAGE_DIR}/setup.sh"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/PdfReader.iss" "${PDFREADER_PACKAGE_DIR}/PdfReader.iss"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/../../../common/PdfReader/network-third-party.txt" "${PDFREADER_PACKAGE_DIR}/network-third-party.txt"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${PDFREADER_PACKAGE_DIR}/res"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/res/PdfReader.png" "${PDFREADER_PACKAGE_DIR}/res/PdfReader.png"
     VERBATIM)

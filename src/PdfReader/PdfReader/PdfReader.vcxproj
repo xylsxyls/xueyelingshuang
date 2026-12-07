@@ -404,8 +404,6 @@
 if errorlevel 1 exit /b 1
 copy /Y "$(ProjectDir)PdfReader.iss" "$(OutDir)PdfReader.iss" &gt;nul
 if errorlevel 1 exit /b 1
-copy /Y "$(ProjectDir)..\..\..\common\PdfReader\network-third-party.txt" "$(OutDir)network-third-party.txt" &gt;nul
-if errorlevel 1 exit /b 1
 if not exist "$(OutDir)res" mkdir "$(OutDir)res"
 if errorlevel 1 exit /b 1
 copy /Y "$(ProjectDir)res\PdfReader.png" "$(OutDir)res\PdfReader.png" &gt;nul

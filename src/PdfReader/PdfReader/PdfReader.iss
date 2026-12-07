@@ -5,6 +5,23 @@
 #ifndef ProductDir
   #define ProductDir SourcePath
 #endif
+#ifndef ToolsDir
+  #define ToolsDir GetEnv("PDFREADER_TOOLS_DIR")
+  #if ToolsDir == ""
+    #if FileExists(ProductDir + "\..\..\tools\PdfReader\network-third-party.txt")
+      #define ToolsDir ProductDir + "\..\..\tools"
+    #elif FileExists(ProductDir + "\..\tools\PdfReader\network-third-party.txt")
+      #define ToolsDir ProductDir + "\..\tools"
+    #elif FileExists(ProductDir + "\..\..\..\tools\PdfReader\network-third-party.txt")
+      #define ToolsDir ProductDir + "\..\..\..\tools"
+    #else
+      #define ToolsDir AddBackslash(GetEnv("XUEYELINGSHUANG")) + "tools"
+    #endif
+  #endif
+#endif
+#if !FileExists(ToolsDir + "\PdfReader\network-third-party.txt")
+  #error Set PDFREADER_TOOLS_DIR or /DToolsDir to the repository tools directory.
+#endif
 #ifndef QtDir
   #define QtDir GetEnv("QTDIR")
   #if QtDir == ""
@@ -20,13 +37,7 @@
 #ifndef VC14Dir
   #define VC14Dir GetEnv("VC14DIR")
   #if VC14Dir == ""
-    #if FileExists(ProductDir + "\..\..\tools\平台库\v14\x64\msvcp140.dll")
-      #define VC14Dir ProductDir + "\..\..\tools\平台库\v14\x64"
-    #elif FileExists(ProductDir + "\..\tools\平台库\v14\x64\msvcp140.dll")
-      #define VC14Dir ProductDir + "\..\tools\平台库\v14\x64"
-    #else
-      #define VC14Dir ProductDir + "\..\..\..\tools\平台库\v14\x64"
-    #endif
+    #define VC14Dir ToolsDir + "\平台库\v14\x64"
   #endif
 #endif
 #ifndef InstallerOutputDir
@@ -56,7 +67,7 @@ UninstallDisplayIcon={app}\PdfReader1.1.exe
 CloseApplications=yes
 CloseApplicationsFilter=PdfReader1.1.exe,*.dll
 RestartApplications=no
-InfoAfterFile={#ProductDir}\network-third-party.txt
+InfoAfterFile={#ToolsDir}\PdfReader\network-third-party.txt
 
 [Languages]
 #if FileExists(CompilerPath + "\Languages\ChineseSimplified.isl")
@@ -95,7 +106,13 @@ Source: "{#ProductDir}\QssString.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\QtControls.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\DialogManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\EO_XmlSax2Parser.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ProductDir}\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ToolsDir}\PdfReader\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
+Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
+Source: "{#ToolsDir}\zstandard\LICENSE"; DestDir: "{app}\licenses\zstandard"; Flags: ignoreversion
+Source: "{#ToolsDir}\pdfium\LICENSE"; DestDir: "{app}\licenses\pdfium"; Flags: ignoreversion
+Source: "{#ToolsDir}\pdfium\licenses\*"; DestDir: "{app}\licenses\pdfium\upstream"; Flags: ignoreversion recursesubdirs
+Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\*"; DestDir: "{app}\licenses\Qt-5.5.1"; Flags: ignoreversion recursesubdirs
 Source: "{#ProductDir}\res\*"; DestDir: "{app}\res"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Qt official components are read from the SDK at packaging time, never from common.
 Source: "{#QtDir}\bin\Qt5Core.dll"; DestDir: "{app}"; Flags: ignoreversion

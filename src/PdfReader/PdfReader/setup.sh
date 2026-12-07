@@ -34,18 +34,42 @@ trap 'exit 143' TERM
 require_file() { [ -s "$1" ] || fail "Required input missing: $1"; }
 require_tool() { command -v "$1" >/dev/null 2>&1 || fail "Required tool missing: $1"; }
 
+find_tools()
+{
+    tools_dir=${PDFREADER_TOOLS_DIR:-}
+    if [ -z "$tools_dir" ]; then
+        for candidate in "$base/../../tools" "$base/../tools" "$base/../../../tools" "${XUEYELINGSHUANG:-}/tools"; do
+            if [ -s "$candidate/PdfReader/network-third-party.txt" ]; then
+                tools_dir=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "$tools_dir" ] || fail 'Set PDFREADER_TOOLS_DIR to the repository tools directory'
+    tools_dir=$(CDPATH= cd -- "$tools_dir" && pwd -P) || fail 'Invalid PDFREADER_TOOLS_DIR'
+    require_file "$tools_dir/PdfReader/network-third-party.txt"
+}
+
 copy_resources()
 {
     require_file "$base/res/PdfReader.png"
-    require_file "$base/network-third-party.txt"
     mkdir -p "$1/res" || fail 'Cannot prepare resources'
     cp -pR "$base/res/." "$1/res/" || fail 'Cannot copy resources'
-    cp -p "$base/network-third-party.txt" "$1/" || fail 'Cannot copy licenses'
+    cp -p "$tools_dir/PdfReader/network-third-party.txt" "$1/" || fail 'Cannot copy network notices'
+    for vendor in protobuf-3.3.0 mbedtls zstandard pdfium; do
+        mkdir -p "$1/licenses/$vendor" || fail 'Cannot prepare license directory'
+        cp -p "$tools_dir/$vendor/LICENSE" "$1/licenses/$vendor/" || fail "Cannot copy $vendor license"
+    done
+    mkdir -p "$1/licenses/pdfium/upstream" "$1/licenses/Qt-5.5.1" || fail 'Cannot prepare upstream license directories'
+    cp -pR "$tools_dir/pdfium/licenses/." "$1/licenses/pdfium/upstream/" || fail 'Cannot copy upstream PDFium notices'
+    cp -pR "$tools_dir/平台库/Qt5.5.1/licenses/." "$1/licenses/Qt-5.5.1/" || fail 'Cannot copy Qt notices'
 }
 
 pack_windows()
 {
     require_tool cygpath
+    PDFREADER_TOOLS_DIR=$(cygpath -w "$tools_dir") || fail 'Invalid tools directory'
+    export PDFREADER_TOOLS_DIR
     require_file "$base/PdfReader1.1.exe"
     require_file "$base/PdfReader.iss"
     set -- $(od -An -tu1 -j60 -N4 "$base/PdfReader1.1.exe")
@@ -56,21 +80,9 @@ pack_windows()
         require_file "$base/$name.dll"
     done
     require_file "$base/res/PdfReader.png"
-    require_file "$base/network-third-party.txt"
     qt=$(cygpath -u "${QTDIR:-${SystemDrive:-C:}/Qt/Qt5.5.1_64_2013/5.5/msvc2013_64}") || fail 'Invalid QTDIR'
     crt=$(cygpath -u "${VC120DIR:-${SystemDrive:-C:}/Program Files (x86)/Microsoft Visual Studio 12.0/VC/redist/x64/Microsoft.VC120.CRT}") || fail 'Invalid VC120DIR'
-    crt14=${VC14DIR:-}
-    if [ -n "$crt14" ]; then
-        crt14=$(cygpath -u "$crt14") || fail 'Invalid VC14DIR'
-    else
-        for relative in ../tools ../../tools ../../../tools; do
-            if [ -s "$base/$relative/平台库/v14/x64/msvcp140.dll" ]; then
-                crt14="$base/$relative/平台库/v14/x64"
-                break
-            fi
-        done
-    fi
-    [ -n "$crt14" ] || fail 'Set VC14DIR to a matching x64 VC runtime directory'
+    crt14=$(cygpath -u "${VC14DIR:-$tools_dir/平台库/v14/x64}") || fail 'Invalid VC14DIR'
     for name in Qt5Core Qt5Gui Qt5Widgets libEGL libGLESv2 opengl32sw; do require_file "$qt/bin/$name.dll"; done
     for plugin in platforms/qwindows imageformats/qico imageformats/qjpeg; do require_file "$qt/plugins/$plugin.dll"; done
     for name in msvcp120 msvcr120; do require_file "$crt/$name.dll"; done
@@ -181,6 +193,7 @@ case "${1:-}" in
     '') ;;
     *) fail "Unknown argument: $1" ;;
 esac
+find_tools
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) pack_windows ;;
     Linux*) pack_linux ;;
