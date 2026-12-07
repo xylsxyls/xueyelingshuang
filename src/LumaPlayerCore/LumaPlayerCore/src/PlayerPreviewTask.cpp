@@ -59,9 +59,17 @@ void PlayerPreviewTask::doTask()
         {
             if (value.m_serial > m_requestSerial)
             {
+                if (latest.m_completion)
+                {
+                    latest.m_completion->finish();
+                }
                 latest = value;
                 m_requestSerial = value.m_serial;
                 pending = true;
+            }
+            else if (value.m_completion)
+            {
+                value.m_completion->finish();
             }
         }
         if (pending && !m_exit.load(std::memory_order_acquire))
@@ -72,6 +80,14 @@ void PlayerPreviewTask::doTask()
             {
                 latest.m_completion->m_delivery->m_completion.m_result = result;
                 latest.m_completion->m_delivery->m_completion.m_snapshot = m_engine->snapshot();
+                latest.m_completion->finish();
+            }
+        }
+        else if (pending)
+        {
+            if (latest.m_completion)
+            {
+                latest.m_completion->finish();
             }
         }
         else
@@ -81,7 +97,14 @@ void PlayerPreviewTask::doTask()
         }
     }
     // 停止路径仍由唯一消费者回收，取消终态经完成派发器通知宿主。
-    m_requests.clear();
+    PlayerPreviewRequest canceled;
+    while (m_requests.pop(&canceled))
+    {
+        if (canceled.m_completion)
+        {
+            canceled.m_completion->finish();
+        }
+    }
 }
 
 void PlayerPreviewTask::stopTask()

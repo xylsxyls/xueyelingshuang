@@ -12,6 +12,65 @@ fi
 librariesrely+=($'project\tDllRelyTest\t'"$DllRelyTest_dlllib")
 !EOF!
 
+# 手工维护 Windows x64 MT 播放库。常规 version 构建使用下方的预编译库复制步骤。
+if [[ ${1:-} == --rebuild-playback-ffmpeg ]]; then
+    set -eu
+    if [[ $# != 2 || -z ${2:-} ]]; then
+        echo 'Usage: bash before_LumaPlayerCore.sh --rebuild-playback-ffmpeg <build-directory> (VS2013 x64 developer shell)' >&2
+        exit 2
+    fi
+    for tool in cl nasm pkg-config make cygpath; do
+        command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }
+    done
+    root=$(cd "$(dirname "$0")/../../.." && pwd)
+    mkdir -p -- "$2"
+    work=$(mktemp -d "$2/lumaplayer-ffmpeg.XXXXXXXX")
+    work=$(cd "$work" && pwd)
+    tar -xf "$root/tools/ffmpeg/ffmpeg-6.1.6.tar.xz" -C "$work"
+    mkdir "$work/build"
+    cd "$work/build"
+    include_path=$(cygpath -m "$root/tools/openh264/include")
+    library_path=$(cygpath -m "$root/tools/openh264/lib/windows/mt/static/x64")
+    cat > "$work/openh264.pc" <<EOF
+Name: openh264
+Description: OpenH264
+Version: 2.6.0
+Libs: -L"$library_path" -lopenh264
+Cflags: -I"$include_path"
+EOF
+    export PKG_CONFIG_PATH
+    PKG_CONFIG_PATH=$(cygpath -m "$work")
+    bash ../ffmpeg-6.1.6/configure --prefix="$PWD/install" \
+        --toolchain=msvc --arch=x86_64 --target-os=win64 --enable-cross-compile \
+        --enable-shared --disable-static --disable-programs --disable-doc --disable-debug \
+        --enable-x86asm --enable-w32threads --extra-cflags='-MT -D__func__=__FUNCTION__' \
+        --disable-autodetect --disable-avdevice --disable-avfilter --disable-postproc \
+        --disable-hwaccels --disable-mediafoundation --disable-d3d11va --disable-dxva2 \
+        --disable-bzlib --disable-iconv --disable-lzma --disable-zlib --disable-everything \
+        --enable-avcodec --enable-avformat --enable-avutil --enable-swresample --enable-swscale \
+        --enable-protocol=file,pipe \
+        --enable-demuxer=aac,avi,flv,h264,hevc,image2,image2pipe,matroska,mjpeg,mov,mp3,mpegts,mpegvideo,wav \
+        --enable-muxer=adts,avi,flv,image2,image2pipe,matroska,mjpeg,mp3,mp4,mpegts,null,wav \
+        --enable-decoder=aac,bmp,h264,hevc,mjpeg,mp3,mpeg4,pcm_s16be,pcm_s16le,pcm_u8,rawvideo \
+        --enable-libopenh264 --enable-encoder=aac,bmp,mjpeg,mpeg4,pcm_s16be,pcm_s16le,pcm_u8,rawvideo,libopenh264 \
+        --enable-parser=aac,h264,hevc,mjpeg,mpeg4video,mpegaudio \
+        --enable-bsf=aac_adtstoasc,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb
+    grep -qx '#define HAVE_X86ASM 1' config.h && grep -qx '#define HAVE_W32THREADS 1' config.h || exit 1
+    # 中文 VS2013 的 RC 无法解析本地化的编译器标识。保留编译器版本数字。
+    sed -E -i 's/^#define CC_IDENT .* ([0-9]+\.[0-9]+\.[0-9]+).*$/#define CC_IDENT "Microsoft C\/C++ \1"/' config.h
+    # VS2013 CRT 缺少线程等待所需的 timespec。此声明只用于编译本组 FFmpeg DLL。
+    cat > vs12-time.h <<'EOF'
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#include <time.h>
+struct timespec { time_t tv_sec; long tv_nsec; };
+#endif
+EOF
+    export CL="-FIvs12-time.h"
+    make -j"${JOBS:-4}" install-libs
+    printf 'LumaPlayer FFmpeg DLLs: %s/install/bin\n' "$PWD"
+    exit 0
+fi
+
 #--------------------------------------------------------------------
 CStringManager_bit=$1
 CStringManager_dlllib=$2
@@ -53,6 +112,12 @@ fi
 librariesrely+=($'project\tLockFreeQueue\t'"$LockFreeQueue_dlllib")
 
 #--------------------------------------------------------------------
+if [[ $4 != only ]]; then
+    "$CLOUD_REBUILD" LockFreeHashMap "$1" "$2" "$3" "$4" || exit 1
+fi
+librariesrely+=($'project\tLockFreeHashMap\t'"$2")
+
+#--------------------------------------------------------------------
 LogManager_bit=$1
 LogManager_dlllib=$2
 LogManager_debugRelease=$3
@@ -86,6 +151,13 @@ karaoke="$sdk/lib/karaoke"
 bash "$thirdparty" --headers-only miniaudio "$@" || exit 1
 mkdir -p "$sdk/lib" || exit 1
 cp -f -- "$assets/models/UVR-MDX-NET-Inst_HQ_5.onnx" "$sdk/lib/" || exit 1
+# Release x64 的 FFmpegCpp 默认链接 MT。五个 FFmpeg DLL 必须来自同一配置。
+if [[ $platform == windows && $1 == 64 && $3 == release && ${THIRDPARTY_CRT:-mt} == mt ]]; then
+    playback="$root/tools/ffmpeg/lib/windows/mt/dynamic/x64/lumaplayer"
+    for component in avcodec-60 avformat-60 avutil-58 swresample-4 swscale-7; do
+        cp -f -- "$playback/$component.dll" "$sdk/lib/" || exit 1
+    done
+fi
 if [[ $platform == windows ]]; then
     # 运行库按名称动态加载，私有部署目录中还需保留模型和许可证。
     mkdir -p "$karaoke" || exit 1

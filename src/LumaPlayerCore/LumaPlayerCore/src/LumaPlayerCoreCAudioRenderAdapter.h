@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "LumaPlayerCoreC.h"
 #include "IAudioRender.h"
-#include <mutex>
+#include "LockFreeHashMap/LockFreeHashMapAPI.h"
 #include <string.h>
 #include <memory>
 
@@ -12,16 +12,7 @@ class LumaPlayerCoreCAudioRenderAdapter : public IAudioRender
 public:
     /** 构造空回调适配器
     */
-    LumaPlayerCoreCAudioRenderAdapter();
-
-    /** 更新回调集合
-    @param [in] callbacks C渲染回调集合
-    */
-    void setCallbacks(const LumaPlayerCoreCRenderCallbacks& callbacks);
-
-    /** 清空所有回调，后续渲染操作按成功的空实现处理
-    */
-    void clear();
+    explicit LumaPlayerCoreCAudioRenderAdapter(LockFreeHashMap<int, LumaPlayerCoreCRenderCallbacks>& callbacks);
 
     /** 调用已注册的音频设备打开回调
     @param [in] format 外部输出设备需要的格式
@@ -63,8 +54,6 @@ private:
     LumaPlayerCoreCRenderCallbacks callbackSnapshot() const;
 
 private:
-    // 保护回调集合的跨线程替换
-    std::unique_ptr<std::mutex> m_mutex;
-    // C回调集合，函数指针和userData都不由适配器释放
-    LumaPlayerCoreCRenderCallbacks m_callbacks;
+    // 借用C句柄的回调表，函数指针与用户数据整体发布。
+    LockFreeHashMap<int, LumaPlayerCoreCRenderCallbacks>& m_callbacks;
 };

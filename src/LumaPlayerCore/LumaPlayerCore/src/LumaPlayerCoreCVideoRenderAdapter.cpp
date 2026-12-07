@@ -3,23 +3,9 @@
 #endif
 #include "LumaPlayerCoreCVideoRenderAdapter.h"
 
-LumaPlayerCoreCVideoRenderAdapter::LumaPlayerCoreCVideoRenderAdapter() :
-m_mutex(new std::mutex),
-m_callbacks()
+LumaPlayerCoreCVideoRenderAdapter::LumaPlayerCoreCVideoRenderAdapter(LockFreeHashMap<int, LumaPlayerCoreCRenderCallbacks>& callbacks) :
+m_callbacks(callbacks)
 {
-
-}
-
-void LumaPlayerCoreCVideoRenderAdapter::setCallbacks(const LumaPlayerCoreCRenderCallbacks& callbacks)
-{
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    m_callbacks = callbacks;
-}
-
-void LumaPlayerCoreCVideoRenderAdapter::clear()
-{
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    memset(&m_callbacks, 0, sizeof(m_callbacks));
 }
 
 bool LumaPlayerCoreCVideoRenderAdapter::openVideo(const LumaPlayerVideoFormat& format)
@@ -87,6 +73,7 @@ bool LumaPlayerCoreCVideoRenderAdapter::renderVideo(const LumaPlayerVideoFrame& 
 
 LumaPlayerCoreCRenderCallbacks LumaPlayerCoreCVideoRenderAdapter::callbackSnapshot() const
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    return m_callbacks;
+    LumaPlayerCoreCRenderCallbacks callbacks = {};
+    m_callbacks.get(0, callbacks);
+    return callbacks;
 }

@@ -2,6 +2,7 @@
 #pragma execution_character_set("utf-8")
 #endif
 #include "PlayerEngine.h"
+#include "LumaPlayerCoreC.h"
 #include "PlayerLoopBuffer.h"
 #include "PlayerEngineHelper.h"
 #include "PlayerPreviewCancelContext.h"
@@ -20,6 +21,80 @@
 
 // 一秒包含的100纳秒计时单位，64位计算避免中间乘法溢出
 #define LUMAPLAYER_TICKS_PER_SECOND (static_cast<int64_t>(1000) * 1000 * 10)
+
+namespace
+{
+    /** 像素始终由Core分配和释放，Qt只持有跨回调引用。 */
+    struct RetainedPixels
+    {
+        // 活动回调和接收方各持一个引用。
+        std::atomic<unsigned> references;
+        // 从解码帧接管的原始像素。
+        std::vector<unsigned char> pixels;
+    };
+
+    class FrameOffer;
+#if defined(_MSC_VER) && _MSC_VER < 1900
+    __declspec(thread) FrameOffer* currentOffer = nullptr;
+#else
+    thread_local FrameOffer* currentOffer = nullptr;
+#endif
+
+    /** 仅在所属回调线程上提供可转移的像素。 */
+    class FrameOffer
+    {
+    public:
+        /** 保存外层回调，以支持渲染器重入。 */
+        explicit FrameOffer(std::vector<unsigned char>* pixels) :
+            source(pixels), retained(nullptr), previous(currentOffer)
+        {
+            currentOffer = this;
+        }
+
+        /** 回调返回后释放其引用并恢复上一层。 */
+        ~FrameOffer()
+        {
+            currentOffer = previous;
+            lumaPlayerCoreReleaseVideoPixels(retained);
+        }
+
+        // 首次接管前可用的像素。
+        std::vector<unsigned char>* source;
+        // 回调期间持有的引用。
+        RetainedPixels* retained;
+    private:
+        // 同一线程的外层回调。
+        FrameOffer* previous;
+    };
+}
+
+void* lumaPlayerCoreRetainVideoPixels(const LumaPlayerCoreCVideoFrame* frame)
+{
+    FrameOffer* offer = currentOffer;
+    if (!offer || !offer->source || !frame || offer->source->empty() ||
+        offer->source->data() != frame->m_bgraPixels || offer->source->size() != frame->m_bgraSize)
+    {
+        return nullptr;
+    }
+    RetainedPixels* retained = new (std::nothrow) RetainedPixels;
+    if (retained)
+    {
+        retained->references.store(2);
+        retained->pixels.swap(*offer->source);
+        offer->source = nullptr;
+        offer->retained = retained;
+    }
+    return retained;
+}
+
+void lumaPlayerCoreReleaseVideoPixels(void* handle)
+{
+    RetainedPixels* retained = static_cast<RetainedPixels*>(handle);
+    if (retained && retained->references.fetch_sub(1, std::memory_order_acq_rel) == 1)
+    {
+        delete retained;
+    }
+}
 
 /** FFmpegCpp预览取消回调，返回true表示当前预览请求已经被更新请求替代
 @param [in] userData PlayerPreviewCancelContext指针
@@ -64,6 +139,23 @@ static size_t PlayerAudioSampleOffset(int64_t offset100ns, int32_t sampleRate, s
     return partial >= limit - whole ? limit : static_cast<size_t>(whole + partial);
 }
 
+/** 每次打开媒体建立独立会话。普通原唱播放只检查选择开关。 */
+struct PlayerEngine::BackingSession
+{
+    /** 为当前源建立独立的伴奏选择。 */
+    explicit BackingSession(const std::string& source) :
+        m_source(source), m_choice(1), m_everSelected(false)
+    {
+    }
+
+    // 媒体来源在会话内不变。
+    const std::string m_source;
+    // 替换时保留正在读取的旧伴奏，音频线程无须等待。
+    LockFreeHashMap<int, std::shared_ptr<const KaraokeBacking>> m_choice;
+    // 只由假变真，普通播放无需每个PCM包查询伴奏表。
+    std::atomic<bool> m_everSelected;
+};
+
 PlayerEngine::PlayerEngine() :
 m_mutex(new std::mutex),
 m_threadId(0),
@@ -81,11 +173,15 @@ m_state(LumaPlayerCoreStateClosed),
 m_mediaSerial(0),
 m_recordingSerial(0),
 m_position100ns(0),
+m_presentedFrames(1),
 m_ratePermille(LumaPlayerCoreConfig().m_defaultRatePermille),
 m_karaokePitchSemitones(0),
 m_karaokeRecording(false),
+m_backingSessions(1),
 m_enableAutoReplay(true),
 m_loopBoundaryEnabled(false),
+m_publishedSnapshots(1),
+m_lastResult(LumaPlayerCoreResultSuccess),
 m_videoReader(nullptr),
 m_audioReader(nullptr),
 m_previewReader(nullptr),
@@ -206,6 +302,7 @@ LumaPlayerCoreResult PlayerEngine::init(const LumaPlayerCoreConfig& config)
         m_mediaInfo.m_defaultVideoFrameDuration100ns = m_config.m_defaultFrameDuration100ns;
         m_snapshot.m_ratePermille = m_ratePermille;
         m_snapshot.m_mediaInfo.m_defaultVideoFrameDuration100ns = m_config.m_defaultFrameDuration100ns;
+        m_publishedSnapshots.set(0, m_snapshot);
         m_isInit = true;
     }
     try
@@ -329,14 +426,12 @@ bool PlayerEngine::isInit() const
 
 void PlayerEngine::setAudioRender(IAudioRender* audioRender)
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    m_audioRender = audioRender;
+    m_audioRender.store(audioRender);
 }
 
 void PlayerEngine::setVideoRender(IVideoRender* videoRender)
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    m_videoRender = videoRender;
+    m_videoRender.store(videoRender);
 }
 
 LumaPlayerCoreResult PlayerEngine::openMedia(const std::string& filePath)
@@ -623,20 +718,28 @@ LumaPlayerCoreResult PlayerEngine::setPlaybackRatePermilleAsync(int32_t ratePerm
 
 LumaPlayerSnapshot PlayerEngine::snapshot() const
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    return m_snapshot;
+    LumaPlayerSnapshot view;
+    m_publishedSnapshots.get(0, view);
+    std::pair<uint64_t, LumaPlayerLoopPointInfo> frame;
+    if (view.m_mediaInfo.m_hasVideo && m_presentedFrames.get(0, frame) && frame.first == view.m_mediaSerial)
+    {
+        view.m_currentVideoFrame = frame.second;
+    }
+    view.m_result = static_cast<LumaPlayerCoreResult>(m_lastResult.load());
+    return view;
 }
 
 LumaPlayerMediaInfo PlayerEngine::mediaInfo() const
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    return m_snapshot.m_mediaInfo;
+    return snapshot().m_mediaInfo;
 }
 
 std::string PlayerEngine::lastError() const
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    return m_lastError;
+    const LumaPlayerCoreResult result = static_cast<LumaPlayerCoreResult>(m_lastResult.load());
+    const auto it = kLumaPlayerCoreResultDescriptions.find(result);
+    return result == LumaPlayerCoreResultSuccess ? std::string() :
+        (it != kLumaPlayerCoreResultDescriptions.end() ? it->second : "未知的播放器错误码");
 }
 
 LumaPlayerCoreResult PlayerEngine::previewFrameFromTask(int64_t position100ns, uint64_t requestSerial, const std::atomic<bool>* exitFlag)
@@ -866,6 +969,7 @@ void PlayerEngine::completeSyncCommand(const PlayerCommand& command, LumaPlayerC
     {
         command.m_completion->m_delivery->m_completion.m_result = result;
         command.m_completion->m_delivery->m_completion.m_snapshot = snapshot();
+        command.m_completion->finish();
     }
     if (command.m_syncResult == nullptr)
     {
@@ -934,10 +1038,10 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
         pending.m_position100ns = clampPosition(command.m_usePosition ? command.m_position100ns : m_position100ns);
         if (!command.m_usePosition)
         {
-            std::lock_guard<std::mutex> lock(*m_mutex);
-            if (m_currentVideoFrame.m_isSet)
+            const LumaPlayerLoopPointInfo point = currentVideoFrame();
+            if (point.m_isSet)
             {
-                pending.m_position100ns = m_currentVideoFrame.m_frameStart100ns;
+                pending.m_position100ns = point.m_frameStart100ns;
             }
         }
         pending.m_usePosition = true;
@@ -993,11 +1097,7 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
         }
         else
         {
-            IAudioRender* audioRender = nullptr;
-            {
-                std::lock_guard<std::mutex> lock(*m_mutex);
-                audioRender = m_audioRender;
-            }
+            IAudioRender* audioRender = m_audioRender.load();
             if (audioRender != nullptr)
             {
                 audioRender->resumeAudio();
@@ -1028,11 +1128,7 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
             m_position100ns = clampPosition(m_clock.pause());
         }
         {
-            IAudioRender* audioRender = nullptr;
-            {
-                std::lock_guard<std::mutex> lock(*m_mutex);
-                audioRender = m_audioRender;
-            }
+            IAudioRender* audioRender = m_audioRender.load();
             if (audioRender != nullptr)
             {
                 audioRender->pauseAudio();
@@ -1100,8 +1196,7 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
         int64_t targetPosition100ns = clampPosition(command.m_usePosition ? command.m_position100ns : m_position100ns);
         if (!command.m_usePosition)
         {
-            std::lock_guard<std::mutex> lock(*m_mutex);
-            currentPoint = m_currentVideoFrame;
+            currentPoint = currentVideoFrame();
             if (currentPoint.m_isSet)
             {
                 targetPosition100ns = currentPoint.m_frameStart100ns;
@@ -1155,8 +1250,7 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
         int64_t targetPosition100ns = clampPosition(command.m_usePosition ? command.m_position100ns : m_position100ns);
         if (!command.m_usePosition)
         {
-            std::lock_guard<std::mutex> lock(*m_mutex);
-            currentPoint = m_currentVideoFrame;
+            currentPoint = currentVideoFrame();
             if (currentPoint.m_isSet)
             {
                 targetPosition100ns = currentPoint.m_frameStart100ns;
@@ -1300,7 +1394,7 @@ void PlayerEngine::handleCommand(const PlayerCommand& command, const std::atomic
                 break;
             }
             // 取消检查已在定位之前完成，定位后必须完成本帧提交，避免进度和画面分离
-            result = renderVideoFrame(candidateFrame, true);
+            result = renderVideoFrame(candidateFrame, true, &candidateFrame.m_bgraPixels);
             if (result != LumaPlayerCoreResultSuccess)
             {
                 break;
@@ -1455,9 +1549,11 @@ LumaPlayerCoreResult PlayerEngine::openMediaInternal(const std::string& filePath
     }
     m_mediaInfo.reset();
     m_mediaInfo.m_filePath = filePath;
+    m_playbackBacking = std::make_shared<BackingSession>(filePath);
+    if (!m_backingSessions.set(0, m_playbackBacking))
     {
-        std::lock_guard<std::mutex> lock(m_backingMutex);
-        m_backingSource = filePath;
+        closeMediaInternal();
+        return LumaPlayerCoreResultInternalError;
     }
     m_mediaInfo.m_duration100ns = infoReader.duration100ns();
     m_mediaInfo.m_defaultVideoFrameDuration100ns = infoReader.videoFrameDuration100ns();
@@ -1512,11 +1608,7 @@ LumaPlayerCoreResult PlayerEngine::openMediaInternal(const std::string& filePath
             PlayerEngineHelper::deleteReader(&m_previewReader);
             m_previewReader = previewReader.release();
         }
-        IVideoRender* videoRender = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(*m_mutex);
-            videoRender = m_videoRender;
-        }
+        IVideoRender* videoRender = m_videoRender.load();
         if (videoRender != nullptr && !videoRender->openVideo(m_mediaInfo.m_videoFormat))
         {
             setLastError(LumaPlayerCoreResultVideoRenderOpenFailed);
@@ -1553,11 +1645,7 @@ LumaPlayerCoreResult PlayerEngine::openMediaInternal(const std::string& filePath
         else
         {
             m_audioReader->getAudioFormat(&m_mediaInfo.m_audioFormat.m_sampleRate, &m_mediaInfo.m_audioFormat.m_channels, &m_mediaInfo.m_audioFormat.m_bitsPerSample);
-            IAudioRender* audioRender = nullptr;
-            {
-                std::lock_guard<std::mutex> lock(*m_mutex);
-                audioRender = m_audioRender;
-            }
+            IAudioRender* audioRender = m_audioRender.load();
             if (audioRender != nullptr)
             {
                 if (!audioRender->openAudio(m_mediaInfo.m_audioFormat))
@@ -1588,10 +1676,7 @@ LumaPlayerCoreResult PlayerEngine::openMediaInternal(const std::string& filePath
     m_clock.seek(0);
     m_clock.setRate(m_ratePermille);
     m_loopRange.reset();
-    {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        m_currentVideoFrame.reset();
-    }
+    m_presentedFrames.erase(0);
     m_pendingVideoFrame.reset();
     m_pendingAudioFrame.reset();
     m_hasPendingVideoFrame = false;
@@ -1618,11 +1703,8 @@ LumaPlayerCoreResult PlayerEngine::openMediaInternal(const std::string& filePath
 void PlayerEngine::closeMediaInternal()
 {
     m_karaokeRecording = false;
-    {
-        std::lock_guard<std::mutex> lock(m_backingMutex);
-        m_backingSource.clear();
-        m_backing.reset();
-    }
+    m_playbackBacking.reset();
+    m_backingSessions.erase(0);
     ++m_loopRevision;
     m_audioTempo.uninit();
     m_audioTempoFinished = false;
@@ -1634,11 +1716,8 @@ void PlayerEngine::closeMediaInternal()
     m_exactVideoFrame.reset();
     IAudioRender* audioRender = nullptr;
     IVideoRender* videoRender = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        audioRender = m_audioRender;
-        videoRender = m_videoRender;
-    }
+    audioRender = m_audioRender.load();
+    videoRender = m_videoRender.load();
     if (audioRender != nullptr)
     {
         audioRender->flushAudio();
@@ -1663,11 +1742,8 @@ void PlayerEngine::closeMediaInternal()
     m_state = LumaPlayerCoreStateClosed;
     m_mediaInfo.reset();
     m_loopRange.reset();
-    {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        m_currentVideoFrame.reset();
-        m_lastError.clear();
-    }
+    m_presentedFrames.erase(0);
+    m_lastResult.store(LumaPlayerCoreResultSuccess);
     updateSnapshot(m_state, 0);
 }
 
@@ -1811,7 +1887,7 @@ void PlayerEngine::playbackStep(PlayerWorkerTask* task, const std::atomic<bool>*
         else if (m_pendingVideoFrame.m_timestamp100ns <= m_position100ns ||
             m_pendingVideoFrame.m_timestamp100ns - m_position100ns <= m_config.m_videoEarlyTolerance100ns)
         {
-            if (renderVideoFrame(m_pendingVideoFrame, true) != LumaPlayerCoreResultSuccess)
+            if (renderVideoFrame(m_pendingVideoFrame, true, &m_pendingVideoFrame.m_bgraPixels) != LumaPlayerCoreResultSuccess)
             {
                 m_state = LumaPlayerCoreStateError;
                 updateSnapshot(m_state, m_position100ns);
@@ -1890,11 +1966,7 @@ LumaPlayerCoreResult PlayerEngine::seekInternal(int64_t position100ns, bool resu
         updateSnapshot(m_state, m_position100ns);
     }
 
-    IAudioRender* audioRender = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        audioRender = m_audioRender;
-    }
+    IAudioRender* audioRender = m_audioRender.load();
     if (audioRender != nullptr)
     {
         if (!resumeAfterSeek)
@@ -1969,11 +2041,10 @@ LumaPlayerCoreResult PlayerEngine::seekInternal(int64_t position100ns, bool resu
     }
     if (!resumeAfterSeek && renderPreview)
     {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        if (m_currentVideoFrame.m_isSet && m_currentVideoFrame.m_frameStart100ns <= position100ns &&
-            position100ns < m_currentVideoFrame.m_frameEnd100ns)
+        const LumaPlayerLoopPointInfo point = currentVideoFrame();
+        if (point.m_isSet && point.m_frameStart100ns <= position100ns && position100ns < point.m_frameEnd100ns)
         {
-            position100ns = m_currentVideoFrame.m_frameStart100ns;
+            position100ns = point.m_frameStart100ns;
             m_position100ns = position100ns;
             m_decodeFloor100ns = position100ns;
         }
@@ -2134,7 +2205,7 @@ LumaPlayerCoreResult PlayerEngine::previewFrameInternal(int64_t position100ns, u
     m_exactVideoFrame.m_frameStart100ns = frame.m_timestamp100ns;
     m_exactVideoFrame.m_frameEnd100ns = frame.endTime100ns();
     m_exactVideoFrame.m_frameIndex = -1;
-    LumaPlayerCoreResult renderResult = renderVideoFrame(frame, updatePlaybackPosition);
+    LumaPlayerCoreResult renderResult = renderVideoFrame(frame, updatePlaybackPosition, &frame.m_bgraPixels);
     if (renderResult != LumaPlayerCoreResultSuccess)
     {
         return renderResult;
@@ -2268,19 +2339,17 @@ LumaPlayerCoreResult PlayerEngine::readNextAudioFrame(LumaPlayerAudioFrame* fram
     }
 }
 
-LumaPlayerCoreResult PlayerEngine::renderVideoFrame(const LumaPlayerVideoFrame& frame, bool updatePlaybackPosition)
+LumaPlayerCoreResult PlayerEngine::renderVideoFrame(const LumaPlayerVideoFrame& frame, bool updatePlaybackPosition,
+    std::vector<unsigned char>* disposablePixels)
 {
     if (frame.empty())
     {
         return LumaPlayerCoreResultSuccess;
     }
-    IVideoRender* videoRender = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        videoRender = m_videoRender;
-    }
+    IVideoRender* videoRender = m_videoRender.load();
     if (videoRender != nullptr)
     {
+        FrameOffer offer(disposablePixels);
         if (!videoRender->renderVideo(frame))
         {
             setLastError(LumaPlayerCoreResultVideoRenderFailed);
@@ -2288,30 +2357,21 @@ LumaPlayerCoreResult PlayerEngine::renderVideoFrame(const LumaPlayerVideoFrame& 
         }
     }
 
+    // 预览线程持有当前reader生命周期；播放线程自己拥有媒体信息。
+    const int64_t duration = updatePlaybackPosition ? m_mediaInfo.m_duration100ns :
+        (m_previewReader ? m_previewReader->duration100ns() : 0);
+    LumaPlayerLoopPointInfo point;
+    point.m_isSet = true;
+    point.m_frameStart100ns = frame.m_timestamp100ns;
+    point.m_frameEnd100ns = duration > 0 ? (std::min)(duration, frame.endTime100ns()) : frame.endTime100ns();
+    point.m_frameIndex = frame.m_frameIndex;
+    if (!m_presentedFrames.set(0, std::make_pair(m_mediaSerial.load(), point)))
     {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        int64_t duration100ns = m_snapshot.m_mediaInfo.m_duration100ns;
-        int64_t frameEnd100ns = frame.endTime100ns();
-        if (duration100ns > 0)
-        {
-            frameEnd100ns = PlayerEngineHelper::clampInt64(frameEnd100ns, 0, duration100ns);
-        }
-        m_currentVideoFrame.m_isSet = true;
-        m_currentVideoFrame.m_frameStart100ns = frame.m_timestamp100ns;
-        m_currentVideoFrame.m_frameEnd100ns = frameEnd100ns;
-        m_currentVideoFrame.m_frameIndex = frame.m_frameIndex;
-        m_snapshot.m_currentVideoFrame = m_currentVideoFrame;
-        if (updatePlaybackPosition)
-        {
-            m_position100ns = (std::max<int64_t>)(m_position100ns, frame.m_timestamp100ns);
-            m_snapshot.m_state = m_state;
-            m_snapshot.m_mediaSerial = m_mediaSerial;
-            m_snapshot.m_mediaInfo = m_mediaInfo;
-            m_snapshot.m_position100ns = clampPosition(m_position100ns);
-            m_snapshot.m_ratePermille = m_ratePermille;
-            m_snapshot.m_loopRange = m_loopRange;
-            m_snapshot.m_enableAutoReplay = m_enableAutoReplay;
-        }
+        return LumaPlayerCoreResultVideoRenderFailed;
+    }
+    if (updatePlaybackPosition)
+    {
+        m_position100ns = (std::max<int64_t>)(m_position100ns, frame.m_timestamp100ns);
     }
     return LumaPlayerCoreResultSuccess;
 }
@@ -2351,11 +2411,7 @@ LumaPlayerCoreResult PlayerEngine::drainAudioTempo(bool finish)
     {
         return LumaPlayerCoreResultAudioRenderFailed;
     }
-    IAudioRender* audioRender = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(*m_mutex);
-        audioRender = m_audioRender;
-    }
+    IAudioRender* audioRender = m_audioRender.load();
     if (audioRender != nullptr)
     {
         LumaPlayerAudioFrame output;
@@ -2376,12 +2432,17 @@ LumaPlayerCoreResult PlayerEngine::drainAudioTempo(bool finish)
 bool PlayerEngine::setKaraokeBacking(const std::string& source,
     const std::shared_ptr<const KaraokeBacking>& backing)
 {
-    std::lock_guard<std::mutex> lock(m_backingMutex);
-    if (source.empty() || source != m_backingSource || (backing && backing->m_source != source))
+    std::shared_ptr<BackingSession> session;
+    if (source.empty() || (backing && backing->m_source != source) ||
+        !m_backingSessions.get(0, session) || !session || session->m_source != source ||
+        !session->m_choice.set(0, backing))
     {
         return false;
     }
-    m_backing = backing;
+    if (backing)
+    {
+        session->m_everSelected.store(true, std::memory_order_release);
+    }
     return true;
 }
 
@@ -2399,9 +2460,9 @@ LumaPlayerCoreResult PlayerEngine::renderAudioFrame(const LumaPlayerAudioFrame& 
     std::vector<int16_t> samples(frame.m_pcmData.size() / sizeof(int16_t));
     std::memcpy(&samples[0], &frame.m_pcmData[0], frame.m_pcmData.size());
     std::shared_ptr<const KaraokeBacking> backing;
+    if (m_playbackBacking && m_playbackBacking->m_everSelected.load(std::memory_order_acquire))
     {
-        std::lock_guard<std::mutex> lock(m_backingMutex);
-        backing = m_backing;
+        m_playbackBacking->m_choice.get(0, backing);
     }
     if (backing)
     {
@@ -2710,7 +2771,7 @@ LumaPlayerCoreResult PlayerEngine::primePlayback(int64_t position100ns)
     if (m_hasPendingVideoFrame && m_pendingVideoFrame.m_timestamp100ns <= position100ns &&
         m_pendingVideoFrame.m_timestamp100ns < activeSegmentEnd100ns())
     {
-        LumaPlayerCoreResult result = renderVideoFrame(m_pendingVideoFrame, true);
+        LumaPlayerCoreResult result = renderVideoFrame(m_pendingVideoFrame, true, &m_pendingVideoFrame.m_bgraPixels);
         m_hasPendingVideoFrame = false;
         if (result != LumaPlayerCoreResultSuccess)
         {
@@ -2720,9 +2781,15 @@ LumaPlayerCoreResult PlayerEngine::primePlayback(int64_t position100ns)
     return LumaPlayerCoreResultSuccess;
 }
 
+LumaPlayerLoopPointInfo PlayerEngine::currentVideoFrame() const
+{
+    std::pair<uint64_t, LumaPlayerLoopPointInfo> frame;
+    return m_presentedFrames.get(0, frame) && frame.first == m_mediaSerial.load() ?
+        frame.second : LumaPlayerLoopPointInfo();
+}
+
 void PlayerEngine::updateSnapshot(LumaPlayerCoreState state, int64_t position100ns)
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
     m_snapshot.m_state = state;
     m_snapshot.m_mediaSerial = m_mediaSerial;
     m_snapshot.m_recordingSerial = m_recordingSerial;
@@ -2731,16 +2798,13 @@ void PlayerEngine::updateSnapshot(LumaPlayerCoreState state, int64_t position100
     m_snapshot.m_position100ns = clampPosition(position100ns);
     m_snapshot.m_ratePermille = m_ratePermille;
     m_snapshot.m_loopRange = m_loopRange;
-    m_snapshot.m_currentVideoFrame = m_currentVideoFrame;
     m_snapshot.m_enableAutoReplay = m_enableAutoReplay;
+    m_publishedSnapshots.set(0, m_snapshot);
 }
 
 void PlayerEngine::setLastError(LumaPlayerCoreResult result)
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    m_snapshot.m_result = result;
-    std::map<LumaPlayerCoreResult, std::string>::const_iterator it = kLumaPlayerCoreResultDescriptions.find(result);
-    m_lastError = result == LumaPlayerCoreResultSuccess ? std::string() : (it != kLumaPlayerCoreResultDescriptions.end() ? it->second : "未知的播放器错误码");
+    m_lastResult.store(result);
 }
 
 int64_t PlayerEngine::clampPosition(int64_t position100ns) const
@@ -2831,6 +2895,6 @@ LumaPlayerCoreResult PlayerEngine::submitAsyncEx(const LumaPlayerCoreRequest& re
     {
         result = postCommand(command);
     }
-    command.m_completion->m_accepted.store(result == LumaPlayerCoreResultSuccess);
+    command.m_completion->submitted(result == LumaPlayerCoreResultSuccess);
     return result;
 }

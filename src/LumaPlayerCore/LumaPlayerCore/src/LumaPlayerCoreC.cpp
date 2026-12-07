@@ -44,8 +44,8 @@ LumaPlayerCoreHandle lumaPlayerCoreCreate()
         instance->m_audioRender = nullptr;
         instance->m_videoRender = nullptr;
         instance->m_core = new (std::nothrow) LumaPlayerCore();
-        instance->m_audioRender = new (std::nothrow) LumaPlayerCoreCAudioRenderAdapter();
-        instance->m_videoRender = new (std::nothrow) LumaPlayerCoreCVideoRenderAdapter();
+        instance->m_audioRender = new (std::nothrow) LumaPlayerCoreCAudioRenderAdapter(instance->m_callbacks);
+        instance->m_videoRender = new (std::nothrow) LumaPlayerCoreCVideoRenderAdapter(instance->m_callbacks);
         if (instance->m_core == nullptr || instance->m_audioRender == nullptr || instance->m_videoRender == nullptr)
         {
             lumaPlayerCoreDestroy(instance);
@@ -119,12 +119,13 @@ void lumaPlayerCoreSetRenderCallbacks(LumaPlayerCoreHandle handle, const LumaPla
         {
             instance->m_core->setAudioRender(nullptr);
             instance->m_core->setVideoRender(nullptr);
-            instance->m_audioRender->clear();
-            instance->m_videoRender->clear();
+            instance->m_callbacks.tryClear();
             return;
         }
-        instance->m_audioRender->setCallbacks(*callbacks);
-        instance->m_videoRender->setCallbacks(*callbacks);
+        if (!instance->m_callbacks.set(0, *callbacks))
+        {
+            return;
+        }
         instance->m_core->setAudioRender(instance->m_audioRender);
         instance->m_core->setVideoRender(instance->m_videoRender);
     }

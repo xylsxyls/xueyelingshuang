@@ -32,7 +32,7 @@ bool PlayerCompletionTask::reserve(const std::shared_ptr<PlayerCompletionDeliver
             return false;
         }
     }
-    while (!m_reserved.compare_exchange_weak(count, count + 1, std::memory_order_acq_rel));
+    while (!m_reserved.compare_exchange_weak(count, count + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
     if (m_incoming.tryPush(delivery) != LockFreeQueueSuccess)
     {
         // 未接受业务前可安全回退；不把排队失败伪装成已接纳。

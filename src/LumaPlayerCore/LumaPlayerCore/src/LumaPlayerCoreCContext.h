@@ -12,6 +12,8 @@
 struct LumaPlayerCoreCContext
 {
 public:
+    // 渲染设备和用户数据成组发布，适配器持有本表的引用。
+    LockFreeHashMap<int, LumaPlayerCoreCRenderCallbacks> m_callbacks;
     // C++ Core对象
     LumaPlayerCore* m_core;
     // C音频渲染适配器

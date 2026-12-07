@@ -232,6 +232,17 @@ typedef enum LumaPlayerCoreCState
         int32_t m_keyFrame;
     } LumaPlayerCoreCVideoFrame;
 
+    /** 在当前视频回调内保留一次可转移的 BGRA 缓存。返回空时，调用方仍可在回调内复制。
+    @param [in] frame 当前借用帧
+    @return 不透明引用；非空时像素有效至释放引用
+    */
+    LumaPlayerCoreAPI void* lumaPlayerCoreRetainVideoPixels(const LumaPlayerCoreCVideoFrame* frame);
+
+    /** 归还像素引用，可从显示线程或截图线程调用。
+    @param [in] handle 成功保留的一个引用，空值无操作
+    */
+    LumaPlayerCoreAPI void lumaPlayerCoreReleaseVideoPixels(void* handle);
+
     /** C接口音频帧，回调返回后数据指针立即失效
     */
     typedef struct LumaPlayerCoreCAudioFrame

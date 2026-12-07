@@ -4,6 +4,7 @@
 #include "LumaPlayerCoreCContext.h"
 
 LumaPlayerCoreCContext::LumaPlayerCoreCContext() :
+m_callbacks(1),
 m_core(nullptr),
 m_audioRender(nullptr),
 m_videoRender(nullptr),

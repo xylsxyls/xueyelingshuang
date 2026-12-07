@@ -3,23 +3,9 @@
 #endif
 #include "LumaPlayerCoreCAudioRenderAdapter.h"
 
-LumaPlayerCoreCAudioRenderAdapter::LumaPlayerCoreCAudioRenderAdapter() :
-m_mutex(new std::mutex),
-m_callbacks()
+LumaPlayerCoreCAudioRenderAdapter::LumaPlayerCoreCAudioRenderAdapter(LockFreeHashMap<int, LumaPlayerCoreCRenderCallbacks>& callbacks) :
+m_callbacks(callbacks)
 {
-
-}
-
-void LumaPlayerCoreCAudioRenderAdapter::setCallbacks(const LumaPlayerCoreCRenderCallbacks& callbacks)
-{
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    m_callbacks = callbacks;
-}
-
-void LumaPlayerCoreCAudioRenderAdapter::clear()
-{
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    memset(&m_callbacks, 0, sizeof(m_callbacks));
 }
 
 bool LumaPlayerCoreCAudioRenderAdapter::openAudio(const LumaPlayerAudioFormat& format)
@@ -151,6 +137,7 @@ int64_t LumaPlayerCoreCAudioRenderAdapter::bufferedDuration100ns() const
 
 LumaPlayerCoreCRenderCallbacks LumaPlayerCoreCAudioRenderAdapter::callbackSnapshot() const
 {
-    std::lock_guard<std::mutex> lock(*m_mutex);
-    return m_callbacks;
+    LumaPlayerCoreCRenderCallbacks callbacks = {};
+    m_callbacks.get(0, callbacks);
+    return callbacks;
 }

@@ -3,6 +3,7 @@
 #include "IAudioRender.h"
 #include "IVideoRender.h"
 #include "MediaClock.h"
+#include "LockFreeHashMap/LockFreeHashMapAPI.h"
 #include "PlayerCommand.h"
 #include "FFmpegCpp/FFmpegCppAPI.h"
 
@@ -381,9 +382,16 @@ private:
     /** 渲染视频帧并更新当前显示帧快照
     @param [in] frame 视频帧
     @param [in] updatePlaybackPosition true表示该帧来自正式播放或同步seek，需要更新播放位置
+    @param [in,out] disposablePixels 可移交的帧缓冲，空指针表示仅在回调期间借用
     @return 成功返回Success，否则返回具体的输出错误码
     */
-    LumaPlayerCoreResult renderVideoFrame(const LumaPlayerVideoFrame& frame, bool updatePlaybackPosition);
+    LumaPlayerCoreResult renderVideoFrame(const LumaPlayerVideoFrame& frame, bool updatePlaybackPosition,
+        std::vector<unsigned char>* disposablePixels = nullptr);
+
+    /** 获取当前媒体最近一次显示的视频帧边界。
+    @return 尚未显示或已换媒体时返回未设置的边界
+    */
+    LumaPlayerLoopPointInfo currentVideoFrame() const;
 
     /** 渲染音频帧
     @param [in] frame 音频帧
@@ -463,7 +471,7 @@ private:
     bool isReadEnd(LumaPlayerCoreResult result) const;
 
 private:
-    // 生命周期和共享快照锁
+    // 初始化、关闭及工作线程身份的同步
     std::unique_ptr<std::mutex> m_mutex;
     // init复制的运行参数，只在初始化完成后读取
     LumaPlayerCoreConfig m_config;
@@ -473,7 +481,6 @@ private:
     std::shared_ptr<PlayerWorkerTask> m_workerTask;
     // 常驻预览任务，拖动只覆盖待处理位置
     std::shared_ptr<PlayerPreviewTask> m_previewTask;
-    // CTaskThreadManager生成的工作线程ID
     // 可选异步提交与关闭入口互斥，不在回调期间持有
     std::mutex m_asyncSubmitMutex;
     // CTaskThreadManager工作线程标识，零表示未初始化
@@ -497,7 +504,7 @@ private:
     // 工作线程的std::thread id，用于避免工作线程同步等待自己
     std::thread::id m_workerStdThreadId;
     // 外部音频渲染器，Core不负责释放
-    IAudioRender* m_audioRender;
+    std::atomic<IAudioRender*> m_audioRender;
     // 播放任务独占的连续音频流，不能按解码包重建
     FFmpegCppAudioTempo m_audioTempo;
     // 本段音频算法是否已经输出尾部
@@ -505,21 +512,21 @@ private:
     // 已提交给设备的播放意图，不能由在途Seek的状态反推
     bool m_audioPlaybackRunning;
     // 外部视频渲染器，Core不负责释放
-    IVideoRender* m_videoRender;
+    std::atomic<IVideoRender*> m_videoRender;
     // 当前播放时钟，仅在工作线程读写
     MediaClock m_clock;
-    // 当前播放状态，仅工作线程直接修改，快照通过m_mutex同步给外部
+    // 当前播放状态，仅工作线程直接修改，对外发布独立快照
     LumaPlayerCoreState m_state;
     // 成功打开媒体后递增的序号，仅工作线程修改
-    uint64_t m_mediaSerial;
+    std::atomic<uint64_t> m_mediaSerial;
     // Worker-owned recording discontinuity, published with the snapshot
     uint64_t m_recordingSerial;
     // 当前媒体信息
     LumaPlayerMediaInfo m_mediaInfo;
     // 当前AB循环范围
     LumaPlayerLoopRange m_loopRange;
-    // 最近一次显示的视频帧边界
-    LumaPlayerLoopPointInfo m_currentVideoFrame;
+    // 当前已显示帧单独发布，预览执行者不修改播放线程的基础快照。
+    LockFreeHashMap<int, std::pair<uint64_t, LumaPlayerLoopPointInfo>> m_presentedFrames;
     // 由下一真实PTS确定的精确定位结果，受预览reader锁保护
     LumaPlayerLoopPointInfo m_exactVideoFrame;
     // 当前播放位置，单位100纳秒
@@ -530,20 +537,21 @@ private:
     int32_t m_karaokePitchSemitones;
     // 当前用户录制开关状态
     bool m_karaokeRecording;
-    // 保护伴奏来源和共享数据的互斥锁
-    std::mutex m_backingMutex;
-    // 已安装伴奏对应的原媒体路径
-    std::string m_backingSource;
-    // 当前媒体不可变伴奏的共享所有权
-    std::shared_ptr<const KaraokeBacking> m_backing;
+    struct BackingSession;
+    // 主播放线程持有当前媒体的伴奏会话；换片后旧的选择请求只能更新旧对象。
+    std::shared_ptr<BackingSession> m_playbackBacking;
+    // 提供当前会话给伴奏选择调用方。
+    LockFreeHashMap<int, std::shared_ptr<BackingSession>> m_backingSessions;
     // 是否文件结束后自动重播
     bool m_enableAutoReplay;
     // 当前播放路径是否在B点循环；手动跳出B后禁用，跳回B前重新启用
     bool m_loopBoundaryEnabled;
     // 共享给外部的播放快照
     LumaPlayerSnapshot m_snapshot;
-    // 最后一次错误文本
-    std::string m_lastError;
+    // 外部只读的播放快照，工作线程是唯一发布者。
+    LockFreeHashMap<int, LumaPlayerSnapshot> m_publishedSnapshots;
+    // 最后一次操作错误；任意命令或预览线程均可报告。
+    std::atomic<int> m_lastResult;
     // 视频解码reader，只在工作线程使用
     FFmpegCppPlaybackReader* m_videoReader;
     // 音频解码reader，只在工作线程使用

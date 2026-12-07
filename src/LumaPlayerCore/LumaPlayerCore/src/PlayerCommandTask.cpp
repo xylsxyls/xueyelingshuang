@@ -15,6 +15,10 @@ void PlayerCommandTask::doTask()
 {
     if (m_exit.load())
     {
+        if (m_command.m_completion)
+        {
+            m_command.m_completion->finish();
+        }
         if (m_command.m_syncResult != nullptr)
         {
             m_command.m_syncResult->m_result = LumaPlayerCoreResultCanceled;
