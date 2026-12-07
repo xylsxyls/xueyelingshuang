@@ -28,6 +28,14 @@ int NetClientControlAtomicTest::snapshotBasic()
     ok = ok && first.publish(head, body, published) == 1 && published != 0;
     const uint64_t initial = published;
     test.m_logs.push_back(CSystem::joinPath(test.m_directory, "snapshot-" + std::to_string(initial) + ".bin"));
+#ifdef _WIN32
+    NetClientSupervisorTestSystem::m_failNextBodyFlush = true;
+    uint64_t untouched = 77;
+    ok = ok && first.publish(initial, {}, untouched) == -1 && untouched == 77 &&
+        !NetClientSupervisorTestSystem::m_failNextBodyFlush && second.read(head, data) &&
+        head == initial && data == body;
+    NetClientSupervisorTestSystem::m_failNextBodyFlush = false;
+#endif
     intptr_t reader = -1;
     NetClientSupervisorTestSystem::m_snapshotReader = &reader;
     ok = ok && second.read(head, data) && head == initial && data == body;

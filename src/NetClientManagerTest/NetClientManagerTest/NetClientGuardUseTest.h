@@ -235,6 +235,14 @@ public:
     @return 真实SDK调用、独立进程身份与收尾全部满足预期时0
     */
     static int senderLifecycle(bool detachFirst);
+    /** 外部进程模拟双击 Guard，再由两个独立业务通过公开 SDK 登记、解绑和最后停止。
+    @return 命令回执、票据及实际进程状态均符合预期时返回0
+    */
+    static int externalManualLifecycle();
+#ifdef _WIN32
+    /** 模拟快照78已发布、持久控制页仍指向63，再从外部无参数启动并核对业务生命周期。 */
+    static int externalSnapshotRestart();
+#endif
 
     /** STARTED屏障前一次接纳连接，验证取消/超时/销毁隔离
     @param [in] service true服务发现，false直接TLS
@@ -349,6 +357,8 @@ private:
     @return 十秒内退出0且日志读取成功时true
     */
     bool command(const std::vector<std::string>& options, std::string& output);
+    /** 在已验证的业务夹具中核对手工启动回执及真实 SDK 解绑、停止反馈。 */
+    bool checkManualLifecycle();
 
     /** 发起异步命令，先保留其进程树所有权再恢复执行
     @param [in] options 原始独立参数

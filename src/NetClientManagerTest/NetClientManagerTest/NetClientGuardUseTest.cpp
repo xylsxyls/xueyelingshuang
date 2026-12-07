@@ -1,6 +1,10 @@
 ﻿#include "NetClientGuardUseTest.h"
 #include "../../NetGatewayTest/NetGatewayTest/NetGatewayVerifiedLaunch.h"
 #include "NetClientSenderLaunchTest.h"
+#ifdef _WIN32
+#include "NetClientSupervisorTest.h"
+#include "../../NetSender/NetSender/src/NetSenderGatewayRegistry.h"
+#endif
 #include "../../NetGatewayTest/NetGatewayTest/NetTestTlsCertificateData.h"
 #include "NetSender/NetSenderAPI.h"
 #include "../../NetGatewayTest/NetGatewayTest/NetSenderControlTest.h"
@@ -887,6 +891,114 @@ bool NetClientGuardUseTest::observeSenderRuntime()
         CSystem::Sleep(1);
     }
     return false;
+}
+
+bool NetClientGuardUseTest::checkManualLifecycle()
+{
+    std::string started, present;
+    NetSenderGatewaySupervisor observer;
+    NetSenderGatewayRuntime runtime = {};
+    bool passed = command({}, started) &&
+        observer.open(false) == NI_OK && observer.query(runtime) == NI_OK &&
+        runtime.m_phase == 2 && (runtime.m_flags & 4) != 0 && runtime.m_launch != 0;
+    m_guardPid = runtime.m_guardPid;
+    m_managerPid = runtime.m_managerPid;
+    m_guardIdentity = runtime.m_guardBirth;
+    m_managerIdentity = runtime.m_managerBirth;
+    const std::string ids = " guard=" + std::to_string(runtime.m_guardPid) +
+        " manager=" + std::to_string(runtime.m_managerPid);
+    const std::string first = "CLIENT_GATEWAY_STARTED" + ids + " launch=" + std::to_string(runtime.m_launch);
+    const std::string again = "CLIENT_GATEWAY_PRESENT" + ids + " phase=2";
+    passed = passed && (started == first + "\n" || started == first + "\r\n") &&
+        ownsRuntime() && command({}, present) &&
+        (present == again + "\n" || present == again + "\r\n");
+    uint64_t a = 0, b = 0, current = 0;
+    passed = passed && senderControl(0, NET_SENDER_GATEWAY_START) &&
+        senderControl(1, NET_SENDER_GATEWAY_START) &&
+        observer.ticket(m_a.m_pid, m_a.m_identity, a) == NI_OK && a != 0 &&
+        observer.ticket(m_b.m_pid, m_b.m_identity, b) == NI_OK && b != 0 &&
+        senderControl(0, NET_SENDER_GATEWAY_STOP) &&
+        observer.ticket(m_a.m_pid, m_a.m_identity, current) == NI_NOT_FOUND &&
+        observer.ticket(m_b.m_pid, m_b.m_identity, current) == NI_OK && current == b &&
+        retained() && senderControl(1, NET_SENDER_GATEWAY_DETACH) &&
+        observer.ticket(m_b.m_pid, m_b.m_identity, current) == NI_NOT_FOUND &&
+        retained() && ownsRuntime();
+    passed = passed && senderControl(0, NET_SENDER_GATEWAY_START) &&
+        observer.ticket(m_a.m_pid, m_a.m_identity, current) == NI_OK && current != a &&
+        ownsRuntime() && senderControl(0, NET_SENDER_GATEWAY_STOP) && stopped();
+    // 手工启动的整棵树退出后，业务 B 单独通过 SDK 冷启动，再测试最后一个业务先解绑的顺序。
+    const uint64_t firstLaunch = runtime.m_launch;
+    passed = passed && senderControl(1, NET_SENDER_GATEWAY_START) && observeSenderRuntime() &&
+        observer.query(runtime) == NI_OK && runtime.m_launch > firstLaunch &&
+        senderControl(1, NET_SENDER_GATEWAY_DETACH) &&
+        observer.ticket(m_b.m_pid, m_b.m_identity, current) == NI_NOT_FOUND && retained() &&
+        senderControl(0, NET_SENDER_GATEWAY_START) && ownsRuntime() &&
+        senderControl(0, NET_SENDER_GATEWAY_STOP) && stopped();
+    return passed;
+}
+
+#ifdef _WIN32
+int NetClientGuardUseTest::externalSnapshotRestart()
+{
+    NetClientGuardUseTest fixture;
+    std::string boot;
+    bool passed = fixture.prepare(true) && CSystem::systemBootIdentity(boot);
+    const std::string dir = CSystem::joinPath(fixture.m_directory, "xueyelingshuang/NetClientManager/" + boot);
+    std::vector<uint64_t> words;
+    NetSenderGatewayRegistry writer;
+    NetSenderGatewayRegistryState idle;
+    std::vector<uint8_t> saved;
+    uint64_t expected = 0, head = 0;
+    const std::string previous = CSystem::joinPath(dir, "snapshot-63.bin");
+    passed = passed && CSystem::createDirectoriesUtf8(dir) && writer.open(dir) &&
+        CSystem::openSharedAtomicFile(CSystem::joinPath(dir, "coordinator.bin"), 2, words, false) &&
+        CSystem::compareExchangeSharedAtomicFile(words, 0, expected, 62) == 1 &&
+        writer.publish(0, idle, head) == 1 && head == 63;
+    expected = 63;
+    passed = passed && CSystem::compareExchangeSharedAtomicFile(words, 0, expected, 77) == 1;
+    NetClientSupervisorTestSystem::m_failNextSnapshotFlush = true;
+    passed = passed && writer.publish(63, idle, head) == 1 && head == 78 &&
+        !NetClientSupervisorTestSystem::m_failNextSnapshotFlush &&
+        CSystem::readBinaryFile(CStringManager::Utf8ToUnicode(previous), 1024, saved);
+    NetClientSupervisorTestSystem::m_failNextSnapshotFlush = false;
+    // 写者全部关闭前，仅在独占夹具中还原重启读到的两个字。业务进程尚未提交任何命令。
+    expected = 78;
+    passed = passed && CSystem::compareExchangeSharedAtomicFile(words, 0, expected, 63) == 1;
+    expected = 78;
+    passed = passed && CSystem::compareExchangeSharedAtomicFile(words, 1, expected, 63) == 1;
+    const bool closed = CSystem::closeSharedAtomicFile(words);
+    passed = writer.close() && closed && passed;
+    // 复现旧现场：缺少63时，外部命令报错，不能采信未被指向的78或遗留任何进程。
+    size_t command = 0;
+    int32_t code = -1;
+    std::string output;
+    passed = passed && CSystem::deleteFile(CStringManager::Utf8ToUnicode(previous)) &&
+        fixture.beginCommand({}, command) && fixture.m_commands[command]->wait(5000, code) == 1 && code == 1 &&
+        fixture.m_commands[command]->output(output) && output.find("CLIENT_GATEWAY_STARTED") == std::string::npos &&
+        output.find("CLIENT_GATEWAY_PRESENT") == std::string::npos && fixture.m_commands[command]->waitTree(1000) == 1;
+    // 恢复新实现保留的63正文，父业务从同一目录启动，期间不替换控制页。
+    if (passed)
+    {
+        intptr_t file = CSystem::openFileHandle(previous.c_str(), 2);
+        passed = file != -1 && CSystem::writeFileHandle(file, 0, saved.data(), static_cast<uint32_t>(saved.size()));
+        passed = CSystem::closeFileHandle(&file) && passed;
+    }
+    // 占住回退后即将分配的64，要求启动跳过遗留候选，不伪报启动失败。
+    if (passed)
+    {
+        intptr_t orphan = CSystem::openFileHandle(CSystem::joinPath(dir, "snapshot-64.bin").c_str(), 2);
+        passed = orphan != -1 && CSystem::closeFileHandle(&orphan);
+    }
+    passed = passed && fixture.checkManualLifecycle();
+    return fixture.finish() && passed ? 0 : 1;
+}
+#endif
+
+int NetClientGuardUseTest::externalManualLifecycle()
+{
+    NetClientGuardUseTest fixture;
+    const bool passed = fixture.prepare(true) && fixture.checkManualLifecycle();
+    return fixture.finish() && passed ? 0 : 1;
 }
 
 int NetClientGuardUseTest::senderLifecycle(bool detachFirst)

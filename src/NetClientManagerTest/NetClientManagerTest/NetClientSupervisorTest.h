@@ -23,6 +23,16 @@ public:
     static std::function<void()> m_beforeCommit;
     // 在独立停机测试宿主拒绝快照的最终提交，读操作仍访问真实存储。
     static bool m_rejectSnapshotCommit;
+#ifdef _WIN32
+    // 单次模拟已提交的映射暂时无法刷盘，旧快照仍是重启依据。
+    static bool m_failNextSnapshotFlush;
+    // 模拟新正文尚未写稳的失败，验证 head 保持上次已提交代次。
+    static bool m_failNextBodyFlush;
+    /** 对指定快照正文注入一次刷新失败，其他文件使用系统实现。 */
+    static bool flushFileHandle(intptr_t file, uint32_t* error = nullptr);
+    /** 指定提交失败一次，其余调用实际同步映射及文件缓存。 */
+    static bool flushSharedAtomicFile(const std::vector<uint64_t>& state);
+#endif
     // 一次性拒绝已实际创建的 Manager 身份读取，记录注入次数。
     static bool m_failChildIdentity;
     static uint32_t m_childIdentityFailures;

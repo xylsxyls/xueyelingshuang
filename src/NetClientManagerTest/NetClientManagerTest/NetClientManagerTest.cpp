@@ -950,6 +950,10 @@ try
         {106, true, NetClientGuardUseTest::concurrentReplacement},
         {107, false, NetClientControlAtomicTest::registryStartupAcknowledgement},
         {108, false, NetClientSenderLaunchSystem::deferredMonitorCleanup},
+        {109, true, NetClientGuardUseTest::externalManualLifecycle},
+#ifdef _WIN32
+        {110, true, NetClientGuardUseTest::externalSnapshotRestart},
+#endif
     };
     if (NetClientSenderLaunchSystem::staticSdk()) { return LibraryCaseSelection::run(argc, argv, cases); }
     // 真实动态 SDK 的控制模块位于共享库，无法借用 EXE 中的隔离 Guard 查找器。
@@ -957,11 +961,11 @@ try
     std::vector<LibraryTestCase> sharedCases;
     for (const LibraryTestCase& entry : cases)
     {
-        const bool needsStatic = entry.id == 65 || entry.id == 66 ||
+        const bool needsStatic = entry.id == 65 || entry.id == 66 || entry.id == 109 || entry.id == 110 ||
             (entry.id >= 88 && entry.id <= 94) || (entry.id >= 96 && entry.id <= 100);
         if (!needsStatic) { sharedCases.push_back(entry); }
     }
-    std::fputs("Shared SDK suite: cases 65-66, 88-94 and 96-100 require the static SDK fixture.\n", stderr);
+    std::fputs("Shared SDK suite: cases 65-66, 88-94, 96-100 and 109-110 require the static SDK fixture.\n", stderr);
     return PlatformTest::runCases(argc, argv, sharedCases.size(), sharedCases.data(),
         [](void* context, size_t index, bool& stress) -> unsigned {
             const LibraryTestCase& entry = static_cast<LibraryTestCase*>(context)[index];

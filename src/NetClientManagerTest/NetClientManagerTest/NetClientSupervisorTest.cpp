@@ -23,6 +23,22 @@ int32_t NetClientSupervisorTestSystem::processInstanceState(uint32_t pid, uint64
 }
 std::function<void()> NetClientSupervisorTestSystem::m_beforeCommit;
 bool NetClientSupervisorTestSystem::m_rejectSnapshotCommit = false;
+#ifdef _WIN32
+bool NetClientSupervisorTestSystem::m_failNextSnapshotFlush = false;
+bool NetClientSupervisorTestSystem::m_failNextBodyFlush = false;
+bool NetClientSupervisorTestSystem::flushFileHandle(intptr_t file, uint32_t* error)
+{
+    if (!m_failNextBodyFlush) { return CSystem::flushFileHandle(file, error); }
+    m_failNextBodyFlush = false;
+    if (error) { *error = ERROR_WRITE_FAULT; }
+    return false;
+}
+bool NetClientSupervisorTestSystem::flushSharedAtomicFile(const std::vector<uint64_t>& state)
+{
+    if (m_failNextSnapshotFlush) { m_failNextSnapshotFlush = false; return false; }
+    return CSystem::flushSharedAtomicFile(state);
+}
+#endif
 bool NetClientSupervisorTestSystem::m_failChildIdentity = false;
 uint32_t NetClientSupervisorTestSystem::m_childIdentityFailures = 0;
 std::string* NetClientSupervisorTestSystem::m_ticketOutput = nullptr;
