@@ -52,10 +52,20 @@ void LogSender::logTestUniqueClose()
 
 void LogSender::logTestOpen()
 {
-    std::string path = CSystem::GetCurrentDllPath() + "LogTest" + LOGTEST_CLIENT_VERSION;
+    const std::string directory = CSystem::GetCurrentDllPath();
+    if (directory.empty())
+    {
+        return;
+    }
+    std::string name = "LogTest" + LOGTEST_CLIENT_VERSION;
 #ifdef _MSC_VER
-    path.append(".exe");
+    name.append(".exe");
 #endif
+    std::string path = directory + name;
+    if (!CSystem::DirOrFileExist(path))
+    {
+        path = directory + "../LogTest/" + name;
+    }
     if (!CSystem::DirOrFileExist(path))
     {
         return;
@@ -157,6 +167,15 @@ void LogSender::logSend(const LogPackage& package, const char* format, ...)
     send(strMessage, isSend ? LOGTEST_SEND_MESSAGE : isLocal ? LOGTEST_LOCAL_MESSAGE : LOGTEST_FILE_MESSAGE);
 }
 
+/** 判断接收器是否存在但本次发送尚未提交
+@param [in] result ProcessWork 尝试发送的返回码
+@return 生产者登记、并发竞争或队列容量暂时受限时返回 true
+*/
+static bool LogReceiverBusy(int32_t result)
+{
+    return result == PROCESS_WORK_BUSY || result == PROCESS_WORK_RESOURCE || result == PROCESS_WORK_CAPACITY;
+}
+
 void LogSender::logTestClose()
 {
     ProtoMessage message;
@@ -170,12 +189,12 @@ void LogSender::logTestClose()
     for (;;)
     {
         const int32_t result = ProcessWork::instance().trySend("LogTest" + LOGTEST_CLIENT_VERSION,
-            strMessage.data(), static_cast<int32_t>(strMessage.size()), LOGTEST_MESSAGE, true, false);
+            strMessage.data(), static_cast<int32_t>(strMessage.size()), LOGTEST_MESSAGE, false, false);
         if (result == PROCESS_WORK_SENT)
         {
             break;
         }
-        if (result != PROCESS_WORK_CAPACITY || std::chrono::steady_clock::now() >= deadline)
+        if (!LogReceiverBusy(result) || std::chrono::steady_clock::now() >= deadline)
         {
             return;
         }
@@ -203,7 +222,7 @@ bool LogSender::logTestExist()
 {
     const int32_t result = ProcessWork::instance().trySend("LogTest" + LOGTEST_CLIENT_VERSION,
         nullptr, 0, HEART, false, false);
-    return result == PROCESS_WORK_SENT || result == PROCESS_WORK_CAPACITY || result == PROCESS_WORK_BUSY;
+    return result == PROCESS_WORK_SENT || LogReceiverBusy(result);
 }
 
 void LogSender::send(const std::string& message, int32_t type)
