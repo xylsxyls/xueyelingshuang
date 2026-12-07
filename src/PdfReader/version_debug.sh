@@ -5,6 +5,9 @@
 "$CLOUD_REBUILD" CDump 32 dll debug same
 "$CLOUD_REBUILD" CTaskThreadManager 32 dll debug same
 "$CLOUD_REBUILD" LockFreeQueue 32 dll debug same
+# Account client-only on MSBuild; do not package server storage with the desktop UI.
+"$CLOUD_REBUILD" NetSender 32 dll debug same
+"$CLOUD_REBUILD" Account 32 dll debug only
 "$CLOUD_REBUILD" PdfReaderCore 32 dll debug only
 "$CLOUD_REBUILD" QssString 32 dll debug only
 "$CLOUD_REBUILD" EO_XmlSax2Parser 32 dll debug same

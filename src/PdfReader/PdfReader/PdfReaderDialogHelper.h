@@ -43,7 +43,6 @@ public:
     */
     static QString file(QWidget* parent, PdfReaderDialogMode mode, const QString& title,
         const QString& initial, const QString& filter);
-private:
     /** 设置父窗口并交给管理器执行。
     @param [in] parent 父窗口。
     @param [in,out] param 创建参数及返回结果。

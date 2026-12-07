@@ -11,6 +11,13 @@ PdfReaderCoreBridge::PdfReaderCoreBridge()
 
 }
 
+PdfReaderCoreBridge::PdfReaderCoreBridge(const PdfReaderCoreBridge& source, const PdfReaderCoreCConfigV2& config) :
+m_createError(source.m_createError), m_internalError(source.m_internalError),
+m_pageError(source.m_pageError), m_renderError(source.m_renderError),
+m_lastResult(PdfReaderCoreCResultNotInit), m_maxRenderPixels(config.maxRenderPixels), m_handle(nullptr)
+{
+}
+
 PdfReaderCoreBridge::~PdfReaderCoreBridge()
 {
     if (m_handle)
@@ -40,12 +47,12 @@ QString PdfReaderCoreBridge::takeError() const
 
 bool PdfReaderCoreBridge::init(QString* errorText)
 {
-    PdfReaderCoreCConfig config;
-    pdfReaderCoreDefaultConfig(&config);
+    PdfReaderCoreCConfigV2 config;
+    pdfReaderCoreDefaultConfigV2(&config);
     return init(config, errorText);
 }
 
-bool PdfReaderCoreBridge::init(const PdfReaderCoreCConfig& config, QString* errorText)
+bool PdfReaderCoreBridge::init(const PdfReaderCoreCConfigV2& config, QString* errorText)
 {
     if (!m_handle)
     {
@@ -60,7 +67,7 @@ bool PdfReaderCoreBridge::init(const PdfReaderCoreCConfig& config, QString* erro
         }
         return false;
     }
-    const int32_t result = pdfReaderCoreInitWithConfig(m_handle, &config);
+    const int32_t result = pdfReaderCoreInitWithConfigV2(m_handle, &config);
     m_lastResult = result;
     if (result == PdfReaderCoreCResultSuccess)
     {

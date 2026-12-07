@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "PdfReaderSession.h"
 #include <QSet>
+#include <QHash>
 #include "PdfReaderThumbnailList.h"
 #include "PdfReaderThumbnailDelegate.h"
 #include "PdfReaderEmptyState.h"
@@ -26,6 +27,7 @@ class QPaintEvent;
 class QKeyEvent;
 class QStyledItemDelegate;
 class QPainter;
+class PdfReaderAccountBridge;
 
 /** 桌面窗口：编排文档交互与视图，通过 C API 桥接访问 Core，不持有 PDF 引擎
 */
@@ -36,7 +38,7 @@ public:
     /** 建立桌面视图和异步会话，不在GUI初始化PDF引擎
     @param [in] parent Qt父对象，可空，父子所有权由Qt管理
     */
-    explicit PdfReader(QWidget* parent = nullptr);
+    explicit PdfReader(QWidget* parent = nullptr, PdfReaderAccountBridge* account = nullptr);
 
     /** 断开GUI回调并异步释放Core会话
     */
@@ -151,6 +153,8 @@ private slots:
     void renderVisiblePages();
 
 private:
+    /** 通过现有DialogManager外壳创建登录/充值窗口，未验证时先引导登录。 */
+    void showAccountDialog(bool recharge, bool closeAfterLogin = false);
     /** 按配置建立QtControls控件和交互连接
     */
     void buildUi();
@@ -159,10 +163,14 @@ private:
     */
     void refreshDocument();
 
-    /** 按当前倍率重建单列缩略图条目并保持选择
-    @return 当前状态或结果值；返回对象的所有权保持不变
+    /** 按当前倍率更新单列缩略图布局并保持选择，不使无关正文渲染失效
     */
     Q_SLOT void refreshThumbnails();
+
+    /** 调整单列条目尺寸，文档未变时复用条目及同尺寸图像
+    @param [in] rebuild 文档内容或页序改变时为true，尺寸变化时为false
+    */
+    void layoutThumbnails(bool rebuild);
 
     /** 重建正文页尺寸并使旧预览代次失效
     */
@@ -207,6 +215,12 @@ private:
     */
     void requestImage(int32_t index, const QSize& size, bool thumbnail);
 
+    /** 按纵向有序页矩形二分查找视口首个候选，返回页数表示无可见候选
+    @param [in] thumbnail true查左侧缩略图，false查正文
+    @return 首个底边进入视口的页号
+    */
+    int firstVisiblePage(bool thumbnail) const;
+
     /** 通过DialogManager询问密码，取消不改变输出
     @param [in] password 密码；空字符串表示未提供
     @return 操作成功返回true；失败返回false
@@ -231,6 +245,8 @@ private:
     void setZoom(double zoom);
 
 private:
+    // 借用main拥有的账号门面，所有GUI销毁后才回收其网络线程。
+    PdfReaderAccountBridge* m_account;
     // GUI会话门面；PDF资源在唯一执行者操作及释放
     std::unique_ptr<PdfReaderSession> m_core;
     // 关闭须等待异步资源释放回报；GUI不join
@@ -239,13 +255,23 @@ private:
     bool m_lastOperationSucceeded;
     // GUI视图代次及在途/失败图像键，均不跨线程
     uint64_t m_viewGeneration;
-    QSet<QString> m_pendingImages;
+    // 当前正文样式选中的页号；正文重建后清为-1，只刷新前后两个控件。
+    int32_t m_styledPage;
+    // 仅GUI拥有的在途预览参数；离开视口时取消尚未开始的昂贵PDF渲染。
+    QHash<QString, PdfReaderRequest> m_renderRequests;
     QSet<QString> m_failedImages;
+    // 仅追踪当前已分配位图的页；滚动时回收旧可见集合，不扫描整份文档。
+    QSet<int> m_bodyImages;
+    QSet<int> m_thumbnailImages;
     PdfReaderThumbnailList* m_thumbnails;
     ScrollArea* m_pageScroll;
     QWidget* m_pageContainer;
     QVBoxLayout* m_pageLayout;
     PdfReaderEmptyState* m_emptyState;
+    // 只在有已接纳PDF任务时运行；排队通知失败的备用结果收取器，不做PDF计算。
+    QTimer* m_resultPoll;
+    // 合并侧栏Resize事件，不为每个页面Resize堆积一次完整预览扫描。
+    QTimer* m_thumbnailResizeTimer;
     ToolBar* m_toolbar;
     QAction* m_openAction;
     QAction* m_saveAction;

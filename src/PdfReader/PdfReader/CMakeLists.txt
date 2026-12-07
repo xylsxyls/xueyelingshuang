@@ -43,7 +43,7 @@ else()
 endif()
 
 #建立项目
-PROJECT(${PROJECT_NAME})
+PROJECT(${PROJECT_NAME} VERSION 1.1)
 
 #MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
 #${PROJECT_SOURCE_DIR}="xueyelingshuang/src/PdfReader/PdfReader"
@@ -89,6 +89,7 @@ SET(RCC_FILES "${PROJECT_SOURCE_DIR}/PdfReader.qrc")
 
 #编译可执行程序
 ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES})
+SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${PROJECT_VERSION}")
 ##如果要生成静态链接库
 ##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
 ##如果要生成动态链接库
@@ -133,6 +134,21 @@ ELSEIF(APPLE)
 ENDIF()
 
 # Desktop UI uses the shared control and dialog libraries.
+SET_PROPERTY(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
+    "${PROJECT_SOURCE_DIR}/setup.sh" "${PROJECT_SOURCE_DIR}/PdfReader.iss"
+    "${PROJECT_SOURCE_DIR}/../../../common/PdfReader/network-third-party.txt")
+IF(APPLE)
+    SET(PDFREADER_PACKAGE_DIR "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/..")
+ELSE()
+    SET(PDFREADER_PACKAGE_DIR "$<TARGET_FILE_DIR:${PROJECT_NAME}>")
+ENDIF()
+ADD_CUSTOM_COMMAND(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/setup.sh" "${PDFREADER_PACKAGE_DIR}/setup.sh"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/PdfReader.iss" "${PDFREADER_PACKAGE_DIR}/PdfReader.iss"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/../../../common/PdfReader/network-third-party.txt" "${PDFREADER_PACKAGE_DIR}/network-third-party.txt"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PDFREADER_PACKAGE_DIR}/res"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/res/PdfReader.png" "${PDFREADER_PACKAGE_DIR}/res/PdfReader.png"
+    VERBATIM)
 IF(DEBUGRELEASE STREQUAL "debug")
     TARGET_LINK_LIBRARIES(${PROJECT_NAME} QtControlsd DialogManagerd QssStringd CStringManagerd CSystemd LogManagerd CTaskThreadManagerd Semaphored CDumpd)
 ELSE()

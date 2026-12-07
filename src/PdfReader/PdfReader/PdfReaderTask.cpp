@@ -1,14 +1,15 @@
 ﻿#include "PdfReaderTask.h"
 #include <exception>
+#include "LogManager/LogManagerAPI.h"
 
 PdfReaderTask::PdfReaderTask(const std::function<void(const std::atomic<bool>&)>& action,
-    const std::function<void(const std::string&)>& failure) :
+    const std::function<void(const char*)>& failure) :
 m_exit(false), m_action(action), m_failure(failure)
 {
 
 }
 
-void PdfReaderTask::DoTask()
+void PdfReaderTask::doTask()
 {
     try
     {
@@ -16,15 +17,17 @@ void PdfReaderTask::DoTask()
     }
     catch (const std::exception& error)
     {
-        m_failure(error.what());
+        try { m_failure(error.what()); }
+        catch (...) { LOGERROR("PdfReader task failure callback threw"); }
     }
     catch (...)
     {
-        m_failure("unknown task exception");
+        try { m_failure("unknown task exception"); }
+        catch (...) { LOGERROR("PdfReader task failure callback threw"); }
     }
 }
 
-void PdfReaderTask::StopTask()
+void PdfReaderTask::stopTask()
 {
     m_exit.store(true);
 }

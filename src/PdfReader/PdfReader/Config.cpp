@@ -9,6 +9,63 @@ Config& Config::instance()
 }
 
 Config::Config() :
+m_account(),
+m_accountSettingsOrganization(QStringLiteral("XueYeLingShuang")),
+m_accountSettingsApplication(QStringLiteral("AccountClient")),
+m_accountDeviceKey(QStringLiteral("desktopDevice")),
+m_accountDateTimeFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+m_titleVipFormat(QStringLiteral(" · VIP%u")),
+m_mainTitleHeight(44),
+m_titleActionWidth(112),
+m_captionButtonWidth(42),
+m_mainFrameWidth(5),
+m_titleBackground(QColor(248,250,254)),
+m_titleTextColor(QColor(38,56,79)),
+m_vipButtonColor(QColor(183,133,48)),
+m_accountDialogSize(QSize(480,400)),
+m_rechargeDialogSize(QSize(560,610)),
+m_demoQrSize(156),
+m_accountUiRefreshMs(200),
+m_loginEntryText(QStringLiteral("登录")),
+m_rechargeEntryText(QStringLiteral("充值VIP")),
+m_accountTitle(QStringLiteral("PDF阅读器 · 账号")),
+m_rechargeTitle(QStringLiteral("PDF阅读器 · 专属VIP")),
+m_accountInvalidText(QStringLiteral("非法账户（未通过验证）")),
+m_accountNormalText(QStringLiteral("合法账户 · 普通用户 VIP0")),
+m_accountVipFormat(QStringLiteral("合法账户 · VIP%u")),
+m_accountIdentityFormat(QStringLiteral("%s\n%s")),
+m_accountUntilFormat(QStringLiteral("VIP到期时间：%s")),
+m_accountRemainingFormat(QStringLiteral("剩余：%llu分%02llu秒（仅PDF阅读器）")),
+m_accountLoginHint(QStringLiteral("Account账户名")),
+m_accountPasswordHint(QStringLiteral("密码（8至128字节）")),
+m_accountLoginText(QStringLiteral("登录")),
+m_accountRegisterText(QStringLiteral("注册并登录")),
+m_accountLogoutText(QStringLiteral("退出账号")),
+m_accountRefreshText(QStringLiteral("刷新状态")),
+m_accountPendingText(QStringLiteral("正在处理，请稍候…")),
+m_accountOfflineText(QStringLiteral("账号服务未连接，本地PDF功能仍可使用。")),
+m_accountDoneText(QStringLiteral("操作成功")),
+m_demoQrText(QStringLiteral("演示二维码，不支持付款")),
+m_answerPrompt(QStringLiteral("答对一道题，赠送3分钟PDF阅读器VIP；有效高等级保持不变")),
+m_answerHint(QStringLiteral("输入计算结果")),
+m_answerSubmitText(QStringLiteral("提交答案")),
+m_newQuestionText(QStringLiteral("获取题目")),
+m_questionLoadingText(QStringLiteral("请获取服务端题目")),
+m_questionExpiredText(QStringLiteral("题目已过期，请重新获取")),
+m_questionExhaustedText(QStringLiteral("答题次数已用尽，请重新获取题目")),
+m_questionGrantedText(QStringLiteral("本订单已发放VIP，请刷新查看权益。")),
+m_rechargeNeedsLoginText(QStringLiteral("请先登录合法账户，再领取此项目的VIP。")),
+m_minimizeText(QStringLiteral("—")),
+m_maximizeText(QStringLiteral("□")),
+m_closeWindowText(QStringLiteral("×")),
+m_accountResultTexts(QStringList() << QStringLiteral("操作成功") << QStringLiteral("输入格式不正确")
+    << QStringLiteral("账户验证未通过，请检查凭据或重新登录") << QStringLiteral("账户已存在或操作冲突")
+    << QStringLiteral("会话或题目已过期") << QStringLiteral("账号服务暂不可用，请稍后重试")
+    << QStringLiteral("正在处理或请求过于频繁") << QStringLiteral("答案不正确，请重试")
+    << QStringLiteral("答题次数已用尽，请重新获取题目") << QStringLiteral("未找到对应账户或订单")
+    << QStringLiteral("此渠道尚未开放") << QStringLiteral("当前项目没有有效VIP")
+    << QStringLiteral("服务端保存失败，请查询订单结果") << QStringLiteral("服务端时间异常，暂不能确认权益")
+    << QStringLiteral("操作已取消")),
 m_titleCloseIconSize(24),
 m_titleCloseStroke(1.2),
 m_titleCloseActiveText(QColor(35,61,88)),
@@ -36,6 +93,10 @@ m_emptyPlusColor(QColor(55,65,81)),
 m_pageBorderWidth(1),
 m_zoomComparisonTolerance(0.001),
 m_maxPendingRenders(16),
+m_maxPageDisplayPixels(16384),
+m_resultPollMs(50),
+m_taskRetryDelayMs(1),
+m_thumbnailResizeDelayMs(40),
 m_dialogType(10731),
 m_core(),
 m_log(),
@@ -154,7 +215,7 @@ m_insertBeforeText(QStringLiteral("在此页之前插入")),
 m_insertAfterText(QStringLiteral("在此页之后插入")),
 m_reorderFailedText(QStringLiteral("调整页面顺序失败")),
 m_aboutTitle(QStringLiteral("PDF阅读器")),
-m_aboutVersionText(QStringLiteral("1.0版本")),
+m_aboutVersionText(QStringLiteral("1.1版本")),
 m_aboutText(QStringLiteral("1. 页面缩略图：打开 PDF 后在左侧查看页面缩略图。\n2. 页面查看：右侧显示正文，支持缩放和滚动。\n3. 保存与导出：支持保存、另存为、范围导出和逐页导出。\n4. 页面调整：可插入 PDF，并拖动缩略图调整页面顺序。")),
 m_documentTitlePrefix(QStringLiteral("PDF阅读器 - ")),
 m_openedFormat(QStringLiteral("已打开：%s，共 %d 页")),
@@ -165,7 +226,7 @@ m_pageStatusFormat(QStringLiteral("第 %d / %d 页"))
 
 void Config::init()
 {
-    pdfReaderCoreDefaultConfig(&m_core);
+    pdfReaderCoreDefaultConfigV2(&m_core);
     m_log.m_maxFileBytes = 20LL * 1024 * 1024;
     m_log.m_maxFileCount = 8;
     m_log.m_checkFileSizeInterval = 1;
@@ -175,8 +236,14 @@ void Config::init()
 
 void Config::validate() const
 {
+    if (m_mainTitleHeight <= 0 || m_titleActionWidth <= 0 || m_captionButtonWidth <= 0 || m_mainFrameWidth < 0 ||
+        m_accountDialogSize.isEmpty() || m_rechargeDialogSize.isEmpty() || m_demoQrSize < 60 || m_demoQrSize > 1024 || m_accountUiRefreshMs <= 0)
+        throw std::invalid_argument("invalid PdfReader account UI configuration");
     if (m_aboutIconSize <= 0 || m_titleCloseIconSize <= 0 || !std::isfinite(m_aboutIconStroke) || m_aboutIconStroke <= 0 ||
-        !std::isfinite(m_titleCloseStroke) || m_titleCloseStroke <= 0 || m_maxPendingRenders <= 0)
+        !std::isfinite(m_titleCloseStroke) || m_titleCloseStroke <= 0 || m_maxPendingRenders <= 0 || m_maxPendingRenders > 128 ||
+        m_resultPollMs < 10 || m_resultPollMs > 1000 || m_taskRetryDelayMs <= 0 || m_taskRetryDelayMs > 100 ||
+        m_thumbnailResizeDelayMs < 0 || m_thumbnailResizeDelayMs > 200 || m_maxPageDisplayPixels < 1 ||
+        m_maxPageDisplayPixels > 65536)
     {
         throw std::invalid_argument("invalid PdfReader task configuration");
     }

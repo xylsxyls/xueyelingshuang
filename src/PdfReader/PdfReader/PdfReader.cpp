@@ -1,8 +1,13 @@
 ﻿#include "PdfReader.h"
+#include "LogManager/LogManagerAPI.h"
 #include "PdfReaderSession.h"
 #include "PdfReaderIconHelper.h"
 #include "PdfReaderFileHelper.h"
 #include "PdfReaderDialogHelper.h"
+#include "PdfReaderAccountBridge.h"
+#include "PdfReaderAccountDialogParam.h"
+#include "PdfReaderTitleBar.h"
+#include "PdfReaderWindowFrameHelper.h"
 #include "QtControls/Widget.h"
 #include "QtControls/Menu.h"
 
@@ -28,19 +33,25 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include <QPointer>
+#include <QSignalBlocker>
+#include <QScopedValueRollback>
 
-PdfReader::PdfReader(QWidget* parent)
+PdfReader::PdfReader(QWidget* parent, PdfReaderAccountBridge* account)
     : MainWindow(parent)
+    , m_account(account)
     , m_core(nullptr)
     , m_closeRequested(false)
     , m_closeReady(false)
     , m_lastOperationSucceeded(false)
     , m_viewGeneration(1)
+    , m_styledPage(-1)
     , m_thumbnails(nullptr)
     , m_pageScroll(nullptr)
     , m_pageContainer(nullptr)
     , m_pageLayout(nullptr)
     , m_emptyState(nullptr)
+    , m_resultPoll(nullptr)
+    , m_thumbnailResizeTimer(nullptr)
     , m_toolbar(nullptr)
     , m_openAction(nullptr)
     , m_saveAction(nullptr)
@@ -58,6 +69,13 @@ PdfReader::PdfReader(QWidget* parent)
 {
     g_config.validate();
     m_core.reset(new PdfReaderSession(this));
+    m_resultPoll = new QTimer(this);
+    m_resultPoll->setInterval(g_config.m_resultPollMs);
+    connect(m_resultPoll, &QTimer::timeout, this, [this]() { processCoreResults(); });
+    m_thumbnailResizeTimer = new QTimer(this);
+    m_thumbnailResizeTimer->setSingleShot(true);
+    m_thumbnailResizeTimer->setInterval(g_config.m_thumbnailResizeDelayMs);
+    connect(m_thumbnailResizeTimer, SIGNAL(timeout()), this, SLOT(refreshThumbnails()));
     buildUi();
     updateActions();
 }
@@ -72,6 +90,10 @@ void PdfReader::buildUi()
     setWindowTitle(g_config.m_applicationTitle);
     resize(g_config.m_windowSize);
     setMinimumSize(g_config.m_minimumWindowSize);
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+    setContentsMargins(g_config.m_mainFrameWidth, g_config.m_mainFrameWidth, g_config.m_mainFrameWidth, g_config.m_mainFrameWidth);
+    setMenuWidget(new PdfReaderTitleBar(this, m_account, [this]() { showAccountDialog(false); }, [this]() { showAccountDialog(true); }));
+    new PdfReaderWindowFrameHelper(this);
     setStyleSheet(g_config.m_windowStyle + QStringLiteral("QLabel#pageLabel{") + QString::fromStdWString(CStringManager::Format(g_config.m_normalPageStyle.toStdWString().c_str(), g_config.m_pageBorderWidth)) +
         QStringLiteral("}QLabel#pageLabel[selectedPage=\"true\"]{") + QString::fromStdWString(CStringManager::Format(g_config.m_selectedPageStyle.toStdWString().c_str(), g_config.m_pageBorderWidth)) + QStringLiteral("}"));
 
@@ -149,6 +171,19 @@ bool PdfReader::askForPassword(QString* password)
     return true;
 }
 
+void PdfReader::showAccountDialog(bool recharge, bool closeAfterLogin)
+{
+    if (!m_account) return;
+    QPointer<PdfReader> owner(this);
+    if (recharge && !m_account->snapshot().m_authenticated)
+    {
+        showAccountDialog(false, true);
+        if (owner.isNull() || !m_account->snapshot().m_authenticated) return;
+    }
+    PdfReaderAccountDialogParam param(m_account, recharge, closeAfterLogin);
+    PdfReaderDialogHelper::run(this, param);
+}
+
 bool PdfReader::openWithPassword(const PdfReaderRequest& request)
 {
     return submitOperation(request, [this](const PdfReaderResult& result) {
@@ -217,7 +252,8 @@ void PdfReader::chooseAndOpen()
 
 void PdfReader::refreshDocument()
 {
-    refreshThumbnails();
+    m_thumbnailResizeTimer->stop();
+    layoutThumbnails(true);
     refreshPages();
     setWindowDocumentTitle();
     updateActions();
@@ -225,18 +261,35 @@ void PdfReader::refreshDocument()
 
 void PdfReader::refreshThumbnails()
 {
+    layoutThumbnails(false);
+}
+
+void PdfReader::layoutThumbnails(bool rebuild)
+{
+    // 重排期间滚动条会同步发信号，不能对尚未完整的条目/正文布局投递预览。
+    const QScopedValueRollback<bool> refreshState(m_pageRefreshInProgress, true);
     m_thumbnails->cancelDrag();
-    ++m_viewGeneration;
-    m_failedImages.clear();
-    m_core->invalidateRenders();
-    const int selected = qBound(0, selectedPage(), m_core->pageCount() - 1);
+    rebuild = rebuild || m_thumbnails->count() != m_core->pageCount();
+    if (rebuild)
+    {
+        m_thumbnailImages.clear();
+        ++m_viewGeneration;
+        m_failedImages.clear();
+        m_core->invalidateRenders();
+    }
+    const int selected = m_core->pageCount() > 0 ? qBound(0, selectedPage(), m_core->pageCount() - 1) : -1;
     const int scroll = m_thumbnails->verticalScrollBar()->value();
+    const QSignalBlocker thumbnailSignals(m_thumbnails);
     m_thumbnails->blockSignals(true);
-    m_thumbnails->clear();
+    if (rebuild)
+    {
+        m_thumbnails->clear();
+    }
     // 放大只扩大条目的灰色可点击背景，PDF 页图保持基准尺寸；缩小时仍保留旧版缩小能力。
     const double pageScale = qMin(1.0, m_thumbnailZoom);
     const int width = qMax(g_config.m_thumbnailMinWidth, qMin(qRound(g_config.m_thumbnailWidth * pageScale), m_thumbnails->viewport()->width() - g_config.m_thumbnailSidePadding));
     int maxHeight = 1;
+    bool sizeChanged = false;
     for (int i = 0; i < m_core->pageCount(); ++i)
     {
         PdfReaderCoreCPageInfo info;
@@ -245,16 +298,40 @@ void PdfReader::refreshThumbnails()
             info.width = g_config.m_fallbackPageWidth;
             info.height = g_config.m_fallbackPageHeight;
         }
-        const int height = qMax(1, qRound(width * info.height / info.width));
+        const int height = qRound(qBound(1.0, width * info.height / info.width, static_cast<double>(g_config.m_maxPageDisplayPixels)));
         const int itemHeight = m_thumbnailZoom > 1.0 ?
             qRound((height + g_config.m_thumbnailRowPadding) * m_thumbnailZoom) : height + g_config.m_thumbnailRowPadding;
-        QListWidgetItem* item = new QListWidgetItem(QString::number(i + 1), m_thumbnails);
-        item->setTextAlignment(Qt::AlignHCenter);
-        item->setData(Qt::UserRole, i);
+        QListWidgetItem* item = rebuild ? new QListWidgetItem(QString::number(i + 1), m_thumbnails) : m_thumbnails->item(i);
+        if (rebuild)
+        {
+            item->setTextAlignment(Qt::AlignHCenter);
+            item->setData(Qt::UserRole, i);
+        }
+        else if (item->data(Qt::UserRole + 1).toSize() != QSize(width, height))
+        {
+            item->setIcon(QIcon());
+            m_thumbnailImages.remove(i);
+            sizeChanged = true;
+        }
         item->setData(Qt::UserRole + 1, QSize(width, height));
         item->setData(Qt::UserRole + 2, itemHeight);
         item->setSizeHint(QSize(qMax(g_config.m_thumbnailItemMinWidth, m_thumbnails->viewport()->width() - g_config.m_thumbnailItemSideInset), itemHeight));
         maxHeight = qMax(maxHeight, height);
+    }
+    if (sizeChanged)
+    {
+        const QString prefix = QString::number(m_viewGeneration) + QStringLiteral(":1:");
+        for (auto item = m_failedImages.begin(); item != m_failedImages.end();)
+        {
+            if (item->startsWith(prefix))
+            {
+                item = m_failedImages.erase(item);
+            }
+            else
+            {
+                ++item;
+            }
+        }
     }
     m_thumbnails->setIconSize(QSize(width, maxHeight));
     m_thumbnails->setCurrentRow(selected, QItemSelectionModel::ClearAndSelect);
@@ -266,26 +343,34 @@ void PdfReader::refreshThumbnails()
 
 void PdfReader::refreshPages()
 {
+    m_bodyImages.clear();
     ++m_viewGeneration;
     m_failedImages.clear();
     m_core->invalidateRenders();
-    m_pageRefreshInProgress = true;
+    const QScopedValueRollback<bool> refreshState(m_pageRefreshInProgress, true);
     const int scrollY = m_pageScroll->verticalScrollBar()->value();
     const int scrollX = m_pageScroll->horizontalScrollBar()->value();
+    const QSignalBlocker scrollSignals(m_pageScroll);
     m_pageScroll->blockSignals(true);
-    while (m_pageLayout->count() > 0)
+    const bool reuse = m_emptyState == nullptr && m_core->isOpen() &&
+        m_pageLayout->count() == m_core->pageCount() + 1;
+    if (!reuse)
     {
-        QLayoutItem* item = m_pageLayout->takeAt(0);
-        delete item->widget();
-        delete item;
+        while (m_pageLayout->count() > 0)
+        {
+            QLayoutItem* item = m_pageLayout->takeAt(0);
+            delete item->widget();
+            delete item;
+        }
+        m_emptyState = nullptr;
+        if (!m_core->isOpen())
+        {
+            m_emptyState = new PdfReaderEmptyState(m_pageContainer);
+            connect(m_emptyState, SIGNAL(clicked()), this, SLOT(chooseAndOpen()));
+            m_pageLayout->addWidget(m_emptyState, 1);
+        }
     }
-    m_emptyState = nullptr;
-    if (!m_core->isOpen())
-    {
-        m_emptyState = new PdfReaderEmptyState(m_pageContainer);
-        connect(m_emptyState, SIGNAL(clicked()), this, SLOT(chooseAndOpen()));
-        m_pageLayout->addWidget(m_emptyState, 1);
-    }
+    m_styledPage = -1;
     for (int i = 0; i < m_core->pageCount(); ++i)
     {
         PdfReaderCoreCPageInfo info;
@@ -294,15 +379,31 @@ void PdfReader::refreshPages()
             info.width = g_config.m_fallbackPageWidth;
             info.height = g_config.m_fallbackPageHeight;
         }
-        Label* page = new Label(m_pageContainer);
-        page->setObjectName(QStringLiteral("pageLabel"));
-        page->setProperty("pageIndex", i);
-        page->setFixedSize(qMax(1, qRound(info.width * m_zoom)) + g_config.m_pageBorderWidth * 2, qMax(1, qRound(info.height * m_zoom)) + g_config.m_pageBorderWidth * 2);
-        page->setAlignment(Qt::AlignCenter);
-        page->installEventFilter(this);
-        m_pageLayout->addWidget(page, 0, Qt::AlignHCenter);
+        Label* page = reuse ? static_cast<Label*>(m_pageLayout->itemAt(i)->widget()) : new Label(m_pageContainer);
+        if (!reuse)
+        {
+            page->setObjectName(QStringLiteral("pageLabel"));
+            page->setProperty("pageIndex", i);
+            page->setAlignment(Qt::AlignCenter);
+            page->installEventFilter(this);
+            m_pageLayout->addWidget(page, 0, Qt::AlignHCenter);
+        }
+        page->clear();
+        if (page->property("selectedPage").toBool())
+        {
+            page->setProperty("selectedPage", false);
+            page->style()->unpolish(page);
+            page->style()->polish(page);
+        }
+        else
+        {
+            page->setProperty("selectedPage", false);
+        }
+        const double scale = qMin(m_zoom, g_config.m_maxPageDisplayPixels / qMax(info.width, info.height));
+        page->setFixedSize(qMax(1, qRound(info.width * scale)) + g_config.m_pageBorderWidth * 2,
+            qMax(1, qRound(info.height * scale)) + g_config.m_pageBorderWidth * 2);
     }
-    if (m_core->isOpen())
+    if (!reuse && m_core->isOpen())
     {
         m_pageLayout->addStretch(1);
     }
@@ -316,47 +417,99 @@ void PdfReader::refreshPages()
     QTimer::singleShot(0, this, SLOT(renderVisiblePages()));
 }
 
+int PdfReader::firstVisiblePage(bool thumbnail) const
+{
+    int first = 0, last = m_core->pageCount();
+    while (first < last)
+    {
+        const int middle = first + (last - first) / 2;
+        QRect rect;
+        if (thumbnail)
+        {
+            QListWidgetItem* item = m_thumbnails->item(middle);
+            if (!item) { return m_core->pageCount(); }
+            rect = m_thumbnails->visualItemRect(item);
+        }
+        else
+        {
+            QLayoutItem* item = m_pageLayout->itemAt(middle);
+            QWidget* page = item ? item->widget() : nullptr;
+            if (!page) { return m_core->pageCount(); }
+            rect = QRect(page->mapTo(m_pageScroll->viewport(), QPoint()), page->size());
+        }
+        if (rect.bottom() < 0) { first = middle + 1; }
+        else { last = middle; }
+    }
+    return first;
+}
+
 void PdfReader::renderVisiblePages()
 {
-    if (m_closeRequested || m_core->busy() || m_pageRefreshInProgress)
+    if (m_closeRequested || m_core->busy() || m_pageRefreshInProgress) { return; }
+    const QRect viewport(QPoint(), m_pageScroll->viewport()->size());
+    for (auto pending = m_renderRequests.begin(); pending != m_renderRequests.end(); ++pending)
     {
-        return;
+        const PdfReaderRequest& request = pending.value();
+        bool visible = false;
+        if (request.m_thumbnail)
+        {
+            QListWidgetItem* item = m_thumbnails->item(request.m_index);
+            visible = item && item->data(Qt::UserRole + 1).toSize() == request.m_size &&
+                m_thumbnails->visualItemRect(item).intersects(m_thumbnails->viewport()->rect());
+        }
+        else
+        {
+            QLayoutItem* item = m_pageLayout->itemAt(request.m_index);
+            QWidget* page = item ? item->widget() : nullptr;
+            visible = page && QRect(page->mapTo(m_pageScroll->viewport(), QPoint()), page->size()).intersects(viewport);
+        }
+        if (!visible && request.m_cancelled)
+        {
+            request.m_cancelled->store(true);
+        }
     }
-    const QRect viewport(QPoint(0, 0), m_pageScroll->viewport()->size());
-    for (int32_t index = 0; index < m_core->pageCount(); ++index)
+    for (auto item = m_bodyImages.begin(); item != m_bodyImages.end();)
+    {
+        QLayoutItem* layout = m_pageLayout->itemAt(*item);
+        Label* page = layout ? dynamic_cast<Label*>(layout->widget()) : nullptr;
+        if (!page || !QRect(page->mapTo(m_pageScroll->viewport(), QPoint()), page->size()).intersects(viewport))
+        {
+            if (page) { page->clear(); }
+            item = m_bodyImages.erase(item);
+        }
+        else { ++item; }
+    }
+    for (auto item = m_thumbnailImages.begin(); item != m_thumbnailImages.end();)
+    {
+        QListWidgetItem* page = m_thumbnails->item(*item);
+        if (!page || !m_thumbnails->visualItemRect(page).intersects(m_thumbnails->viewport()->rect()))
+        {
+            if (page) { page->setIcon(QIcon()); }
+            item = m_thumbnailImages.erase(item);
+        }
+        else { ++item; }
+    }
+    for (int index = firstVisiblePage(false); index < m_core->pageCount(); ++index)
     {
         QLayoutItem* item = m_pageLayout->itemAt(index);
         Label* page = item ? dynamic_cast<Label*>(item->widget()) : nullptr;
-        if (page)
+        if (!page) { break; }
+        const QRect rect(page->mapTo(m_pageScroll->viewport(), QPoint()), page->size());
+        if (rect.top() > viewport.bottom()) { break; }
+        if (rect.intersects(viewport) && !page->pixmap())
         {
-            const QRect rect(page->mapTo(m_pageScroll->viewport(), QPoint(0, 0)), page->size());
-            if (rect.intersects(viewport))
-            {
-                if (!page->pixmap())
-                {
-                    requestImage(index, page->size() - QSize(g_config.m_pageBorderWidth * 2, g_config.m_pageBorderWidth * 2), false);
-                }
-            }
-            else if (page->pixmap())
-            {
-                page->clear();
-            }
+            requestImage(index, page->size() - QSize(g_config.m_pageBorderWidth * 2, g_config.m_pageBorderWidth * 2), false);
         }
-        QListWidgetItem* thumb = m_thumbnails->item(index);
-        if (!thumb)
+    }
+    for (int index = firstVisiblePage(true); index < m_core->pageCount(); ++index)
+    {
+        QListWidgetItem* item = m_thumbnails->item(index);
+        if (!item) { break; }
+        const QRect rect = m_thumbnails->visualItemRect(item);
+        if (rect.top() > m_thumbnails->viewport()->height() - 1) { break; }
+        if (rect.intersects(m_thumbnails->viewport()->rect()) && item->icon().isNull())
         {
-            continue;
-        }
-        if (m_thumbnails->visualItemRect(thumb).intersects(m_thumbnails->viewport()->rect()))
-        {
-            if (thumb->icon().isNull())
-            {
-                requestImage(index, thumb->data(Qt::UserRole + 1).toSize(), true);
-            }
-        }
-        else if (!thumb->icon().isNull())
-        {
-            thumb->setIcon(QIcon());
+            requestImage(index, item->data(Qt::UserRole + 1).toSize(), true);
         }
     }
 }
@@ -395,6 +548,7 @@ bool PdfReader::submitOperation(const PdfReaderRequest& request,
     });
     if (id)
     {
+        m_resultPoll->start();
         updateActions();
     }
     return id != 0;
@@ -533,17 +687,22 @@ void PdfReader::updateSelectionState(bool ensureVisible)
     {
         statusBar()->showMessage(QString::fromStdWString(CStringManager::Format(g_config.m_pageStatusFormat.toStdWString().c_str(), selected + 1, m_core->pageCount())));
     }
-    for (int i = 0; i < m_core->pageCount(); ++i)
+    const int changed[] = {m_styledPage, selected};
+    for (int index = 0; index < 2; ++index)
     {
-        QLayoutItem* item = m_pageLayout->itemAt(i);
+        const int page = changed[index];
+        if (page < 0 || page >= m_core->pageCount() ||
+            (index == 1 && page == m_styledPage)) { continue; }
+        QLayoutItem* item = m_pageLayout->itemAt(page);
         if (item && item->widget())
         {
-            item->widget()->setProperty("selectedPage", i == selected);
+            item->widget()->setProperty("selectedPage", page == selected);
             item->widget()->style()->unpolish(item->widget());
             item->widget()->style()->polish(item->widget());
             item->widget()->update();
         }
     }
+    m_styledPage = selected;
     if (ensureVisible && selected >= 0 && selected < m_pageLayout->count())
     {
         QLayoutItem* selectedItem = m_pageLayout->itemAt(selected);
@@ -579,7 +738,7 @@ void PdfReader::syncSelectionFromPageScroll()
     int visiblePage = -1;
     int mostVisibleHeight = 0;
     const int currentPage = selectedPage();
-    for (int i = 0; i < m_core->pageCount(); ++i)
+    for (int i = firstVisiblePage(false); i < m_core->pageCount(); ++i)
     {
         QLayoutItem* item = m_pageLayout->itemAt(i);
         QWidget* page = item ? item->widget() : nullptr;
@@ -588,6 +747,7 @@ void PdfReader::syncSelectionFromPageScroll()
             continue;
         }
         const QRect pageRect(page->mapTo(m_pageScroll->viewport(), QPoint(0, 0)), page->size());
+        if (pageRect.top() > viewport.bottom()) { break; }
         const QRect visibleRect = pageRect.intersected(viewport);
         if (visibleRect.isEmpty())
         {
@@ -707,7 +867,7 @@ void PdfReader::closeEvent(QCloseEvent* event)
     if (!m_closeRequested)
     {
         m_closeRequested = true;
-        m_core->close([this](const PdfReaderResult& result) {
+        const bool accepted = m_core->close([this](const PdfReaderResult& result) {
             if (result.m_success)
             {
                 m_closeReady = true;
@@ -720,6 +880,12 @@ void PdfReader::closeEvent(QCloseEvent* event)
                 statusBar()->showMessage(result.m_error, g_config.m_statusMessageMs);
             }
         });
+        if (accepted) { m_resultPoll->start(); }
+        if (!accepted)
+        {
+            m_closeRequested = false;
+            statusBar()->showMessage(g_config.m_bridgeInternalError, g_config.m_statusMessageMs);
+        }
         updateActions();
     }
 }
@@ -731,9 +897,12 @@ bool PdfReader::eventFilter(QObject* watched, QEvent* event)
     {
         if (thumbnail)
         {
-            QTimer::singleShot(0, this, SLOT(refreshThumbnails()));
+            m_thumbnailResizeTimer->start();
         }
-        QTimer::singleShot(0, this, SLOT(renderVisiblePages()));
+        else if (watched == m_pageScroll->viewport())
+        {
+            QTimer::singleShot(0, this, SLOT(renderVisiblePages()));
+        }
     }
     if (event->type() == QEvent::MouseButtonPress && watched->property("pageIndex").isValid())
     {
@@ -777,6 +946,7 @@ void PdfReader::processCoreResults()
     m_core->processResults();
     if (guard)
     {
+        if (m_core->idle()) { m_resultPoll->stop(); }
         renderVisiblePages();
     }
 }
@@ -822,59 +992,82 @@ void PdfReader::exportDocument(const PdfReaderRequest& request, const QString& s
 
 void PdfReader::requestImage(int32_t index, const QSize& size, bool thumbnail)
 {
-    const uint64_t generation = m_viewGeneration;
-    const QString key = QString::number(generation) + ":" + QString::number(thumbnail) + ":" +
-        QString::number(index) + ":" + QString::number(size.width()) + ":" + QString::number(size.height());
-    if (m_pendingImages.contains(key) || m_failedImages.contains(key))
+    if (!m_core->canRender(size))
     {
         return;
     }
-    PdfReaderRequest request;
-    request.m_operation = PdfReaderRender;
-    request.m_index = index;
-    request.m_size = size;
-    const uint64_t id = m_core->submit(request, [this, generation, key, thumbnail](const PdfReaderResult& result) {
-        m_pendingImages.remove(key);
-        if (result.m_cancelled || generation != m_viewGeneration)
-        {
-            return;
-        }
-        if (!result.m_success)
-        {
-            m_failedImages.insert(key);
-        }
-        const int index = result.m_request.m_index;
-        if (thumbnail)
-        {
-            QListWidgetItem* item = m_thumbnails->item(index);
-            if (item && result.m_success && m_thumbnails->visualItemRect(item).intersects(m_thumbnails->viewport()->rect()))
+    const uint64_t generation = m_viewGeneration;
+    const QString key = QString::number(generation) + ":" + QString::number(thumbnail) + ":" +
+        QString::number(index) + ":" + QString::number(size.width()) + ":" + QString::number(size.height());
+    if (m_renderRequests.contains(key) || m_failedImages.contains(key))
+    {
+        return;
+    }
+    try
+    {
+        PdfReaderRequest request;
+        request.m_operation = PdfReaderRender;
+        request.m_index = index;
+        request.m_size = size;
+        request.m_thumbnail = thumbnail;
+        request.m_cancelled.reset(new std::atomic<bool>(false));
+        // 在提交前准备GUI关联；不能先接纳任务再因关联表分配失败丢掉取消/去重状态。
+        m_renderRequests.insert(key, request);
+        const uint64_t id = m_core->submit(request, [this, generation, key, thumbnail](const PdfReaderResult& result) {
+            m_renderRequests.remove(key);
+            if (result.m_cancelled || generation != m_viewGeneration)
             {
-                const QPixmap pixmap = QPixmap::fromImage(result.m_image);
-                QIcon icon(pixmap);
-                icon.addPixmap(pixmap, QIcon::Selected);
-                icon.addPixmap(pixmap, QIcon::Active);
-                item->setIcon(icon);
+                return;
             }
+            if (!result.m_success)
+            {
+                m_failedImages.insert(key);
+            }
+            const int index = result.m_request.m_index;
+            if (thumbnail)
+            {
+                QListWidgetItem* item = m_thumbnails->item(index);
+                if (item && result.m_success && item->data(Qt::UserRole + 1).toSize() == result.m_request.m_size &&
+                    m_thumbnails->visualItemRect(item).intersects(m_thumbnails->viewport()->rect()))
+                {
+                    const QPixmap pixmap = QPixmap::fromImage(result.m_image);
+                    QIcon icon(pixmap);
+                    icon.addPixmap(pixmap, QIcon::Selected);
+                    icon.addPixmap(pixmap, QIcon::Active);
+                    item->setIcon(icon);
+                    m_thumbnailImages.insert(index);
+                }
+            }
+            else
+            {
+                QLayoutItem* item = m_pageLayout->itemAt(index);
+                Label* page = item ? dynamic_cast<Label*>(item->widget()) : nullptr;
+                if (page && QRect(page->mapTo(m_pageScroll->viewport(), QPoint(0, 0)), page->size()).intersects(m_pageScroll->viewport()->rect()))
+                {
+                    if (result.m_success)
+                    {
+                        page->setPixmap(QPixmap::fromImage(result.m_image));
+                        m_bodyImages.insert(index);
+                    }
+                    else
+                    {
+                        page->setText(result.m_error);
+                    }
+                }
+            }
+        });
+        if (id)
+        {
+            m_resultPoll->start();
         }
         else
         {
-            QLayoutItem* item = m_pageLayout->itemAt(index);
-            Label* page = item ? dynamic_cast<Label*>(item->widget()) : nullptr;
-            if (page && QRect(page->mapTo(m_pageScroll->viewport(), QPoint(0, 0)), page->size()).intersects(m_pageScroll->viewport()->rect()))
-            {
-                if (result.m_success)
-                {
-                    page->setPixmap(QPixmap::fromImage(result.m_image));
-                }
-                else
-                {
-                    page->setText(result.m_error);
-                }
-            }
+            m_renderRequests.remove(key);
         }
-    });
-    if (id)
+    }
+    catch (...)
     {
-        m_pendingImages.insert(key);
+        m_renderRequests.remove(key);
+        LOGERROR("PdfReader render request allocation failed");
     }
 }

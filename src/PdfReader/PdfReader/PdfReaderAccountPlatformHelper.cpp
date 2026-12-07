@@ -1,0 +1,84 @@
+﻿#include "PdfReaderAccountPlatformHelper.h"
+#include "CSystem/CSystemAPI.h"
+#include <QSettings>
+#include <QUuid>
+#include <QByteArray>
+#include <cstring>
+#include <stdexcept>
+#include <climits>
+
+QString PdfReaderAccountPlatformHelper::startup(const QStringList& arguments, bool& startAccount)
+{
+    bool online = true;
+    QString path;
+    bool pathsOnly = false;
+    int32_t gatewayPid = 0;
+    for (int index = 1; index < arguments.size(); ++index)
+    {
+        const QString argument = arguments[index];
+        if (!pathsOnly && argument == QStringLiteral("--"))
+        {
+            pathsOnly = true;
+            continue;
+        }
+        if (!pathsOnly && argument == QStringLiteral("--account-offline"))
+        {
+            online = false;
+            continue;
+        }
+        if (!pathsOnly && argument.startsWith(QStringLiteral("--account-gateway-pid=")))
+        {
+            bool ok = false;
+            const qlonglong pid = argument.mid(QStringLiteral("--account-gateway-pid=").size()).toLongLong(&ok);
+            if (!ok || pid <= 0 || pid > INT_MAX || gatewayPid != 0)
+            {
+                throw std::invalid_argument("invalid account gateway PID");
+            }
+            gatewayPid = static_cast<int32_t>(pid);
+            continue;
+        }
+        if ((!pathsOnly && argument.startsWith(QStringLiteral("--"))) || !path.isEmpty())
+        {
+            throw std::invalid_argument("unexpected PdfReader startup argument");
+        }
+        path = argument;
+    }
+    if (gatewayPid && !online)
+    {
+        throw std::invalid_argument("conflicting account startup options");
+    }
+    if (gatewayPid) { g_config.m_account.m_gatewayPid = gatewayPid; }
+    startAccount = online;
+    return path;
+}
+
+PdfReaderCoreAccountConfig PdfReaderAccountPlatformHelper::configuration()
+{
+    PdfReaderCoreAccountConfig config = g_config.m_account;
+    uint8_t combined = 0;
+    for (size_t index = 0; index < sizeof(config.m_device); ++index)
+    {
+        combined |= config.m_device[index];
+    }
+    if (combined != 0)
+    {
+        return config;
+    }
+    QSettings settings(g_config.m_accountSettingsOrganization, g_config.m_accountSettingsApplication);
+    QUuid id(settings.value(g_config.m_accountDeviceKey).toString());
+    if (id.isNull())
+    {
+        id = QUuid(QString::fromStdString(CSystem::uuid()));
+        if (!id.isNull())
+        {
+            settings.setValue(g_config.m_accountDeviceKey, id.toString());
+            settings.sync();
+        }
+    }
+    const QByteArray bytes = id.toRfc4122();
+    if (!id.isNull() && bytes.size() == sizeof(config.m_device))
+    {
+        std::memcpy(config.m_device, bytes.constData(), sizeof(config.m_device));
+    }
+    return config;
+}

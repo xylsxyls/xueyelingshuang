@@ -1,9 +1,12 @@
 ﻿#include "PdfReaderTaskManager.h"
+#include "PdfReaderSessionState.h"
+#include "Config.h"
 #include "LogManager/LogManagerAPI.h"
-#include "Semaphore/SemaphoreAPI.h"
-#include <stdexcept>
+#include "CSystem/CSystemAPI.h"
+#include <algorithm>
 
-PdfReaderTaskManager::PdfReaderTaskManager() : m_nextSessionId(0), m_logic(0), m_worker(0)
+PdfReaderTaskManager::PdfReaderTaskManager() :
+m_nextSessionId(0), m_worker(0), m_cleanupPosted(false)
 {
 
 }
@@ -14,70 +17,80 @@ PdfReaderTaskManager& PdfReaderTaskManager::instance()
     return s_runtime;
 }
 
-void PdfReaderTaskManager::init()
+bool PdfReaderTaskManager::init()
 {
-    CTaskThreadManager& manager = CTaskThreadManager::Instance();
-    if (!m_logic)
+    CTaskThreadManager& manager = CTaskThreadManager::instance();
+    if (!m_cleanup)
     {
-        m_logic = manager.Init();
+        m_cleanup.reset(new PdfReaderTask([this](const std::atomic<bool>&) {
+            for (const auto& state : m_sessions)
+            {
+                state->closeCore();
+            }
+        }, [](const char* error) { LOGERROR("PdfReader final cleanup failed: %s", error); }));
+        m_cleanupPosted = false;
     }
     if (!m_worker)
     {
-        m_worker = manager.Init();
+        m_worker = manager.init();
+        m_workerThread = manager.getThreadInterface(m_worker);
     }
-    if (!m_logic || !m_worker)
-    {
-        throw std::runtime_error("PdfReader task thread creation failed");
-    }
-    LOGINFO("PdfReader threads logic=%u worker=%u", m_logic, m_worker);
+    return m_workerThread != nullptr;
 }
 
-void PdfReaderTaskManager::postLogic(const std::shared_ptr<CTask>& task)
+void PdfReaderTaskManager::retainSession(const std::shared_ptr<PdfReaderSessionState>& state)
 {
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_logic);
-    if (!thread)
-    {
-        throw std::runtime_error("PdfReader logic thread unavailable");
-    }
-    thread->PostTask(task, 1);
+    m_sessions.erase(std::remove_if(m_sessions.begin(), m_sessions.end(),
+        [](const std::shared_ptr<PdfReaderSessionState>& item) { return item->m_closed.load(); }), m_sessions.end());
+    m_sessions.push_back(state);
 }
 
-void PdfReaderTaskManager::postWork(const std::shared_ptr<CTask>& task)
+bool PdfReaderTaskManager::postWork(const std::shared_ptr<CTask>& task)
 {
-    std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(m_worker);
-    if (!thread)
-    {
-        throw std::runtime_error("PdfReader worker thread unavailable");
-    }
-    thread->PostTask(task, 1);
+    return m_workerThread && m_workerThread->tryPostTaskResult(task, 1, false, false).m_committed;
 }
 
 void PdfReaderTaskManager::finish()
 {
-    // This final application phase runs after every GUI producer has been destroyed.
-    // The fence drains dispatch before stopping the worker; completions may still
-    // enter the logic queue until that worker has exited. No GUI callback is needed.
-    CTaskThreadManager& manager = CTaskThreadManager::Instance();
-    if (m_logic)
+    // GUI生产者已销毁，预创建的清理任务排在全部PDF操作之后；拒绝时不进入排空。
+    if (m_workerThread && !m_cleanupPosted && !m_sessions.empty())
     {
-        std::shared_ptr<Semaphore> fence(new Semaphore());
-        postLogic(std::shared_ptr<CTask>(new PdfReaderTask(
-            [fence](const std::atomic<bool>&) { fence->signal(); },
-            [fence](const std::string&) { fence->signal(); })));
-        fence->wait();
+        for (;;)
+        {
+            const CTaskThreadResult posted = m_workerThread->postTaskResult(m_cleanup, 1);
+            if (posted.m_committed)
+            {
+                m_cleanupPosted = true;
+                break;
+            }
+            if (posted.m_status != CTaskThreadRetry && posted.m_status != CTaskThreadCapacity &&
+                posted.m_status != CTaskThreadNoMemory)
+            {
+                LOGERROR("PdfReader cleanup admission failed status=%d", posted.m_status);
+                return;
+            }
+            CSystem::sleepPrecise(g_config.m_taskRetryDelayMs);
+        }
     }
-    if (m_worker)
+    while (m_worker != 0)
     {
-        LOGINFO("PdfReader final worker drain begin id=%u", m_worker);
-        manager.WaitForEnd(m_worker);
-        m_worker = 0;
+        const CTaskThreadResult result = CTaskThreadManager::instance().waitForEnd(m_worker);
+        if (result.m_status == CTaskThreadOk || result.m_status == CTaskThreadNotFound)
+        {
+            m_worker = 0;
+            break;
+        }
+        if (result.m_status != CTaskThreadRetry && result.m_status != CTaskThreadBusy &&
+            result.m_status != CTaskThreadNoMemory)
+        {
+            LOGERROR("PdfReader thread drain failed id=%u status=%d", m_worker, result.m_status);
+            return;
+        }
+        CSystem::sleepPrecise(g_config.m_taskRetryDelayMs);
     }
-    if (m_logic)
-    {
-        manager.WaitForEnd(m_logic);
-        m_logic = 0;
-    }
-    LOGINFO("PdfReader final thread drain complete");
+    m_sessions.clear();
+    m_workerThread.reset();
+    m_cleanup.reset();
 }
 
 uint64_t PdfReaderTaskManager::nextSessionId()

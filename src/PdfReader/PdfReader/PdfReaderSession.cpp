@@ -4,19 +4,28 @@
 #include <algorithm>
 #include <QPointer>
 
-PdfReaderSession::PdfReaderSession(QObject* receiver) : m_state(new PdfReaderSessionState(receiver)),
+PdfReaderSession::PdfReaderSession(QObject* receiver) : m_state(new PdfReaderSessionState), m_receiver(receiver),
 m_nextId(0), m_businessId(0), m_maxPending(g_config.m_maxPendingRenders),
 m_maxPendingPixels(g_config.m_core.maxRenderPixels), m_pendingPixels(0)
 {
-
+    PdfReaderTaskManager& manager = PdfReaderTaskManager::instance();
+    manager.retainSession(m_state);
+    const uint64_t id = m_state->m_sessionId;
+    m_notification = QObject::connect(&manager, &PdfReaderTaskManager::resultsReady, receiver,
+        [receiver, id](qulonglong ready) {
+            if (ready == id) { QMetaObject::invokeMethod(receiver, "processCoreResults", Qt::DirectConnection); }
+        }, Qt::QueuedConnection);
 }
 
 PdfReaderSession::~PdfReaderSession()
 {
+    QObject::disconnect(m_notification);
+    m_state->m_detached.store(true);
+    while (m_state->m_resultCount.load() != 0)
     {
-        std::lock_guard<std::mutex> lock(m_state->m_mutex);
-        m_state->m_receiver = nullptr;
-        m_state->m_results.clear();
+        m_state->m_results[m_state->m_resultHead].reset();
+        m_state->m_resultHead = (m_state->m_resultHead + 1) % m_state->m_results.size();
+        m_state->m_resultCount.fetch_sub(1);
     }
     close(std::function<void(const PdfReaderResult&)>());
 }
@@ -24,13 +33,8 @@ PdfReaderSession::~PdfReaderSession()
 uint64_t PdfReaderSession::submit(PdfReaderRequest request, const std::function<void(const PdfReaderResult&)>& completion)
 {
     const bool render = request.m_operation == PdfReaderRender;
-    // Oversized requests still reach Core for an explicit error, reserving at most
-    // the per-session budget; valid images never exceed this total pixel count.
-    const uint64_t pixels = render && request.m_size.width() > 0 && request.m_size.height() > 0 ?
-        (std::min)(static_cast<uint64_t>(request.m_size.width()) * request.m_size.height(), m_maxPendingPixels) : 0;
-    if (m_state->m_closing.load() || (!render && m_businessId) ||
-        (render && (m_businessId || m_pending.size() >= static_cast<size_t>(m_maxPending) ||
-            pixels > m_maxPendingPixels - m_pendingPixels)))
+    const uint64_t pixels = render ? renderPixels(request.m_size) : 0;
+    if (m_state->m_closing.load() || (!render && m_businessId) || (render && !canRender(request.m_size)))
     {
         return 0;
     }
@@ -40,62 +44,75 @@ uint64_t PdfReaderSession::submit(PdfReaderRequest request, const std::function<
     }
     request.m_id = ++m_nextId;
     request.m_epoch = m_state->m_epoch.load();
-    m_pending.insert(std::make_pair(request.m_id, completion));
-    if (render)
-    {
-        m_pixelReservations.insert(std::make_pair(request.m_id, pixels));
-        m_pendingPixels += pixels;
-    }
-    if (!render)
-    {
-        m_businessId = request.m_id;
-    }
-    const std::shared_ptr<PdfReaderSessionState> state = m_state;
+    bool reservedPixels = false;
     try
     {
-        PdfReaderTaskManager::instance().postLogic(std::shared_ptr<CTask>(new PdfReaderTask(
-            [state, request](const std::atomic<bool>&) { state->dispatch(request); },
-            [state, request](const std::string& error) {
-                std::shared_ptr<PdfReaderResult> result(new PdfReaderResult());
-                result->m_request = request;
-                state->fail(result, error);
-            })));
+        m_pending.insert(std::make_pair(request.m_id, completion));
+        if (render)
+        {
+            m_pixelReservations.insert(std::make_pair(request.m_id, pixels));
+            m_pendingPixels += pixels;
+            reservedPixels = true;
+        }
+        else
+        {
+            m_businessId = request.m_id;
+        }
+        if (m_state->dispatch(request))
+        {
+            return request.m_id;
+        }
     }
     catch (...)
     {
-        m_pending.erase(request.m_id);
-        if (render)
-        {
-            m_pendingPixels -= pixels;
-            m_pixelReservations.erase(request.m_id);
-        }
-        if (!render)
-        {
-            m_businessId = 0;
-        }
-        return 0;
+        // 还未接纳的分配/投递失败统一回滚，不留下永远等不到的完成回调。
     }
-    return request.m_id;
+    m_pending.erase(request.m_id);
+    if (reservedPixels)
+    {
+        m_pendingPixels -= pixels;
+        m_pixelReservations.erase(request.m_id);
+    }
+    if (!render)
+    {
+        m_businessId = 0;
+    }
+    return 0;
+}
+
+uint64_t PdfReaderSession::renderPixels(const QSize& size) const
+{
+    return size.width() > 0 && size.height() > 0 ?
+        (std::min)(static_cast<uint64_t>(size.width()) * size.height(), m_maxPendingPixels) : 0;
+}
+
+bool PdfReaderSession::canRender(const QSize& size) const
+{
+    return !m_state->m_closing.load() && m_businessId == 0 &&
+        m_pending.size() < static_cast<size_t>(m_maxPending) &&
+        renderPixels(size) <= m_maxPendingPixels - m_pendingPixels;
 }
 
 void PdfReaderSession::processResults()
 {
-    std::deque<std::shared_ptr<PdfReaderResult>> results;
-    QPointer<QObject> receiver;
+    const QPointer<QObject> receiver = m_receiver;
+    for (int32_t index = 0; index < m_maxPending + 2; ++index)
     {
-        std::lock_guard<std::mutex> lock(m_state->m_mutex);
-        receiver = m_state->m_receiver;
-        results.swap(m_state->m_results);
-    }
-    for (size_t index = 0; index < results.size(); ++index)
-    {
-        PdfReaderResult& result = *results[index];
+        std::shared_ptr<PdfReaderResult> received;
+        {
+            if (m_state->m_resultCount == 0) { break; }
+            received.swap(m_state->m_results[m_state->m_resultHead]);
+            m_state->m_resultHead = (m_state->m_resultHead + 1) % m_state->m_results.size();
+            --m_state->m_resultCount;
+        }
+        PdfReaderResult& result = *received;
         auto pending = m_pending.find(result.m_request.m_id);
         if (pending == m_pending.end())
         {
             continue;
         }
-        std::function<void(const PdfReaderResult&)> callback = pending->second;
+        std::function<void(const PdfReaderResult&)> callback;
+        callback.swap(pending->second);
         m_pending.erase(pending);
         auto reservation = m_pixelReservations.find(result.m_request.m_id);
         if (reservation != m_pixelReservations.end())
@@ -137,25 +154,31 @@ void PdfReaderSession::invalidateRenders()
     ++m_state->m_epoch;
 }
 
-void PdfReaderSession::close(const std::function<void(const PdfReaderResult&)>& completion)
+bool PdfReaderSession::close(const std::function<void(const PdfReaderResult&)>& completion)
 {
     if (m_state->m_closing.exchange(true))
     {
-        return;
+        return true;
     }
     invalidateRenders();
     PdfReaderRequest request;
     request.m_operation = PdfReaderClose;
     request.m_id = ++m_nextId;
-    m_pending.insert(std::make_pair(request.m_id, completion));
-    const std::shared_ptr<PdfReaderSessionState> state = m_state;
-    PdfReaderTaskManager::instance().postLogic(std::shared_ptr<CTask>(new PdfReaderTask(
-        [state, request](const std::atomic<bool>&) { state->dispatch(request); },
-        [state, request](const std::string& error) {
-            std::shared_ptr<PdfReaderResult> result(new PdfReaderResult());
-            result->m_request = request;
-            state->fail(result, error);
-        })));
+    try
+    {
+        m_pending.insert(std::make_pair(request.m_id, completion));
+        if (m_state->dispatch(request))
+        {
+            return true;
+        }
+    }
+    catch (...)
+    {
+        // 没有被执行者接纳，仍可再次发起关闭。
+    }
+    m_pending.erase(request.m_id);
+    m_state->m_closing.store(false);
+    return false;
 }
 
 bool PdfReaderSession::isOpen() const

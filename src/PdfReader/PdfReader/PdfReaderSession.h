@@ -2,6 +2,7 @@
 #include "PdfReaderSessionState.h"
 #include <functional>
 #include <map>
+#include <QPointer>
 
 /** GUI端会话门面：缓存元数据、关联回调，不在GUI调用Core
 */
@@ -24,6 +25,12 @@ public:
     */
     uint64_t submit(PdfReaderRequest request, const std::function<void(const PdfReaderResult&)>& completion);
 
+    /** GUI线程预检当前预览名额，submit仍执行同一最终检查
+    @param [in] size 目标像素尺寸，无效/超限尺寸仍可进入Core取得明确错误
+    @return 当前数量和像素预算允许提交时为true
+    */
+    bool canRender(const QSize& size) const;
+
     /** GUI槽调用，取出终态并更新缓存后执行回调
     */
     void processResults();
@@ -32,10 +39,10 @@ public:
     */
     void invalidateRenders();
 
-    /** 有序异步关闭；允许重复调用
+    /** 有序异步关闭；允许重复调用，首次未接纳返回false并恢复可重试状态
     @param [in] completion 关闭完成后GUI回调
     */
-    void close(const std::function<void(const PdfReaderResult&)>& completion);
+    bool close(const std::function<void(const PdfReaderResult&)>& completion);
 
     /** 返回文档快照是否有效
     @return 存在页面返回true
@@ -64,8 +71,16 @@ public:
     */
     bool idle() const;
 private:
+    /** 计算一次预览占用的名额，超限请求最多预留会话全部预算
+    @param [in] size 目标像素尺寸
+    @return 像素预留数
+    */
+    uint64_t renderPixels(const QSize& size) const;
+private:
     // 任务持强引用；接收者销毁后仍存活到最终关闭
     std::shared_ptr<PdfReaderSessionState> m_state;
+    QPointer<QObject> m_receiver;
+    QMetaObject::Connection m_notification;
     // 以下成员仅GUI访问
     uint64_t m_nextId;
     uint64_t m_businessId;

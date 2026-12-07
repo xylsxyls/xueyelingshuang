@@ -15,6 +15,12 @@ public:
     */
     explicit PdfReaderCoreBridge();
 
+    /** 在PDF执行者创建空候选桥接，仅复制原桥接已冻结的文案和显式配置，不复制句柄
+    @param [in] source 已有桥接的不可变文案
+    @param [in] config 会话的启动配置
+    */
+    PdfReaderCoreBridge(const PdfReaderCoreBridge& source, const PdfReaderCoreCConfigV2& config);
+
     /** 在唯一执行者释放Core句柄
     */
     ~PdfReaderCoreBridge();
@@ -27,7 +33,7 @@ public:
 
     /** 初始化时复制 Core 参数；之后修改调用方配置不影响现有实例
     */
-    bool init(const PdfReaderCoreCConfig& config, QString* errorText = nullptr);
+    bool init(const PdfReaderCoreCConfigV2& config, QString* errorText = nullptr);
 
     /** 释放Core内部PDF资源，可重复调用
     */
@@ -141,6 +147,9 @@ private:
     @return 当前状态或结果值；返回对象的所有权保持不变
     */
     QString takeError() const;
+
+    PdfReaderCoreBridge(const PdfReaderCoreBridge&) = delete;
+    PdfReaderCoreBridge& operator=(const PdfReaderCoreBridge&) = delete;
 
 private:
     // 构造时复制错误文案，工作线程不读取应用配置

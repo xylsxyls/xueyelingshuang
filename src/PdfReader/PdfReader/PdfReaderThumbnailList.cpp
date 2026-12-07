@@ -118,14 +118,14 @@ int PdfReaderThumbnailList::insertionRow() const
 {
     // 纵向移出视口时仍以可见边缘确定落点，继续自动滚动而不跳到隐藏的远页。
     const int pointerY = qBound(0, m_dragPoint.y(), qMax(0, viewport()->height() - 1));
-    for (int i = 0; i < count(); ++i)
+    int first = 0, last = count();
+    while (first < last)
     {
-        if (pointerY < visualItemRect(item(i)).center().y())
-        {
-            return i == m_sourceRow + 1 ? m_sourceRow : i;
-        }
+        const int middle = first + (last - first) / 2;
+        if (pointerY < visualItemRect(item(middle)).center().y()) { last = middle; }
+        else { first = middle + 1; }
     }
-    return count() == m_sourceRow + 1 ? m_sourceRow : count();
+    return first == m_sourceRow + 1 ? m_sourceRow : first;
 }
 
 void PdfReaderThumbnailList::cancelDrag()

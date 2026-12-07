@@ -178,7 +178,7 @@
   <ItemGroup>
     <ClInclude Include="PdfReaderTask.h" />
     <ClCompile Include="PdfReaderTask.cpp" />
-    <ClInclude Include="PdfReaderTaskManager.h" />
+    <CustomBuild Include="PdfReaderTaskManager.h" />
     <ClCompile Include="PdfReaderTaskManager.cpp" />
     <ClInclude Include="PdfReaderRequest.h" />
     <ClCompile Include="PdfReaderRequest.cpp" />
@@ -192,5 +192,25 @@
   <ItemGroup>
     <ClCompile Include="PdfReaderLogHelper.cpp" />
     <ClInclude Include="PdfReaderLogHelper.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderAccountBridge.cpp" />
+    <ClInclude Include="PdfReaderAccountBridge.h" />
+    <ClCompile Include="PdfReaderAccountDialogParam.cpp" />
+    <ClInclude Include="PdfReaderAccountDialogParam.h" />
+    <ClCompile Include="PdfReaderAccountPlatformHelper.cpp" />
+    <ClInclude Include="PdfReaderAccountPlatformHelper.h" />
+    <ClCompile Include="PdfReaderAccountUiHelper.cpp" />
+    <ClInclude Include="PdfReaderAccountUiHelper.h" />
+    <ClCompile Include="PdfReaderAccountView.cpp" />
+    <ClInclude Include="PdfReaderAccountView.h" />
+    <ClCompile Include="PdfReaderTitleBar.cpp" />
+    <ClInclude Include="PdfReaderTitleBar.h" />
+    <ClCompile Include="PdfReaderWindowFrameHelper.cpp" />
+    <ClInclude Include="PdfReaderWindowFrameHelper.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="setup.sh" />
+    <None Include="PdfReader.iss" />
   </ItemGroup>
 </Project>

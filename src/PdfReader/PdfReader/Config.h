@@ -2,6 +2,7 @@
 #include <QString>
 #include <QSize>
 #include <QColor>
+#include <QStringList>
 #define PDFREADERCORE_USE_C_API
 #include "PdfReaderCore/PdfReaderCoreAPI.h"
 #include "LogManager/LogManagerAPI.h"
@@ -41,6 +42,106 @@ public:
     */
     void validate() const;
 public:
+    // 传给无Qt账号门面的启动快照；设备标识由main正常初始化，测试可指定独占网关PID。
+    PdfReaderCoreAccountConfig m_account;
+    // 桌面设备标识持久化所在的系统设置命名空间；只保存设备号，不保存密码或令牌。
+    QString m_accountSettingsOrganization;
+    // 设备标识设置所属的应用名，与其他使用同一账号设备号的桌面客户端保持一致。
+    QString m_accountSettingsApplication;
+    // 系统设置中存储桌面设备UUID的键名；显式传入非零设备号时不访问此键。
+    QString m_accountDeviceKey;
+    // 账号弹窗中VIP到期时刻的本地时间显示格式，不用于权限判断。
+    QString m_accountDateTimeFormat;
+    // 主标题账号按钮中始终保留的VIP等级后缀，%u由服务端确认的等级替换。
+    QString m_titleVipFormat;
+    // 主标题栏及账号按钮的逻辑像素尺寸；窗口操作区保留在最右侧。
+    int32_t m_mainTitleHeight;
+    // 主标题登录与充值按钮的固定宽度；账号过长时只缩略账号名，保留VIP等级。
+    int32_t m_titleActionWidth;
+    // 主窗口最右侧最小化、最大化、关闭三个按钮各自的点击宽度。
+    int32_t m_captionButtonWidth;
+    // 无边框主窗口四边可拖动调整大小的区域厚度，也是标题栏控件间距。
+    int32_t m_mainFrameWidth;
+    // 标题普通按钮和VIP入口的颜色，复用QtControls四态样式。
+    QColor m_titleBackground;
+    // 主标题文字及演示二维码深色图块的绘制颜色。
+    QColor m_titleTextColor;
+    // 主标题充值VIP按钮正常状态的背景色。
+    QColor m_vipButtonColor;
+    // 托管登录窗口/充值窗口的建议大小，以及假二维码显示边长（逻辑像素）。
+    QSize m_accountDialogSize;
+    // 托管充值弹窗的建议大小，预留到期时间、倒计时和题目提示的显示空间。
+    QSize m_rechargeDialogSize;
+    // 演示二维码图片的方形边长；该图片不编码收款信息。
+    int32_t m_demoQrSize;
+    // GUI仅按此毫秒间隔读取账号快照；不在定时回调执行网络或账号业务。
+    int32_t m_accountUiRefreshMs;
+    // 未通过服务器身份验证时，主标题账号入口显示的文字。
+    QString m_loginEntryText;
+    // 主标题打开本项目专属VIP充值弹窗的按钮文字。
+    QString m_rechargeEntryText;
+    // DialogManager托管的登录和账号状态弹窗标题。
+    QString m_accountTitle;
+    // DialogManager托管的PDF阅读器专属VIP充值弹窗标题。
+    QString m_rechargeTitle;
+    // 身份未经AccountServer确认或已失效时的状态提示。
+    QString m_accountInvalidText;
+    // 合法账号没有本项目有效VIP时显示的状态说明。
+    QString m_accountNormalText;
+    // 合法且持有本项目VIP时的状态格式，%u替换为服务端确认的等级。
+    QString m_accountVipFormat;
+    // 账号窗口身份区域的两行格式，两个%s依次替换为账号名与合法性/VIP说明。
+    QString m_accountIdentityFormat;
+    // 充值及账号窗口的到期时间说明，%s替换为服务端期限对应的本地时刻。
+    QString m_accountUntilFormat;
+    // 本项目VIP倒计时格式，两个%llu依次替换为剩余分钟和秒。
+    QString m_accountRemainingFormat;
+    // 登录和注册共用的账号名输入框占位提示。
+    QString m_accountLoginHint;
+    // 密码输入框占位提示；长度限制最终由Account验证。
+    QString m_accountPasswordHint;
+    // 账号弹窗中提交既有账号登录请求的按钮文字。
+    QString m_accountLoginText;
+    // 账号弹窗中调用Account已有注册并登录能力的按钮文字。
+    QString m_accountRegisterText;
+    // 账号弹窗中请求撤销当前登录会话的按钮文字。
+    QString m_accountLogoutText;
+    // 账号及充值弹窗中查询服务器状态或当前订单的按钮文字。
+    QString m_accountRefreshText;
+    // 账号请求已接纳但尚未收到结果时的状态提示。
+    QString m_accountPendingText;
+    // 网关或账号服务尚不可用时的提示，说明本地PDF功能仍可操作。
+    QString m_accountOfflineText;
+    // 账号操作返回成功且没有更具体状态时的提示。
+    QString m_accountDoneText;
+    // 演示二维码下方明确说明不能付款的提示，正式支付接入前保留。
+    QString m_demoQrText;
+    // 充值弹窗题目区域上方的试用赠送说明；实际发放时长仍由AccountServer裁定。
+    QString m_answerPrompt;
+    // 答题结果输入框的占位提示。
+    QString m_answerHint;
+    // 提交当前服务端订单答案的按钮文字。
+    QString m_answerSubmitText;
+    // 申请新题目订单的按钮文字，不在本地生成题目或权益。
+    QString m_newQuestionText;
+    // 尚未取得服务端题目时显示在题目区域的占位说明。
+    QString m_questionLoadingText;
+    // 当前题目已超过服务端有效期时的提示。
+    QString m_questionExpiredText;
+    // AccountServer已明确答题次数耗尽时显示，提示重新获取题目而非继续提交。
+    QString m_questionExhaustedText;
+    // 订单已发放后提示刷新账号权益的说明，不据此在本地增加VIP。
+    QString m_questionGrantedText;
+    // 未认证账号打开充值入口时提示先完成登录的说明。
+    QString m_rechargeNeedsLoginText;
+    // 主标题最小化按钮的显示字符。
+    QString m_minimizeText;
+    // 主标题最大化/还原按钮的显示字符。
+    QString m_maximizeText;
+    // 主标题关闭按钮的显示字符；弹窗关闭图标仍使用既有绘制参数。
+    QString m_closeWindowText;
+    // 下标对应AccountResult，仅负责界面提示；不复制库内授权或错误处理规则。
+    QStringList m_accountResultTexts;
     // 关于和范围弹窗关闭叉号的方形位图边长，像素；按钮外框大小由titleCloseSize控制
     int32_t m_titleCloseIconSize;
     // 关闭叉号两条线的画笔宽度，按24×24基准坐标绘制后随图标尺寸缩放，必须大于0
@@ -95,10 +196,18 @@ public:
     double m_zoomComparisonTolerance;
     // 每个文档会话可接纳的预览请求数上限，含排队、执行及等待GUI消费的结果；满额时暂不接纳
     int32_t m_maxPendingRenders;
+    // 单页正文/缩略图布局的最大逻辑边长；在整数转换前限制极端页比例，避免超大控件和溢出。
+    int32_t m_maxPageDisplayPixels;
+    // 仅有在途PDF请求时读取结果邮箱的备用GUI定时，毫秒；Qt排队通知失败仍能收取终态。
+    int32_t m_resultPollMs;
+    // GUI退出后重试执行线程接纳/回收的退避毫秒，防止队列或注册表争用时忙等。
+    int32_t m_taskRetryDelayMs;
+    // 连续拉伸侧栏时合并缩略图布局更新的等待毫秒，避免每个Resize都遍历整份文档。
+    int32_t m_thumbnailResizeDelayMs;
     // PdfReader自定义弹窗在DialogManager中注册和查找工厂使用的类型ID，须避免与其他弹窗类型冲突
     uint64_t m_dialogType;
     // 创建文档会话时复制给Core的初始化参数；像素上限还用于桥接校验及会话在途预览的总像素预算
-    PdfReaderCoreCConfig m_core;
+    PdfReaderCoreCConfigV2 m_core;
     // main启动LogManager时使用的文件日志策略，控制单文件大小、保留数量、大小检查频率与旧日志归档
     LogManagerConfig m_log;
     // 普通消息、确认和输入弹窗内容视图的期望尺寸，逻辑像素；关于与文件选择视图有独立尺寸
