@@ -85,7 +85,7 @@ void CookServerTestUiRefineCases::Run(CookServerTestHttpClient& client, const Co
             Require(detail.getValue("personalization").getStringArrayOrEmpty("taskOrder") == order, "Stored order differs");
             const RapidJsonDocument plan = Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}");
             const std::vector<RapidJsonValue> timeline = plan.getArrayValueOrEmpty("timeline");
-            Require(timeline.size() == order.size(), "Inserted steps missing from actual plan");
+            Require(timeline.size() == order.size() + 1, "Inserted steps or rice foreground preparation missing from actual plan");
             std::map<std::string, RapidJsonValue> scheduled;
             for (size_t i = 0; i < timeline.size(); ++i)
             {
@@ -102,9 +102,9 @@ void CookServerTestUiRefineCases::Run(CookServerTestHttpClient& client, const Co
             Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 4, "Disabled prerequisites were not bypassed");
             const std::vector<std::string> removed = {"wash_rice", "middle", "cook_rice", "fluff_rice"};
             Request(client, token, "/api/recipes/personalization/save", Config(removed, "[{\"id\":\"middle\",\"title\":\"Middle\",\"durationSeconds\":8,\"active\":true}]"));
-            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 4, "Deleted inserted step survived");
+            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 5, "Deleted inserted step or preparation count differs");
             Request(client, token, "/api/recipes/personalization/reset", "{\"recipeId\":\"cook_000002\"}");
-            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 3, "Reset failed");
+            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 4, "Reset or preparation failed");
             status = 200; return true;
         }
         catch (const std::exception& error) { message = error.what(); return false; }
@@ -139,10 +139,10 @@ void CookServerTestUiRefineCases::Run(CookServerTestHttpClient& client, const Co
             }
             many += "]";
             Request(client, token, "/api/recipes/personalization/save", Config(maximum, many));
-            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 256, "Maximum valid step count failed");
+            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 257, "Maximum valid step count plus preparation failed");
             // 旧客户端没有taskOrder的配置仍按历史路径应用。
             Request(client, token, "/api/recipes/personalization/save", "{\"recipeId\":\"cook_000002\",\"durationOverrides\":[{\"taskId\":\"wash_rice\",\"durationSeconds\":30}]}" );
-            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 3, "Legacy configuration failed");
+            Require(Request(client, token, "/api/plan/preview", "{\"recipeIds\":[\"cook_000002\"],\"summaryOnly\":false}").getArrayValueOrEmpty("timeline").size() == 4, "Legacy configuration plus preparation failed");
             status = 200; return true;
         }
         catch (const std::exception& error) { message = error.what(); return false; }

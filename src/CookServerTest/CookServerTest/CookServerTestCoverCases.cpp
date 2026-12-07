@@ -3,7 +3,7 @@
 #include "CookServerTestHelper.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <stdexcept>
 
 void CookServerTestCoverCases::Run(CookServerTestHttpClient& client, const CookServerTestFeedCases::RegisterFunction& registerCase)

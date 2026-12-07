@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "CookServerTestFeedCases.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 /** 菜单、公开资料及私信边界，全部使用独立隔离账号。 */
 class CookServerTestMenuSocialCases

@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "CookServerTestFeedCases.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 /** 头像上传和系统登录身份的真实HTTP回归，追加67至69号用例
 */

@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "CookServerTestFeedCases.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 /** 付费作品审核、额度、持久结果及资源迁移的真实回归，追加78至86。 */
 class CookServerTestReviewCases

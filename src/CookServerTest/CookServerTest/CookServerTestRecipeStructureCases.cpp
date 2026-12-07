@@ -93,7 +93,8 @@ void CookServerTestRecipeEditingCases::runStructureCases(CookServerTestHttpClien
         {
             byId[timeline[i].getStringOrDefault("id", "")] = timeline[i];
         }
-        if (timeline.size() != 3 || byId[id + ".cook"].getIntOrDefault("startSeconds", -1) <
+        if (timeline.size() != 4 || byId[id + ".added_hot~prepare"].getStringOrDefault("phase", "") != "prepare" ||
+            byId[id + ".added_hot~prepare"].getIntOrDefault("durationSeconds", 0) < 5 || byId[id + ".cook"].getIntOrDefault("startSeconds", -1) <
             byId[id + ".added_mix"].getIntOrDefault("endSeconds", 999999) || byId[id + ".added_hot"].getIntOrDefault("startSeconds", -1) <
             byId[id + ".cook"].getIntOrDefault("endSeconds", 999999))
         {

@@ -48,7 +48,7 @@ bool CookServerTestConfig::init(int32_t argc, char* argv[])
 	{
 		if (argv[i] != nullptr)
 		{
-			parseArgument(argv[i]);
+			if (!parseArgument(argv[i])) return false;
 		}
 	}
 

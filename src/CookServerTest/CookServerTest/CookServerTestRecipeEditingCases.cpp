@@ -1,5 +1,6 @@
 ﻿#include "CookServerTestRecipeEditingCases.h"
 #include "CookServerTestConfig.h"
+#include "CStringManager/CStringManagerAPI.h"
 #include <map>
 
 bool CookServerTestRecipeEditingCases::call(CookServerTestHttpClient& client, const std::string& token,
@@ -9,6 +10,18 @@ bool CookServerTestRecipeEditingCases::call(CookServerTestHttpClient& client, co
     headers["Authorization"] = "Bearer " + token;
     CookServerTestHttpResponse response;
     client.request(body.empty() ? "GET" : "POST", path, body, headers, response);
+    // Existing publication regressions exercise both user actions explicitly.
+    // Dedicated draft cases call the raw HTTP client to assert save isolation.
+    RapidJsonDocument draft;
+    if (path == "/api/recipes/creation/save" && response.m_networkOk && response.m_statusCode == 200 &&
+        draft.parse(response.m_body) && draft.getBoolOrDefault("ok", false))
+    {
+        const RapidJsonValue recipe = draft.getValue("recipe");
+        RapidJsonDocument submit;
+        submit.addString("recipeId", recipe.getStringOrDefault("id", ""));
+        submit.addString("currentRevisionId", recipe.getStringOrDefault("currentRevisionId", ""));
+        client.request("POST", "/api/recipes/creation/submit", submit.toString(), headers, response);
+    }
     if (!response.m_networkOk || response.m_statusCode != 200 || !json.parse(response.m_body) ||
         json.getBoolOrDefault("ok", !expectedOk) != expectedOk)
     {
@@ -100,7 +113,7 @@ void CookServerTestRecipeEditingCases::run(CookServerTestHttpClient& client, con
         const std::vector<RapidJsonValue> tasks = recipe.getArrayValueOrEmpty("tasks");
         const std::vector<RapidJsonValue> oldTasks = original.getArrayValueOrEmpty("tasks");
         if (tasks.size() != 2 || tasks[0].getStringOrDefault("title", "") != "Chop" ||
-            tasks[0].getStringOrDefault("voiceText", "") != "Chop" || tasks[0].getIntOrDefault("durationSeconds", -1) != 31 ||
+            tasks[0].getStringOrDefault("voiceText", "") != "Chop" + CStringManager::AnsiToUtf8("。") + "Updated explanation" || tasks[0].getIntOrDefault("durationSeconds", -1) != 31 ||
             tasks[0].getStringOrDefault("detail", "") != "Updated explanation" ||
             tasks[1].getStringOrDefault("resource", "") != oldTasks[1].getStringOrDefault("resource", "") ||
             tasks[1].getValue("dependsOn").toString() != oldTasks[1].getValue("dependsOn").toString() ||

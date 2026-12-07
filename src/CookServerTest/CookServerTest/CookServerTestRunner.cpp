@@ -4,6 +4,7 @@
 #include "CookServerTestReport.h"
 #include "CookServerTestStressTask.h"
 #include "CookServerTestMediaCases.h"
+#include "CookServerTestVideoHttpCases.h"
 #include "CookServerTestFeedCases.h"
 #include "CookServerTestMenuSocialCases.h"
 #include "CookServerTestCoverCases.h"
@@ -14,7 +15,7 @@
 #include "CTaskThreadManager/CTaskThreadManagerAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 #include <chrono>
 #include <ctime>
@@ -100,7 +101,7 @@ void CookServerTestRunner::runFunctionalTests()
 	runCase("第一期注册接口", [this, &client, phase1Account, phase1Password, &phase1Token](std::string& message, int32_t& statusCode) -> bool
 	{
 		CookServerTestHttpResponse response;
-		client.post("/api/auth/register", authBody(phase1Account, phase1Password, "测试厨友"), response);
+		client.post("/api/auth/register", authBody(phase1Account, phase1Password, CStringManager::UnicodeToUtf8(L"测试厨友")), response);
 		statusCode = response.m_statusCode;
 		phase1Token = responseJsonString(response, "token");
 		m_authToken = phase1Token;
@@ -126,8 +127,22 @@ void CookServerTestRunner::runFunctionalTests()
 			expectBodyContains(response, "\"account\"", message);
 	});
 
-	runCase("第一期服务端中文男女声播报与缓存", [this, &client, &phase1Token](std::string& message, int32_t& statusCode) -> bool
+	runCase("系统女声缓存及可选Kangkang中文男声", [this, &client, &phase1Token](std::string& message, int32_t& statusCode) -> bool
 	{
+        CookServerTestHttpResponse capabilityResponse;
+        client.post("/api/voice/capabilities", "{}", authHeaders(phase1Token), capabilityResponse);
+        if (!expectNetworkOk(capabilityResponse, message) || !expectJsonOk(capabilityResponse, true, message))
+        {
+            return false;
+        }
+        RapidJsonDocument capabilities;
+        if (!capabilities.parse(capabilityResponse.m_body) ||
+            capabilities.getStringOrDefault("maleVoice", "") != "Kangkang")
+        {
+            message = "Kangkang capability metadata is missing";
+            return false;
+        }
+        const bool maleAvailable = capabilities.getBoolOrDefault("maleAvailable", false);
 		const char* genders[] = { "female", "male" };
 		std::string previousKey;
 		for (size_t genderIndex = 0; genderIndex < 2; ++genderIndex)
@@ -139,6 +154,15 @@ void CookServerTestRunner::runFunctionalTests()
 			CookServerTestHttpResponse ttsResponse;
 			client.post("/api/voice/tts", body.toString(), authHeaders(phase1Token), ttsResponse);
 			statusCode = ttsResponse.m_statusCode;
+            if (capabilities.getBoolOrDefault("requiresAccountGrant", false))
+            {
+                // This entry uses compatibility HTTP login, without an Account grant.
+                // Real granted synthesis and HTTP audio are exercised by gatewayVoice.
+                return expectNetworkOk(ttsResponse, message) && expectStatus(ttsResponse, 200, message) &&
+                    expectJsonOk(ttsResponse, false, message) &&
+                    responseJsonString(ttsResponse, "errorCode") == "MEDIA_AUTH_REQUIRED" &&
+                    responseJsonString(ttsResponse, "audioUrl").empty();
+            }
 			if (!expectNetworkOk(ttsResponse, message) ||
 				!expectStatus(ttsResponse, 200, message) ||
 				!expectBodyContains(ttsResponse, "\"provider\"", message) ||
@@ -148,6 +172,16 @@ void CookServerTestRunner::runFunctionalTests()
 			}
 			if (!responseJsonOk(ttsResponse))
 			{
+                if (genderIndex == 1 && !maleAvailable)
+                {
+                    if (!expectBodyContains(ttsResponse, "VOICE_UNAVAILABLE", message) ||
+                        !responseJsonString(ttsResponse, "audioKey").empty() ||
+                        !responseJsonString(ttsResponse, "audioUrl").empty())
+                    {
+                        return false;
+                    }
+                    continue;
+                }
 				std::string provider = responseJsonString(ttsResponse, "provider");
 				if (provider == "disabled" && g_cookServerTestConfig.m_allowDisabledVoice &&
 					expectBodyContains(ttsResponse, "server tts disabled", message))
@@ -158,6 +192,12 @@ void CookServerTestRunner::runFunctionalTests()
 				message = "tts response not ok: " + ttsResponse.m_body;
 				return false;
 			}
+
+            if (genderIndex == 1 && !maleAvailable)
+            {
+                message = "Unavailable Kangkang must not return substituted or old cached audio";
+                return false;
+            }
 			if (!expectBodyContains(ttsResponse, "\"audioUrl\"", message) ||
 				!expectBodyContains(ttsResponse, "\"audioKey\"", message))
 			{
@@ -225,8 +265,16 @@ void CookServerTestRunner::runFunctionalTests()
 
 		RapidJsonDocument body;
 		body.setObject();
-		body.addString("planId", "voice_prepare_test");
-		body.addString("gender", "male");
+        CookServerTestHttpResponse capabilities;
+        client.post("/api/voice/capabilities", "{}", authHeaders(phase1Token), capabilities);
+        RapidJsonDocument available;
+        if (!expectNetworkOk(capabilities, message) || !expectStatus(capabilities, 200, message) ||
+            !available.parse(capabilities.m_body) || !available.getBoolOrDefault("ok", false)) return false;
+        if (!available.getBoolOrDefault("requiresAccountGrant", false) &&
+            available.getStringOrDefault("provider", "") == "disabled" && g_cookServerTestConfig.m_allowDisabledVoice)
+        { message = "NOT-RUN: voice explicitly disabled; preparation not tested"; return false; }
+        body.addString("planId", "voice_prepare_test");
+        body.addString("gender", available.getBoolOrDefault("maleAvailable", false) ? "male" : "female");
 		body.addInt("requiredCount", 4);
 		body.addBool("includeRequiredAudio", true);
 		body.addInt("requiredAudioWaitMilliseconds", 5000);
@@ -234,6 +282,13 @@ void CookServerTestRunner::runFunctionalTests()
 		CookServerTestHttpResponse prepareResponse;
 		client.post("/api/voice/prepare", body.toString(), authHeaders(phase1Token), prepareResponse);
 		statusCode = prepareResponse.m_statusCode;
+        if (available.getBoolOrDefault("requiresAccountGrant", false))
+        {
+            return expectNetworkOk(prepareResponse, message) && expectStatus(prepareResponse, 200, message) &&
+                expectJsonOk(prepareResponse, false, message) &&
+                responseJsonString(prepareResponse, "errorCode") == "MEDIA_AUTH_REQUIRED" &&
+                responseJsonString(prepareResponse, "audioUrl").empty();
+        }
 		if (!expectNetworkOk(prepareResponse, message) ||
 			!expectStatus(prepareResponse, 200, message) ||
 			!expectJsonOk(prepareResponse, true, message) ||
@@ -261,7 +316,7 @@ void CookServerTestRunner::runFunctionalTests()
 		if (items[0].getStringOrDefault("provider", "") == "windows_sapi" &&
 			prepareJson.getIntOrDefault("requiredAudioReadyCount", 0) < 4)
 		{
-			message = "male required audio must be generated: " + prepareResponse.m_body;
+			message = "available required audio must be generated: " + prepareResponse.m_body;
 			return false;
 		}
 		std::string voiceId = items[0].getStringOrDefault("voiceId", "");
@@ -503,7 +558,7 @@ void CookServerTestRunner::runFunctionalTests()
 		body.setObject();
 		body.addString("targetType", "recipe");
 		body.addString("targetId", "cook_000006");
-		body.addString("content", "测试评论，成品稳定。");
+		body.addString("content", CStringManager::UnicodeToUtf8(L"测试评论，成品稳定。"));
 		body.addInt("score", 5);
 		CookServerTestHttpResponse createResponse;
 		client.post("/api/comments/create", body.toString(), authHeaders(phase1Token), createResponse);
@@ -548,7 +603,7 @@ void CookServerTestRunner::runFunctionalTests()
 
 		const std::string creatorAccount = userId("creator_demo");
 		CookServerTestHttpResponse creatorRegisterResponse;
-		client.post("/api/auth/register", authBody(creatorAccount, "cook1234", "测试作者"), creatorRegisterResponse);
+		client.post("/api/auth/register", authBody(creatorAccount, "cook1234", CStringManager::UnicodeToUtf8(L"测试作者")), creatorRegisterResponse);
 		if (!expectNetworkOk(creatorRegisterResponse, message) ||
 			!expectStatus(creatorRegisterResponse, 200, message) ||
 			!expectJsonOk(creatorRegisterResponse, true, message))
@@ -613,7 +668,7 @@ void CookServerTestRunner::runFunctionalTests()
 		RapidJsonDocument messageBody;
 		messageBody.setObject();
 		messageBody.addString("targetUserId", creatorUserId);
-		messageBody.addString("text", "测试私信");
+		messageBody.addString("text", CStringManager::UnicodeToUtf8(L"测试私信"));
 		CookServerTestHttpResponse sendResponse;
 		client.post("/api/messages/send", messageBody.toString(), authHeaders(phase1Token), sendResponse);
 		if (!expectNetworkOk(sendResponse, message) ||
@@ -749,7 +804,7 @@ void CookServerTestRunner::runFunctionalTests()
 		}
 		const std::string outsideAccount = userId("recipe_outside_" + CStringManager::toStringInt64(static_cast<int64_t>(CSystem::currentProcessPid())) + "_" + CStringManager::toStringInt64(static_cast<int64_t>(std::time(nullptr))));
 		CookServerTestHttpResponse registerResponse;
-		client.post("/api/auth/register", authBody(outsideAccount, "cook1234", "测试访客"), registerResponse);
+		client.post("/api/auth/register", authBody(outsideAccount, "cook1234", CStringManager::UnicodeToUtf8(L"测试访客")), registerResponse);
 		if (!expectNetworkOk(registerResponse, message) || !expectStatus(registerResponse, 200, message) || !expectJsonOk(registerResponse, true, message))
 		{
 			statusCode = registerResponse.m_statusCode;
@@ -1580,7 +1635,7 @@ void CookServerTestRunner::runFunctionalTests()
 	{
 		const std::string otherAccount = userId("unowned");
 		CookServerTestHttpResponse registerResponse;
-		client.post("/api/auth/register", authBody(otherAccount, "cook1234", "未购买菜谱测试用户"), registerResponse);
+		client.post("/api/auth/register", authBody(otherAccount, "cook1234", CStringManager::UnicodeToUtf8(L"未购买菜谱测试用户")), registerResponse);
 		if (!expectNetworkOk(registerResponse, message) ||
 			!expectStatus(registerResponse, 200, message) ||
 			!expectJsonOk(registerResponse, true, message))
@@ -1646,7 +1701,13 @@ void CookServerTestRunner::runFunctionalTests()
 		}
 		std::vector<RapidJsonValue> selectedRecipes = document.getArrayValueOrEmpty("selectedRecipes");
 		std::vector<RapidJsonValue> timeline = document.getArrayValueOrEmpty("timeline");
-		if (selectedRecipes.size() != 2 || timeline.size() != 8)
+        size_t expectedStages = 0;
+        for (size_t i = 0; i < selectedRecipes.size(); ++i)
+        {
+            const auto original = selectedRecipes[i].getArrayValueOrEmpty("tasks");
+            for (size_t j = 0; j < original.size(); ++j) expectedStages += original[j].getBoolOrDefault("active", false) ? 1 : 2;
+        }
+		if (selectedRecipes.size() != 2 || timeline.size() != expectedStages)
 		{
 			std::ostringstream oss;
 			oss << "full plan count mismatch selected=" << selectedRecipes.size() << " timeline=" << timeline.size();
@@ -1701,6 +1762,9 @@ void CookServerTestRunner::runFunctionalTests()
     CookServerTestReviewCases::run(client,
         [this](const std::string& name, const CookServerTestFeedCases::CaseFunction& action)
         { runCase(name, action); });
+    // Append new cases so the published historical IDs remain stable.
+    CookServerTestVideoHttpCases::run(client, phase1Token, feedVideoId,
+        [this](const std::string& name, const CookServerTestMediaCases::CaseFunction& action) { runCase(name, action); });
 
 
 }
@@ -1723,11 +1787,11 @@ void CookServerTestRunner::runStressTests()
 	bool launchOk = true;
 	for (int32_t threadIndex = 0; threadIndex < g_cookServerTestConfig.m_stressThreadCount; ++threadIndex)
 	{
-		const uint32_t threadId = CTaskThreadManager::Instance().Init();
-		std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+		const uint32_t threadId = CTaskThreadManager::instance().init();
+		std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
 		if (!thread)
 		{
-			CTaskThreadManager::Instance().Uninit(threadId);
+			CTaskThreadManager::instance().uninit(threadId);
 			launchOk = false;
 			break;
 		}
@@ -1746,14 +1810,14 @@ void CookServerTestRunner::runStressTests()
 				recordStressResult(ok, costMs, error);
 			}
 		}));
-		thread->PostTask(task, 1);
+		thread->postTask(task, 1);
 		tasks.push_back(task);
 		threads.push_back(threadId);
 	}
 
 	for (size_t i = 0; i < threads.size(); ++i)
 	{
-		CTaskThreadManager::Instance().WaitForEnd(threads[i]);
+		CTaskThreadManager::instance().waitForEnd(threads[i]);
 		if (tasks[i]->failed()) launchOk = false;
 	}
 
@@ -2003,29 +2067,29 @@ std::string CookServerTestRunner::customRecipePublishBody(const std::string& rec
 	recipe.setObject();
 	recipe.addString("schemaVersion", "1.0");
 	recipe.addString("id", recipeId);
-	recipe.addString("title", "测试青椒土豆丝");
-	recipe.addString("category", "蔬菜");
-	recipe.addString("subtitle", "测试发布菜谱");
-	recipe.addString("difficulty", "零基础");
-	recipe.addString("author", "测试作者");
+	recipe.addString("title", CStringManager::UnicodeToUtf8(L"测试青椒土豆丝"));
+	recipe.addString("category", CStringManager::UnicodeToUtf8(L"蔬菜"));
+	recipe.addString("subtitle", CStringManager::UnicodeToUtf8(L"测试发布菜谱"));
+	recipe.addString("difficulty", CStringManager::UnicodeToUtf8(L"零基础"));
+	recipe.addString("author", CStringManager::UnicodeToUtf8(L"测试作者"));
 	recipe.addInt("priceCoins", 0);
 	recipe.addBool("defaultOwned", false);
 	recipe.addBool("systemRecipe", false);
 	std::vector<std::string> tags;
-	tags.push_back("测试");
-	tags.push_back("快手");
+	tags.push_back(CStringManager::UnicodeToUtf8(L"测试"));
+	tags.push_back(CStringManager::UnicodeToUtf8(L"快手"));
 	recipe.addStringArray("tags", tags);
 	std::vector<std::string> tools;
-	tools.push_back("炒锅");
-	tools.push_back("砧板");
+	tools.push_back(CStringManager::UnicodeToUtf8(L"炒锅"));
+	tools.push_back(CStringManager::UnicodeToUtf8(L"砧板"));
 	recipe.addStringArray("tools", tools);
 
 	RapidJsonValue ingredients;
 	ingredients.setArray();
 	RapidJsonValue potato;
 	potato.setObject();
-	potato.addString("name", "土豆");
-	potato.addString("amount", "150克");
+	potato.addString("name", CStringManager::UnicodeToUtf8(L"土豆"));
+	potato.addString("amount", CStringManager::UnicodeToUtf8(L"150克"));
 	ingredients.pushValue(potato);
 	recipe.addValue("ingredients", ingredients);
 
@@ -2034,8 +2098,8 @@ std::string CookServerTestRunner::customRecipePublishBody(const std::string& rec
 	RapidJsonValue cutTask;
 	cutTask.setObject();
 	cutTask.addString("id", "cut");
-	cutTask.addString("title", "切土豆丝");
-	cutTask.addString("detail", "土豆切细丝，冲掉表面淀粉。");
+	cutTask.addString("title", CStringManager::UnicodeToUtf8(L"切土豆丝"));
+	cutTask.addString("detail", CStringManager::UnicodeToUtf8(L"土豆切细丝，冲掉表面淀粉。"));
 	cutTask.addString("resource", "board");
 	cutTask.addInt("durationSeconds", 180);
 	cutTask.addBool("active", true);
@@ -2050,8 +2114,8 @@ std::string CookServerTestRunner::customRecipePublishBody(const std::string& rec
 	RapidJsonValue fryTask;
 	fryTask.setObject();
 	fryTask.addString("id", "fry");
-	fryTask.addString("title", "大火快炒");
-	fryTask.addString("detail", "热锅下油，大火翻炒到土豆丝断生。");
+	fryTask.addString("title", CStringManager::UnicodeToUtf8(L"大火快炒"));
+	fryTask.addString("detail", CStringManager::UnicodeToUtf8(L"热锅下油，大火翻炒到土豆丝断生。"));
 	fryTask.addString("resource", "stove");
 	fryTask.addInt("durationSeconds", 240);
 	fryTask.addBool("active", true);
@@ -2068,7 +2132,7 @@ std::string CookServerTestRunner::customRecipePublishBody(const std::string& rec
 	RapidJsonDocument body;
 	body.setObject();
 	body.addString("recipeJson", recipe.toString());
-	return CStringManager::AnsiToUtf8(body.toString());
+	return body.toString();
 }
 
 std::string CookServerTestRunner::personalizationBody(const std::string& recipeId) const
@@ -2092,8 +2156,8 @@ std::string CookServerTestRunner::personalizationBody(const std::string& recipeI
 	RapidJsonValue addedTask;
 	addedTask.setObject();
 	addedTask.addString("id", "test_plate");
-	addedTask.addString("title", "测试加步骤");
-	addedTask.addString("detail", "排程中验证新增步骤依赖收汁后执行。");
+	addedTask.addString("title", CStringManager::UnicodeToUtf8(L"测试加步骤"));
+	addedTask.addString("detail", CStringManager::UnicodeToUtf8(L"排程中验证新增步骤依赖收汁后执行。"));
 	addedTask.addString("resource", "board");
 	addedTask.addInt("durationSeconds", 30);
 	addedTask.addBool("active", true);
@@ -2106,7 +2170,7 @@ std::string CookServerTestRunner::personalizationBody(const std::string& recipeI
 	addedTask.addValue("dependencies", dependencies);
 	addedTasks.pushValue(addedTask);
 	document.addValue("addedTasks", addedTasks);
-	return CStringManager::AnsiToUtf8(document.toString());
+	return document.toString();
 }
 
 std::string CookServerTestRunner::userId(const std::string& suffix) const

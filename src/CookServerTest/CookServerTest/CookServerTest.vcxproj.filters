@@ -74,10 +74,34 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="CookServerTestMediaCases.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="CookServerTestVideoHttpCases.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="CookServerTestMenuSocialCases.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="CookServerTestCoverCases.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="CookServerTestUiRefineCases.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="CookServerTestFeedCases.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="CookServerTestStressTask.cpp"><Filter>源文件</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookServerTestVideoCodecProbe.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="CookServerTestVideoCodecProbe.h"><Filter>头文件</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="联调测试">
+      <UniqueIdentifier>{D2AFC038-CD9E-5F96-9BA2-4E390430C0CC}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="gateway_business_test.js"><Filter>联调测试</Filter></None>
+    <None Include="redis_recovery_test.js"><Filter>联调测试</Filter></None>
+    <None Include="legacy_regression_test.js"><Filter>联调测试</Filter></None>
+    <None Include="cooking_drafts_test.js"><Filter>联调测试</Filter></None>
+    <None Include="gateway_account_test.js"><Filter>联调测试</Filter></None>
+    <None Include="gateway_threading_test.js"><Filter>联调测试</Filter></None>
+    <None Include="media_process_performance_test.js"><Filter>联调测试</Filter></None>
+    <None Include="mp4_probe.js"><Filter>联调测试</Filter></None>
+    <None Include="video_http_test.js"><Filter>联调测试</Filter></None>
+    <None Include="video_http_unavailable_cases.js"><Filter>联调测试</Filter></None>
+    <None Include="video_optimization_test.js"><Filter>联调测试</Filter></None>
+    <None Include="voice_fixture.js"><Filter>联调测试</Filter></None>
   </ItemGroup>
 </Project>

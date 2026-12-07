@@ -73,7 +73,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
@@ -83,7 +83,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -175,6 +175,7 @@
     <ClInclude Include="CookServerTestResult.h" />
     <ClInclude Include="CookServerTestRunner.h" />
     <ClInclude Include="CookServerTestMediaCases.h" />
+    <ClInclude Include="CookServerTestVideoHttpCases.h" />
     <ClInclude Include="CookServerTestFeedCases.h" />
     <ClInclude Include="CookServerTestCoverCases.h" />
     <ClInclude Include="CookServerTestIdentityCases.h" />
@@ -193,6 +194,8 @@
     <ClCompile Include="CookServerTestResult.cpp" />
     <ClCompile Include="CookServerTestRunner.cpp" />
     <ClCompile Include="CookServerTestMediaCases.cpp" />
+    <ClCompile Include="CookServerTestVideoHttpCases.cpp" />
+    <ClCompile Include="CookServerTestVideoCodecProbe.cpp" />
     <ClCompile Include="CookServerTestFeedCases.cpp" />
     <ClCompile Include="CookServerTestCoverCases.cpp" />
     <ClCompile Include="CookServerTestIdentityCases.cpp" />
@@ -203,7 +206,108 @@
     <ClCompile Include="CookServerTestMenuSocialCases.cpp" />
     <ClCompile Include="CookServerTestStressTask.cpp" />
   </ItemGroup>
+  <PropertyGroup>
+    <StandaloneScope>cook</StandaloneScope>
+    <StandaloneAutoPrepareDependencies>false</StandaloneAutoPrepareDependencies>
+  </PropertyGroup>
+  <ItemGroup><ClInclude Include="CookServerTestVideoCodecProbe.h" /></ItemGroup>
+  <PropertyGroup>
+    <StandaloneAutoPrepareDependencies Condition="'$(StandaloneAutoPrepareDependencies)'==''">false</StandaloneAutoPrepareDependencies>
+    <StandaloneNeedsNetWork Condition="'$(StandaloneNeedsNetWork)'==''">true</StandaloneNeedsNetWork>
+    <StandaloneStatic Condition="'$(StandaloneStatic)'==''">true</StandaloneStatic>
+    <PreparedSdkRoot>$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandalonePython Condition="'$(StandalonePython)'==''">python</StandalonePython>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneNetWorkLibrary Condition="'$(StandaloneNeedsNetWork)'=='true'">NetWork$(StandaloneSuffix).lib;</StandaloneNetWorkLibrary>
+    <StandaloneArchitecture Condition="'$(Platform)'=='x64'">x64</StandaloneArchitecture>
+    <StandaloneArchitecture Condition="'$(Platform)'=='Win32'">x86</StandaloneArchitecture>
+    <StandaloneZstdName Condition="'$(Platform)'=='Win32'">zstd$(StandaloneSuffix).lib</StandaloneZstdName>
+    <StandaloneZstdName Condition="'$(Platform)'=='x64'">zstd$(StandaloneSuffix).lib</StandaloneZstdName>
+    <StandaloneRepoRoot>$(MSBuildThisFileDirectory)..\..\..\</StandaloneRepoRoot>
+    <StandaloneBits Condition="'$(Platform)'=='x64'">64</StandaloneBits>
+    <StandaloneBits Condition="'$(Platform)'=='Win32'">32</StandaloneBits>
+    <StandaloneFfmpegRoot Condition="'$(StandaloneFfmpegRoot)'==''">$(StandaloneRepoRoot)tools\ffmpeg\</StandaloneFfmpegRoot>
+    <StandaloneFfmpegLibrary>$(StandaloneFfmpegRoot)lib\$(StandaloneArchitecture)\</StandaloneFfmpegLibrary>
+    <StandaloneFfmpegLibrary Condition="'$(Configuration)'=='Debug'">$(StandaloneFfmpegRoot)lib\$(StandaloneArchitecture)\MD\</StandaloneFfmpegLibrary>
+    <StandaloneVendorCrtDir Condition="'$(Configuration)'=='Debug'">MD\</StandaloneVendorCrtDir>
+    <StandaloneLibraryCrt>mt</StandaloneLibraryCrt>
+    <StandaloneLibraryCrt Condition="'$(Configuration)'=='Debug'">mdd</StandaloneLibraryCrt>
+    <StandaloneVendorLibraries>$(StandaloneLibraryDir);$(StandaloneFfmpegLibrary);$(StandaloneRepoRoot)tools\protobuf-3.3.0\lib\windows\$(StandaloneLibraryCrt)\static\$(StandaloneArchitecture);$(StandaloneRepoRoot)tools\civetweb\lib;$(StandaloneRepoRoot)tools\hiredis\lib\$(StandaloneVendorCrtDir);$(StandaloneRepoRoot)tools\mysqlcpp\lib\$(StandaloneArchitecture)\$(StandaloneVendorCrtDir);$(StandaloneRepoRoot)tools\MySql_lib_dll\$(StandaloneBits);$(StandaloneRepoRoot)tools\soundtouch-2.4.0\lib\windows\$(StandaloneLibraryCrt)\dynamic\$(StandaloneArchitecture)</StandaloneVendorLibraries>
+    <AccountStaticLibraryDir Condition="'$(StandaloneStatic)'=='true'">$(StandaloneLibraryDir)</AccountStaticLibraryDir>
+    <StandaloneVersionScript Condition="'$(Configuration)'=='Debug'">version_debug.sh</StandaloneVersionScript>
+    <StandaloneVersionScript Condition="'$(Configuration)'!='Debug'">version_release.sh</StandaloneVersionScript>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(StandaloneStatic)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";FFMPEGCPP_WINDOWS_ANSI_PATH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(NetGatewayTestInstance)'=='true'">NET_GATEWAY_TEST_INSTANCE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)libuv;$(StandaloneHeaderDir);$(StandaloneHeaderDir)civetweb;$(StandaloneHeaderDir)hiredisinclude;$(StandaloneHeaderDir)mysql-connector-cpp;$(StandaloneHeaderDir)ffmpeg;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneVendorLibraries);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <IgnoreSpecificDefaultLibraries Condition="'$(Configuration)'=='Debug'">LIBCMT;LIBCPMT;LIBCMTD;LIBCPMTD;MSVCRT;MSVCPRT;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <AdditionalDependencies Condition="'$(StandaloneLibraryProducer)'!='true'">CStringManager$(StandaloneSuffix).lib;CSystem$(StandaloneSuffix).lib;LockFreeMap$(StandaloneSuffix).lib;LockFreeHashMap$(StandaloneSuffix).lib;LockFreeQueue$(StandaloneSuffix).lib;Semaphore$(StandaloneSuffix).lib;SharedMemory$(StandaloneSuffix).lib;CTaskThreadManager$(StandaloneSuffix).lib;Compress$(StandaloneSuffix).lib;CorrespondParam$(StandaloneSuffix).lib;ProcessWork$(StandaloneSuffix).lib;CDump$(StandaloneSuffix).lib;NetChannel$(StandaloneSuffix).lib;NetInterface$(StandaloneSuffix).lib;Variant$(StandaloneSuffix).lib;ProtoMessageManager$(StandaloneSuffix).lib;mbedtls$(StandaloneSuffix).lib;libprotobuf-lite$(StandaloneSuffix).lib;$(StandaloneNetWorkLibrary)NetSender$(StandaloneSuffix).lib;ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <Lib><AdditionalLibraryDirectories>$(StandaloneVendorLibraries);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories></Lib>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneLibraryProducer)'!='true' and '$(StandaloneScope)'=='cook'">
+    <ClCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)civetweb;$(StandaloneHeaderDir)hiredisinclude;$(StandaloneHeaderDir)mysql-connector-cpp;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneRepoRoot)tools\mysqlcpp\lib\$(StandaloneArchitecture);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>Cini$(StandaloneSuffix).lib;IntDateTime$(StandaloneSuffix).lib;LogManager$(StandaloneSuffix).lib;RapidJsonCpp$(StandaloneSuffix).lib;HttpService$(StandaloneSuffix).lib;MysqlCpp$(StandaloneSuffix).lib;FFmpegCpp$(StandaloneSuffix).lib;HiRedis$(StandaloneSuffix).lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckPreparedClientGatewaySdk" BeforeTargets="PrepareForBuild" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneAutoPrepareDependencies)'=='false' and '$(StandaloneLibraryProducer)'!='true'">
+    <Error Condition="('$(StandaloneScope)'=='cook' or '$(StandaloneScope)'=='account') and (!Exists('$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll') or !Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).lib'))" Text="缺少MysqlCpp动态SDK。请先运行对应version脚本，准备DLL及其导入库；不要使用旧MysqlCpp静态归档。" />
+    <Error Condition="!Exists('$(StandaloneLibraryDir)$(StandaloneZstdName)')" Text="缺少与本SDK运行库匹配的 $(StandaloneZstdName)。请先运行 $(StandaloneVersionScript) (x64)；VS不会自动编译依赖。" />
+    <Error Condition="!Exists('$(StandaloneHeaderDir)CSystem\CSystemAPI.h') or !Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h')" Text="静态SDK未准备完整。请先运行应用目录的 $(StandaloneVersionScript) (x64)，再在VS中编译当前工程。SDK目录：$(PreparedSdkRoot)" />
+    <ItemGroup>
+      <ClientGatewayPreparedLibrary Include="mbedtls;libprotobuf-lite" />
+      <ClientGatewayPreparedLibrary Include="CStringManager;CSystem;LockFreeQueue;LockFreeMap;LockFreeHashMap;Semaphore;SharedMemory;CTaskThreadManager;Compress;CorrespondParam;ProcessWork;CDump;Variant;ProtoMessageManager;NetInterface;NetChannel;NetSender" />
+      <ClientGatewayPreparedLibrary Include="NetWork" Condition="'$(StandaloneNeedsNetWork)'=='true'" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(StandaloneLibraryDir)%(ClientGatewayPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="缺少静态依赖 $(StandaloneLibraryDir)%(ClientGatewayPreparedLibrary.Identity)$(StandaloneSuffix).lib。请先运行 $(StandaloneVersionScript) (x64)；VS不会自动编译依赖。" />
+  </Target>
+  <Target Name="CopyStandaloneCookRuntime" AfterTargets="Build" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneLibraryProducer)'!='true' and '$(StandaloneScope)'=='cook'">
+    <Copy SourceFiles="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <StandaloneFfmpegRuntime Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(StandaloneFfmpegRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CheckPreparedCookSdk" BeforeTargets="PrepareForBuild" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneAutoPrepareDependencies)'=='false'">
+    <ItemGroup>
+      <CookPreparedLibrary Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
+      <CookPreparedHeader Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
+      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" />
+      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(StandaloneHeaderDir)%(CookPreparedHeader.Identity)\%(CookPreparedHeader.Identity)API.h')" Text="Cook headers missing. Run the existing version script before building this project; VS does not build dependencies." />
+    <Error Condition="!Exists('$(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="Cook dependency missing: $(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib. Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
+    <Error Condition="!Exists('%(CookPreparedRuntime.Identity)')" Text="Cook runtime missing: %(CookPreparedRuntime.Identity). Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <None Include="gateway_business_test.js" />
+    <None Include="redis_recovery_test.js" />
+    <None Include="legacy_regression_test.js" />
+    <None Include="cooking_drafts_test.js" />
+    <None Include="gateway_account_test.js" />
+    <None Include="gateway_threading_test.js" />
+    <None Include="media_process_performance_test.js" />
+    <None Include="mp4_probe.js" />
+    <None Include="video_http_test.js" />
+    <None Include="video_http_unavailable_cases.js" />
+    <None Include="video_optimization_test.js" />
+    <None Include="voice_fixture.js" />
+  </ItemGroup>
 </Project>

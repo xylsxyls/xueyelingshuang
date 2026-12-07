@@ -5,13 +5,13 @@ CTask(StressWork), m_operation(operation), m_stop(false), m_failed(false)
 {
 }
 
-void CookServerTestStressTask::DoTask()
+void CookServerTestStressTask::doTask()
 {
     try { m_operation(m_stop); }
     catch (...) { m_failed.store(true); }
 }
 
-void CookServerTestStressTask::StopTask()
+void CookServerTestStressTask::stopTask()
 {
     m_stop.store(true);
 }

@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "CookServerTestFeedCases.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 /** 作者菜谱编辑的真实HTTP回归，追加70至77号用例 */
 class CookServerTestRecipeEditingCases

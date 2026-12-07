@@ -14,10 +14,10 @@ public:
     explicit CookServerTestStressTask(const std::function<void(const std::atomic<bool>&)>& operation);
     /** 在线程管理器上执行工作；异常记入任务结果。
     */
-    virtual void DoTask();
+    virtual void doTask();
     /** 请求终止后续循环；已开始的HTTP请求受网络超时保护。
     */
-    virtual void StopTask();
+    virtual void stopTask();
     /** 查询工作是否发生未捕获异常。
     @return 返回异常标志
     */

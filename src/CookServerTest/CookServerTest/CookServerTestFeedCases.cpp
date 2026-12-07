@@ -1,6 +1,6 @@
 ﻿#include "CookServerTestFeedCases.h"
 #include "CookServerTestConfig.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <set>
 

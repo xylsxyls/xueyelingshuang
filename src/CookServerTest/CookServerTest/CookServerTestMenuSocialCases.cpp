@@ -189,7 +189,8 @@ void CookServerTestMenuSocialCases::Run(CookServerTestHttpClient& client, const 
                     const std::string title = tasks[j].getStringOrDefault("title", "");
                     size_t length = 0;
                     for (size_t k = 0; k < title.size(); ++k) if ((static_cast<unsigned char>(title[k]) & 0xC0) != 0x80) ++length;
-                    Require(length > 0 && length <= 8 && tasks[j].getStringOrDefault("voiceText", "") == title, "step title/voice contract violated");
+                    Require(length > 0 && length <= 8 && tasks[j].getStringOrDefault("voiceText", "") ==
+                        title + (tasks[j].getStringOrDefault("detail", "").empty() ? "" : CStringManager::AnsiToUtf8("。") + tasks[j].getStringOrDefault("detail", "")), "step title/voice contract violated");
                 }
                 ++checked;
             }

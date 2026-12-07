@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "CookServerTestFeedCases.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 /** 个人资料、流程插入和多账号视频状态的真实HTTP回归。 */
 class CookServerTestUiRefineCases

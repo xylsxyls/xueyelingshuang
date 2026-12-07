@@ -1,6 +1,6 @@
 ﻿#include "CookServerTestMediaCases.h"
 #include "CookServerTestConfig.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 bool CookServerTestMediaCases::check(const CookServerTestHttpResponse& response, int32_t status,
                                      bool ok, std::string& message, int32_t& statusCode)

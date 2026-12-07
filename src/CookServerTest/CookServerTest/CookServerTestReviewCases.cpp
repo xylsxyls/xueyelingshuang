@@ -15,6 +15,17 @@ bool CookServerTestReviewCases::call(CookServerTestHttpClient &client, const std
     headers["Authorization"] = "Bearer " + token;
     CookServerTestHttpResponse response;
     client.request(body.empty() ? "GET" : "POST", route, body, headers, response);
+    // These historical review scenarios now perform Save followed by Submit.
+    RapidJsonDocument draft;
+    if (route == "/api/recipes/creation/save" && response.m_networkOk && response.m_statusCode == 200 &&
+        draft.parse(response.m_body) && draft.getBoolOrDefault("ok", false))
+    {
+        const RapidJsonValue recipe = draft.getValue("recipe");
+        RapidJsonDocument submit;
+        submit.addString("recipeId", recipe.getStringOrDefault("id", ""));
+        submit.addString("currentRevisionId", recipe.getStringOrDefault("currentRevisionId", ""));
+        client.request("POST", "/api/recipes/creation/submit", submit.toString(), headers, response);
+    }
     return check(response.m_networkOk && response.m_statusCode == 200 && result.parse(response.m_body) &&
                      result.getBoolOrDefault("ok", !expectedOk) == expectedOk,
         "Review response differs: " + response.m_body, message);
@@ -248,12 +259,15 @@ void CookServerTestReviewCases::run(
             {
                 return false;
             }
-            const std::string revision = recipe.getStringOrDefault("currentRevisionId", "");
+            const std::string revision = recipe.getStringOrDefault("reviewId", "");
+            if (!call(client, token, "/api/recipes/creation/detail?recipeId=" + recipe.getStringOrDefault("id", ""), "", result, message)) return false;
+            recipe = result.getValue("recipe");
             if (!call(client, token, "/api/recipes/creation/save", edit(recipe, 10), result, message))
             {
                 return false;
             }
-            return check(result.getValue("recipe").getStringOrDefault("currentRevisionId", "") == revision,
+            return check(result.getValue("recipe").getStringOrDefault("reviewId", "") == revision &&
+                             !result.getValue("recipe").getBoolOrDefault("canSubmit", true),
                 "No-op created a new submission", message);
         });
     registerCase("相反审核同时提交仅一个持久结果",
@@ -270,11 +284,11 @@ void CookServerTestReviewCases::run(
             std::vector<std::shared_ptr<CookServerTestStressTask>> tasks;
             for (int32_t i = 0; i < 2; ++i)
             {
-                const uint32_t id = CTaskThreadManager::Instance().Init();
-                const std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(id);
+                const uint32_t id = CTaskThreadManager::instance().init();
+                const std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(id);
                 if (!thread)
                 {
-                    CTaskThreadManager::Instance().Uninit(id);
+                    CTaskThreadManager::instance().uninit(id);
                     break;
                 }
                 std::shared_ptr<CookServerTestStressTask> task(new CookServerTestStressTask(
@@ -306,13 +320,13 @@ void CookServerTestReviewCases::run(
                             }
                         }
                     }));
-                thread->PostTask(task, 1);
+                thread->postTask(task, 1);
                 tasks.push_back(task);
                 threads.push_back(id);
             }
             for (size_t i = 0; i < threads.size(); ++i)
             {
-                CTaskThreadManager::Instance().WaitForEnd(threads[i]);
+                CTaskThreadManager::instance().waitForEnd(threads[i]);
             }
             return check(threads.size() == 2 && successes == 1 && conflicts == 1,
                 "Concurrent review was not exactly once", message);
