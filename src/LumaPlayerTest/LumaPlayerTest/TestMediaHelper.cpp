@@ -5,12 +5,57 @@
 #include "TestConfig.h"
 #include "LogManager/LogManagerAPI.h"
 #include <QDataStream>
+#include <QImage>
+#include <QBuffer>
+#include <QPainter>
+#include "FFmpegCpp/FFmpegCppAPI.h"
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QProcess>
 #include <QElapsedTimer>
 #include <cmath>
+
+bool TestMediaHelper::writeHdMp4(const QString& path, const QSize& size)
+{
+    if (size != QSize(2560, 1440) && size != QSize(3840, 2160))
+    {
+        return false;
+    }
+    FFmpegCppMediaWriter writer;
+    if (!writer.open(path.toUtf8().constData(), true, size.width(), size.height()))
+    {
+        LOGERROR("HD fixture encoder: %s", writer.error().c_str());
+        return false;
+    }
+    QImage image(size, QImage::Format_ARGB32);
+    if (image.isNull())
+    {
+        return false;
+    }
+    int16_t samples[1920 * 2];
+    const QRgb colors[] = {qRgb(180, 32, 32), qRgb(32, 180, 32), qRgb(32, 32, 180), qRgb(190, 190, 32)};
+    for (int frame = 0; frame < 125; ++frame)
+    {
+        image.fill(colors[frame % 4]);
+        {
+            QPainter painter(&image);
+            painter.fillRect(20 + frame * 19 % (size.width() - 180), size.height() / 3, 160, 240, Qt::white);
+        }
+        for (int i = 0; i < 1920; ++i)
+        {
+            const int16_t sample = static_cast<int16_t>(1200 * std::sin((frame * 1920 + i) * (6.283185307179586 * 440 / 48000)));
+            samples[2 * i] = samples[2 * i + 1] = sample;
+        }
+        if (!writer.video(image.constBits(), static_cast<size_t>(image.byteCount()), frame * 400000LL, 400000) ||
+            !writer.audio(samples, 1920))
+        {
+            LOGERROR("HD fixture write: %s", writer.error().c_str());
+            return false;
+        }
+    }
+    return writer.finish();
+}
 
 bool TestMediaHelper::writeSeparationWave(const QString& path, int32_t frames)
 {
@@ -59,9 +104,30 @@ QByteArray TestMediaHelper::list(const QByteArray& tag, const QByteArray& data)
     return chunk("LIST", tag + data);
 }
 
-QByteArray TestMediaHelper::generate(const std::atomic<bool>& exit, bool asymmetric, bool odd)
+QByteArray TestMediaHelper::generate(const std::atomic<bool>& exit, bool asymmetric, bool odd, QSize hd)
 {
-    const quint32 width = odd ? 161 : 160, height = odd ? 91 : 90;
+    const bool compressed = hd.isValid();
+    const quint32 width = compressed ? hd.width() : (odd ? 161 : 160);
+    const quint32 height = compressed ? hd.height() : (odd ? 91 : 90);
+    QByteArray jpeg[4];
+    if (compressed)
+    {
+        if (hd != QSize(2560, 1440) && hd != QSize(3840, 2160))
+        {
+            return QByteArray();
+        }
+        const QRgb colors[] = {qRgb(220, 32, 32), qRgb(32, 220, 32), qRgb(32, 32, 220), qRgb(210, 210, 32)};
+        QImage image(hd, QImage::Format_RGB32);
+        for (int i = 0; i < 4; ++i)
+        {
+            image.fill(colors[i]);
+            QBuffer buffer(&jpeg[i]);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", 80))
+            {
+                return QByteArray();
+            }
+        }
+    }
     const quint32 stride = (width * 3 + 3) / 4 * 4, bytes = stride * height;
     // 独立固定标准：160x90，25fps，200帧；首秒红色，其余蓝色，48kHz双声道PCM
     QByteArray avih;
@@ -75,7 +141,7 @@ QByteArray TestMediaHelper::generate(const std::atomic<bool>& exit, bool asymmet
     QByteArray streams[2];
     for (int32_t kind = 0; kind < 2; ++kind)
     {
-        QByteArray sh = kind == 0 ? QByteArray("vidsDIB ", 8) : QByteArray("auds\0\0\0\0", 8);
+        QByteArray sh = kind == 0 ? QByteArray(compressed ? "vidsMJPG" : "vidsDIB ", 8) : QByteArray("auds\0\0\0\0", 8);
         QDataStream s(&sh, QIODevice::Append);
         s.setByteOrder(QDataStream::LittleEndian);
         s << quint32(0) << quint16(0) << quint16(0) << quint32(0);
@@ -89,7 +155,7 @@ QByteArray TestMediaHelper::generate(const std::atomic<bool>& exit, bool asymmet
         if (kind == 0)
         {
             f << quint32(40) << qint32(width) << qint32(height) << quint16(1) << quint16(24);
-            f << quint32(0) << bytes << qint32(0) << qint32(0) << quint32(0) << quint32(0);
+            f << quint32(compressed ? 0x47504a4d : 0) << bytes << qint32(0) << qint32(0) << quint32(0) << quint32(0);
         }
         else
         {
@@ -107,8 +173,8 @@ QByteArray TestMediaHelper::generate(const std::atomic<bool>& exit, bool asymmet
         {
             return QByteArray();
         }
-        QByteArray video(bytes, char(0));
-        for (quint32 pixel = 0; pixel < width * height; ++pixel)
+        QByteArray video = compressed ? jpeg[i % 4] : QByteArray(bytes, char(0));
+        for (quint32 pixel = 0; !compressed && pixel < width * height; ++pixel)
         {
             const bool red = asymmetric ? ((i < 25) == (pixel / width >= height / 2)) : i < 25;
             video[(pixel / width) * stride + (pixel % width) * 3 + (red ? 2 : 0)] = char(255);
@@ -123,7 +189,7 @@ QByteArray TestMediaHelper::generate(const std::atomic<bool>& exit, bool asymmet
         }
         for (int32_t kind = 0; kind < 2; ++kind)
         {
-            const QByteArray tag = kind == 0 ? "00db" : "01wb";
+            const QByteArray tag = kind == 0 ? (compressed ? "00dc" : "00db") : "01wb";
             const QByteArray data = kind == 0 ? video : pcm;
             const QByteArray part = chunk(tag, data);
             index += tag;

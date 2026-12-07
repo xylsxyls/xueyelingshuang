@@ -142,7 +142,11 @@ enum TestCaseId
     // 播放中保存框内单选、无额外弹窗、保持存活及取消
     CaseKaraokeSaveDropdown = 66,
     // K歌存储非法读写/溢出显式失败、保留内容并恢复；分离/导出错误和取消有界返回
-    CaseKaraokeErrorReturns = 67
+    CaseKaraokeErrorReturns = 67,
+    // 1440p视频和音频共同播放，观察实际送显帧和主线程响应。
+    CasePlayback1440 = 68,
+    // 2160p视频和音频共同播放，观察实际送显帧和主线程响应。
+    CasePlayback2160 = 69
 };
 
 /** 测试分类与ID独立

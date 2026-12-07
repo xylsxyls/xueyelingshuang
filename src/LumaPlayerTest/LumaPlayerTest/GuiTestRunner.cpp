@@ -176,6 +176,8 @@ m_monitorFrames(false),
 m_observedFrame(0),
 m_lastFrameMs(0),
 m_maxFrameGapMs(0),
+m_lastPaintMs(0),
+m_maxPaintGapMs(0),
 m_originalHelpWidth(g_config.m_helpWidth)
 {
     QObject::connect(&m_timer, &QTimer::timeout, this, &GuiTestRunner::tick);
@@ -244,7 +246,7 @@ m_originalHelpWidth(g_config.m_helpWidth)
             },
             15000);
         if (id != CaseProgressClick && id != CaseAbRateLatency && id != CaseRateSeekLoopRace &&
-            id != CaseInitialMediaFit && id != CaseHelpUi)
+            id != CaseInitialMediaFit && id != CaseHelpUi && id != CasePlayback1440 && id != CasePlayback2160)
         {
             add(0, "prepare pause", [this]()
                 {
@@ -1977,6 +1979,49 @@ m_originalHelpWidth(g_config.m_helpWidth)
                         !m_player->m_progressPressPending && !m_player->m_isDraggingProgress &&
                         !m_player->m_hasDragPosition && !m_player->m_leftPressed &&
                         m_player->m_lastSeekInput == static_cast<uint64_t>(m_position);
+                });
+            break;
+        }
+        case CasePlayback1440:
+        case CasePlayback2160:
+        {
+            const QSize expected = id == CasePlayback1440 ? QSize(2560, 1440) : QSize(3840, 2160);
+            add(id, "observe new painted source images with audio during two seconds of playback", [this]()
+                {
+                    m_monitorFrames = true;
+                    m_maxFrameGapMs = 0;
+                    m_lastFrameMs = 0;
+                    m_lastPaintMs = 0;
+                    m_maxPaintGapMs = 0;
+                    m_observedFrame = m_player->m_cachedFrameStart;
+                    m_dragMatches = 0;
+                    m_position = -1;
+                    m_image = QImage();
+                },
+                [this, expected, id]()
+                {
+                    const int64_t now = m_elapsed.elapsed();
+                    m_maxPaintGapMs = (std::max)(m_maxPaintGapMs, now - m_lastPaintMs);
+                    const QImage shown = m_player->m_videoRender.displayedSource();
+                    if (shown.size() == expected && m_position != shown.cacheKey())
+                    {
+                        if (!m_image.isNull() && shown.pixel(0, 0) != m_image.pixel(0, 0))
+                        {
+                            ++m_dragMatches;
+                        }
+                        m_image = shown;
+                        m_position = shown.cacheKey();
+                        m_lastPaintMs = now;
+                    }
+                    if (m_elapsed.elapsed() < 2000)
+                    {
+                        return false;
+                    }
+                    m_results.check(id, !m_unexpectedPause && m_player->m_snapshot.m_hasAudio &&
+                        m_dragMatches >= 20 && m_maxFrameGapMs < 350 && m_maxPaintGapMs < 350,
+                        QString("painted color changes=%1 elapsed_ms=%2 max_frame_gap_ms=%3 max_paint_gap_ms=%4").arg(m_dragMatches)
+                            .arg(now).arg(m_maxFrameGapMs).arg(m_maxPaintGapMs));
+                    return true;
                 });
             break;
         }

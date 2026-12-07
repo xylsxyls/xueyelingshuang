@@ -13,6 +13,7 @@
 #include "LumaPlayerDialogSession.h"
 #include "LumaAccountGuiProbe.h"
 #include "CDump/CDumpAPI.h"
+#include "CSystem/CSystemAPI.h"
 #include "DialogManager/DialogManagerAPI.h"
 #include "FFmpegCpp/FFmpegCppAPI.h"
 #include "LogManager/LogManagerAPI.h"
@@ -21,6 +22,7 @@
 #include <QTimer>
 #include <QSaveFile>
 #include <QLibrary>
+#include <QProcess>
 #include <memory>
 #include <exception>
 
@@ -64,6 +66,41 @@ static QString ReadOption(const QStringList& arguments, const QString& name, con
 {
     const int32_t index = arguments.indexOf(name);
     return index >= 0 && index + 1 < arguments.size() ? arguments[index + 1] : fallback;
+}
+
+/** 通过 Guard 命令查询本进程的当前登记票据
+@param [in] guard 与测试发送器使用同一隔离目录的 Guard 夹具
+@param [out] ticket 有效票据，无登记时为零
+@return 查询成功或明确无登记时为 true
+*/
+static bool ReadAccountGatewayTicket(const QString& guard, uint64_t& ticket)
+{
+    ticket = 0;
+    const uint32_t pid = CSystem::currentProcessPid();
+    uint64_t birth = 0;
+    if (!CSystem::processIdentity(pid, birth) || birth == 0)
+    {
+        return false;
+    }
+    QProcess query;
+    query.start(guard, QStringList() << "--ticket" << QStringLiteral("--business-pid=%1").arg(pid)
+        << QStringLiteral("--business-identity=%1").arg(birth));
+    if (!query.waitForFinished(5000) || query.exitStatus() != QProcess::NormalExit)
+    {
+        return false;
+    }
+    const QByteArray reply = query.readAllStandardOutput().trimmed();
+    if (query.exitCode() == 1 && reply.isEmpty())
+    {
+        return true;
+    }
+    const QByteArray prefix("CLIENT_GATEWAY_TICKET ticket=");
+    bool valid = false;
+    if (query.exitCode() == 0 && reply.startsWith(prefix))
+    {
+        ticket = reply.mid(prefix.size()).toULongLong(&valid);
+    }
+    return valid && ticket != 0;
 }
 
 int main(int argc, char* argv[])
@@ -143,27 +180,73 @@ int main(int argc, char* argv[])
                 g_config.m_accountDeviceFile = root + QStringLiteral("/device.ini");
                 result = LumaAccountGuiProbe::runLoad(clients, seconds, root);
             }
-            else if (mode == "account" || mode == "account-recovery")
+            else if (mode == "account" || mode == "account-recovery" || mode == "account-reopen")
             {
                 g_config.init(QStringList());
                 bool validPid = false;
                 const int32_t gatewayPid = ReadOption(args, "--account-gateway-pid", "0").toInt(&validPid);
-                if (!validPid || gatewayPid < 0)
+                const bool reopen = mode == "account-reopen";
+                if (!validPid || gatewayPid < 0 || (reopen && gatewayPid != 0))
                 {
                     LOGERROR("Invalid diagnostic account gateway PID");
                     break;
+                }
+                const QString guard = ReadOption(args, "--account-guard", QString());
+                if (reopen)
+                {
+                    QProcess fixture;
+                    if (guard.isEmpty())
+                    {
+                        LOGERROR("Missing --account-guard for account reopen test");
+                        break;
+                    }
+                    fixture.start(guard, QStringList() << "--fixture-selfcheck");
+                    if (!fixture.waitForFinished(5000) || fixture.exitStatus() != QProcess::NormalExit ||
+                        fixture.exitCode() != 0 || fixture.readAllStandardOutput().trimmed() != "NET_GATEWAY_ISOLATED_FIXTURE Guard")
+                    {
+                        LOGERROR("Account reopen test requires the isolated Guard fixture");
+                        break;
+                    }
                 }
                 g_config.m_accountGatewayPid = gatewayPid;
                 g_config.m_accountDeviceFile = root + QStringLiteral("/device.ini");
                 app.setQuitOnLastWindowClosed(true);
                 LumaPlayerDialogSession dialogs;
-                LumaPlayerAccountSession account;
-                LumaPlayer player(false, nullptr, &account);
-                LumaAccountGuiProbe probe(&player, account.task(), root, mode == "account-recovery");
-                player.show();
-                probe.start();
-                result = app.exec();
-                if (!probe.completed()) { result = 1; }
+                // 第一轮作用域结束后账号任务会解绑；第二轮在同一进程重新登记。
+                const int32_t sessions = reopen ? 2 : 1;
+                uint64_t previousTicket = 0;
+                for (int32_t index = 0; index < sessions; ++index)
+                {
+                    const QString output = reopen ? QDir(root).filePath(QString::number(index + 1)) : root;
+                    if (!QDir().mkpath(output))
+                    {
+                        result = 1;
+                        break;
+                    }
+                    {
+                        LumaPlayerAccountSession account;
+                        LumaPlayer player(false, nullptr, &account);
+                        LumaAccountGuiProbe probe(&player, account.task(), output, mode == "account-recovery");
+                        player.show();
+                        probe.start();
+                        result = app.exec();
+                        uint64_t currentTicket = 0;
+                        if (result != 0 || !probe.completed() || (reopen &&
+                            (!ReadAccountGatewayTicket(guard, currentTicket) || currentTicket == 0 || currentTicket == previousTicket)))
+                        {
+                            result = 1;
+                            break;
+                        }
+                        previousTicket = currentTicket;
+                    }
+                    uint64_t releasedTicket = 0;
+                    if (reopen && (!ReadAccountGatewayTicket(guard, releasedTicket) || releasedTicket != 0))
+                    {
+                        LOGERROR("Account session exited with an active or unreadable gateway registration");
+                        result = 1;
+                        break;
+                    }
+                }
             }
             else if (mode == "media-probe")
             {
@@ -192,10 +275,20 @@ int main(int argc, char* argv[])
             else if (mode == "case" && kTestCases.at(static_cast<TestCaseId>(caseId)).m_engine == "gui")
             {
                 QString guiFixture = fixture;
-                if (guiFixture.isEmpty())
+                const bool highDefinition = caseId == CasePlayback1440 || caseId == CasePlayback2160;
+                if (highDefinition && args.contains("--hd-h264") && guiFixture.isEmpty())
+                {
+                    guiFixture = root + "/fixture.mp4";
+                    if (!TestMediaHelper::writeHdMp4(guiFixture, caseId == CasePlayback1440 ? QSize(2560, 1440) : QSize(3840, 2160)))
+                    {
+                        break;
+                    }
+                }
+                else if (guiFixture.isEmpty() || (highDefinition && !args.contains("--hd-h264")))
                 {
                     const std::atomic<bool> canceled(false);
-                    const QByteArray data = TestMediaHelper::generate(canceled);
+                    const QSize hd = !highDefinition ? QSize() : caseId == CasePlayback1440 ? QSize(2560, 1440) : QSize(3840, 2160);
+                    const QByteArray data = TestMediaHelper::generate(canceled, false, false, hd);
                     guiFixture = root + "/fixture.avi";
                     QSaveFile file(guiFixture);
                     if (data.isEmpty() || !file.open(QIODevice::WriteOnly) ||

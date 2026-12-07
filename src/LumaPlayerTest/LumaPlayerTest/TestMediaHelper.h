@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QString>
+#include <QSize>
 #include <QByteArray>
 #include <atomic>
 
@@ -24,9 +25,17 @@ public:
     @param [in] exit 协作退出标记
     @param [in] asymmetric 是否生成非对称首帧，以检出错误居中或翻转
     @param [in] odd 是否生成奇数尺寸，用于布局边界断言
+    @param [in] hd 有效尺寸生成带交替颜色的MJPEG和双声道PCM；默认生成原始视频
     @return 完整AVI数据，取消时为空
     */
-    static QByteArray generate(const std::atomic<bool>& exit, bool asymmetric = false, bool odd = false);
+    static QByteArray generate(const std::atomic<bool>& exit, bool asymmetric = false, bool odd = false, QSize hd = QSize());
+
+    /** 以正式编码器生成带运动图案的25fps H.264视频和48kHz双声道AAC音轨。
+    @param [in] path 临时MP4路径
+    @param [in] size 1440p或2160p
+    @return 编码器存在且完整封装成功返回true
+    */
+    static bool writeHdMp4(const QString& path, const QSize& size);
 
     /** 生成44.1kHz双声道非零PCM，帧数明确，用于分离时长和尾段测试
     @param [in] path 输出路径，调用期间保持有效

@@ -142,6 +142,10 @@ private:
     int64_t m_lastFrameMs;
     // GUI观察器记录的最大帧间间隔，毫秒
     int64_t m_maxFrameGapMs;
+    // 最近一次观察到新送显图像的单调毫秒时间。
+    int64_t m_lastPaintMs;
+    // 含观察期首尾的最长送显间隔，毫秒。
+    int64_t m_maxPaintGapMs;
     // 保留默认帮助框宽度，用奇数配置覆盖实际弹窗的向上取偶路径
     int32_t m_originalHelpWidth;
 };
