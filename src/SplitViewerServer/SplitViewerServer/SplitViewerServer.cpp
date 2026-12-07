@@ -1,54 +1,12 @@
 ﻿#include "SplitViewerServer.h"
-#include <stdint.h>
-#include <stdio.h>
-#ifdef __unix__
-#include <signal.h>
-#include <stdlib.h>
-#endif
+#include "SplitViewerServerRuntime.h"
 
-#ifdef _MSC_VER
-BOOL CALLBACK ConsoleHandler(DWORD eve)
+/** 启动SplitViewer项目服务，账户规则仍由内部Account处理。
+@param [in] argc 参数数量
+@param [in] argv 操作系统参数，由CSystem统一转UTF8
+@return 0正常收尾，2非法参数，其他值为启动/运行失败
+*/
+int main(int argc, char** argv)
 {
-	if (eve == CTRL_CLOSE_EVENT)
-	{
-		//关闭退出事件
-		//RCSend("close SplitViewerServer");
-	}
-	return FALSE;
-}
-
-int32_t consoleCloseResult = ::SetConsoleCtrlHandler(ConsoleHandler, TRUE);
-
-#elif __unix__
-//ctrl+c消息捕获函数
-void CtrlCMessage(int eve)
-{
-	if (eve == 2)
-	{
-		//关闭退出事件
-		//RCSend("close SplitViewerServer");
-		exit(0);
-	}	
-}
-
-struct CtrlC
-{
-	CtrlC()
-	{
-		struct sigaction sigIntHandler;
-		sigIntHandler.sa_handler = CtrlCMessage;
-		sigemptyset(&sigIntHandler.sa_mask);
-		sigIntHandler.sa_flags = 0;
-		sigaction(SIGINT, &sigIntHandler, nullptr);
-	}
-};
-
-CtrlC g_ctrlc;
-#endif
-
-int32_t main()
-{
-	
-	getchar();
-	return 0;
+    return SplitViewerServerRuntime::run(argc, argv);
 }

@@ -1,4 +1,2 @@
-"$CLOUD_REBUILD" LogManager 64 dll debug same
-"$CLOUD_REBUILD" CTaskThreadManager 64 dll debug same
-"$CLOUD_REBUILD" LockFreeQueue 64 dll debug same
-"$CLOUD_REBUILD" CDump 64 dll debug same
+"$CLOUD_REBUILD" NetSender 32 lib debug same || exit $?
+"$CLOUD_REBUILD" CDump 32 lib debug same || exit $?

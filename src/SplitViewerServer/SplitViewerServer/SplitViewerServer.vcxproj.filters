@@ -24,4 +24,18 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Config.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="Config.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="SplitViewerServerRequest.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerRequest.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="SplitViewerServerDispatchHelper.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerDispatchHelper.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="SplitViewerServerDispatchTask.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerDispatchTask.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="SplitViewerServerNetworkTask.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerNetworkTask.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="SplitViewerServerRuntime.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="SplitViewerServerRuntime.cpp"><Filter>源文件</Filter></ClCompile>
+  </ItemGroup>
 </Project>
