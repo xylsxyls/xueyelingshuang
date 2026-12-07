@@ -2,6 +2,8 @@
 #include "SplitViewerCore/SplitViewerCoreAPI.h"
 #include <QtCore/QMap>
 #include <QtCore/QSet>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtGui/QImage>
 
 QString SplitViewerImageHelper::path(const std::wstring& value)
@@ -9,7 +11,7 @@ QString SplitViewerImageHelper::path(const std::wstring& value)
     return QString::fromStdWString(value);
 }
 
-void SplitViewerImageHelper::setImageStatus(SplitViewerCoreNode* node, QMap<QString, QImage>& cache)
+void SplitViewerImageHelper::setImageStatus(SplitViewerCoreNode* node, QMap<QString, QImage>& cache, const QString& baseDirectory)
 {
     if (!node)
     {
@@ -17,6 +19,14 @@ void SplitViewerImageHelper::setImageStatus(SplitViewerCoreNode* node, QMap<QStr
     }
     if (node->isLeaf())
     {
+        if (!baseDirectory.isEmpty() && !node->view.path.empty())
+        {
+            const QString saved = path(node->view.path);
+            if (QFileInfo(saved).isRelative())
+            {
+                node->view.path = QDir(baseDirectory).absoluteFilePath(saved).toStdWString();
+            }
+        }
         if (node->view.contentKind == SPLITVIEWER_CORE_CONTENT_VIDEO)
         {
             node->view.hasImage = false;
@@ -34,19 +44,12 @@ void SplitViewerImageHelper::setImageStatus(SplitViewerCoreNode* node, QMap<QStr
                 cache.insert(path, QImage(path));
             }
             node->view.hasImage = !cache.value(path).isNull();
-            if (node->view.hasImage)
-            {
-                node->view.contentKind = SPLITVIEWER_CORE_CONTENT_IMAGE;
-            }
-            else
-            {
-                node->view.clear();
-            }
+            node->view.contentKind = SPLITVIEWER_CORE_CONTENT_IMAGE;
         }
         return;
     }
-    SplitViewerImageHelper::setImageStatus(node->first, cache);
-    SplitViewerImageHelper::setImageStatus(node->second, cache);
+    SplitViewerImageHelper::setImageStatus(node->first, cache, baseDirectory);
+    SplitViewerImageHelper::setImageStatus(node->second, cache, baseDirectory);
 }
 
 void SplitViewerImageHelper::pruneUnusedImages(const SplitViewerCoreDocument& document, QMap<QString, QImage>& cache)

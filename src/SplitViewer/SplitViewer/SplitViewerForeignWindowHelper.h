@@ -1,11 +1,18 @@
 ﻿#pragma once
 #include "SplitViewerPlatform.h"
+class SplitViewerForeignWindowIdentity;
 
 /** 各平台借用窗口的嵌入、同步和恢复
 */
 class SplitViewerForeignWindowHelper
 {
 public:
+    /** 取得原容器捕获的ID用于查找稳定记录，不信任可变的foreignId属性
+    @param [in] container 嵌入容器
+    @return 捕获时的借用ID，可能已失效，原生操作须再检查foreignWindowValid
+    */
+    static WId capturedWindowId(QWidget* container);
+
     /** 借用外部句柄创建嵌入容器；句柄或宿主无效时返回空
     @param [in] windowId 借用的外部窗口句柄
     @param [in] parent Qt宿主窗口
@@ -55,4 +62,11 @@ public:
     @param [in] center 目标中心坐标
     */
     static void moveDetachedWindow(WId id, const QPoint& center);
+
+private:
+    /** 查找容器拥有的身份对象，不借用可变属性中的裸指针
+    @param [in] container 嵌入容器
+    @return 原生身份对象；不存在时为空
+    */
+    static SplitViewerForeignWindowIdentity* identity(QWidget* container);
 };

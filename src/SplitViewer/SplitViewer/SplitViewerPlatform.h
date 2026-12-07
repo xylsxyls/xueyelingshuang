@@ -52,7 +52,7 @@ bool SplitViewerRegisterSvThumbnailHandler(const QString& applicationPath);
 */
 QImage SplitViewerForeignWindowSnapshot(QWidget* container);
 
-/** GUI线程订阅平台鼠标通知，1按下、2移动、3抬起
+/** GUI线程订阅平台鼠标通知，0取消旧手势、1按下、2移动、3抬起、4右键按下、5右键抬起
 @param [in] owner 接收通知的Qt对象，销毁前须撤销订阅
 @param [in] callback GUI通知回调，依次接收动作、屏幕位置及借用句柄
 */

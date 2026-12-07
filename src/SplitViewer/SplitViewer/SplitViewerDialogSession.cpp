@@ -1,6 +1,7 @@
 ﻿#include "SplitViewerDialogSession.h"
 #include "SplitViewerFileDialogFactory.h"
 #include "SplitViewerAboutDialogFactory.h"
+#include "SplitViewerAccountDialogFactory.h"
 #include "Config.h"
 #include "LogManager/LogManagerAPI.h"
 #include <memory>
@@ -46,6 +47,24 @@ bool SplitViewerDialogSession::init()
         return false;
     }
     aboutFactory.release();
+    const int types[] = {g_config.m_accountDialogType, g_config.m_rechargeDialogType};
+    for (size_t index = 0; index < 2; ++index)
+    {
+        std::unique_ptr<SplitViewerAccountDialogFactory> accountFactory(new (std::nothrow) SplitViewerAccountDialogFactory);
+        if (!accountFactory || !DialogManager::instance().registerCustomDialogFactory(
+            types[index], accountFactory.get(), &SplitViewerAccountDialogFactory::destroy))
+        {
+            if (index != 0)
+            {
+                DialogManager::instance().unregisterCustomDialogFactory(types[0]);
+            }
+            DialogManager::instance().unregisterCustomDialogFactory(g_config.m_aboutDialogType);
+            DialogManager::instance().unregisterCustomViewFactory(g_config.m_fileDialogType);
+            LOGERROR("Account dialog factory registration failed; type=%d", types[index]);
+            return false;
+        }
+        accountFactory.release();
+    }
     m_initialized = true;
     return true;
 }
@@ -60,5 +79,7 @@ void SplitViewerDialogSession::uninit()
     DestroyAllOperateParam close;
     DialogManager::instance().operateDialog(close);
     DialogManager::instance().unregisterCustomDialogFactory(g_config.m_aboutDialogType);
+    DialogManager::instance().unregisterCustomDialogFactory(g_config.m_accountDialogType);
+    DialogManager::instance().unregisterCustomDialogFactory(g_config.m_rechargeDialogType);
     DialogManager::instance().unregisterCustomViewFactory(g_config.m_fileDialogType);
 }

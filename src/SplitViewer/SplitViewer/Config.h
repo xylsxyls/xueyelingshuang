@@ -1,5 +1,7 @@
 ﻿#pragma once
 #include "SplitViewerCore/SplitViewerCoreAPI.h"
+#include "QtControls/WindowTitleBarConfig.h"
+#include <QtCore/QMap>
 #include <QtCore/QString>
 #include <QtCore/QSize>
 #include <QtCore/QMargins>
@@ -23,6 +25,9 @@ private:
     */
     Config();
 
+    /** 在QApplication之后计算非秘密设备文件及诊断参数。 */
+    void init();
+
     /** 禁止复制进程配置
     @param [in] other 不可复制的源配置
     */
@@ -37,8 +42,34 @@ private:
 public:
     // 新建文档的Core配置，在窗口创建前校验和复制
     SplitViewerCoreConfig m_coreConfig;
+    // 缺失图片提示最多列出的路径数
+    int m_missingImagePreviewLimit;
+    // 缺失图片诊断，%1为总数，路径引用仍保留
+    QString m_missingImagesText;
+    // 标题恢复时至少可见的水平操作宽度，逻辑像素
+    int m_restoreCaptionWidth;
+    // 标题恢复时至少可见的垂直操作高度，逻辑像素
+    int m_restoreCaptionHeight;
+    // GUI平滑缩图缓存上限，KiB；超过预算的单图不留存
+    int m_renderCacheKiB;
+    // 长边达到该像素数的图片在解码线程预滤波。
+    int m_previewThreshold;
+    // 缩略层级最小长边，进一步缩小时由画布完成采样。
+    int m_previewMinimumEdge;
     // GUI结果呈现轮询间隔，毫秒
     int m_taskPollIntervalMs;
+    // 线程回收投递及后台资源退役的重试间隔，毫秒，初始化后不修改
+    uint32_t m_taskRetireRetryMs;
+    // 原生钩子任务空闲时的停止观察间隔，毫秒
+    int m_nativeHookPollMs;
+    // GUI消费原生通知的轮询周期、单轮步数及硬队列上限
+    int m_nativeDispatchIntervalMs;
+    uint32_t m_nativeDispatchSteps;
+    uint32_t m_nativeEventBudget;
+    // 移动事件不得占用的按键终态预留槽
+    uint32_t m_nativeControlReserve;
+    // QApplication创建后计算，仅钩子线程读取固定值
+    int m_nativeDragDistance;
     // 嵌入窗口位置和客户区同步间隔，毫秒；用于纠正外部程序延后改位
     int32_t m_embeddedSyncIntervalMs;
     // 新请求未被接纳时的提示
@@ -373,6 +404,109 @@ public:
     QString m_videoPlatformError;
     // 视频请求超过接纳预算提示
     QString m_videoBusyError;
+    // 可选通用标题控件的样式、尺寸和窗口边缘参数。
+    WindowTitleBarConfig m_titleBarConfig;
+    // 产品默认启用，旧UI测试显式关闭网络。
+    bool m_accountEnabled;
+    // Core接入预算，不包含题目及VIP发放规则。
+    SplitViewerCoreAccountConfig m_accountConfig;
+    // 非秘密设备ID的持久INI路径，不存密码或令牌。
+    QString m_accountDeviceFile;
+    // 账户Task网络推进间隔，毫秒
+    int m_accountNetworkPollMs;
+    // GUI读取无秘密账户状态快照的间隔，毫秒
+    int m_accountUiPollMs;
+    // 独立的托管窗口注册类型。
+    int m_accountDialogType;
+    int m_rechargeDialogType;
+    // 标题入口及弹窗逻辑像素尺寸。
+    QSize m_accountEntrySize;
+    QSize m_rechargeEntrySize;
+    QSize m_accountDialogSize;
+    QSize m_rechargeDialogSize;
+    // 保证标题各入口可见的最小窗口宽度。
+    int m_accountMinimumWidth;
+    // 演示二维码与中心产品图标的逻辑像素边长。
+    int m_accountQrSize;
+    int m_accountQrLogoSize;
+    // 窗口留白、控件间距和输入框高度。
+    int m_accountSpacing;
+    int m_accountInputHeight;
+    // 防止充值提交文案在输入框旁被裁掉。
+    int m_accountSubmitWidth;
+    QMargins m_accountMargins;
+    // 窗口附加QSS和二维码前景色。
+    QString m_accountStyle;
+    // 账户次操作各状态配色，显式交给QtControls生成QSS。
+    QColor m_accountSecondaryColor;
+    QColor m_accountSecondaryPressedColor;
+    QColor m_accountSecondaryDisabledColor;
+    QColor m_accountSecondaryBorderColor;
+    QColor m_accountQrColor;
+    // 界面文案：登录 / 账户。
+    QString m_accountTitle;
+    // 界面文案：登录 / 注册。
+    QString m_accountEntry;
+    // 界面文案：充值 VIP。
+    QString m_accountRechargeEntry;
+    // 界面文案：分屏看图 VIP。
+    QString m_accountRechargeTitle;
+    // 界面文案：非法账户 · 未验证。
+    QString m_accountInvalidText;
+    // 界面文案：普通账户 · VIP 0。
+    QString m_accountNormalText;
+    // 界面文案：VIP %1。
+    QString m_accountVipText;
+    // 界面文案：账号。
+    QString m_accountLoginHint;
+    // 界面文案：密码。
+    QString m_accountPasswordHint;
+    // 界面文案：登录。
+    QString m_accountLoginText;
+    // 界面文案：注册并登录。
+    QString m_accountRegisterText;
+    // 界面文案：刷新状态。
+    QString m_accountRefreshText;
+    // 界面文案：退出账号。
+    QString m_accountLogoutText;
+    // 界面文案：输入答案。
+    QString m_accountAnswerHint;
+    // 界面文案：提交答案 · 领取 3 分钟。
+    QString m_accountSubmitText;
+    // 界面文案：答对下面的题目，获得 3 分钟本项目 VIP。
+    QString m_accountQuestionHint;
+    // 界面文案：获取题目 / 再领 3 分钟。
+    QString m_accountGetQuestionText;
+    // 界面文案：换一题。
+    QString m_accountRefreshQuestionText;
+    // 界面文案：演示占位码 · 当前不收款。
+    QString m_accountDemoCodeText;
+    // 界面文案：领取成功，本项目 VIP 已更新。
+    QString m_accountSuccessText;
+    // 界面文案：账户服务未连接，正在重试；看图功能仍可使用。
+    QString m_accountOfflineText;
+    // 界面文案：正在处理，请稍候。
+    QString m_accountBusyText;
+    // 界面文案：账户已由服务端验证。
+    QString m_accountReadyText;
+    // 界面文案：请登录后查看或领取分屏看图 VIP。
+    QString m_accountLoginPrompt;
+    // 界面文案：操作未完成（%1），请重试。
+    QString m_accountGenericErrorText;
+    // 界面文案：服务端暂未开启答题体验。
+    QString m_accountChannelDisabledText;
+    // 界面文案：到期：%1。
+    QString m_accountExpiryText;
+    // 界面文案：当前未开通有效 VIP。
+    QString m_accountNoVipText;
+    // 界面文案：仅适用于分屏看图，与其他项目 VIP 独立。
+    QString m_accountScopeText;
+    // 界面文案：请输入有效的整数答案。
+    QString m_accountInvalidAnswerText;
+    // 界面文案：yyyy-MM-dd HH:mm:ss。
+    QString m_accountDateTimeFormat;
+    // Account结果码到用户文案的展示映射，不计算身份或权益。
+    QMap<int, QString> m_accountResultTexts;
 };
 
 #define g_config Config::instance()

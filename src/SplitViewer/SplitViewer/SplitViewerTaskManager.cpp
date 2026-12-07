@@ -7,6 +7,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <exception>
+#include <limits>
 
 SplitViewerTaskManager::SplitViewerTaskManager(QObject* parent) :
 QObject(parent),
@@ -18,7 +19,6 @@ m_nextId(0)
 {
     m_timer->setInterval(g_config.m_taskPollIntervalMs);
     connect(m_timer, &QTimer::timeout, this, &SplitViewerTaskManager::poll);
-    m_timer->start();
 }
 
 SplitViewerTaskManager::~SplitViewerTaskManager()
@@ -28,7 +28,7 @@ SplitViewerTaskManager::~SplitViewerTaskManager()
 
 bool SplitViewerTaskManager::init()
 {
-    if (m_stopping || !SplitViewerTaskLifecycleManager::instance().init())
+    if (m_stopping || !SplitViewerTaskLifecycleManager::instance().prepare(m_context))
     {
         return false;
     }
@@ -36,11 +36,11 @@ bool SplitViewerTaskManager::init()
     {
         if (!m_context->m_logicId)
         {
-            m_context->m_logicId = CTaskThreadManager::Instance().Init();
+            m_context->m_logicId = CTaskThreadManager::instance().init();
         }
         if (!m_context->m_executionId)
         {
-            m_context->m_executionId = CTaskThreadManager::Instance().Init();
+            m_context->m_executionId = CTaskThreadManager::instance().init();
         }
         if (!m_context->m_logicId || !m_context->m_executionId)
         {
@@ -60,11 +60,12 @@ bool SplitViewerTaskManager::init()
 bool SplitViewerTaskManager::submit(bool longRunning, const std::function<bool(const std::atomic<bool>&)>& work,
     const std::function<void(bool)>& complete)
 {
-    if (m_stopping || m_busy || !work || !complete || !m_context->m_logicId || !m_context->m_executionId)
+    if (m_stopping || m_busy || !work || !complete || !m_context->m_logicId || !m_context->m_executionId ||
+        m_nextId == (std::numeric_limits<uint64_t>::max)())
     {
         return false;
     }
-    const std::shared_ptr<CTaskThread> logic = CTaskThreadManager::Instance().GetThreadInterface(m_context->m_logicId);
+    const std::shared_ptr<CTaskThread> logic = CTaskThreadManager::instance().getThreadInterface(m_context->m_logicId);
     if (!logic)
     {
         return false;
@@ -76,8 +77,15 @@ bool SplitViewerTaskManager::submit(bool longRunning, const std::function<bool(c
         request->m_longRunning = longRunning;
         request->m_work = work;
         request->m_complete = complete;
-        logic->PostTask(std::make_shared<SplitViewerLogicTask>(m_context, request));
+        const CTaskThreadResult submitted = logic->tryPostTaskResult(std::make_shared<SplitViewerLogicTask>(m_context, request));
+        if (!submitted.m_committed)
+        {
+            LOGERROR("Request admission rejected; request=%llu status=%d", request->m_id, submitted.m_status);
+            return false;
+        }
+        m_active = request;
         m_busy = true;
+        m_timer->start();
         LOGINFO("Request accepted; request=%llu logic=%u execution=%u", request->m_id, m_context->m_logicId,
             m_context->m_executionId);
     }
@@ -95,6 +103,7 @@ void SplitViewerTaskManager::stop()
     if (!m_stopping)
     {
         m_stopping = true;
+        m_timer->stop();
         SplitViewerTaskLifecycleManager::instance().retire(m_context);
     }
 }
@@ -106,11 +115,13 @@ bool SplitViewerTaskManager::busy() const
 
 void SplitViewerTaskManager::poll()
 {
-    const std::shared_ptr<SplitViewerTaskRequest> request =
-        std::atomic_exchange(&m_context->m_completed, std::shared_ptr<SplitViewerTaskRequest>());
-    if (request)
+    if (m_active && m_active->m_finished.load(std::memory_order_acquire))
     {
+        std::shared_ptr<SplitViewerTaskRequest> request;
+        request.swap(m_active);
         m_busy = false;
+        // 先停止本次轮询；完成回调若提交新任务，会按新请求重新启动
+        m_timer->stop();
         LOGINFO("Request completed; request=%llu success=%d", request->m_id, request->m_success);
         if (!m_stopping)
         {

@@ -14,12 +14,12 @@ m_exit(false)
 
 }
 
-void SplitViewerLogicTask::StopTask()
+void SplitViewerLogicTask::stopTask()
 {
     m_exit.store(true);
 }
 
-void SplitViewerLogicTask::DoTask()
+void SplitViewerLogicTask::doTask()
 {
     if (m_exit.load() || m_context->m_exit.load())
     {
@@ -29,18 +29,25 @@ void SplitViewerLogicTask::DoTask()
     {
         if (!m_completion && m_request->m_longRunning)
         {
-            const std::lock_guard<std::mutex> admission(m_context->m_dispatchMutex);
-            if (m_context->m_exit.load())
+            if (!m_context->beginDispatch())
             {
                 return;
             }
+            const std::unique_ptr<SplitViewerTaskContext, void (*)(SplitViewerTaskContext*)> admission(
+                m_context.get(), &SplitViewerTaskContext::endDispatch);
             const std::shared_ptr<CTaskThread> execution =
-                CTaskThreadManager::Instance().GetThreadInterface(m_context->m_executionId);
+                CTaskThreadManager::instance().getThreadInterface(m_context->m_executionId);
             if (execution)
             {
-                execution->PostTask(std::make_shared<SplitViewerWorkTask>(m_context, m_request));
-                return;
+                const CTaskThreadResult submitted = execution->tryPostTaskResult(
+                    std::make_shared<SplitViewerWorkTask>(m_context, m_request));
+                if (submitted.m_committed)
+                {
+                    return;
+                }
+                LOGERROR("Execution admission rejected; request=%llu status=%d", m_request->m_id, submitted.m_status);
             }
+            m_request->m_success = false;
         }
         else if (!m_completion)
         {
@@ -59,6 +66,6 @@ void SplitViewerLogicTask::DoTask()
     }
     if (!m_context->m_exit.load())
     {
-        std::atomic_store(&m_context->m_completed, m_request);
+        m_request->m_finished.store(true, std::memory_order_release);
     }
 }

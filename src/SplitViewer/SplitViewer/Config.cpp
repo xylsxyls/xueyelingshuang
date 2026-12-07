@@ -1,8 +1,24 @@
 ﻿#include "Config.h"
+#include <QStandardPaths>
+#include <QtWidgets/QApplication>
 
 Config::Config() :
 m_coreConfig(),
+m_missingImagePreviewLimit(10),
+m_missingImagesText(QStringLiteral("有%1张图片暂时无法读取，已保留路径：\n")),
+m_restoreCaptionWidth(80),
+m_restoreCaptionHeight(32),
+m_renderCacheKiB(65536),
+m_previewThreshold(1536),
+m_previewMinimumEdge(128),
 m_taskPollIntervalMs(10),
+m_taskRetireRetryMs(20),
+m_nativeHookPollMs(20),
+m_nativeDispatchIntervalMs(8),
+m_nativeDispatchSteps(64),
+m_nativeEventBudget(256),
+m_nativeControlReserve(16),
+m_nativeDragDistance(10),
 m_embeddedSyncIntervalMs(100),
 m_taskBusyError(QStringLiteral("正在处理当前操作，请稍后再试")),
 m_plusBorderWidth(1.0),
@@ -132,7 +148,7 @@ m_invalidProfileError(QStringLiteral("不是有效的SplitViewer配置文件。"
 m_overwriteTitle(QStringLiteral("确认覆盖")),
 m_overwritePrompt(QStringLiteral("文件已经存在，是否覆盖？\n")),
 m_iconPath(QStringLiteral(":/icons/SplitViewer.png")),
-m_versionText(QStringLiteral("SplitViewer 1.0")),
+m_versionText(QStringLiteral("SplitViewer 1.1")),
 m_acceptAboutText(QStringLiteral("知道了")),
 m_debugArgument(QStringLiteral("debug")),
 m_associationDescription(QStringLiteral("SplitViewer configuration")),
@@ -183,7 +199,7 @@ m_videoExtensions({QStringLiteral("mp4"), QStringLiteral("mkv"), QStringLiteral(
     QStringLiteral("wmv"), QStringLiteral("flv"), QStringLiteral("webm"), QStringLiteral("m4v"), QStringLiteral("mpg"),
     QStringLiteral("mpeg"), QStringLiteral("ts"), QStringLiteral("mts"), QStringLiteral("m2ts"), QStringLiteral("3gp"),
     QStringLiteral("ogv")}),
-m_closeEmbeddedProcessNames({L"lumaplayer1.0.exe", L"lumaplayer.exe", L"lumaplayer1.0", L"lumaplayer"}),
+m_closeEmbeddedProcessNames({L"lumaplayer1.1.exe", L"lumaplayer1.0.exe", L"lumaplayer.exe", L"lumaplayer1.1", L"lumaplayer1.0", L"lumaplayer"}),
 m_videoStartTimeoutMs(5000),
 m_videoCloseTimeoutMs(5000),
 m_videoPollIntervalMs(50),
@@ -195,9 +211,115 @@ m_videoWindowError(QStringLiteral("未能在限定时间内找到本次启动的
 m_videoEmbedError(QStringLiteral("无法将播放器嵌入目标分屏：")),
 m_videoCloseError(QStringLiteral("无法确认播放器已关闭，请检查播放器进程或访问权限。")),
 m_videoPlatformError(QStringLiteral("当前平台尚未实现按进程识别播放器窗口，视频未加载。")),
-m_videoBusyError(QStringLiteral("正在加载的视频数量已达到上限，请稍后再试。"))
+m_videoBusyError(QStringLiteral("正在加载的视频数量已达到上限，请稍后再试。")),
+m_titleBarConfig(),
+m_accountEnabled(true),
+m_accountConfig(),
+m_accountDeviceFile(),
+m_accountNetworkPollMs(10),
+m_accountUiPollMs(100),
+m_accountDialogType(10734),
+m_rechargeDialogType(10735),
+m_accountEntrySize(QSize(180, 34)),
+m_rechargeEntrySize(QSize(104, 34)),
+m_accountDialogSize(QSize(520, 420)),
+m_rechargeDialogSize(QSize(560, 600)),
+m_accountMinimumWidth(680),
+m_accountQrSize(160),
+m_accountQrLogoSize(28),
+m_accountSpacing(14),
+m_accountInputHeight(40),
+m_accountSubmitWidth(204),
+m_accountMargins(QMargins(28, 22, 28, 24)),
+m_accountStyle(QString::fromLatin1(
+    "QWidget#splitViewerAccountView { background:#f9fbff; color:#203550; } "
+    "QLabel { color:#203550; background:transparent; } "
+    "QLabel#accountSummary { background:#eaf3fc; border:1px solid #d8e5f3; border-radius:7px; padding:12px; font-size:17px; font-weight:bold; } "
+    "QLabel#accountQuestion { background:#eef4fa; border-radius:7px; padding:12px; font-size:20px; font-weight:bold; } "
+    "QLabel#accountHint, QLabel#accountExpiry { color:#7789a0; } "
+    "QLineEdit { background:white; color:#203550; border:1px solid #cfdbe8; border-radius:6px; padding:6px 10px; } "
+    "QLineEdit:focus { border-color:#4b9dce; } "
+    "QPushButton { background:#edf3fa; color:#426487; border:1px solid #cfdeed; border-radius:6px; padding:8px 14px; } "
+    "QPushButton:hover { background:#dceaf6; } QPushButton:disabled { color:#9aaabd; background:#edf1f6; } "
+    "QPushButton#accountPrimary { background:#3d9cc7; color:white; border-color:#328db7; } "
+    "QPushButton#accountPrimary:hover { background:#52add5; } "
+    "QPushButton#accountPrimary:disabled { background:#aabed0; border-color:#aabed0; }")),
+m_accountSecondaryColor(QColor(237, 243, 250)),
+m_accountSecondaryPressedColor(QColor(209, 226, 241)),
+m_accountSecondaryDisabledColor(QColor(237, 241, 246)),
+m_accountSecondaryBorderColor(QColor(207, 222, 237)),
+m_accountQrColor(QColor(35, 68, 91)),
+m_accountTitle(QStringLiteral("登录 / 账户")),
+m_accountEntry(QStringLiteral("登录 / 注册")),
+m_accountRechargeEntry(QStringLiteral("充值 VIP")),
+m_accountRechargeTitle(QStringLiteral("分屏看图 VIP")),
+m_accountInvalidText(QStringLiteral("非法账户 · 未验证")),
+m_accountNormalText(QStringLiteral("普通账户 · VIP 0")),
+m_accountVipText(QStringLiteral("VIP %1")),
+m_accountLoginHint(QStringLiteral("账号")),
+m_accountPasswordHint(QStringLiteral("密码")),
+m_accountLoginText(QStringLiteral("登录")),
+m_accountRegisterText(QStringLiteral("注册并登录")),
+m_accountRefreshText(QStringLiteral("刷新状态")),
+m_accountLogoutText(QStringLiteral("退出账号")),
+m_accountAnswerHint(QStringLiteral("输入答案")),
+m_accountSubmitText(QStringLiteral("提交答案 · 领取 3 分钟")),
+m_accountQuestionHint(QStringLiteral("答对下面的题目，获得 3 分钟本项目 VIP")),
+m_accountGetQuestionText(QStringLiteral("获取题目 / 再领 3 分钟")),
+m_accountRefreshQuestionText(QStringLiteral("换一题")),
+m_accountDemoCodeText(QStringLiteral("演示占位码 · 当前不收款")),
+m_accountSuccessText(QStringLiteral("领取成功，本项目 VIP 已更新")),
+m_accountOfflineText(QStringLiteral("账户服务未连接；看图功能仍可使用")),
+m_accountBusyText(QStringLiteral("正在处理，请稍候")),
+m_accountReadyText(QStringLiteral("账户已由服务端验证")),
+m_accountLoginPrompt(QStringLiteral("请登录后查看或领取分屏看图 VIP")),
+m_accountGenericErrorText(QStringLiteral("操作未完成（%1），请重试")),
+m_accountChannelDisabledText(QStringLiteral("服务端暂未开启答题体验")),
+m_accountExpiryText(QStringLiteral("到期：%1")),
+m_accountNoVipText(QStringLiteral("当前未开通有效 VIP")),
+m_accountScopeText(QStringLiteral("仅适用于分屏看图，与其他项目 VIP 独立")),
+m_accountInvalidAnswerText(QStringLiteral("请输入有效的整数答案")),
+m_accountDateTimeFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+m_accountResultTexts()
 {
+    init();
+}
 
+void Config::init()
+{
+    m_nativeDragDistance = QApplication::startDragDistance();
+    // 仅显式的本轮离线试运行/诊断关闭账户网络，不伪造账户验证成功
+    if (qgetenv("SPLITVIEWER_ACCOUNT_ENABLED") == "0")
+    {
+        m_accountEnabled = false;
+    }
+    m_accountDeviceFile = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
+        QStringLiteral("/SplitViewer/device.ini");
+    const QByteArray deviceFile = qgetenv("SPLITVIEWER_ACCOUNT_DEVICE_FILE");
+    if (!deviceFile.isEmpty())
+    {
+        m_accountDeviceFile = QString::fromLocal8Bit(deviceFile);
+    }
+    const QByteArray gateway = qgetenv("SPLITVIEWER_ACCOUNT_GATEWAY_PID");
+    if (!gateway.isEmpty())
+    {
+        bool ok = false;
+        const int value = QString::fromLatin1(gateway).toInt(&ok);
+        m_accountConfig.m_gatewayPid = ok && value >= 0 ? value : -1;
+    }
+    m_accountResultTexts.insert(1, QStringLiteral("输入不符合账户服务要求，请检查后重试"));
+    m_accountResultTexts.insert(2, QStringLiteral("账号或会话验证失败，请重新登录"));
+    m_accountResultTexts.insert(3, QStringLiteral("账号或操作存在冲突，请检查后重试"));
+    m_accountResultTexts.insert(4, QStringLiteral("题目或会话已过期，请刷新"));
+    m_accountResultTexts.insert(5, m_accountOfflineText);
+    m_accountResultTexts.insert(6, m_accountBusyText);
+    m_accountResultTexts.insert(7, QStringLiteral("答案不正确，请再试一次"));
+    m_accountResultTexts.insert(8, QStringLiteral("本次尝试次数已用完，请换题"));
+    m_accountResultTexts.insert(9, QStringLiteral("账号或订单不存在，请检查后重试"));
+    m_accountResultTexts.insert(10, m_accountChannelDisabledText);
+    m_accountResultTexts.insert(12, QStringLiteral("账户服务暂时无法保存，请稍后重试"));
+    m_accountResultTexts.insert(13, QStringLiteral("账户服务时间校验失败，请稍后重试"));
+    m_accountResultTexts.insert(14, QStringLiteral("本次操作已取消"));
 }
 
 Config& Config::instance()

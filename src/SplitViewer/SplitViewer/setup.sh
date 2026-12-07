@@ -4,9 +4,9 @@ set -eu
 
 base=
 host=
-version=1.0
+version=1.1
 stage=
-libraries='SplitViewerCore CStringManager CSystem CTaskThreadManager Semaphore ReadWriteMutex IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser'
+libraries='Account NetSender NetInterface NetChannel ProcessWork SharedMemory CEncodeDecode Compress CorrespondParam ProtoMessageManager Variant SplitViewerCore CStringManager CSystem CTaskThreadManager Semaphore LockFreeQueue LockFreeMap LockFreeHashMap ManagerBase IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser'
 
 fail()
 {
@@ -128,7 +128,7 @@ pack_windows()
 {
     require_tool cygpath
     require_file "$base/SplitViewer.iss"
-    require_pe_x64 "$base/SplitViewer1.0.exe"
+    require_pe_x64 "$base/SplitViewer1.1.exe"
     for name in $libraries; do
         require_pe_x64 "$base/$name.dll"
     done
@@ -194,7 +194,7 @@ pack_windows()
     SPLITVIEWER_INSTALLER_OUTPUT_DIR="$output"
     export SPLITVIEWER_INSTALLER_OUTPUT_DIR
     case "$compiler" in
-        *[Ii][Ss][Ii][Dd][Ee].[Ee][Xx][Ee]) set -- /cc "$script" ;;
+        *[Ii][Ss][Ii][Dd][Ee].[Ee][Xx][Ee]) set -- -cc "$script" ;;
         *[Ii][Ss][Cc][Cc].[Ee][Xx][Ee]) set -- "$script" ;;
     esac
     printf 'Inno compiler: %s\n' "$compiler"
@@ -225,7 +225,7 @@ pack_linux()
     require_tool "$deploy"
     native_qt_sources
     executable="$base/SplitViewer"
-    [ -f "$executable" ] || executable="$base/SplitViewer1.0"
+    [ -f "$executable" ] || executable="$base/SplitViewer1.1"
     require_file "$executable"
     [ "$(od -An -tx1 -N4 "$executable" | tr -d ' \r\n')" = 7f454c46 ] ||
         fail 'Linux packaging requires a native ELF product'
@@ -296,7 +296,7 @@ pack_macos()
     require_tool "$deploy"
     native_qt_sources
     bundle="$base/SplitViewer.app"
-    [ -d "$bundle" ] || bundle="$base/SplitViewer1.0.app"
+    [ -d "$bundle" ] || bundle="$base/SplitViewer1.1.app"
     require_file "$bundle/Contents/Info.plist"
     executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")
     case "$executable" in ''|*/*|..|.) fail 'Invalid CFBundleExecutable' ;; esac

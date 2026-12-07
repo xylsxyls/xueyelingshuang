@@ -17,6 +17,8 @@ public:
     quint32 m_modifiers;
     // 是否已收到抬起
     bool m_released;
+    // 抬起时单调毫秒，GUI轮询双击期限；不在原生任务创建Qt计时器
+    quint32 m_releasedAt;
     // 取消判定使用的唯一代次
     quint64 m_generation;
 

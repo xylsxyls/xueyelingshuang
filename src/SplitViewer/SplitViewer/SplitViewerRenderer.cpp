@@ -1,4 +1,5 @@
 ﻿#include "SplitViewerRenderer.h"
+#include "SplitViewerRenderCache.h"
 #include "Config.h"
 #include "SplitViewerLayoutHelper.h"
 #include "SplitViewerImageHelper.h"
@@ -8,10 +9,12 @@
 #include <algorithm>
 
 SplitViewerRenderer::SplitViewerRenderer(SplitViewerCoreDocument& document, const QMap<QString, QImage>& images,
-    QMap<SplitViewerCoreNode*, QWidget*>& embedded, const QPoint& mouse, bool exporting, bool includeEmbedded) :
+    QMap<SplitViewerCoreNode*, QWidget*>& embedded, const QPoint& mouse, bool exporting, bool includeEmbedded,
+    SplitViewerRenderCache* filtered) :
 m_document(&document),
 m_imageCache(&images),
 m_embedded(&embedded),
+m_filtered(filtered),
 m_mouse(mouse),
 m_exporting(exporting),
 m_includeEmbedded(includeEmbedded)
@@ -57,7 +60,8 @@ void SplitViewerRenderer::drawStage(QPainter& painter, const QRectF& stage)
 
 void SplitViewerRenderer::drawNode(QPainter& painter, SplitViewerCoreNode* node, const QRectF& rect, int layerIndex)
 {
-    if (!node || rect.width() <= 0 || rect.height() <= 0)
+    if (!node || rect.width() <= 0 || rect.height() <= 0 ||
+        (painter.hasClipping() && !painter.clipBoundingRect().intersects(rect)))
     {
         return;
     }
@@ -105,7 +109,15 @@ void SplitViewerRenderer::drawLeaf(QPainter& painter, SplitViewerCoreNode* node,
                 // bilinear transform alone can leave high-contrast edges
                 // jagged after a strong reduction.
                 const QSize filteredSize((std::max)(1, qRound(size.width())), (std::max)(1, qRound(size.height())));
-                const QImage filtered = image.scaled(filteredSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                if (!m_exporting && m_filtered && qMax(image.width(), image.height()) >= g_config.m_previewThreshold)
+                {
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                    const QRectF target(center - QPointF(size.width() / 2, size.height() / 2), size);
+                    painter.drawImage(target, m_filtered->sample(image, filteredSize));
+                    return;
+                }
+                const QImage filtered = m_filtered ? m_filtered->scaled(image, filteredSize)
+                    : image.scaled(filteredSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
                 const QSizeF actualSize(filtered.size());
                 painter.drawImage(
                     QRectF(center - QPointF(actualSize.width() / 2.0, actualSize.height() / 2.0), actualSize),

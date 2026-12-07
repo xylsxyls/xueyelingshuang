@@ -27,6 +27,7 @@ int main(int argc, char* argv[])
     const bool dumpReady = false;
 #endif
     QApplication app(argc, argv);
+    app.setApplicationVersion(QStringLiteral("1.1"));
     Config::instance();
     if (!g_config.m_coreConfig.isValid() || !SplitViewerTaskLifecycleManager::instance().init())
     {
@@ -43,7 +44,7 @@ int main(int argc, char* argv[])
     const QStringList arguments = app.arguments();
     const bool debug = arguments.contains(g_config.m_debugArgument, Qt::CaseInsensitive);
     app.setProperty("debug", debug);
-    LOGINFO("SplitViewer 1.0 started; debug=%d dump=%d", debug, dumpReady);
+    LOGINFO("SplitViewer 1.1 started; debug=%d dump=%d", debug, dumpReady);
     const bool association = SplitViewerRegisterSvFileAssociation(app.applicationFilePath());
     LOGINFO("File association registration=%d", association);
     int result = 0;

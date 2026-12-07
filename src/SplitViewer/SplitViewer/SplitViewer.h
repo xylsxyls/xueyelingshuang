@@ -2,11 +2,13 @@
 #define SPLITVIEWER_H
 
 #include "SplitViewerHit.h"
-#include "QtControls/MainWindow.h"
+#include "SplitViewerRenderCache.h"
+#include "QtControls/FramelessMainWindow.h"
 #include "SplitViewerCore/SplitViewerCoreAPI.h"
 #include <QtCore/QMap>
 #include <QtCore/QRectF>
 #include <QtGui/QImage>
+#include <QtGui/QRegion>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -20,11 +22,14 @@ class Label;
 class QTimer;
 class SplitViewerMediaManager;
 class SplitViewerTaskManager;
+class SplitViewerAccountController;
+class WindowTitleBar;
+class PushButton;
 struct SplitViewerDocumentSnapshot;
 
 /** Qt桌面主窗口，持有文档和资源映射，协调输入请求及GUI结果；核心算法通过Core调用
 */
-class SplitViewer : public MainWindow
+class SplitViewer : public FramelessMainWindow
 {
     Q_OBJECT
 public:
@@ -313,8 +318,9 @@ private:
     /** 递归同步指定子树中的嵌入窗口
     @param [in] node 文档持有的节点
     @param [in] rect 区域矩形
+    @param [in] occlusion 更高图层的画布遮挡区域
     */
-    void syncEmbeddedNode(SplitViewerCoreNode* node, const QRectF& rect);
+    void syncEmbeddedNode(SplitViewerCoreNode* node, const QRectF& rect, const QRegion& occlusion);
 
     /** 同步背景板和全部图层中的嵌入窗口
     */
@@ -357,8 +363,21 @@ private:
     bool m_resumeCanvasFocus;
     // 关闭后拒绝排队的鼠标和文件选择结果
     bool m_closing;
+    // 主窗口持有的账户GUI协调者，不在GUI执行网络业务。
+    SplitViewerAccountController* m_accountController;
+    // Qt父子关系拥有的标题账户/充值入口与快照显示计时器。
+    WindowTitleBar* m_titleBar;
+    PushButton* m_accountEntryButton;
+    PushButton* m_rechargeEntryButton;
+    QTimer* m_accountTimer;
+    // 仅请求执行或关闭收尾时启用，空闲期不轮询
+    QTimer* m_closePoll;
+    // 上次高亮分割线区域，鼠标移动只使新旧区域失效
+    QRect m_hoverSplitter;
     // 当前文档解码图片缓存
     QMap<QString, QImage> m_imageCache;
+    // 所有画布重绘共享的有界平滑缩图，不改变原图和Core视图参数
+    SplitViewerRenderCache m_renderCache;
     // 按叶子登记的借用窗口宿主；删树前解除嵌入
     QMap<SplitViewerCoreNode*, QWidget*> m_embedded;
     // 每窗口独立的任务提交与结果交付

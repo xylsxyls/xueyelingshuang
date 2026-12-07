@@ -2,6 +2,7 @@
 #include "SplitViewerCore/SplitViewerCoreAPI.h"
 #include <QtCore/QRectF>
 #include <QtCore/QSize>
+#include <QtCore/QList>
 #include <algorithm>
 
 /** 在Core矩形和Qt绘制坐标间转换，不持有文档或界面资源
@@ -9,6 +10,13 @@
 class SplitViewerLayoutHelper
 {
 public:
+    /** 保留仍可操作的多屏位置，否则回到首个可用屏幕；计算避免整型坐标相加溢出
+    @param [in] saved 已验证正尺寸的窗口矩形，使用浮点表示极值坐标
+    @param [in] available 当前各屏幕可用区，首项为主屏
+    @return 标题可操作的窗口位置和尺寸；没有屏幕时返回空矩形
+    */
+    static QRect restoredWindowRect(const QRectF& saved, const QList<QRect>& available);
+
     /** 查询同树叶子的实际矩形，不受其他图层覆盖影响
     @param [in] root 当前图层根节点
     @param [in] rect 根内容矩形

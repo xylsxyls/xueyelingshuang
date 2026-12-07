@@ -1,12 +1,12 @@
-<ui version="4.0">
+﻿<ui version="4.0">
  <class>SplitViewerClass</class>
- <widget class="MainWindow" name="SplitViewerClass">
+ <widget class="FramelessMainWindow" name="SplitViewerClass">
   <property name="geometry"><rect><x>0</x><y>0</y><width>600</width><height>400</height></rect></property>
   <property name="windowTitle"><string>SplitViewer</string></property>
   <widget class="Widget" name="centralWidget"/>
  </widget>
  <customwidgets>
-  <customwidget><class>MainWindow</class><extends>QMainWindow</extends><header>QtControls/MainWindow.h</header><container>1</container></customwidget>
+  <customwidget><class>FramelessMainWindow</class><extends>QMainWindow</extends><header>QtControls/FramelessMainWindow.h</header><container>1</container></customwidget>
   <customwidget><class>Widget</class><extends>QWidget</extends><header>QtControls/Widget.h</header><container>1</container></customwidget>
  </customwidgets>
  <resources><include location="SplitViewer.qrc"/></resources>

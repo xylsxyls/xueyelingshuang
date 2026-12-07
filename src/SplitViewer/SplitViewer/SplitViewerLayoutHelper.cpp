@@ -5,6 +5,7 @@
 #include <QtCore/QSize>
 #include <algorithm>
 #include <cmath>
+#include <climits>
 
 bool SplitViewerLayoutHelper::findLeafRect(
     SplitViewerCoreNode* root, const QRectF& rect, SplitViewerCoreNode* target, QRectF& result, bool borderVisible)
@@ -86,4 +87,27 @@ void SplitViewerLayoutHelper::nodeRects(
     first = SplitViewerLayoutHelper::rectFromCore(a);
     splitter = SplitViewerLayoutHelper::rectFromCore(line);
     second = SplitViewerLayoutHelper::rectFromCore(b);
+}
+QRect SplitViewerLayoutHelper::restoredWindowRect(const QRectF& saved, const QList<QRect>& available)
+{
+    if (available.isEmpty() || !saved.isValid())
+    {
+        return QRect();
+    }
+    const QRectF caption(saved.x(), saved.y(), saved.width(),
+        (std::min)(saved.height(), static_cast<double>(g_config.m_restoreCaptionHeight)));
+    foreach (const QRect& screen, available)
+    {
+        const QRectF visible = caption.intersected(QRectF(screen));
+        if (visible.width() >= (std::min)(saved.width(), static_cast<double>(g_config.m_restoreCaptionWidth)) &&
+            visible.height() >= caption.height() && saved.right() <= INT_MAX && saved.bottom() <= INT_MAX)
+        {
+            return saved.toRect();
+        }
+    }
+    const QRect screen = available.first();
+    const QSize size((std::min)(qRound(saved.width()), screen.width()),
+        (std::min)(qRound(saved.height()), screen.height()));
+    return QRect(screen.x() + (screen.width() - size.width()) / 2,
+        screen.y() + (screen.height() - size.height()) / 2, size.width(), size.height());
 }

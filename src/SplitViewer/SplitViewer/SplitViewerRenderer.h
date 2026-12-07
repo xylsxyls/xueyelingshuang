@@ -5,6 +5,7 @@
 #include <QtGui/QImage>
 class QPainter;
 class QWidget;
+class SplitViewerRenderCache;
 
 /** 单次绘制上下文；借用文档和显示资源，不持有主窗口或处理输入
 */
@@ -18,9 +19,11 @@ public:
     @param [in] mouse 鼠标工作区坐标
     @param [in] exporting 是否导出绘制
     @param [in] includeEmbedded 是否导出嵌入窗口快照
+    @param [in,out] filtered 可选GUI缩图缓存，生命周期覆盖本次同步绘制
     */
     SplitViewerRenderer(SplitViewerCoreDocument& document, const QMap<QString, QImage>& images,
-        QMap<SplitViewerCoreNode*, QWidget*>& embedded, const QPoint& mouse, bool exporting, bool includeEmbedded);
+        QMap<SplitViewerCoreNode*, QWidget*>& embedded, const QPoint& mouse, bool exporting, bool includeEmbedded,
+        SplitViewerRenderCache* filtered = nullptr);
 
     /** 绘制背景板及浮动图层，并裁剪各自的内容
     @param [in,out] painter 绘图目标
@@ -52,6 +55,8 @@ private:
     const QMap<QString, QImage>* m_imageCache;
     // 借用嵌入映射；只通过平台Helper解除已经失效的窗口
     QMap<SplitViewerCoreNode*, QWidget*>* m_embedded;
+    // 可选GUI线程缓存，不跨线程借用
+    SplitViewerRenderCache* m_filtered;
     // 当前鼠标位置，画布坐标
     QPoint m_mouse;
     // 是否为导出投影

@@ -13,12 +13,12 @@ m_exit(false)
 
 }
 
-void SplitViewerWorkTask::StopTask()
+void SplitViewerWorkTask::stopTask()
 {
     m_exit.store(true);
 }
 
-void SplitViewerWorkTask::DoTask()
+void SplitViewerWorkTask::doTask()
 {
     if (m_exit.load() || m_context->m_exit.load())
     {
@@ -40,22 +40,42 @@ void SplitViewerWorkTask::DoTask()
     }
     try
     {
-        // 与窗口停止使用同一短提交锁，避免停止后向正在回收的逻辑队列投递完成任务
-        const std::lock_guard<std::mutex> admission(m_context->m_dispatchMutex);
-        if (!m_context->m_exit.load())
+        // 回收方先关闭入口再等提交登记归零；本路径不持互斥锁。
+        if (m_context->beginDispatch())
         {
+            const std::unique_ptr<SplitViewerTaskContext, void (*)(SplitViewerTaskContext*)> admission(
+                m_context.get(), &SplitViewerTaskContext::endDispatch);
             const std::shared_ptr<CTaskThread> logic =
-                CTaskThreadManager::Instance().GetThreadInterface(m_context->m_logicId);
+                CTaskThreadManager::instance().getThreadInterface(m_context->m_logicId);
             if (logic)
             {
-                logic->PostTask(std::make_shared<SplitViewerLogicTask>(m_context, m_request, true));
+                const CTaskThreadResult submitted = logic->tryPostTaskResult(
+                    std::make_shared<SplitViewerLogicTask>(m_context, m_request, true));
+                if (submitted.m_committed)
+                {
+                    return;
+                }
+                LOGERROR("Completion admission rejected; request=%llu status=%d", m_request->m_id, submitted.m_status);
             }
+            // 业务已经执行，不重跑副作用；完成任务未接纳时发布同一真实结果
+            m_request->m_finished.store(true, std::memory_order_release);
         }
     }
     catch (const std::exception& error)
     {
         LOGERROR("Completion delivery failed; request=%llu error=%s", m_request->m_id, error.what());
         // 最小失败边界保留真实执行结果；原子槽不再分配，也不触碰GUI
-        std::atomic_store(&m_context->m_completed, m_request);
+        if (!m_context->m_exit.load())
+        {
+            m_request->m_finished.store(true, std::memory_order_release);
+        }
+    }
+    catch (...)
+    {
+        LOGERROR("Completion delivery failed with unknown exception; request=%llu", m_request->m_id);
+        if (!m_context->m_exit.load())
+        {
+            m_request->m_finished.store(true, std::memory_order_release);
+        }
     }
 }

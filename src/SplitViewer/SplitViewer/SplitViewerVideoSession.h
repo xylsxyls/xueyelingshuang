@@ -1,13 +1,16 @@
 ﻿#pragma once
 #include "SplitViewerVideoRequest.h"
+#include <memory>
 #include <QtCore/QObject>
 #include <QtCore/QMap>
 #include <QtCore/QElapsedTimer>
 
 class QTimer;
+class SplitViewerTaskManager;
+class SplitViewerVideoLaunch;
 class QWidget;
 
-/** GUI事件驱动的播放器启动与关闭事务；不拥有Core节点，不创建业务线程
+/** GUI事件驱动的播放器事务；启动复用所属窗口CTask队列，不拥有Core节点
 */
 class SplitViewerVideoSession : public QObject
 {
@@ -15,8 +18,9 @@ class SplitViewerVideoSession : public QObject
 public:
     /** 创建本窗口的进程事务管理器
     @param [in] parent QObject父对象，负责最终释放
+    @param [in] tasks 所属窗口任务管理器，借用到会话停止
     */
-    explicit SplitViewerVideoSession(QObject* parent);
+    SplitViewerVideoSession(QObject* parent, SplitViewerTaskManager* tasks);
 
     /** 兜底清理仍未提交或关闭中的进程，不等待GUI事件
     */
@@ -41,9 +45,10 @@ public:
 
     /** 按Config进程名策略关闭或恢复嵌入窗口，并释放容器
     @param [in] container 待释放容器，调用后不再有效
+    @param [in] dragToDesktop 主动拖出时解除跟踪并保留正在播放的原实例
     @return true表示已恢复独立窗口，false表示关闭中或原窗口已不存在
     */
-    bool releaseWindow(QWidget* container);
+    bool releaseWindow(QWidget* container, bool dragToDesktop);
 
     /** 为符合关闭策略的外部窗口保留稳定进程身份；联动请求复用已有身份
     @param [in] windowId 刚嵌入且仍有效的借用窗口句柄
@@ -83,6 +88,9 @@ signals:
     */
     void idle();
 
+    /** 启动任务接纳或完成后通知GUI刷新交互状态。 */
+    void activity();
+
 private:
     /** 推进有限的启动、窗口发现和退出查询，不同步等待
     */
@@ -98,11 +106,11 @@ private:
     */
     void beginClose(quint64 id);
 
-    /** 启动并原子取得进程身份，避免启动后遗漏无法OpenProcess的进程
-    @param [in,out] request 启动记录，成功后拥有进程身份
-    @return 是否成功启动并持有身份
+    /** 向已有后台队列提交独立启动输入；忙时保留原请求及原期限。
+    @param [in] request 本次GUI请求，只复制程序及路径
+    @return 是否真正接纳；拒绝时不创建进程
     */
-    static bool launchProcess(SplitViewerVideoRequest& request);
+    bool launchProcess(const SplitViewerVideoRequest& request);
 
     /** 校验活动记录的进程与原窗口，窗口自己隐藏表示内部关闭；父宿主隐藏不算关闭
     @param [in] request 本会话持有的稳定进程及借用窗口身份
@@ -138,6 +146,10 @@ private:
     QMap<quint64, SplitViewerVideoRequest> m_requests;
     // GUI线程独占的已嵌入关闭策略窗口；窗口消失后仍持有其进程身份
     QMap<WId, SplitViewerVideoRequest> m_embeddedRequests;
+    // 尚未交付的启动事务；取消只改原子标志，句柄由任务结果独占
+    QMap<quint64, std::shared_ptr<SplitViewerVideoLaunch> > m_launches;
+    // 复用所属窗口执行队列，销毁时不调用此借用指针
+    SplitViewerTaskManager* m_tasks;
     // 本对象拥有的GUI单线程计时器
     QTimer* m_timer;
     // 单调时间，用于启动和关闭预算

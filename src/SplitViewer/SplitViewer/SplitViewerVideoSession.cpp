@@ -1,9 +1,13 @@
 ﻿#include "SplitViewerVideoSession.h"
+#include "SplitViewerVideoLaunch.h"
+#include "SplitViewerTaskManager.h"
 #include "SplitViewerForeignWindowHelper.h"
 #include "Config.h"
 #include "CSystem/CSystemAPI.h"
 #include "LogManager/LogManagerAPI.h"
 #include <QtCore/QTimer>
+#include <QtCore/QPointer>
+#include <limits>
 #include <QtCore/QFileInfo>
 #include <QtCore/QVariant>
 #include <QtWidgets/QWidget>
@@ -15,8 +19,9 @@
 #include <windows.h>
 #endif
 
-SplitViewerVideoSession::SplitViewerVideoSession(QObject* parent) :
+SplitViewerVideoSession::SplitViewerVideoSession(QObject* parent, SplitViewerTaskManager* tasks) :
 QObject(parent),
+m_tasks(tasks),
 m_timer(new QTimer(this)),
 m_nextId(0),
 m_stopping(false)
@@ -29,6 +34,11 @@ m_stopping(false)
 SplitViewerVideoSession::~SplitViewerVideoSession()
 {
     m_timer->stop();
+    for (const auto& launch : m_launches)
+    {
+        launch->cancel();
+    }
+    m_launches.clear();
     foreach (const SplitViewerVideoRequest& request, m_embeddedRequests)
     {
         if (running(request.m_processToken))
@@ -96,7 +106,8 @@ bool SplitViewerVideoSession::forceClose(quintptr token)
 
 quint64 SplitViewerVideoSession::start(const QString& program, const QString& path)
 {
-    if (m_stopping || m_requests.size() >= g_config.m_maximumPendingVideos)
+    if (m_stopping || !m_tasks || m_requests.size() >= g_config.m_maximumPendingVideos ||
+        m_nextId == (std::numeric_limits<quint64>::max)())
     {
         return 0;
     }
@@ -110,34 +121,68 @@ quint64 SplitViewerVideoSession::start(const QString& program, const QString& pa
     return request.m_id;
 }
 
-bool SplitViewerVideoSession::launchProcess(SplitViewerVideoRequest& request)
+bool SplitViewerVideoSession::launchProcess(const SplitViewerVideoRequest& request)
 {
-#ifdef Q_OS_WIN
-    const std::wstring program = request.m_program.toStdWString();
-    const std::wstring directory = QFileInfo(request.m_program).absolutePath().toStdWString();
-    const std::wstring command = L"\"" + program + L"\" \"" + request.m_path.toStdWString() + L"\"";
-    std::vector<wchar_t> buffer(command.begin(), command.end());
-    buffer.push_back(L'\0');
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(program.c_str(), buffer.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr,
-            directory.c_str(), &startup, &process))
+    if (m_stopping || !m_tasks || m_tasks->busy() || m_launches.contains(request.m_id))
     {
         return false;
     }
-    CloseHandle(process.hThread);
-    request.m_processId = process.dwProcessId;
-    request.m_processToken = reinterpret_cast<quintptr>(process.hProcess);
-    return true;
-#else
-    Q_UNUSED(request);
-    return false;
-#endif
+    const auto launch = std::make_shared<SplitViewerVideoLaunch>(request.m_program, request.m_path);
+    const quint64 id = request.m_id;
+    const QPointer<SplitViewerVideoSession> owner(this);
+    m_launches.insert(id, launch);
+    const bool accepted = m_tasks->submit(true,
+        /** 后台只操作本次输入及其独占进程身份。
+        @param [in] exit 所属执行队列停止标志
+        @return 已启动且未取消为true
+        */
+        [launch](const std::atomic<bool>& exit) { return launch->start(exit); },
+        /** GUI只在原请求仍存活且未过期时取得后台创建的句柄。
+        @param [in] success 本次启动实际结果
+        */
+        [owner, launch, id](bool success)
+        {
+            if (!owner)
+            {
+                return;
+            }
+            owner->m_launches.remove(id);
+            if (owner->m_stopping || !owner->m_requests.contains(id))
+            {
+                return;
+            }
+            const SplitViewerVideoRequest current = owner->m_requests.value(id);
+            if (!success || owner->m_clock.elapsed() >= current.m_deadline)
+            {
+                owner->finish(id);
+                if (owner)
+                {
+                    emit owner->failed(id, g_config.m_videoStartError + current.m_program);
+                }
+                return;
+            }
+            launch->transfer(owner->m_requests[id]);
+            owner->m_requests[id].m_phase = SPLITVIEWER_VIDEO_STARTING;
+            emit owner->activity();
+        });
+    if (!accepted)
+    {
+        m_launches.remove(id);
+    }
+    else
+    {
+        emit activity();
+    }
+    return accepted;
 }
 
 void SplitViewerVideoSession::finish(quint64 id)
 {
+    const auto launch = m_launches.take(id);
+    if (launch)
+    {
+        launch->cancel();
+    }
     if (!m_requests.contains(id))
     {
         return;
@@ -216,13 +261,27 @@ void SplitViewerVideoSession::cancel(quint64 id)
     }
 }
 
-bool SplitViewerVideoSession::releaseWindow(QWidget* container)
+bool SplitViewerVideoSession::releaseWindow(QWidget* container, bool dragToDesktop)
 {
     if (!container)
     {
         return false;
     }
-    const WId windowId = static_cast<WId>(container->property("foreignId").toULongLong());
+    const WId windowId = SplitViewerForeignWindowHelper::capturedWindowId(container);
+    if (dragToDesktop && windowValid(container))
+    {
+        if (m_embeddedRequests.contains(windowId))
+        {
+            const SplitViewerVideoRequest detached = m_embeddedRequests.take(windowId);
+            releaseProcess(detached.m_processToken);
+            if (m_embeddedRequests.isEmpty() && m_requests.isEmpty())
+            {
+                m_timer->stop();
+            }
+        }
+        SplitViewerForeignWindowHelper::detachForeignWindow(container);
+        return true;
+    }
 #ifdef Q_OS_WIN
     if (m_embeddedRequests.contains(windowId))
     {
@@ -240,6 +299,12 @@ bool SplitViewerVideoSession::releaseWindow(QWidget* container)
             SplitViewerForeignWindowHelper::detachForeignWindow(container, false);
             return false;
         }
+    }
+    if (!SplitViewerForeignWindowHelper::foreignWindowValid(container))
+    {
+        // 未持有关闭策略进程身份且原窗口已失效，不能按复用后的HWND重新识别并关闭别的进程。
+        SplitViewerForeignWindowHelper::detachForeignWindow(container);
+        return false;
     }
     const HWND window = reinterpret_cast<HWND>(windowId);
     DWORD processId = 0;
@@ -347,7 +412,7 @@ bool SplitViewerVideoSession::windowAvailable(const SplitViewerVideoRequest& req
 
 bool SplitViewerVideoSession::windowValid(QWidget* container) const
 {
-    if (!container)
+    if (!container || !SplitViewerForeignWindowHelper::foreignWindowValid(container))
     {
         return false;
     }
@@ -411,22 +476,19 @@ void SplitViewerVideoSession::poll()
         SplitViewerVideoRequest request = m_requests.value(id);
         if (request.m_phase == SPLITVIEWER_VIDEO_QUEUED)
         {
-#ifdef Q_OS_WIN
-            if (!launchProcess(request))
+            if (m_clock.elapsed() >= request.m_deadline)
             {
                 finish(id);
                 emit failed(id, g_config.m_videoStartError + request.m_program);
                 continue;
             }
-            m_requests[id].m_processId = request.m_processId;
-            m_requests[id].m_processToken = request.m_processToken;
-            m_requests[id].m_phase = SPLITVIEWER_VIDEO_STARTING;
-            request = m_requests.value(id);
+#ifdef Q_OS_WIN
+            launchProcess(request);
 #else
             finish(id);
             emit failed(id, g_config.m_videoPlatformError);
-            continue;
 #endif
+            continue;
         }
         if (!running(request.m_processToken))
         {

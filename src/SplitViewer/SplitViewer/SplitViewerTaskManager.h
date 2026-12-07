@@ -52,6 +52,8 @@ private:
     QTimer* m_timer;
     // 单请求接纳状态，只由GUI访问
     bool m_busy;
+    // 仅 GUI 读取或替换；后台任务另持一份引用。
+    std::shared_ptr<SplitViewerTaskRequest> m_active;
     // 幂等停止标志，只由GUI访问
     bool m_stopping;
     // 每窗口请求序列，不在后台递增

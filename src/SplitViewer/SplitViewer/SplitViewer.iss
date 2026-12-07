@@ -1,4 +1,4 @@
-; Build with Inno Setup 6.3+; UTF-8 without BOM.
+﻿; Build with Inno Setup 6.3+; UTF-8 without BOM.
 ; sh setup.sh packages the product beside the script, using matching installed SDKs.
 ; App and Test share this directory; the installer contains the product only.
 
@@ -6,7 +6,7 @@
   #error Use Inno Setup 6.3 or newer.
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0"
+  #define AppVersion "1.1"
 #endif
 #ifndef ProductDir
   #define ProductDir SourcePath
@@ -72,9 +72,9 @@ LZMADictionarySize={#CompressionDictionarySize}
 LZMANumFastBytes=273
 LZMAUseSeparateProcess=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\SplitViewer1.0.exe
+UninstallDisplayIcon={app}\SplitViewer1.1.exe
 CloseApplications=yes
-CloseApplicationsFilter=SplitViewer1.0.exe,*.dll
+CloseApplicationsFilter=SplitViewer1.1.exe,*.dll
 RestartApplications=no
 
 [Languages]
@@ -89,13 +89,29 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 ; Explicit release inputs exclude Test, symbols, reports, logs and documents.
-Source: "{#ProductDir}\SplitViewer1.0.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\SplitViewer1.1.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\Account.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\NetSender.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\NetInterface.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\NetChannel.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\ProcessWork.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\SharedMemory.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\CEncodeDecode.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\Compress.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\CorrespondParam.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\ProtoMessageManager.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\Variant.dll"; DestDir: "{app}"; Flags: ignoreversion
+; NetClientManager is deployed separately in the shared sibling directory.
+Source: "{#ProductDir}\network-third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\SplitViewerCore.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CStringManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CSystem.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CTaskThreadManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\Semaphore.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ProductDir}\ReadWriteMutex.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\LockFreeMap.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\LockFreeHashMap.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\LockFreeQueue.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\ManagerBase.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\IntDateTime.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\LogManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CDump.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -135,8 +151,8 @@ Source: "{#QtSourceDir}\qtbase\src\3rdparty\angle\LICENSE"; DestDir: "{app}\lice
 Filename: "{app}\qt.conf"; Section: "Paths"; Key: "Plugins"; String: "plugins"; Flags: uninsdeleteentry uninsdeletesectionifempty
 
 [Icons]
-Name: "{autoprograms}\分屏看图"; Filename: "{app}\SplitViewer1.0.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SplitViewer1.0.exe"
-Name: "{autodesktop}\分屏看图"; Filename: "{app}\SplitViewer1.0.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SplitViewer1.0.exe"; Tasks: desktopicon
+Name: "{autoprograms}\分屏看图"; Filename: "{app}\SplitViewer1.1.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SplitViewer1.1.exe"
+Name: "{autodesktop}\分屏看图"; Filename: "{app}\SplitViewer1.1.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SplitViewer1.1.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\SplitViewer1.0.exe"; WorkingDir: "{app}"; Description: "启动分屏看图"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\SplitViewer1.1.exe"; WorkingDir: "{app}"; Description: "启动分屏看图"; Flags: nowait postinstall skipifsilent unchecked

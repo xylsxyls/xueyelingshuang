@@ -13,6 +13,8 @@ public:
     @param [in] downOnly 是否仅重放按下
     */
     static void replayClick(HWND embedded, bool downOnly);
+    /** 仅钩子执行者消费已到期单击，GUI不等待外部进程。 */
+    static void expireClicks();
 #endif
 #ifdef Q_OS_WIN
     /** 查找已登记的嵌入祖先窗口；找不到返回空
@@ -36,7 +38,7 @@ public:
     */
     static void watchNativeMouse(QObject* owner, const std::function<void(int, const QPoint&, WId)>& callback);
 
-    /** 移除接收者；无接收者时卸载钩子
+    /** 移除接收者及其待分派通知；进程收尾时停止唯一钩子任务
     @param [in] owner 借用的GUI上下文对象，须存活到所属回调停止
     */
     static void unwatchNativeMouse(QObject* owner);

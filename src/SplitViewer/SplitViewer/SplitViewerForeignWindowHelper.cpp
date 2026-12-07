@@ -1,4 +1,5 @@
 ﻿#include "SplitViewerForeignWindowHelper.h"
+#include "SplitViewerForeignWindowIdentity.h"
 #include "Config.h"
 #include "SplitViewerNativeMouseManager.h"
 #include "QtControls/Widget.h"
@@ -11,6 +12,16 @@
 #include <QtWidgets/QWidget>
 #include <algorithm>
 
+WId SplitViewerForeignWindowHelper::capturedWindowId(QWidget* container)
+{
+#ifdef Q_OS_WIN
+    const SplitViewerForeignWindowIdentity* retained = identity(container);
+    return retained ? static_cast<WId>(retained->capturedWindowId()) : 0;
+#else
+    return container ? static_cast<WId>(container->property("foreignId").toULongLong()) : 0;
+#endif
+}
+
 QWidget* SplitViewerForeignWindowHelper::embedForeignWindow(WId windowId, QWidget* parent)
 {
     if (!windowId || !parent)
@@ -20,8 +31,10 @@ QWidget* SplitViewerForeignWindowHelper::embedForeignWindow(WId windowId, QWidge
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MAC) || defined(Q_OS_MACX)
 #ifdef Q_OS_WIN
     HWND hwnd = reinterpret_cast<HWND>(windowId);
+    SplitViewerNativeMouseManager& manager = SplitViewerNativeMouseManager::instance();
+    const bool alreadyEmbedded = GetPropW(hwnd, manager.m_windowProperty.c_str()) != nullptr;
     if (!IsWindow(hwnd) || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() ||
-        SplitViewerNativeMouseManager::instance().m_embeddedWindows.contains(hwnd) ||
+        alreadyEmbedded ||
         GetAncestor(hwnd, GA_ROOT) == reinterpret_cast<HWND>(parent->window()->winId()))
     {
         return nullptr;
@@ -41,6 +54,12 @@ QWidget* SplitViewerForeignWindowHelper::embedForeignWindow(WId windowId, QWidge
     QWidget* container = new Widget(parent);
     container->setAttribute(Qt::WA_NativeWindow);
     container->setAttribute(Qt::WA_NoSystemBackground);
+    SplitViewerForeignWindowIdentity* retained = new SplitViewerForeignWindowIdentity(windowId, container);
+    if (!retained->matches(windowId))
+    {
+        delete container;
+        return nullptr;
+    }
 #else
     QWindow* foreignWindow = QWindow::fromWinId(windowId);
     if (!foreignWindow)
@@ -78,10 +97,12 @@ QWidget* SplitViewerForeignWindowHelper::embedForeignWindow(WId windowId, QWidge
             delete container;
             return nullptr;
         }
-        // Maximize inside the dedicated child host, never on the desktop.
-        // Qt players then use their fitted viewport rendering policy.
+        if (!retained->registerInput())
+        {
+            detachForeignWindow(container);
+            return nullptr;
+        }
         ShowWindow(hwnd, SW_SHOWMAXIMIZED);
-        SplitViewerNativeMouseManager::instance().m_embeddedWindows.insert(hwnd);
 #endif
         container->setFocusPolicy(Qt::StrongFocus);
         container->show();
@@ -107,7 +128,7 @@ void SplitViewerForeignWindowHelper::syncForeignWindow(QWidget* container, const
 #ifdef Q_OS_WIN
     const HWND hwnd = reinterpret_cast<HWND>(static_cast<quintptr>(container->property("foreignId").toULongLong()));
     const HWND parent = reinterpret_cast<HWND>(container->winId());
-    if (!IsWindow(hwnd) || !IsWindow(parent))
+    if (!foreignWindowValid(container) || !IsWindow(parent))
     {
         return;
     }
@@ -144,12 +165,12 @@ void SplitViewerForeignWindowHelper::detachForeignWindow(QWidget* container, boo
     QWindow* foreign =
         reinterpret_cast<QWindow*>(static_cast<quintptr>(container->property("foreignWindow").toULongLong()));
 #ifdef Q_OS_WIN
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<quintptr>(container->property("foreignId").toULongLong()));
-    SplitViewerNativeMouseManager::instance().m_embeddedWindows.remove(hwnd);
-    SplitViewerNativeMouseManager::instance().m_lastClickTicks.remove(hwnd);
-    SplitViewerNativeMouseManager::instance().m_lastClickPoints.remove(hwnd);
-    SplitViewerNativeMouseManager::instance().m_suppressButtonUp.remove(hwnd);
-    SplitViewerNativeMouseManager::instance().m_pendingClicks.remove(hwnd);
+    SplitViewerForeignWindowIdentity* retained = identity(container);
+    HWND hwnd = retained ? reinterpret_cast<HWND>(retained->windowId()) : nullptr;
+    if (retained)
+    {
+        retained->unregisterInput();
+    }
     const QRect rect = container->property("oldRect").toRect();
     const HWND parent = reinterpret_cast<HWND>(static_cast<quintptr>(container->property("oldParent").toULongLong()));
     const LONG_PTR style = static_cast<LONG_PTR>(container->property("oldStyle").toLongLong());
@@ -222,7 +243,7 @@ QImage SplitViewerForeignWindowHelper::foreignWindowSnapshot(QWidget* container)
 #ifdef Q_OS_WIN
     HWND hwnd = reinterpret_cast<HWND>(id);
     RECT rect;
-    if (!IsWindow(hwnd) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
+    if (!foreignWindowValid(container) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
     {
         return QImage();
     }
@@ -254,7 +275,8 @@ QImage SplitViewerForeignWindowHelper::foreignWindowSnapshot(QWidget* container)
     }
     HGDIOBJ old = SelectObject(memory, bitmap);
     const bool selected = old != nullptr && old != HGDI_ERROR;
-    const BOOL ok = selected ? PrintWindow(hwnd, memory, PW_CLIENTONLY) : FALSE;
+    // 抓取当前客户区像素，不向外部线程发送WM_PRINT；无响应外部窗口不得卡住宿主GUI。
+    const BOOL ok = selected ? BitBlt(memory, 0, 0, rect.right, rect.bottom, dc, 0, 0, SRCCOPY) : FALSE;
     if (selected)
     {
         SelectObject(memory, old);
@@ -299,8 +321,8 @@ bool SplitViewerForeignWindowHelper::foreignWindowValid(QWidget* container)
         return false;
     }
 #ifdef Q_OS_WIN
-    return IsWindow(reinterpret_cast<HWND>(static_cast<quintptr>(container->property("foreignId").toULongLong()))) !=
-        FALSE;
+    const SplitViewerForeignWindowIdentity* retained = identity(container);
+    return retained && retained->matches(static_cast<quintptr>(container->property("foreignId").toULongLong()));
 #else
     return true;
 #endif
@@ -320,4 +342,19 @@ void SplitViewerForeignWindowHelper::moveDetachedWindow(WId id, const QPoint& ce
     Q_UNUSED(id);
     Q_UNUSED(center);
 #endif
+}
+SplitViewerForeignWindowIdentity* SplitViewerForeignWindowHelper::identity(QWidget* container)
+{
+    if (container)
+    {
+        foreach (QObject* child, container->children())
+        {
+            SplitViewerForeignWindowIdentity* retained = dynamic_cast<SplitViewerForeignWindowIdentity*>(child);
+            if (retained)
+            {
+                return retained;
+            }
+        }
+    }
+    return nullptr;
 }

@@ -8,6 +8,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPaintEvent>
 #include <QtGui/QWheelEvent>
 
 SplitViewerCanvas::SplitViewerCanvas(SplitViewer* owner, QWidget* parent) :
@@ -23,8 +24,8 @@ m_owner(owner)
 
 void SplitViewerCanvas::paintEvent(QPaintEvent* event)
 {
-    Q_UNUSED(event);
     QPainter painter(this);
+    painter.setClipRegion(event->region());
     if (m_owner)
     {
         m_owner->paintCanvas(painter, size());
@@ -45,6 +46,15 @@ void SplitViewerCanvas::mouseMoveEvent(QMouseEvent* event)
     if (m_owner)
     {
         m_owner->canvasMouseMove(event->pos(), event->buttons(), event->modifiers());
+    }
+}
+
+void SplitViewerCanvas::leaveEvent(QEvent* event)
+{
+    Widget::leaveEvent(event);
+    if (m_owner)
+    {
+        m_owner->canvasMouseMove(QPoint(-1, -1), Qt::NoButton, Qt::NoModifier);
     }
 }
 

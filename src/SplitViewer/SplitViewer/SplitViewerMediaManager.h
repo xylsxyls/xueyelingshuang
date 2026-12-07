@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "SplitViewerVideoTarget.h"
 #include <QtCore/QObject>
+#include <map>
 #include <QtCore/QMap>
 #include <QtCore/QPointer>
 #include <QtCore/QSizeF>
@@ -8,6 +9,8 @@
 #include <QtGui/qwindowdefs.h>
 
 class QWidget;
+class QTimer;
+class SplitViewerRenderCache;
 class SplitViewerVideoSession;
 class SplitViewerTaskManager;
 
@@ -24,10 +27,11 @@ public:
     @param [in] canvas 借用画布
     @param [in] tasks 借用本窗口任务管理器，生命周期覆盖本对象
     @param [in] parent 主窗口，须在上述成员销毁前显式释放本对象
+    @param [in,out] previews 可选的主窗口绘制缓存，只在GUI线程提交缩图
     */
     SplitViewerMediaManager(SplitViewerCoreDocument* document, QMap<QString, QImage>* images,
         QMap<SplitViewerCoreNode*, QWidget*>* embedded, QWidget* canvas, SplitViewerTaskManager* tasks,
-        QObject* parent);
+        QObject* parent, SplitViewerRenderCache* previews = nullptr);
 
     /** 撤销回调并清理仍持有的资源；借用对象此时仍须有效
     */
@@ -65,9 +69,10 @@ public:
 
     /** 释放指定叶子的在途请求和外部容器，不清除Core内容
     @param [in] leaf 资源映射中的叶子，允许节点已被文档替换
+    @param [in] dragToDesktop 用户拖到桌面时将窗口管理权交还给原进程
     @return 是否恢复了独立外部窗口
     */
-    bool release(SplitViewerCoreNode* leaf);
+    bool release(SplitViewerCoreNode* leaf, bool dragToDesktop = false);
 
     /** 判断嵌入窗口可继续呈现；内部关闭后的播放器不得再被尺寸同步显示
     @param [in] container 借用嵌入容器
@@ -94,6 +99,21 @@ public:
     @return 是否有未提交加载
     */
     bool pending(SplitViewerCoreNode* leaf) const;
+
+    /** 将已经接纳但尚未嵌入的视频路径写入保存快照，不改变现场
+    @param [in] nodes 原叶子到快照叶子的映射
+    */
+    void copyPendingVideos(const std::map<const SplitViewerCoreNode*, SplitViewerCoreNode*>& nodes) const;
+
+    /** 是否存在尚未提交的视频加载意图
+    @return 存在已接纳的视频路径
+    */
+    bool hasPendingVideos() const;
+
+    /** 是否有正在解码或排队的图片，用于画布交互和保存时序。
+    @return 仍有图片等待完成
+    */
+    bool loadingImages() const;
 
     /** 查询内容代次，用于拒绝弹窗期间失效的覆盖
     @return 单调内容代次
@@ -159,8 +179,20 @@ private:
     SplitViewerVideoSession* m_session;
     // 主窗口持有的任务提交边界，仅GUI线程访问
     SplitViewerTaskManager* m_tasks;
+    // GUI专用的缩图缓存，后台任务通过独立结果交付。
+    SplitViewerRenderCache* m_previews;
+    // 只有连续选择图片时才启用，空队列不产生轮询。
+    QTimer* m_imageTimer;
+    // 每个叶子仅保留最后选择，限制同时解码的大图数量。
+    QMap<SplitViewerCoreNode*, QString> m_waitingImages;
+    // 正在使用任务执行者的图片请求，取消显示也要等解码真正结束。
+    bool m_decoding;
     // 未提交媒体意图，只有本管理器修改
     QMap<quint64, SplitViewerVideoTarget> m_targets;
+    // 每个图片请求独立身份，只允许对应叶子消费结果
+    QMap<SplitViewerCoreNode*, quint64> m_imageRequests;
+    // 图片请求编号只递增，避免同地址节点复用接纳旧回调
+    quint64 m_nextImageRequest;
     // 内容或绑定变化时递增
     quint64 m_revision;
     // 收尾后不再接受加载

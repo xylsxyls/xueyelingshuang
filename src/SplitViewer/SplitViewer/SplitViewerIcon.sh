@@ -8,6 +8,7 @@ output=
 format=
 resource=
 name=SplitViewer
+executable=
 qt_dir=
 vcvars=
 arch=
@@ -19,6 +20,7 @@ while [ "$#" -gt 0 ]; do
         --format) format=$2 ;;
         --resource) resource=$2 ;;
         --name) name=$2 ;;
+        --executable) executable=$2 ;;
         --qt-dir) qt_dir=$2 ;;
         --vcvars) vcvars=$2 ;;
         --arch) arch=$2 ;;
@@ -170,7 +172,7 @@ PRO
         [ "$(basename "$output")" = "$name.png" ] || fail 'PNG filename must match the desktop Icon name'
         cp "$source_png" "$output"
         printf '[Desktop Entry]\nType=Application\nName=SplitViewer\nExec=%s %%f\nIcon=%s\nTerminal=false\nCategories=Graphics;Viewer;' \
-            "$name" "$name" > "$output_dir/$name.desktop"
+            "${executable:-$name}" "$name" > "$output_dir/$name.desktop"
         ;;
     ICNS)
         [ "$host" = Darwin ] || fail 'ICNS generation requires macOS sips and iconutil'

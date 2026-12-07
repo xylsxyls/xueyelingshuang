@@ -1,5 +1,8 @@
 ﻿#include "SplitViewer.h"
 #include "SplitViewerTaskManager.h"
+#include "SplitViewerAccountController.h"
+#include "QtControls/WindowTitleBar.h"
+#include "QtControls/PushButton.h"
 #include "SplitViewerDocumentSnapshot.h"
 #include "SplitViewerCanvas.h"
 #include "Config.h"
@@ -28,6 +31,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
 #include <QtCore/QDateTime>
+#include <QtCore/QVector>
 #include <QtGui/QImageReader>
 #include <QtGui/QImageWriter>
 #include <QtGui/QIcon>
@@ -42,9 +46,10 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <set>
 
 SplitViewer::SplitViewer(QWidget* parent) :
-MainWindow(parent),
+FramelessMainWindow(parent),
 m_canvas(nullptr),
 m_toolbar(nullptr),
 m_saveProfileAction(nullptr),
@@ -53,6 +58,13 @@ m_document(g_config.m_coreConfig),
 m_documentRevision(0),
 m_resumeCanvasFocus(false),
 m_closing(false),
+m_accountController(nullptr),
+m_titleBar(nullptr),
+m_accountEntryButton(nullptr),
+m_rechargeEntryButton(nullptr),
+m_accountTimer(new QTimer(this)),
+m_closePoll(new QTimer(this)),
+m_renderCache(g_config.m_renderCacheKiB),
 m_taskManager(new SplitViewerTaskManager(this)),
 m_mediaManager(nullptr),
 m_exporting(false),
@@ -74,17 +86,64 @@ m_nativeDragNode(nullptr),
 m_nativeClickTime(0)
 {
     buildUi();
+    m_accountController = new SplitViewerAccountController(this, m_canvas);
+    if (!m_accountController->init())
+    {
+        LOGERROR("Account controller unavailable; viewer functions remain enabled");
+    }
+    connect(m_accountEntryButton, &QPushButton::clicked, this,
+        /** 标题账号入口只请求DialogManager托管窗口。 */
+        [this]()
+        {
+            if (!m_closing)
+            {
+                m_accountController->show(false);
+            }
+        });
+    connect(m_rechargeEntryButton, &QPushButton::clicked, this,
+        /** 未登录时充值窗口先显示登录区域，成功后展示题目。 */
+        [this]()
+        {
+            if (!m_closing)
+            {
+                m_accountController->show(true);
+            }
+        });
+    connect(m_accountTimer, &QTimer::timeout, this,
+        /** 只读取无秘密快照，标题状态不等同于本地授权。 */
+        [this]()
+        {
+            const SplitViewerCoreAccountState state = m_accountController->state();
+            const bool vip = state.m_authenticated && state.m_vipLevel > 0 &&
+                state.m_vipUntil > state.m_serverUtc + state.m_observedAgeSeconds;
+            const QString text = !state.m_authenticated ? g_config.m_accountEntry :
+                QString::fromUtf8(state.m_login.c_str()) + QStringLiteral(" · ") +
+                (vip ? g_config.m_accountVipText.arg(state.m_vipLevel) : g_config.m_accountNormalText);
+            const QString label = m_accountEntryButton->fontMetrics().elidedText(
+                text, Qt::ElideRight, g_config.m_accountEntrySize.width() - g_config.m_accountSpacing);
+            const QString tooltip = state.m_authenticated ? text : g_config.m_accountInvalidText;
+            if (m_accountEntryButton->text() != label)
+            {
+                m_accountEntryButton->setText(label);
+            }
+            if (m_accountEntryButton->toolTip() != tooltip)
+            {
+                m_accountEntryButton->setToolTip(tooltip);
+            }
+        });
+    m_accountTimer->start(g_config.m_accountUiPollMs);
     if (!m_taskManager->init())
     {
         LOGERROR("Window task queues could not be initialized");
     }
     m_mediaManager =
-        new SplitViewerMediaManager(&m_document, &m_imageCache, &m_embedded, m_canvas, m_taskManager, this);
+        new SplitViewerMediaManager(&m_document, &m_imageCache, &m_embedded, m_canvas, m_taskManager, this, &m_renderCache);
     connect(m_mediaManager, &SplitViewerMediaManager::changed, this,
         /** 媒体状态改变后在GUI线程同步嵌入布局、状态栏及画布
         */
         [this]()
         {
+            updateProcessing();
             syncEmbeddedViews();
             updateStatus();
             m_canvas->update();
@@ -116,9 +175,8 @@ m_nativeClickTime(0)
                     });
             }
         });
-    QTimer* closePoll = new QTimer(this);
-    closePoll->setInterval(g_config.m_taskPollIntervalMs);
-    connect(closePoll, &QTimer::timeout, this,
+    m_closePoll->setInterval(g_config.m_taskPollIntervalMs);
+    connect(m_closePoll, &QTimer::timeout, this,
         /** 轮询任务完成和媒体收尾，全部收敛后才再次请求窗口关闭
         */
         [this]()
@@ -129,7 +187,6 @@ m_nativeClickTime(0)
                 close();
             }
         });
-    closePoll->start();
     m_embeddedSyncTimer->setInterval((std::max)(1, g_config.m_embeddedSyncIntervalMs));
     connect(m_embeddedSyncTimer, &QTimer::timeout, this,
         /** 静置期间保持原生窗口填满分屏，关闭中不再同步几何
@@ -141,7 +198,6 @@ m_nativeClickTime(0)
                 syncEmbeddedViews();
             }
         });
-    m_embeddedSyncTimer->start();
     m_zoomTipTimer->setSingleShot(true);
     m_zoomTipTimer->setTimerType(Qt::PreciseTimer);
     m_zoomTipTimer->setInterval(g_config.m_zoomTipDurationMs);
@@ -160,6 +216,9 @@ m_nativeClickTime(0)
 
 SplitViewer::~SplitViewer()
 {
+    m_accountTimer->stop();
+    delete m_accountController;
+    m_accountController = nullptr;
     m_embeddedSyncTimer->stop();
     SplitViewerUnwatchNativeMouse(this);
     delete m_taskManager;
@@ -171,12 +230,38 @@ SplitViewer::~SplitViewer()
 void SplitViewer::buildUi()
 {
     setWindowTitle(g_config.m_applicationTitle);
+    setWindowIcon(QIcon(g_config.m_iconPath));
+    m_titleBar = new WindowTitleBar(this, g_config.m_titleBarConfig);
+    m_accountEntryButton = new PushButton(m_titleBar);
+    m_accountEntryButton->setObjectName(QStringLiteral("splitViewer.accountEntry"));
+    m_accountEntryButton->setText(g_config.m_accountEntry);
+    m_accountEntryButton->setToolTip(g_config.m_accountInvalidText);
+    m_accountEntryButton->setFixedSize(g_config.m_accountEntrySize);
+    m_accountEntryButton->setClickBreathTime(0);
+    m_accountEntryButton->setBkgColor(Qt::white, g_config.m_titleBarConfig.m_hover,
+        g_config.m_titleBarConfig.m_hover.darker(105), Qt::white);
+    m_accountEntryButton->setFontColor(g_config.m_titleBarConfig.m_foreground, g_config.m_titleBarConfig.m_foreground,
+        g_config.m_titleBarConfig.m_foreground, g_config.m_acceptDisabledTextColor);
+    m_accountEntryButton->setBorderRadius(static_cast<quint32>(g_config.m_aboutAcceptRadius));
+    m_rechargeEntryButton = new PushButton(m_titleBar);
+    m_rechargeEntryButton->setObjectName(QStringLiteral("splitViewer.rechargeEntry"));
+    m_rechargeEntryButton->setText(g_config.m_accountRechargeEntry);
+    m_rechargeEntryButton->setFixedSize(g_config.m_rechargeEntrySize);
+    m_rechargeEntryButton->setClickBreathTime(0);
+    m_rechargeEntryButton->setBkgColor(g_config.m_acceptColor, g_config.m_acceptHoverColor,
+        g_config.m_acceptPressedColor, g_config.m_acceptDisabledColor);
+    m_rechargeEntryButton->setFontColor(g_config.m_acceptTextColor, g_config.m_acceptTextColor,
+        g_config.m_acceptTextColor, g_config.m_acceptDisabledTextColor);
+    m_rechargeEntryButton->setBorderRadius(static_cast<quint32>(g_config.m_aboutAcceptRadius));
+    m_titleBar->addActionWidget(m_accountEntryButton);
+    m_titleBar->addActionWidget(m_rechargeEntryButton);
+    setMinimumWidth(g_config.m_accountMinimumWidth);
     const QRect screen = QApplication::desktop()->screenGeometry(this);
     const int stageWidth = (std::max)(1, qRound(screen.width() * g_config.m_initialScreenFraction));
     const int stageHeight = (std::max)(1, qRound(screen.height() * g_config.m_initialScreenFraction));
     m_document.setStageAspect(static_cast<double>(screen.width()) / static_cast<double>(screen.height()));
     resize(stageWidth + g_config.m_stageMargin * 2,
-        stageHeight + g_config.m_toolbarHeightAllowance + g_config.m_stageMargin * 2);
+        stageHeight + g_config.m_toolbarHeightAllowance + g_config.m_stageMargin * 2 + g_config.m_titleBarConfig.m_height);
     setAcceptDrops(true);
 
     m_toolbar = new ToolBar(this);
@@ -203,7 +288,8 @@ void SplitViewer::buildUi()
     connect(borderAction, SIGNAL(triggered()), this, SLOT(toggleBorder()));
     QAction* escapeAction = new QAction(this);
     escapeAction->setShortcut(QKeySequence(Qt::Key_Escape));
-    escapeAction->setShortcutContext(Qt::ApplicationShortcut);
+    // Esc只作用于主窗口；独立托管弹窗应保留自己的关闭键。
+    escapeAction->setShortcutContext(Qt::WindowShortcut);
     addAction(escapeAction);
     connect(escapeAction, SIGNAL(triggered()), this, SLOT(leaveFullscreen()));
     Widget* spacer = new Widget(m_toolbar);
@@ -244,7 +330,7 @@ QRectF SplitViewer::normalizedToPixel(const SplitViewerCoreRect& rect, const QRe
 
 bool SplitViewer::hasContent() const
 {
-    return !m_profilePath.isEmpty() || m_document.layerCount() > 0 ||
+    return (m_mediaManager && m_mediaManager->hasPendingVideos()) || !m_profilePath.isEmpty() || m_document.layerCount() > 0 ||
         SplitViewerCoreNode::hasContent(m_document.baseRoot());
 }
 
@@ -260,7 +346,7 @@ void SplitViewer::paintCanvas(QPainter& painter, const QSize& size)
     painter.fillRect(
         QRect(QPoint(0, 0), size), m_contentFullscreen ? g_config.m_fullscreenColor : g_config.m_canvasColor);
     SplitViewerRenderer renderer(
-        m_document, m_imageCache, m_embedded, m_canvas->mapFromGlobal(QCursor::pos()), false, false);
+        m_document, m_imageCache, m_embedded, m_canvas->mapFromGlobal(QCursor::pos()), false, false, &m_renderCache);
     renderer.drawStage(painter, stageRect(size));
     if (m_nativePreview.isValid())
     {
@@ -411,8 +497,17 @@ void SplitViewer::canvasMouseMove(const QPoint& point, Qt::MouseButtons buttons,
                 cursor = Qt::PointingHandCursor;
             }
         }
-        m_canvas->setCursor(cursor);
-        m_canvas->update();
+        if (m_canvas->cursor().shape() != cursor)
+        {
+            m_canvas->setCursor(cursor);
+        }
+        const QRect highlighted = hover.m_splitter && m_document.borderVisible() ? hover.m_rect.toAlignedRect() : QRect();
+        if (highlighted != m_hoverSplitter)
+        {
+            const QRegion dirty = QRegion(m_hoverSplitter).united(QRegion(highlighted));
+            m_hoverSplitter = highlighted;
+            m_canvas->update(dirty);
+        }
         return;
     }
     if (!m_resizingLayer && !m_draggingLayer && m_activeHit.m_splitter && m_activeHit.m_node)
@@ -433,16 +528,14 @@ void SplitViewer::canvasMouseMove(const QPoint& point, Qt::MouseButtons buttons,
         if (m_activeHit.m_node->view.autoFit)
         {
             const QString imagePath = SplitViewerImageHelper::path(m_activeHit.m_node->view.path);
-            if (!m_imageCache.contains(imagePath))
-            {
-                m_imageCache.insert(imagePath, QImage(imagePath));
-            }
             const QImage image = m_imageCache.value(imagePath);
-            if (!image.isNull())
+            if (image.isNull())
             {
-                m_activeHit.m_node->view.scale = SplitViewerCoreFitScale(
-                    image.width(), image.height(), m_activeHit.m_rect.width(), m_activeHit.m_rect.height());
+                // 解码只由后台媒体任务负责，输入回调不能同步读取大图。
+                return;
             }
+            m_activeHit.m_node->view.scale = SplitViewerCoreFitScale(
+                image.width(), image.height(), m_activeHit.m_rect.width(), m_activeHit.m_rect.height());
             m_activeHit.m_node->view.autoFit = false;
         }
         const QPoint delta = point - m_dragStart;
@@ -854,6 +947,7 @@ bool SplitViewer::writeProfile(const QString& path)
     {
         return false;
     }
+    m_mediaManager->copyPendingVideos(snapshot->m_nodes);
     const QRect rect = m_contentFullscreen ? normalGeometry() : geometry();
     snapshot->m_document.setWindowRect(rect.left(), rect.top(), rect.x() + rect.width(), rect.y() + rect.height());
     const QRectF stage = stageRect(m_canvas->size());
@@ -914,13 +1008,16 @@ bool SplitViewer::readProfile(const QString& path)
     const QString readError = g_config.m_readProfileError;
     const QString invalidError = g_config.m_invalidProfileError;
     const QString limitError = g_config.m_profileTooLargeError;
+    const int previewBudget = g_config.m_renderCacheKiB;
+    const int threshold = g_config.m_previewThreshold;
+    const int minimumEdge = g_config.m_previewMinimumEdge;
     const bool accepted = m_taskManager->submit(
         true,
         /** 后台读取配置并解码图片资源，失败或取消时保留当前界面文档
         @param [in] exit 共享停止标志，只读原子访问
         @return 配置解析有效且未取消；图片失效通过叶子状态保留，不使整个配置恢复失败
         */
-        [snapshot, path, maximum, readError, invalidError, limitError](const std::atomic<bool>& exit)
+        [snapshot, path, maximum, readError, invalidError, limitError, previewBudget, threshold, minimumEdge](const std::atomic<bool>& exit)
         {
             if (exit.load() ||
                 !SplitViewerProfileStore::read(
@@ -934,13 +1031,30 @@ bool SplitViewer::readProfile(const QString& path)
             {
                 SplitViewerCoreNode::collectLeaves(snapshot->m_document.layerAt(index)->root, leaves);
             }
+            int budget = previewBudget;
+            const QString directory = QFileInfo(path).absolutePath();
             for (SplitViewerCoreNode* leaf : leaves)
             {
                 if (exit.load())
                 {
                     return false;
                 }
-                SplitViewerImageHelper::setImageStatus(leaf, snapshot->m_images);
+                const int previousSize = snapshot->m_images.size();
+                SplitViewerImageHelper::setImageStatus(leaf, snapshot->m_images, directory);
+                if (leaf->view.hasImage && snapshot->m_images.size() != previousSize)
+                {
+                    const QString key = SplitViewerImageHelper::path(leaf->view.path);
+                    const QVector<QImage> levels = SplitViewerRenderCache::buildLevels(
+                        snapshot->m_images.value(key), threshold, minimumEdge, budget, exit);
+                    if (!levels.isEmpty())
+                    {
+                        snapshot->m_previews.insert(key, levels);
+                    }
+                }
+                if (leaf->view.contentKind == SPLITVIEWER_CORE_CONTENT_IMAGE && !leaf->view.hasImage && !leaf->view.path.empty())
+                {
+                    snapshot->m_missingImages.append(QString::fromStdWString(leaf->view.path));
+                }
             }
             return !exit.load();
         },
@@ -962,20 +1076,43 @@ bool SplitViewer::readProfile(const QString& path)
             m_mediaManager->releaseAll();
             m_document.swap(snapshot->m_document);
             m_imageCache.swap(snapshot->m_images);
+            for (auto it = snapshot->m_previews.constBegin(); it != snapshot->m_previews.constEnd(); ++it)
+            {
+                m_renderCache.storeLevels(m_imageCache.value(it.key()), it.value());
+            }
             clearInteraction();
             m_lastStage = QRectF();
             const qint64 width = static_cast<qint64>(m_document.windowRight()) - m_document.windowLeft();
             const qint64 height = static_cast<qint64>(m_document.windowBottom()) - m_document.windowTop();
             if (width > 0 && height > 0 && width <= QWIDGETSIZE_MAX && height <= QWIDGETSIZE_MAX)
             {
-                setGeometry(
-                    m_document.windowLeft(), m_document.windowTop(), static_cast<int>(width), static_cast<int>(height));
+                QList<QRect> available;
+                QDesktopWidget* desktop = QApplication::desktop();
+                available.append(desktop->availableGeometry(desktop->primaryScreen()));
+                for (int index = 0; index < desktop->screenCount(); ++index)
+                {
+                    if (index != desktop->primaryScreen())
+                    {
+                        available.append(desktop->availableGeometry(index));
+                    }
+                }
+                const QRect restored = SplitViewerLayoutHelper::restoredWindowRect(
+                    QRectF(m_document.windowLeft(), m_document.windowTop(), width, height), available);
+                if (restored.isValid())
+                {
+                    setGeometry(restored);
+                }
             }
             m_profilePath = path;
             m_mediaManager->restoreVideos();
             canvasResized();
             updateStatus();
             LOGINFO("Profile restored; layers=%d", m_document.layerCount());
+            if (!snapshot->m_missingImages.isEmpty())
+            {
+                const QStringList preview = snapshot->m_missingImages.mid(0, g_config.m_missingImagePreviewLimit);
+                reportError(g_config.m_missingImagesText.arg(snapshot->m_missingImages.size()) + preview.join(QLatin1Char('\n')));
+            }
         });
     updateProcessing();
     return accepted;
@@ -1240,17 +1377,24 @@ void SplitViewer::updateStatus()
 void SplitViewer::closeEvent(QCloseEvent* event)
 {
     m_closing = true;
+    m_closePoll->start();
+    m_embeddedSyncTimer->stop();
+    m_accountTimer->stop();
+    m_accountEntryButton->setEnabled(false);
+    m_rechargeEntryButton->setEnabled(false);
+    m_accountController->stop();
     SplitViewerUnwatchNativeMouse(this);
     m_canvas->setEnabled(false);
     m_toolbar->setEnabled(false);
     m_taskManager->stop();
     m_mediaManager->shutdown();
     clearInteraction();
-    if (m_mediaManager->busy() || processing())
+    if (m_mediaManager->busy() || processing() || m_accountController->closingBusy())
     {
         event->ignore();
         return;
     }
+    m_closePoll->stop();
     MainWindow::closeEvent(event);
 }
 
@@ -1346,7 +1490,7 @@ void SplitViewer::canvasResized()
     m_canvas->update();
 }
 
-void SplitViewer::syncEmbeddedNode(SplitViewerCoreNode* node, const QRectF& rect)
+void SplitViewer::syncEmbeddedNode(SplitViewerCoreNode* node, const QRectF& rect, const QRegion& occlusion)
 {
     if (!node || rect.width() <= 0.0 || rect.height() <= 0.0)
     {
@@ -1366,16 +1510,40 @@ void SplitViewer::syncEmbeddedNode(SplitViewerCoreNode* node, const QRectF& rect
                 }
                 return;
             }
-            container->show();
-            container->raise();
-            SplitViewerSyncForeignWindow(container, rect.toAlignedRect());
+            const QRect geometry = rect.toAlignedRect();
+            const QRegion complete(QRect(QPoint(), geometry.size()));
+            const QRegion visible = complete.subtracted(occlusion.translated(-geometry.topLeft()));
+            if (visible.isEmpty())
+            {
+                // Qt的空mask表示取消遮罩，不表示全部透明，因此全遮挡时隐藏宿主。
+                container->hide();
+            }
+            else
+            {
+                if (visible == complete)
+                {
+                    if (!container->mask().isEmpty())
+                    {
+                        container->clearMask();
+                    }
+                }
+                else if (container->mask() != visible)
+                {
+                    container->setMask(visible);
+                }
+                SplitViewerSyncForeignWindow(container, geometry);
+                if (container->isHidden())
+                {
+                    container->show();
+                }
+            }
         }
         return;
     }
     QRectF first, splitter, second;
     nodeRects(rect, node, first, splitter, second);
-    syncEmbeddedNode(node->first, first);
-    syncEmbeddedNode(node->second, second);
+    syncEmbeddedNode(node->first, first, occlusion);
+    syncEmbeddedNode(node->second, second, occlusion);
 }
 
 void SplitViewer::syncEmbeddedViews()
@@ -1384,14 +1552,31 @@ void SplitViewer::syncEmbeddedViews()
     {
         return;
     }
+    if (m_closing || m_embedded.isEmpty())
+    {
+        m_embeddedSyncTimer->stop();
+        return;
+    }
+    if (!m_embeddedSyncTimer->isActive())
+    {
+        m_embeddedSyncTimer->start();
+    }
     const QRectF stage = stageRect(m_canvas->size());
-    syncEmbeddedNode(m_document.baseRoot(), contentRect(stage));
+    QRegion higherLayers;
+    QVector<QRegion> occlusions(m_document.layerCount());
+    // 一次从顶层向下积累，避免每个原生同步周期重复两两合并所有上层区域。
+    for (int index = m_document.layerCount() - 1; index >= 0; --index)
+    {
+        occlusions[index] = higherLayers;
+        higherLayers += QRegion(normalizedToPixel(m_document.layerAt(index)->rect, stage).toAlignedRect());
+    }
+    syncEmbeddedNode(m_document.baseRoot(), contentRect(stage), higherLayers);
     for (int i = 0; i < m_document.layerCount(); ++i)
     {
         SplitViewerCoreLayer* layer = m_document.layerAt(i);
         if (layer)
         {
-            syncEmbeddedNode(layer->root, contentRect(normalizedToPixel(layer->rect, stage)));
+            syncEmbeddedNode(layer->root, contentRect(normalizedToPixel(layer->rect, stage)), occlusions[i]);
         }
     }
 }
@@ -1426,18 +1611,34 @@ QImage SplitViewer::renderStage(const QSize& size, bool includeEmbedded)
     image.fill(g_config.m_stageColor);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    SplitViewerRenderer renderer(projection, m_imageCache, containers, QPoint(), true, includeEmbedded);
+    SplitViewerRenderer renderer(projection, m_imageCache, containers, QPoint(), true, includeEmbedded, &m_renderCache);
     renderer.drawStage(painter, target);
     return image;
 }
 
 void SplitViewer::nativeMouseEvent(int event, const QPoint& screenPoint, WId id)
 {
+    if (event == 0)
+    {
+        m_nativeDragWindow = 0;
+        m_nativeDragNode = nullptr;
+        m_nativeClickTime = 0;
+        if (!m_nativePreview.isEmpty())
+        {
+            m_canvas->update(m_nativePreview.toAlignedRect());
+            m_nativePreview = QRectF();
+        }
+        return;
+    }
     if (m_closing || processing())
     {
         return;
     }
     if (m_closing || !isVisible() || QApplication::activeModalWidget() || QApplication::activePopupWidget())
+    {
+        return;
+    }
+    if (event == 5 || ((event == 2 || event == 3) && !m_nativeDragWindow))
     {
         return;
     }
@@ -1489,8 +1690,13 @@ void SplitViewer::nativeMouseEvent(int event, const QPoint& screenPoint, WId id)
     }
     const bool moved = (screenPoint - m_nativeDragStart).manhattanLength() >= QApplication::startDragDistance();
     const bool outside = !stageRect(m_canvas->size()).contains(point);
-    m_nativePreview = moved && !m_nativeDragNode && found && !hit.m_node->view.hasContent() ? hit.m_rect : QRectF();
-    m_canvas->update();
+    const QRectF preview = moved && !m_nativeDragNode && found && !hit.m_node->view.hasContent() ? hit.m_rect : QRectF();
+    if (preview != m_nativePreview)
+    {
+        const QRegion dirty = QRegion(m_nativePreview.toAlignedRect()).united(QRegion(preview.toAlignedRect()));
+        m_nativePreview = preview;
+        m_canvas->update(dirty);
+    }
     if (event != 3)
     {
         return;
@@ -1502,7 +1708,7 @@ void SplitViewer::nativeMouseEvent(int event, const QPoint& screenPoint, WId id)
     m_nativePreview = QRectF();
     if (source && moved && outside && m_embedded.contains(source))
     {
-        const bool restored = m_mediaManager->release(source);
+        const bool restored = m_mediaManager->release(source, true);
         source->view.clear();
         if (restored)
         {
@@ -1521,21 +1727,32 @@ void SplitViewer::nativeMouseEvent(int event, const QPoint& screenPoint, WId id)
 
 bool SplitViewer::processing() const
 {
-    return m_taskManager && m_taskManager->busy();
+    return (m_taskManager && m_taskManager->busy()) || (m_mediaManager && m_mediaManager->loadingImages());
 }
 
 void SplitViewer::updateProcessing()
 {
+    if (m_closing || processing())
+    {
+        if (!m_closePoll->isActive())
+        {
+            m_closePoll->start();
+        }
+    }
+    else
+    {
+        m_closePoll->stop();
+    }
     if (!m_closing)
     {
-        const bool enabled = !processing();
+        const bool enabled = !processing() || m_mediaManager->loadingImages();
         if (!enabled && m_canvas->isEnabled())
         {
             m_resumeCanvasFocus = m_canvas->hasFocus();
         }
         const bool restoreFocus = enabled && !m_canvas->isEnabled() && m_resumeCanvasFocus;
         m_canvas->setEnabled(enabled);
-        m_toolbar->setEnabled(enabled);
+        m_toolbar->setEnabled(!processing());
         if (restoreFocus)
         {
             m_canvas->setFocus(Qt::OtherFocusReason);
@@ -1605,6 +1822,7 @@ void SplitViewer::applyDocument(const std::shared_ptr<SplitViewerDocumentSnapsho
     {
         SplitViewerCoreNode::collectLeaves(snapshot->m_document.layerAt(index)->root, leaves);
     }
+    const std::set<SplitViewerCoreNode*> validLeaves(leaves.begin(), leaves.end());
     if (snapshot->m_releaseTarget)
     {
         m_mediaManager->release(const_cast<SplitViewerCoreNode*>(snapshot->m_releaseTarget));
@@ -1612,7 +1830,7 @@ void SplitViewer::applyDocument(const std::shared_ptr<SplitViewerDocumentSnapsho
     for (const auto& mapping : snapshot->m_nodes)
     {
         SplitViewerCoreNode* original = const_cast<SplitViewerCoreNode*>(mapping.first);
-        if (mapping.second && std::find(leaves.begin(), leaves.end(), mapping.second) != leaves.end())
+        if (mapping.second && validLeaves.find(mapping.second) != validLeaves.end())
         {
             m_mediaManager->rebind(original, mapping.second);
         }

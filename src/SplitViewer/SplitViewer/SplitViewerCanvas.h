@@ -38,6 +38,11 @@ protected:
     */
     void mouseMoveEvent(QMouseEvent* event) override;
 
+    /** 清除已离开的分割线悬停高亮
+    @param [in] event Qt离开事件
+    */
+    void leaveEvent(QEvent* event) override;
+
     /** 结束产品拖动
     @param [in] event Qt鼠标释放事件
     */

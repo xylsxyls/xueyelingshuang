@@ -16,11 +16,11 @@ public:
 
     /** 执行有限步骤，异常转换为可观察的失败
     */
-    void DoTask();
+    void doTask() override;
 
     /** 幂等提出协作停止，不等待或释放共享数据
     */
-    void StopTask();
+    void stopTask() override;
 
 private:
     // 整个任务期间保持上下文有效
