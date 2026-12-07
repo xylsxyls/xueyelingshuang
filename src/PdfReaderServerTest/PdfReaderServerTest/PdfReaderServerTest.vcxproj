@@ -68,18 +68,20 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <TargetName>$(ProjectName)1.1</TargetName>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <TargetName>$(ProjectName)1.1</TargetName>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -165,7 +167,89 @@
   <ItemGroup>
     <ClCompile Include="PdfReaderServerTest.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerSignal.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerSignal.h" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderServerTestClient.cpp" />
+    <ClInclude Include="PdfReaderServerTestClient.h" />
+    <ClCompile Include="PdfReaderServerTestGateTask.cpp" />
+    <ClInclude Include="PdfReaderServerTestGateTask.h" />
+    <ClCompile Include="PdfReaderServerTests.cpp" />
+    <ClInclude Include="PdfReaderServerTests.h" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServer.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerConfig.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerConfig.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerDispatcher.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerDispatcher.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerHelper.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerHelper.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerNetworkTask.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerNetworkTask.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerPacket.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerPacket.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerCompletionSlot.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerCompletionSlot.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerState.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerState.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerWorkTask.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerWorkTask.h" />
+  </ItemGroup>
+<PropertyGroup><StandaloneScope>network</StandaloneScope></PropertyGroup>
+  <PropertyGroup>
+    <PreparedSdkRoot>$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneSuffix Condition="'$(Configuration)'!='Debug'" />
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(NetGatewayTestInstance)'=='true'">NET_GATEWAY_TEST_INSTANCE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)libuv;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>Account$(StandaloneSuffix).lib;CStringManager$(StandaloneSuffix).lib;CSystem$(StandaloneSuffix).lib;Semaphore$(StandaloneSuffix).lib;SharedMemory$(StandaloneSuffix).lib;CTaskThreadManager$(StandaloneSuffix).lib;Compress$(StandaloneSuffix).lib;CorrespondParam$(StandaloneSuffix).lib;ProcessWork$(StandaloneSuffix).lib;CDump$(StandaloneSuffix).lib;NetChannel$(StandaloneSuffix).lib;NetInterface$(StandaloneSuffix).lib;Variant$(StandaloneSuffix).lib;ProtoMessageManager$(StandaloneSuffix).lib;CEncodeDecode$(StandaloneSuffix).lib;LockFreeQueue$(StandaloneSuffix).lib;LockFreeHashMap$(StandaloneSuffix).lib;LockFreeMap$(StandaloneSuffix).lib;NetSender$(StandaloneSuffix).lib;ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckPreparedGatewaySdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h') or !Exists('$(StandaloneLibraryDir)NetInterface$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)Account$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)PdfReaderCore$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)LogManager$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)IntDateTime$(StandaloneSuffix).lib')" Text="请先运行现有version脚本准备对应位数／配置的网关、Account及Core静态SDK。VS只编译当前工程，不自动编译依赖，也不回退共享旧库。" />
+  </Target>
+  <Target Name="CopyPreparedGatewayNotice" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)..\..\..\common\PdfReaderServer\network-third-party.txt" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager\;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="PdfReaderGatewayTests.h" />
+    <ClCompile Include="PdfReaderGatewayTests.cpp" />
+    <ClInclude Include="PdfReaderGatewayProducerTask.h" />
+    <ClInclude Include="PdfReaderAccountLifecycleTestTask.h" />
+    <ClCompile Include="PdfReaderGatewayProducerTask.cpp" />
+    <ClCompile Include="PdfReaderAccountLifecycleTestTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="PdfReaderRequestMetrics.h" />
+    <ClCompile Include="PdfReaderRequestMetrics.cpp" />
+    <ClInclude Include="PdfReaderAccountSenderTest.h" />
+    <ClCompile Include="PdfReaderAccountSenderTest.cpp" />
+  </ItemGroup>
 </Project>

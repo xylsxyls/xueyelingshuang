@@ -24,4 +24,47 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PdfReaderServerTestClient.cpp" />
+    <ClInclude Include="PdfReaderServerTestClient.h" />
+    <ClCompile Include="PdfReaderServerTestGateTask.cpp" />
+    <ClInclude Include="PdfReaderServerTestGateTask.h" />
+    <ClCompile Include="PdfReaderServerTests.cpp" />
+    <ClInclude Include="PdfReaderServerTests.h" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServer.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerConfig.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerConfig.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerDispatcher.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerDispatcher.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerHelper.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerHelper.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerNetworkTask.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerNetworkTask.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerPacket.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerPacket.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerCompletionSlot.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerCompletionSlot.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerState.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerState.h" />
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerWorkTask.cpp" />
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerWorkTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="PdfReaderGatewayTests.h" />
+    <ClCompile Include="PdfReaderGatewayTests.cpp" />
+    <ClInclude Include="PdfReaderGatewayProducerTask.h" />
+    <ClInclude Include="PdfReaderAccountLifecycleTestTask.h" />
+    <ClCompile Include="PdfReaderGatewayProducerTask.cpp" />
+    <ClCompile Include="PdfReaderAccountLifecycleTestTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="PdfReaderRequestMetrics.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="PdfReaderRequestMetrics.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="PdfReaderAccountSenderTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="PdfReaderAccountSenderTest.cpp"><Filter>源文件</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerSignal.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\PdfReaderServer\PdfReaderServer\PdfReaderServerSignal.h"><Filter>Header Files</Filter></ClInclude>
+  </ItemGroup>
 </Project>
