@@ -1,7 +1,7 @@
 ﻿Account 使用说明
-版本：1.13
+版本：1.14
 更新日期：2026-12-07
-2026-12-06 22:05 发布的 Windows x64 AccountServer 1.1 已接入新版 MysqlCpp，在启动数据库工作线程前初始化驱动。每个工作线程独占自己的 MySQL 连接，使用同一个可写数据库；账号服务无 Redis 启动依赖。调用方继续用 QUERY_STATE 查询当前状态、REQUIRE_VIP 核验产品权益，REFRESH_SESSION 会轮换令牌。每次状态核验均访问数据库；同一秒的只读优化不会在 Account 客户端缓存授权。性能实测见 src/AccountServerTest/AccountServerTest/AccountServerTest.h。
+2026-12-07 11:33 发布的 Windows x64 AccountServer 1.1 已重新链接含网关快照恢复修复的 NetSender。服务端使用 MysqlCpp，在启动数据库工作线程前初始化驱动。每个工作线程独占自己的 MySQL 连接，使用同一个可写数据库；账号服务无 Redis 启动依赖。调用方继续用 QUERY_STATE 查询当前状态、REQUIRE_VIP 核验产品权益，REFRESH_SESSION 会轮换令牌。每次状态核验均访问数据库；同一秒的只读优化不会在 Account 客户端缓存授权。性能实测见 src/AccountServerTest/AccountServerTest/AccountServerTest.h。
 当前发布版本为 AccountServer 1.1（Windows x64 Release）。启动文件为 AccountServer1.1.exe，数据库客户端为同目录的 libmysql.dll 5.7.44。服务端与测试程序独立构建。
 发布前的源码验证记录：固定十万轮增量已编译并完成56项回归（46瞬时、10压力），全部通过。本机真实登录样本29、31毫秒；上层调用接口不变，未发布common程序。详细结果见 src/AccountServerTest/AccountServerTest/AccountServerTest.h 中的原测试文档第二十七节。
 2026-12-06密码规则增量（用户确认）：所有账号密码统一固定PBKDF2-HMAC-SHA256 100000轮；不选择旧轮数、不兼容或迁移旧密码校验值。新注册、登录、短信/第三方自动开户及改密使用同一计算函数，数据库iterations记录100000。下文60万轮及旧凭据升级属于历史记录，已被本条覆盖；本增量只改源码和测试，尚未发布common程序。
@@ -21,7 +21,7 @@ AccountTest专门测试Account公开客户端SDK，不需要数据库或网关�
 
 2. 找到所需文件。
 当前源码程序版本为1.1：Release生成AccountServer1.1.exe，Debug生成AccountServerd1.1.exe；Linux/Linux ARM/macOS使用同名且无.exe后缀的程序。配置仍读取AccountServer.ini。
-部署时将 AccountServer1.1.exe、libmysql.dll 与 AccountServer.ini 放在同一目录，启动项指向 AccountServer1.1.exe。Windows x64 Release 中，AccountServer 调用 MysqlCpp，所用的 Connector/C++ 1.1.13（cppconn）静态链接进 EXE。连接数据库时从程序目录加载 C 客户端 libmysql.dll 5.7.44，该 DLL 需要 x64 的 VC++ v14 运行库。数据库服务端版本可独立于客户端版本。当前符号包为 symbols-AccountServer-1.1-x64-20261206.7z。
+部署时将 AccountServer1.1.exe、libmysql.dll 与 AccountServer.ini 放在同一目录，启动项指向 AccountServer1.1.exe。Windows x64 Release 中，AccountServer 调用 MysqlCpp，所用的 Connector/C++ 1.1.13（cppconn）静态链接进 EXE。连接数据库时从程序目录加载 C 客户端 libmysql.dll 5.7.44，该 DLL 需要 x64 的 VC++ v14 运行库。数据库服务端版本可独立于客户端版本。当前符号包为 symbols-AccountServer-1.1-x64-20261207.7z。
 服务端独立发布到 common/AccountServer。Account客户端SDK从仓库include/Account与lib取得，网络SDK从所选提供方的公共include/lib取得，使用匹配位数、配置和CRT；不能把服务端EXE目录当作客户端SDK头文件来源。
 Wasm32公共SDK使用根include/lib，Memory64使用lib/Wasm64SDK内的include/lib。两个SDK同名模块不可混用；真机支持情况须单独验证。
 
