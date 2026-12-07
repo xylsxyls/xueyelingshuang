@@ -1,7 +1,12 @@
 ﻿SplitViewer开发文档
-版本：0.28
-更新日期：2026-10-12
-状态：App/Test共用common/SplitViewer；已修复setup.sh的ISIDE参数，Windows真实打包退出0，安装包已生成并核对身份。业务程序和符号未变，未安装产品或运行业务测试。
+2026-10-16接入复核归档：14项问题、实际7项Core/4项UI及2组网络专项的结果与限制见 src/SplitViewerTest/SplitViewerTest/SplitViewerTest.h 中的“网关接入复核与报告归档”。该归档版本当时未接业务网关，两个Server为占位；2026-10-17账户候选已接通，现状见第十一节。后续接入使用common/AI文档/网关体系接入规范.txt；历史固定64KiB窗口说明已被协商64KiB至1MiB契约取代。reports已清理，不能依赖其中临时程序。
+
+版本：0.44
+更新日期：2026-10-26
+状态：2026-10-26本轮接入、修复及common发布已完成，用户已指令结束工作流。Bugfix候选验证客户端/Core160项、Server10项通过；最新网关4.29组合另测235—240六项通过，不把前一候选全量结果视作新依赖全量验收。当前发布及未测边界见正式开发、测试文档末节。
+现行发布规则：Windows x64 的 SplitViewer1.1.exe 和 SplitViewerServer1.1.exe 分别发布到 common/SplitViewer 和 common/SplitViewerServer。两个 Test EXE 仅用于本地构建和验证。各发布目录只保留一份最新的 .7z 符号包，包含本批产品、配套测试程序及相应依赖的匹配 PDB。测试说明分别维护在 src/SplitViewerTest/SplitViewerTest/SplitViewerTest.h 和 src/SplitViewerServerTest/SplitViewerServerTest/SplitViewerServerTest.h。
+按《仓库使用说明文档》“增量发布与符号”合并当前全部部署模块的匹配PDB，完整核验新包后，common/SplitViewer及common/SplitViewerServer各只保留最新一份完整符号包，删除各自全部旧符号包。Qt官方运行库、插件不复制到common，必要的QtControls、DialogManager等二次开发库正常分发；ISS仍从匹配Qt SDK读取所需Qt官方运行库、插件及许可并打入安装包。以下按日期记录的历史保留策略不再作为后续发布规则。
+2026-10-26整理与审查：客户端实际删除14份旧符号归档，最新完整包的24份PDB重新核对当前PE；服务端保持仅一份含2份匹配PDB的最新包。五工程源码审查只记录问题，未修改功能、编译或运行测试；详情见同目录《代码审查问题记录-20261026.txt》，不把此前发布状态作为这些边界已通过的证据。
 
 一、工程边界与源码导航
 旧版基线在src/SplitViewer_old/SplitViewer，未修改。SplitViewerCore/SplitViewerCore/src提供纯C++模型、几何、方向迁移、UTF16配置和PNG封装；SplitViewer/SplitViewer承担Qt事件、显示、图片资源、文件系统适配及原生窗口；SplitViewerTest/SplitViewerTest编译真实产品UI源文件并连接同一Core DLL。
@@ -53,9 +58,9 @@ version使用only/same既有去重顺序，新增Test直接使用的CDump same�
 本轮多个会话共用lib，曾读到CStringManager静态MT库与本工程动态MD不一致；因此使用本轮独有的独立include、由已发布DLL导出生成的import lib、中间目录及stage。未覆写共享include或其他工程产物，冻结已发布依赖，不重编底层库；不是用静态库改成动态链接的假通过。
 隔离构建已通过Core、App、Test Release x64。CMake与版本脚本仅审查和shell语法检查，未在本轮运行version刷新共享lib，也未编译非Windows。普通version再VS构建方式由正式登记保持；并行会话期间不要把不匹配的共享中间库当有效候选。
 
-正式部署：common/SplitViewer同时保存SplitViewer1.0.exe、SplitViewerTest1.0.exe、13个共用DLL、res及需求/开发/测试文档，common/SplitViewerTest已移除。原目录51个文件合并成29个不同文件，仅去重22个哈希一致副本；业务源码145份及原EXE/DLL、资源和符号压缩包保持字节不变。TestConfig本来优先查同目录产品，无需修改业务代码。
+1.0 历史部署：common/SplitViewer同时保存SplitViewer1.0.exe、SplitViewerTest1.0.exe、13个共用DLL、res及需求/开发/测试文档，common/SplitViewerTest已移除。原目录51个文件合并成29个不同文件，仅去重22个哈希一致副本；业务源码145份及原EXE/DLL、资源和符号压缩包保持字节不变。TestConfig本来优先查同目录产品，无需修改业务代码。
 打包源头：src/SplitViewer/SplitViewer/setup.sh及SplitViewer.iss；输出目录和common为同步副本。新增两文件登记到VS工程及Resource Files过滤器。VS生成后事件用带引号的copy/xcopy同步脚本及common/SplitViewer/res，逐条检查errorlevel；CMake用TARGET POST_BUILD同步，脚本/ISS登记LINK_DEPENDS；macOS入口位于.app外同级，Linux另同步生成的SplitViewer.png。复制失败使构建失败，不在version/before/after或配置阶段复制，不自动生成安装包。
-使用入口：在已部署或构建输出目录执行sh setup.sh；sh setup.sh --help查看工具及环境变量。Windows可用QTDIR/VC120DIR选择匹配Qt5.5.1 MSVC2013 x64和CRT，QTSOURCEDIR选择含Qt/图片插件许可的匹配Qt源码树，INNO_COMPILER指定已安装ISIDE.exe或ISCC.exe，默认优先ISIDE。ISIDE只接收/cc和ISS路径；输出目录通过SPLITVIEWER_INSTALLER_OUTPUT_DIR环境变量交给ISS预处理器，单独打开ISS且未设置该变量时仍输出同级。ISCC直接接收ISS路径，使用同一个环境变量。不能把ISCC的/D宏参数传给ISIDE。默认SDK路径沿既有Qt/VS安装位置定位，不成为安装后的绝对路径依赖。当前部署PE实际导入Qt5Core/Gui/Widgets及MSVCP/MSVCR120，未照搬LumaPlayer的FFmpeg、K歌、v14或Multimedia/Network依赖。
+使用入口：在已部署或构建输出目录执行sh setup.sh；sh setup.sh --help查看工具及环境变量。Windows可用QTDIR/VC120DIR选择匹配Qt5.5.1 MSVC2013 x64和CRT，许可证和 network-third-party.txt 在打包时按清单从仓库 tools 读取，SPLITVIEWER_TOOLS_DIR 可指定该目录，INNO_COMPILER指定已安装ISIDE.exe或ISCC.exe，默认优先ISIDE。ISIDE只接收/cc和ISS路径；输出目录通过SPLITVIEWER_INSTALLER_OUTPUT_DIR环境变量交给ISS预处理器，单独打开ISS且未设置该变量时仍输出同级。ISCC直接接收ISS路径，使用同一个环境变量。不能把ISCC的/D宏参数传给ISIDE。默认SDK路径沿既有Qt/VS安装位置定位，不成为安装后的绝对路径依赖。当前部署PE实际导入Qt5Core/Gui/Widgets及MSVCP/MSVCR120，未照搬LumaPlayer的FFmpeg、K歌、v14或Multimedia/Network依赖。
 安装输入：明确列出产品EXE、13个仓库DLL、res以及许可；SDK提供Qt Core/Gui/Widgets、ANGLE/软件OpenGL组件、qwindows和qgif/qico/qjpeg/qtiff/qwebp。Qt/CRT不复制到common。Test、PDB/7z、文档、日志、历史安装包均不打包。Qt DLL和插件的实际文件、PE x64与必要许可已静态检查；LumaPlayer为可选外部联动程序，仍由LUMAPLAYER定位。
 成品与失败：Windows用Inno在新建的受控临时目录生成后核对非空及MZ文件头，再移到脚本同级，避免错误复用旧包；Inno引导程序位数与安装的x64产品分别核对。Linux使用linuxdeployqt/ldd/dpkg-deb，按ELF机器码生成amd64/arm64 deb；macOS使用ditto/macdeployqt生成dmg。临时目录完成或失败均清理；成功不等待，交互失败保留错误码并等待Enter，非交互不等待。脚本不安装、启动产品、修改关联或下载工具。
 本次核验：sh语法及--help通过；VS PostBuildEvent单独执行至含空格的隔离输出目录，两脚本及9个资源逐文件哈希一致，不代表重新构建了App。安装清单静态展开45个文件、29个x64 EXE/DLL，均存在；产品/Test及PDB包哈希核对通过。未重编产品、未运行功能测试。前次ISCC校验在加载ISCmplr.dll时因大小记录不符失败，这不证明用户已有ISIDE无法打包。用户反馈的弹框是ISIDE显示command-line usage，根因是setup把/DInstallerOutputDir误传给仅接收/cc及ISS路径的IDE。已修正调用，并保持受控临时输出；没有修改安装工具、删除完整性记录或添加绕过开关。
@@ -113,3 +118,174 @@ SplitViewer1.0.exe：SHA256=9c12ed01ded74245c7d881198cb15d97d9d3c13ef359d8fe7cf9
 SplitViewerCore.dll：SHA256=249a87b9862921e6c48b04b4f58647b1ae4a85de0d2e81b8a6e3b6fb0922baf4；PDB GUID=f069bbe7-82ee-4a26-ab96-c08b926b0188，Age=2。
 SplitViewerTest1.0.exe：SHA256=b9c01e0b7f06604a389aa3941ae7d8f1e908ac481fde202082a617c44c16fe0c；PDB GUID=e5a55a46-14d1-4963-8cba-6c3acdea0e5d，Age=2。
 本次为注释补全及编译发布任务，没有重新开启已结束的工作流。发布完成后清理本次独有的注释审查脚本、私有依赖、构建中间文件、候选和临时备份；正式源码、文档、common程序及符号包保留。
+
+十一、账户与本项目VIP接入（2026-10-17，已发布common）
+对应SV-ACCOUNT-01至06。C1已确认，C2至C7免口令。App/Core/Test、Server/ServerTest及QtControls的本轮Windows Release x64构建通过，已发布common/SplitViewer及common/SplitViewerServer；人工未验证。
+
+1. SDK与账户权威
+项目引用CorrespondParam的PROJECT_SPLIT_VIEWER=102；内部Account服务为0，代理保留根产品102。请求编码、身份验证、响应/事件应用和订单规则复用Account C ABI；不生成服务端题目、不判断答案、不发放或直写VIP，不存储密码/令牌，不实现真实支付。
+Core新增AccountConfig/Command/State/Message/Event/Transport/Session/Client，独立头源且无Qt。Client不创建线程；宿主唯一执行者拥有Account及网络句柄。回调只复制有界事件，poll返回后应用Account结果；显示快照无密码/令牌，断线交Account使身份失效。一个在途请求、32个事件/8192字节业务体上限、SDK期限/代次过滤；未履约订单重试复用幂等键。
+Transport桌面走NetSender C门面到本机NetClientManager；Android/iOS由CMake定义SPLITVIEWER_MOBILE_ACCOUNT，走既有NetWork进程内门面，地址/端口由宿主配置。移动分支仅静态核对，未交叉编译或实机测试。
+
+2. 界面与生命周期
+新增AccountTask/Controller、AccountView/Param/Factory。Task在CTaskThreadManager单执行者推进Core，短锁交付输入/快照，Semaphore唤醒；GUI停止生产后由既有TaskLifecycleManager异步回收，GUI不join/Uninit，不调用UninitAll。
+登录、充值均由DialogManager管理，非模态、业务键复用。Factory必须覆盖既有showMode接口，仅createDialog内设置非模态不足以决定路由。未修改DialogManager。主窗口Esc改为WindowShortcut，避免应用级快捷键抢走独立弹窗关闭键。
+QtControls新增可选FramelessMainWindow、WindowTitleBar、WindowTitleBarConfig，登记DLL/LIB工程；旧MainWindow结构和默认布局不变。Windows原生命中保持系统拖动/边缘缩放，并从caption排除标题操作区；其他桌面保留Qt移动/缩放，未实编。全屏自动隐藏标题，保持原F11/Esc及恢复最大化。
+可见元素使用QtControls Widget/Label/LineEdit/PushButton。按钮显式设置各状态配色，半径/边宽转quint32选择兼容接口，避免ControlSelf同名重载只更新基态。文案/配色/尺寸/预算使用App Config::instance()/g_config的public m_成员，构造初始化列表与init；运行状态不放配置。
+
+3. 服务串行回调与业务Task
+SplitViewerServer补齐公开102服务。onServiceFrame仅核对复制容量/借用指针、复制帧/可信来源/代次并PostTask；消息解析、白名单、产品/父号检查在有限CTask。默认两个固定业务执行ID按未结算量选取，有界64个收件/完成合计容量，慢执行者不阻塞另一执行者。
+NetSenderService/Proxy只归一个网络Task；回调外扫描已完成项异步发送，从RPC剩余期限扣除排队耗时，保持取消/旧代丢弃。先停网络生产者，在回调外回收所属业务执行者，再释放敏感副本；部分初始化失败也回收已取得ID。Account/AccountServer及网关源码保持只读。
+
+4. 构建与试运行
+新增文件登记Core DLL/LIB、App/Test、Server/Test、QtControls DLL/LIB及filters，CMake同步。Core version不改，before补Account/NetSender/CSystem；App/Test版本先same准备账户动态依赖，再only构建Core，保持去重。服务VS导入既有NetStandaloneApplications.props(network)及Enrollment；CMake复用原生SDK静态依赖入口。
+Windows使用本轮私有include/imports/obj及qt-sdk副本，不覆盖共享include/lib。服务复用现有NetWorkTest隔离SDK。客户端只读复用common/LumaPlayer已发布Account.dll/NetSender.dll，按实际导出生成导入库；该Account桥接DLL包含NetInterface C消息门面，私有构建NET_INTERFACE_NO_AUTOLINK不另引入独立NetInterface DLL，正式源码保持常规SDK自动链接。QtControls也只在私有副本构建。
+历史试运行入口已随账户工作流结束清理；当时通过隔离试运行入口的 --trial 模式启动独占回环随机端口MySQL、专用NetWorkTest宿主、现有AccountServer、候选业务服务和App。PID显式指定，不替换正式网关。设备INI及测试库均在session目录，不用正式账号；关闭主窗口后收尾所属进程。按值恢复主程序自己临时写入的.sv关联，不覆盖并行程序期间的新值。
+SPLITVIEWER_ACCOUNT_GATEWAY_PID用于诊断PID；SPLITVIEWER_ACCOUNT_DEVICE_FILE覆盖非秘密device.ini路径。正常默认GenericDataLocation/SplitViewer/device.ini；启动不自动登录，ready不代表合法账户。
+
+5. 账户边界与申请清理
+二维码是明确标注的演示占位，不收款；后续真实支付按用户统一计划处理，不列入当前申请。高等级保留续时已在AccountDatabaseOrders.cpp、维护方产品102真实链路报告及已发布AccountServer身份中核实，UI/Core临时限制已移除，不在产品补权益规则。除支付事项外没有剩余待申请项，需求申请文档已按用户要求删除；维护方验证依据见src/AccountServerTest/AccountServerTest/AccountServerTest.h及src/NetGatewayTest/NetGatewayTest/account_recovery_process_test.js。
+实际验证、失败修正和原生输入桌面差异见测试文档第八节。本轮已增量更新common二进制、安装包及匹配PDB压缩包；远端服务和正式数据库未部署或修改。
+
+6. 最终发布身份与回退
+common/SplitViewer更新App/Test/Core/QtControls四个原模块，新增Account/NetSender两个动态依赖；其他11个旧模块和res保持。同步setup.sh、ISS及network-third-party.txt，安装包从实际common目录再次生成成功；Qt官方DLL/插件仅从匹配SDK打入安装包，common没有这些文件或散装PDB。
+common/SplitViewerServer首次发布服务/Test和配套许可/说明；服务复用既有静态网络SDK，不发布AccountServer/MySQL。新增服务器两个EXE。所有19个部署模块逐一匹配自身PDB GUID/Age。
+客户端符号从原Comments完整包解压，仅替换App/Test/Core/QtControls四份PDB，新增Account及当前NetSender的匹配PDB，11份旧PDB原字节不变。Account PDB来自实际桥接批次，NetSender使用已发布background-recovery包；最初同名旧PDB不匹配已拒绝，没有发布它。两个新包均用-t7z -mx=9 -m0=lzma2 -ms=on，完整性和重新解压逐文件核验通过，旧包保留。
+账户登录与项目VIP工作流于2026-10-23按用户指令结束；所属工作流目录、私有构建、试运行、原始报告及临时回退备份已按归属清理，不再作为可运行入口。正式源码、可复用验证脚本、已发布程序、安装包及匹配符号包保留；没有数据库变更，不回退账户维护方服务或其他项目。以下身份及测试文档所载结果为2026-10-17历史发布事实，不代表后续网关组合已验收。
+实际EXE/DLL身份（SHA256；PDB GUID/Age）：
+Account.dll：a45413bc3e2e57121495e74d6cf395bb35c91322bd747c5b193f3d6ac2f9b980；b1cbbe4b-0044-4a69-8961-a40950ae5463/1
+CDump.dll：d670319d4cb1d54f64c54a88a3b055a0ddc34825f894f4120d2baf9f91d870a5；44432695-aded-4f59-a51b-763f7eb582d4/1
+CStringManager.dll：41b395f64417e0b7280556ff89e9f2c851b1b4ef7452f6f7a5ef116488631bb1；8f80ab68-04d6-46b2-b51e-4a07332fef73/1
+CSystem.dll：0ccf1c1475f7938349489491ff3cf3131a282e1aba7a11c7658df5a0da3f3ba4；a43269a0-b74e-4e76-8cf3-c215ce16a42f/1
+CTaskThreadManager.dll：8db8d14050f5f008100f71a547531330179602cd72ce3aec8c87b7fb8c4d0340；9e95f986-0fd3-4d44-8b4b-ffdcea774feb/1
+DialogManager.dll：cd6498730560cf82f902682460ef1e66e4e7599ec2dfa425c669672079e51f83；fce1daf5-5161-4cd4-8aa2-4e7f1f8dfcfd/1
+EO_XmlSax2Parser.dll：5d64da9485b61189f274a059ac31e696585683e5d543e46295e8e5230702a7fb；b819b7c3-64a1-4976-9c69-294e587095d7/1
+IntDateTime.dll：44a36ccbfb49cc47ff6b3eaf2f9db1fa6eea68ad6295f180476a5cc27f3dba51；beeca8fa-90fb-4027-99ca-cf8e98603f14/1
+LogManager.dll：45baa1fa75efd27b525cf4144e021580ba7fb1df708483c1be74c8790e41b9d6；7a7b3e9a-f0e4-4bc7-8797-770fbaaa77d2/1
+NetSender.dll：c7f7d378aeb3f0c34e9ce302371da66a9891837135250c94d8361beb0683b4d4；7871836c-2a8a-4ed3-a5d9-eafd6b81f662/3
+QssString.dll：bc4378c5b0ca5d1cb3109f3866ec7690a4b98d7169ef8bfc13e2b850f59e330b；936ead3a-e65e-4718-b4eb-426b41ad31cf/1
+QtControls.dll：3aaaac6e7cc0cac64a16401e4cbd80e3eb91be15999ffb2733a4d078ff31ed95；47d6aebc-6f6b-4824-a709-1d4252c53b2e/3
+ReadWriteMutex.dll：04c0ed351ff0d7f1a650267613cad8a3088408d8f60a1ae40252d72f139ee564；153b9334-ef4a-410f-91dd-4d38d3ca41b5/1
+Semaphore.dll：1441485a90a54f8a5a1f42457bbe84890e4055461b78f9579db519b6e97de5ff；cf06237f-9aaa-4207-a207-0e99d99f4926/1
+SplitViewer1.0.exe：97cf883e90a03d3f3493dec704cc32ab2b65d917fd85826e89c79b06322c1e98；524590c1-ca81-448f-b7cf-30a4ff8f8a6a/10
+SplitViewerCore.dll：eeb1987c27a5546d214d7cf702232152eff9368d6113352d036b7e9a571cf1fe；988d8766-ba5f-4591-b726-0b133982adaf/5
+SplitViewerTest1.0.exe：fb63c3c3f8cff6e6f771182222155835e170a481aa636f336140758943300868；f3ae36ed-53ba-452c-a646-ce9d7937e39b/11
+SplitViewerServer.exe：93810a7d898caec15fb9e2d9deef136e1b94fcca3a712895bb479f9648e9797e；4798f0dc-0b45-4213-baee-903f06dc5445/1
+SplitViewerServerTest.exe：606cc9bcd6ad24947b87b5be750502930faf283fd433c010ebf801bf772ce68b；2c3517d3-722a-490f-96c5-b1009718908e/2
+common/SplitViewer/symbols-SplitViewer-20261017-AccountVip.7z：7868442字节，SHA256=2de4ed2d7d7dcbc48d2210379983af7cd288b1e560e43f2100eef391f77a741d
+common/SplitViewerServer/symbols-SplitViewerServer-20261017-AccountVip.7z：1966680字节，SHA256=65707b3961e895efed7dcfefe44981b55738de6aa40b12784d640160ae832e90
+common/SplitViewer/SplitViewer-1.0-Windows-x64-Setup.exe：17430525字节，SHA256=f31244bb09d863041c422cc5e983650d73c2b680af8cc5703cb9d76e4856b7fb
+十二、新版网关接入（2026-10-23历史C5候选，当前修改已使其验证失效）
+
+1. 分层及接入
+Core新增GatewayConfig/Client/Runtime/State及SDK选择头，删除旧AccountTransport并同步DLL/LIB工程登记；AccountSession复用网关门面。公开网关接口无Qt、无socket或实际宿主库；唯一owner控制初始化/轮询/关闭/销毁，回调仅有界接纳借用输入。post接纳会复制，ready不代表账户资格。公共ConnectService的PID固定0，桌面诊断PID走正式后端。
+设备标识改为后台DeviceHelper准备：QLockFile零等待锁、CSystem强随机16字节、小写hex、QSaveFile原子落盘；已损坏文件保留并失败，不更换身份。GUI不做设备文件IO。GUI任务仍由CTaskThreadManager及已有生命周期管理器收尾。
+配置校验请求1—128、maxChunk1024—65536及握手/请求/准备/关闭预算；只对旧IPC映射NI_INVALID_STATE作原期限内创建重试。SDK停止后不由上层无限重新connect，实际网络错误/详情/停止状态进入账户快照。Account事件只有正式ApplyEvent返回成功才更新状态，借用字节有界复制。
+
+2. 生命周期和外部边界
+正常关闭先close，再owner持续poll到stopped并uninit；最终非GUI析构设置总预算，先停外部回调再在创建模块销毁。若SDK违反停止/销毁契约超过预算，记录错误并保留停用context防止悬空访问；此故障分支不承诺资源已回收，当前正常测试未触发。Account库本体、服务、数据库、网关均未改。
+原生NetWork选择下入口必须在创建前通过prepareHost登记正式原始网络/强随机宿主，保证context活到最后实例释放；Core不内置LibuvTcp。现有桌面入口选择NetSender，不混入Peer/NetWork提供方。移动仅接入边界与源码审查，本轮没有手机宿主/编译证据。
+Wasm没有新增产品目标。本项目仍无产品C/JS绑定和微信宿主；以后Wasm使用NetPeer生成接口、真实before回执及Memory64规则，原生多线程用NetWork。本轮没有把NetWork编成Wasm、没有写独立JS协议或并行构建助手，其他平台/Wasm不称可运行。
+
+3. 服务与构建
+Server回调只接纳、复制及投递有限DispatchTask，数量与字节预算有界，完成由网络owner异步处理；取消及回复保留控制预算并优先结算。超限请求只保存路由元数据交Task拒绝，不再为单条坏请求关闭整个服务。取消阻止尚未转发的旧请求，回复保留原号/来源/产品/原期限。ServiceManaged内部0事件由正式router直送目标根，不新增重复转发。
+应用/Test的version准备依赖、Core version保持本体职责；两个Server version改为调用已有正式SDK准备入口。VS只生成当前项目；Server/Test消费StandaloneBuildRoot，缺SDK明确失败，不自动构建依赖。清除服务工程原有的LibuvTcp/NetPeer/NetWork多提供方库项，构建验证其只需桌面NetSender链。没有新增props或修改共享底层工程。
+App/Test/Core可用SplitViewerSdkRoot指向同一批正式头/导入库镜像，默认仍仓库根。Qt生成文件移到所属IntDir，登记过滤器同步；Qt5.5的moc不能使用含中文输出路径，本批临时构建改用ASCII所属路径。Core before可显式选network提供方，CMake接收同名参数/环境值；Server的CMake消费准备SDK，移除add_subdirectory编依赖。非Windows只静态审阅。
+隔离联测入口移除其他会话temp及common账户EXE的默认回退。运输模式要求显式GATEWAY_TEST_HOSTS并校验宿主哈希，账户模式另需ACCOUNT_SERVER_EXE。新增--transport-only和--offline-trial，后者仅对子进程设置SPLITVIEWER_ACCOUNT_ENABLED=0，并按本次写入值恢复.sv关联，保留并行修改。
+
+4. 验证和C5
+Windows Release x64五工程构建通过，正式依赖只读镜像；未刷新共享include/lib。local-r3实际129项PASS/退出0，transport-r3四项PASS/六进程退出0，Server八项PASS，合计133个不同本项目编号。真实Account233和真实LumaPlayer13项NOT_RUN；实际App截图/正常退出及11值关联恢复通过，人工未验证。详见正式测试文档第九节。
+历史C5试运行：24个实际运行模块按导入递归选择，使用本机Qt环境；当时未执行C6或发布。试运行副本及匹配PDB中间文件按结束指令清理，最终发布以末节为准。
+
+本轮最终候选SHA256（不是common正式发布身份）：
+SplitViewer1.0.exe=42e7f22a6ced9ff36315eb455491333309ef43818c50e918448b6c0d648d6320
+SplitViewerCore.dll=a5a61c52b21d2e5ee6123c217ecd128d9e3d0cc747e53bccf006cd053ad55119
+SplitViewerTest1.0.exe=f99c289a38cc264dfa8a20ca9d4cb34d2cb50b6bfa4d220356a55684150c2295
+SplitViewerServer.exe=796cd2c6fa519d940899cfa7c61d430d8302b7635028646ee577f5f26969bd13
+SplitViewerServerTest.exe=39685a93683178709140bb78a05bfb74ff598e70d84f9811fd2244ea37768bd1
+最终关闭失败分支复核：shutdown返回false时保留m_runtime所有权，可继续poll/uninit，不再让后续调用误报已经释放。Core重编后local-r3、transport-r3和最终App试运行重新验证；违规SDK故障超时注入仍未执行。最终实际窗口PID20140，health-check-final为最终Core组合的正常启动/关闭及11值关联恢复证据。
+十三、2026-10-24最新Account/NetSender接线（源码就绪，未构建/运行）
+依据网络4.25和Account使用说明1.0/需求1.15/开发3.20，实际对照AccountC/ClientState和ServiceProxy。桌面统一NetSender/NetSenderAPI.h的纯C路径；平台提供方由匹配SDK头/库决定，移除旧SPLITVIEWER_NETWORK_PROVIDER环境切换。手机设备类别仍独立，不因此增加Wasm产品或承诺手机实编。
+Core AccountSession在创建实际网络后创建Account并accountClientBindSender到同一网关门面；begin/post/cancel只转交，prepared在任何可能早到结果之前登记原号/操作。常规命令accountClientRequest完成预留/组包/post，移除m_body/m_sent及上层post重试。Account和网络仍由单owner、有限回调邮箱及原生命周期管理器收尾。
+撤权事件交Account应用后，若本号为独立注册/登录，则保持在途登记和busy等真实响应；其他旧等待取消并清订单，旧事件NOT_FOUND不清新身份。ready必须比已接受代次新；提交失败用Account清理后的状态，断线/取消按原号结算，不用网络ready恢复身份。
+Core配置新增可选m_requestFinished/m_observerContext，默认空；只借用，必须活到客户端销毁。唯一业务owner报告原代次/号/操作、传输与Account结果及提交至结算毫秒，不含正文/凭据；回调禁止重入，异常不改变业务结果。Core增加现有Account会话旋转/取消订单的命令映射，不新增界面，也不在本地判题发VIP。
+Server补全40000—40019中的19个请求（40017事件不能当请求），解析仍为有限Task，Proxy保留真实父子调用。消费未完成或背压请求时按认证root endpoint保持同来源FIFO，其他root继续；取消匹配服务代次/产品/命令/原号/endpoint/platform/device。同号不同来源不能误删。部分网络句柄只作关闭清理，不作连接；线程创建失败路径回收所属ID。正常部署支持--protocol=3，其他历史协议/secret参数拒绝。
+Test新增AccountLatency.h/.cpp并登记VS/filters，CMake AUX自动收集。进程级统计对象由GUI入口首次取得，Runtime在进程结束前收敛所属Task，避免失败早退后借用栈对象。上限4096；回调仅记录，关闭后才写CSV。233通过真实控制器扩展会话旋转、换题/查单、取消/重建订单，再做一道正确题和退出/密码再登录，要求产品当前11接口都有样本。ServerTest9/10验证白名单及完整请求来源，现10项，全部本轮未运行。
+App/Test及Core依赖准备顺序为NetSender与CorrespondParam先准备，Account only消费该选择，Core version本体角色保持。Core before默认桌面；移动入口需先准备其匹配网络/Account再Core only。没有新增props或修改任何受保护rebuild/底层库。
+setup/iss去掉桌面不需要的NetWork/NetPeer/LibuvTcp并补NetChannel，避免漏传递依赖；这里只改源码，未将旧SDK/程序复制到common。后续构建会改变Core配置布局，App/Core/Test必须匹配重编，不使用10月23日旧候选当新代码。
+本次没有发现需要AccountServer新增接口的缺口；用户指定的申请路径仅在确有缺口时使用。构建、时延、资源和完整功能结果全部待用户允许测试，不引用上游测试或旧133项作为本次通过。
+
+十四、2026-10-24最新接入验证及交付
+
+1. 接入及源码
+以网络通信开发规范4.26、仓库2.23、Account使用说明1.0/开发3.20/需求1.15与真实公开头为准。桌面统一NetSender入口/C ABI，Account显式借用Core实际Sender，request/prepared先登记原号后post；没有保留手工build/post及可能重放的上层重试。产品102、设备和递增代次保持；旧会话事件不取消独立新登录，其他旧身份等待及时收尾。Core仍为无Qt C++11；移动提供方由外层SDK选择，不增加Wasm产品。
+Server仅转发支持的19类账号命令，40017事件不作客户端请求；串行回调只限长复制投递有限CTask，保留可信来源、总期限与取消；同根FIFO，不让同号不同来源相互取消。账号、网关、其他产品及底层库源码均未修改，现有接口满足本业务，没有新增AccountServer需求申请。
+
+2. 回归发现的输入问题
+原Windows低级鼠标钩子依附GUI，在连续原生操作测试中出现漏收。现在独占SplitViewerNativeHookTask安装、消费原生消息并卸载；GUI计时器消费拥有值，不在钩子线程打开菜单或操作控件，不在普通CTask创建Qt计时器。队列256、按键预留16、每轮64步、GUI轮询2ms和任务等待20ms归Config；移动仅合并相邻移动，注销清自身通知，订阅代次拒绝迟到事件。短锁保护账目，界面回调锁外执行；进程结束停止并加入唯一任务，不停止别人的线程。Linux/macOS保持原条件分支，未新增Core平台代码。
+修正测试驱动的固定桌面外坐标、固定250ms启动假设，以及241新增后仍将其视作非法的目录断言。保留原功能断言和失败日志；最终完整批次通过。未保留临时诊断或失败的原生菜单选择实验。
+
+3. 构建与测试入口
+五工程均v120/Qt5.5.1 x64 Release；动态调用方用私有匹配include/lib镜像，服务用现有NetWorkTest准备器在独占static-sdk构建。没有覆盖共享SDK。测试入口与完整结果见测试文档第十节；客户端/Test version准备NetSender、CorrespondParam，再Account only及Core only，Core自身version不变；VS只编当前项目。
+本轮实际148项加Server10项通过；真实账户11种请求采集延迟，两账户60秒持续查询及资源观察通过。不是Linux/macOS/Android/iOS/Wasm、长期浸泡或真实支付验收。
+
+4. 增量发布
+common/SplitViewer共用App/Test/Core和必要DLL；common/SplitViewerServer共用服务及ServerTest。同步13个变化运行模块、两个打包入口、安装包、两个符号包和服务许可，共19个实际交付文件；13个未变运行模块原字节保留，res不变。移除不再被任何发布模块导入的NetPeer/NetWork/LibuvTcp三个旧DLL，旧文件有本轮备份。未复制Qt官方DLL/插件到common，现有Qt文件保持原字节；不覆盖INI、用户设备及业务数据，未替换/停止已有网关21968/Guard21932。
+common副本与最终候选哈希一致；公开C ABI/实际非系统导入逐符号检查通过，实际common主程序经私有真实账户链路启动，截图自查后正常退出0，六自有进程全0，11个本轮文件关联值恢复。候选及common健康检查的本轮日志收集到任务目录，仅移除有明确PID/时间证明的所属日志，用户旧日志保留。
+符号按网络规范使用symbols-SplitViewer-20261024-AccountGateway.tar.xz（24模块）与symbols-SplitViewerServer-20261024-AccountGateway.tar.xz（2模块），LZMA2极限；26对RSDS GUID/Age及压缩读回通过。13个未变模块PDB从旧匹配包解压保留原字节，历史符号包保留，common不留本轮散装PDB。
+Windows安装包由源码setup.sh/ISS生成后同步；去掉不存在的Compress.dll要求，保留实际NetChannel等依赖。ISIDE入口按其说明用-cc，避免/cc被误识别。本机ISCC与ISCmplr.dll不匹配，完整性检查返回incorrect size；没有绕过校验，改用同目录配套ISIDE成功生成17,623,760字节安装包。默认自动发现先选同一个ISIDE；已验证相同参数路径。未在用户系统运行安装器，安装包不包含Test/PDB/私有网关。
+原始报告、截图、日志、dump及临时回退备份按本次结束指令清理；本节保留实际结论及适用范围，不再提供临时路径入口。
+
+2026-10-24发布目录整理补充：按用户后续要求，移除common/SplitViewer原有的Qt5Core.dll、Qt5Gui.dll、Qt5Widgets.dll；QtControls、DialogManager等22个必要二次开发DLL保留。现有发布白名单不复制Qt官方运行库/插件，ISS安装包仍从外部匹配Qt SDK取运行依赖。common/SplitViewerServer仅保留symbols-SplitViewerServer-20261024-AccountGateway.tar.xz，删除11份历史符号包；客户端历史符号包未改。两目录26个运行模块、安装包及最新符号包哈希均未变。
+
+
+十四、2026-10-26审查修复与发布
+本节记录本产品Bugfix修复批次，当前网关依赖和安装器状态见第十五节；前面历史章节的“当前发布/当前符号”指当时批次，正式目录已更新20261026-Bugfix完整归档并删除旧包。审查问题及逐项证据见代码审查问题记录-20261026.txt v1.2。
+媒体接纳：图片以每叶唯一ticket接纳完成，资源释放/重绑定拒绝对应旧结果，不以其他叶子的媒体变化丢弃结果。视频启动意图仍由MediaManager唯一维护，保存时投影到独立快照；不提前释放原内容。新图片路径绝对化，旧sv相对媒体路径按sv目录恢复。
+恢复：不可读图片仍是带路径的IMAGE，hasImage仅表示当前解码资源存在，hasContent保留逻辑引用；GUI汇总提示后可再次保存，不把暂缺文件永久清掉。窗口恢复保留可操作的多屏位置，否则在可用区居中，极值计算使用宽类型。
+绘制：GUI线程持有每窗口RenderCache，键为原图cacheKey与目标像素尺寸，QCache按留存像素缓冲区KiB计费；Config默认65536KiB，过大单图只绘制不留存，平滑质量保持Qt参考。上层浮动层按QRegion遮挡下层原生容器，全遮挡隐藏，解除遮挡清mask恢复，区域从上到下一次累计。
+借用身份：Qt层ForeignWindowIdentity独占进程查询HANDLE、原PID/TID及窗口属性寿命标记，所有原生同步/抓屏/恢复先核对；捕获原ID只用于记录查找与注销，不允许仅凭IsWindow操作复用后的对象。LumaPlayer关闭策略继续只结束稳定身份对应实例，普通借用窗口恢复。Core不引入Qt或原生窗口组合代码。
+抓屏：Windows读取当前客户区像素，避免向外部线程同步发送PrintWindow消息；特殊GPU/最小化/外部遮挡表面不保证离屏重建。实际可见蓝色窗口、响应预算及GDI回收已测，不能将此扩为所有渲染后端承诺。
+设备：AccountTask对QLockFile锁忙可取消重试，Config总预算3000ms、间隔20ms，其他错误立即失败，坏身份保持原字节。不修改Account规则或网关传输。
+构建：Core静态CMake依赖采用静态后缀，显式版本准备输入优先（包括librely及绝对路径），避免重复补另一种链接形态；Test按各平台实际目标名及macOS bundle路径查找；两个服务端Release使用-O2 -g；Test登记NativeHookTask等新增源。非Windows/CMake没有本机编译结果。rebuild仅修正已列入清单的两处Python布尔值，不改框架。
+测试与发布：160个唯一客户端/Core用例、服务端10项通过，含新增242—253；证据及平台限制以测试文档为准。用户明确授权后已将同一候选增量发布到common/SplitViewer及common/SplitViewerServer。
+发布：用户于2026-10-26明确授权发布到common。common/SplitViewer同步主EXE、Test和Core DLL，common/SplitViewerServer同步两个EXE；5个运行模块、新安装包及两份完整符号包合计8个变化文件。21个未变运行库及资源、打包脚本、许可保持原字节。发布清单、并发哈希核对和回退备份均在本轮独占目录，未覆盖用户配置或数据。
+符号：客户端24模块完整包symbols-SplitViewer-20261026-Bugfix.tar.xz，服务端2模块完整包symbols-SplitViewerServer-20261026-Bugfix.tar.xz，LZMA2极限；先解压旧包、保留21份未变匹配PDB并替换5份变化PDB，压缩读回及实际common中26对PE/PDB GUID/Age全部通过，再删两份旧归档。两个产品目录各仅留一份最新完整包，无散装PDB。
+安装包：SplitViewer-1.0-Windows-x64-Setup.exe，17631524字节，SHA256=2515be55a7e492b4657d7b133943bd1abe42162d4fb4cb9859ee607e0e5917de。通过既有setup.sh与Inno Setup 7 ISIDE -cc生成，13个Qt官方DLL/插件及2个VC120运行库从匹配SDK纳入安装包，common不放Qt官方组件；安装包不含Test、PDB或私有网关，未在用户系统执行安装/卸载。
+发布验证：common实际程序21项关键回归、ServerTest10项全部通过；实际common主EXE截图已检查，正常退出0，恢复11项本轮临时SV文件关联。客户端24个模块4755个非系统导入逐符号核对，两个服务仅系统导入；所有发布文件SHA与已验证输入一致。源版本160个唯一客户端/Core及10个服务用例的结论已归入正式测试文档，重复核验不增加覆盖数。非Windows及CMake仅源码检查。
+原始报告、截图、日志、dump及临时回退备份按本次结束指令清理；本节保留实际结论及适用范围，不再提供临时路径入口。
+
+工程登记收尾：核对发现Core DLL/static两份filters已有中文分类，但部分文件引用未定义的Header Files/Source Files；已统一到现有头文件/源文件分类，不改变编译输入。全部filters分类引用核验通过。
+
+抓屏最终补充：正式用例253通过真实LumaPlayer加载四象限视频，经产品另存图片生成PNG，独立读取四象限颜色且播放器正常收尾；218/253在最终扩充目录的Test重新构建后均通过。此项为此前159个唯一用例之外新增的1项，当前合计160，Server10项不变。验证结论已归位；原始导出素材按结束指令清理，不把同批218重复计数。
+
+十五、2026-10-26网关4.29接入核对
+结论：本项目不需要修改业务对接源码。对比修复前私有SDK与当前公开SDK，NetSenderC、DesktopBackend、ClientTypes、ClientCAPI、Service、ServiceProxy六份头去掉注释/空白后的代码一致。Core使用opaque C句柄和v1配置/回调POD，不依赖NetSenderDispatch内部布局。
+调用核对：共同ConnectService的gatewayPid始终传0，固定诊断PID只走桌面后端；客户端经Account的prepared回调先登记请求，再Post，Post只视作入队并等待原号/代次/产品/操作匹配的终态，不自动重放。AccountTask单一执行者持续poll并推进关闭；服务端使用受认证ServiceProxy，网络回调只做有界副本和投递CTask，完成后在所属网络执行者交付。
+文件变化：当前业务仅使用账户RPC，没有自定义NetFileIoBackend/NetFileTransfer或网络文件流；本地sv/图片文件不是网关文件后端。因此有效file的PUBLISH、已接纳CLOSE/PUBLISH消耗文件号和文件快照修复不触发本项目源码迁移。后续网络文件业务必须采用4.29契约，不复用旧的先CLOSE再file=0发布方式。
+实际发布：上游发布清单-20261026-性能修复.json的状态为PUBLISHED_VERIFIED，已核对common/SplitViewer的NetChannel/NetInterface/NetSender/ProcessWork四DLL、common/SplitViewerServer的静态EXE及两份gateway-current符号包均与清单SHA一致。静态生产服务已由网关维护方重链，本次不重复构建或覆盖；业务App/Core/Account及Test原字节保留。
+安装器补齐：原安装包经上轮installer-audit核对仍带旧四DLL。本次从当前common冻结完整运行组合，通过既有setup.sh/ISS重制安装包并只替换安装器；17632731字节，SHA256=632c3368fecc27132bc9d24e4eefca9e310fad241dac74610acca7518ead19ce。Qt官方组件仍仅从SDK进入安装包，common不增加Qt DLL，符号保持上游已合并的最新完整包，不改动或新增PDB归档。
+验证：Windows x64 Release当前发布字节副本，235/236配置与停止边界、237—240真实隔离运输全部通过，36次请求、102重启恢复、取消/原期限、多实例隔离及6个所属进程正常退出。客户端24模块4755个非系统导入及服务两模块仅系统导入核验通过。没有重跑旧160项为本次依赖全量验收，没有重跑真实AccountServer/数据库、手机、Wasm或其他OS；未重启正式常驻网关。
+原始报告、截图、日志、dump及临时回退备份按本次结束指令清理；本节保留实际结论及适用范围，不再提供临时路径入口。 前一Bugfix发布属于历史快照，当前动态依赖、静态服务及符号以上游2026-10-26性能修复发布为准。
+
+2026-10-26工作流结束归位
+结束对象：新版网关与Wasm接入及其后续账户接入、代码审查修复、网关4.29核对；不回滚源码，不新增构建或测试。
+当前正式入口：common/SplitViewer的App、Test、Core及二次开发依赖；common/SplitViewerServer的服务及ServerTest。两个目录分别仅保留symbols-SplitViewer-20261026-gateway-current.tar.xz、symbols-SplitViewerServer-20261026-gateway-current.tar.xz。
+当前安装包：SplitViewer-1.0-Windows-x64-Setup.exe，17632731字节，SHA256=632c3368fecc27132bc9d24e4eefca9e310fad241dac74610acca7518ead19ce；Qt官方运行组件仅进入安装包，不散放common。前文各历史模块、符号及安装包身份仅对应当时批次，不作为当前恢复入口。
+本轮必要结果已归入正式文档。删除所属工作流目录、六组独占临时根（源码快照、构建、SDK镜像、试运行、报告、自产素材、诊断及回退副本）和已核实的common测试/健康检查日志。保留正式源码、可复用测试、产品资源、正式文档、当前发布程序及匹配符号；用户素材、用户运行日志和其他会话产物不在清理范围。
+Windows Release x64已验证；非Windows、Wasm、真实支付、所有GPU离屏抓屏及故障全矩阵不在本轮已通过声明内。最新网关组合只执行六项增量验证，未重跑真实AccountServer/数据库。
+结束清理状态：已核验所属临时目录及本轮诊断日志均不存在，用户日志和正式成果保留；本工作流已结束。
+
+2026-12-06　SplitViewer 1.1 网关与账号接入
+桌面客户端使用 NetSender，客户端网关由同版 NetClientManagerGuard1.2 管理。Core 由账号执行者连接产品 102，收到真实 ready 后，以 AccountNetSenderAdapter 绑定本连接。账号状态、令牌、订单和 VIP 由 Account 与 AccountServer 处理。关闭时先停止提交并注销账号，原执行者推进连接和网关辅助资源的释放。
+SplitViewerServer1.1 通过 NetSenderService 登记服务 102，串行网络回调把任务投递给 CTaskThreadManager。协议执行者按截止时间推进传输，在回调之外通过代理向内部账号服务发送请求。退出时仅撤销本进程登记的 ProcessWork 接收回调。
+Windows 准备同版 SDK 后，使用 VS2013 的 Release x64 构建。移动端宿主需选择 NetWork 并提供匹配 SDK，Wasm 宿主选择 NetPeer；进程内构建使用同一个提供方的头和链接输入。客户端和服务端分别在自己的进程内推进网络，测试的双客户端共用一个生命周期执行者。
+
+2026-12-07 Windows x64 客户端与服务端
+图片解码任务同时生成有预算的半尺寸预览。不同分屏可排队，每个分屏只保留最后一次选择。画布按显示尺寸选取预览，全尺寸与导出保留原始像素。打开 .sv 时相同路径只解码一次。
+输入钩子独占手势，GUI 独占订阅表，分线程通过预分配单生产者单消费者队列传递输入。明确拖出时先解除播放器的进程跟踪再恢复桌面窗口；移除内容和关闭宿主沿用关闭名单。后台任务发布完成标志，GUI 取得完成状态后读取请求结果。
+多开设备初始化使用 CSystem 排他创建临时文件，关闭写入句柄后原子安装正式文件。竞争失败的一方读取已发布身份。服务端业务执行者发布完成后通知网络执行者，单连接常规重连由 NetSender 管理。
+
+桌面网关生命周期（SplitViewer 1.1 / NetClientManager 1.2）
+首次使用默认网关的会话在网络执行者上调用 controlGateway(START)，再连接产品 102，并等待真实握手。多个会话共用本进程的登记；最后一个会话销毁句柄后调用 DETACH 并推进 pollGatewayControl。进程继续运行时，新建会话重新显式 START。诊断 PID 只选择目标进程。服务端通过 findGateway、connectManaged 向 NetServerManager 登记服务 102。
+Windows 试运行和安装环境使用同版 NetSender.dll、NetClientManagerGuard1.2.exe、NetClientManager1.2.exe。两个可执行文件同放在业务目录旁的 NetClientManager 目录。宿主禁止 Guard 脱离作业时，由 NetSender 在原作业内重试创建。
