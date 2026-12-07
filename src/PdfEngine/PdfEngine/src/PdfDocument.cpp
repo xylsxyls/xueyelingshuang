@@ -5,7 +5,9 @@
 
 #include <CStringManager/CStringManagerAPI.h>
 
-#include <cstring>
+#include <memory>
+#include <type_traits>
+#include <limits>
 
 #include <pdfium/fpdfview.h>
 
@@ -49,6 +51,8 @@ bool PdfDocument::open(const std::wstring& filePath, const std::string& password
         return false;
     }
 
+    // 路径先复制，避免取得原生句柄后字符串分配失败留下半初始化状态。
+    std::wstring ownedPath(filePath);
     FPDF_DOCUMENT document = FPDF_LoadDocument(utf8Path.c_str(), password.empty() ? nullptr : password.c_str());
     if (document == nullptr)
     {
@@ -57,7 +61,7 @@ bool PdfDocument::open(const std::wstring& filePath, const std::string& password
     }
 
     m_document = document;
-    m_filePath = filePath;
+    m_filePath.swap(ownedPath);
     m_pageCount = FPDF_GetPageCount(document);
     return true;
 }
@@ -145,6 +149,14 @@ bool PdfDocument::renderPageToBgra(int32_t pageIndex,
         return false;
     }
 
+    if (pixelWidth > (std::numeric_limits<int32_t>::max)() / 4 ||
+        static_cast<size_t>(pixelHeight) > (std::numeric_limits<size_t>::max)() /
+            (static_cast<size_t>(pixelWidth) * 4))
+    {
+        PdfEngineHelper::setErrorText(errorText, "render bitmap size is out of range");
+        return false;
+    }
+    const int32_t stride = pixelWidth * 4;
     FPDF_PAGE page = FPDF_LoadPage(reinterpret_cast<FPDF_DOCUMENT>(m_document), pageIndex);
     if (page == nullptr)
     {
@@ -152,14 +164,20 @@ bool PdfDocument::renderPageToBgra(int32_t pageIndex,
         return false;
     }
 
-    FPDF_BITMAP nativeBitmap = FPDFBitmap_Create(pixelWidth, pixelHeight, 1);
+    // 在申请下一个资源之前接管页面，后续分配及错误文本异常也能释放。
+    std::unique_ptr<std::remove_pointer<FPDF_PAGE>::type, decltype(&FPDF_ClosePage)> pageOwner(page, &FPDF_ClosePage);
+    // PDFium直接借用调用方的BGRA输出，去掉原生像素缓冲及一次整页复制。
+    bitmap->pixels.resize(static_cast<size_t>(stride) * static_cast<size_t>(pixelHeight));
+    FPDF_BITMAP nativeBitmap = FPDFBitmap_CreateEx(pixelWidth, pixelHeight, FPDFBitmap_BGRA,
+        bitmap->pixels.data(), stride);
     if (nativeBitmap == nullptr)
     {
-        FPDF_ClosePage(page);
+        bitmap->clear();
         PdfEngineHelper::setErrorText(errorText, "create pdf bitmap failed");
         return false;
     }
 
+    std::unique_ptr<std::remove_pointer<FPDF_BITMAP>::type, decltype(&FPDFBitmap_Destroy)> bitmapOwner(nativeBitmap, &FPDFBitmap_Destroy);
     FPDFBitmap_FillRect(nativeBitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
     FPDF_RenderPageBitmap(nativeBitmap,
                           page,
@@ -170,24 +188,10 @@ bool PdfDocument::renderPageToBgra(int32_t pageIndex,
                           0,
                           FPDF_ANNOT | FPDF_LCD_TEXT);
 
-    int stride = FPDFBitmap_GetStride(nativeBitmap);
-    void* buffer = FPDFBitmap_GetBuffer(nativeBitmap);
-    if (stride <= 0 || buffer == nullptr)
-    {
-        FPDFBitmap_Destroy(nativeBitmap);
-        FPDF_ClosePage(page);
-        PdfEngineHelper::setErrorText(errorText, "pdf bitmap buffer is invalid");
-        return false;
-    }
-
     bitmap->width = pixelWidth;
     bitmap->height = pixelHeight;
     bitmap->stride = stride;
-    bitmap->pixels.resize(static_cast<size_t>(stride) * static_cast<size_t>(pixelHeight));
-    memcpy(&bitmap->pixels[0], buffer, bitmap->pixels.size());
 
-    FPDFBitmap_Destroy(nativeBitmap);
-    FPDF_ClosePage(page);
     return true;
 }
 
