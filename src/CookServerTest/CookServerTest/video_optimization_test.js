@@ -25,7 +25,7 @@ async function main() {
   const reporter = { runId: 'video-opt-' + Date.now() + '-' + process.pid, directory: output, report,
     event: message => console.log(message), save: () => fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(report, null, 2)) }
   const stop = path.join(output, 'cook.stop')
-  const config = { ...loadConfig(), serverRoot: bin, voiceProvider: 'disabled', uniqueProject: true,
+  const config = { ...loadConfig(bin), serverRoot: bin, voiceProvider: 'disabled', uniqueProject: true,
     serverArguments: ['--http-only', '--stop-file=' + stop, '--run-for-ms=1500000'] }
   const environment = new TestEnvironment(config, reporter, new AbortController().signal)
   const client = new TestHttpClient(config.serverPort)
@@ -70,7 +70,7 @@ async function main() {
     assert.ok(Math.abs(video.seconds - audio.seconds) < 0.25)
     assert.equal(hash(original), originalHash)
     cases('Real source becomes smaller H264/AAC fast-start output with bounded FPS/GOP and retained original', { source, output: info, milliseconds: Date.now() - began })
-    const probe = execFileSync(path.join(bin, 'CookServerTest1.1.exe'), ['--verify-playback', artifact],
+    const probe = execFileSync(config.serverTestExecutable, ['--verify-playback', artifact],
       { encoding: 'utf8', windowsHide: true, timeout: 60000 })
     assert.equal(JSON.parse(probe.trim()).pass, true)
     cases('Native decoder verifies 12 forward/backward seeks and every AAC sample to EOF', { probe: JSON.parse(probe.trim()) })
@@ -111,7 +111,7 @@ async function main() {
     const silentInfo = inspectMp4(path.join(folder, silentOutput))
     assert.equal(silentInfo.tracks.length, 1); assert.equal(silentInfo.tracks[0].type, 'vide')
     assert.equal(silentInfo.tracks[0].sampleSizeHash, video.sampleSizeHash, 'Efficient video packets must be copied without another lossy encode')
-    assert.ok(JSON.parse(execFileSync(path.join(bin, 'CookServerTest1.1.exe'), ['--verify-playback', path.join(folder, silentOutput)],
+    assert.ok(JSON.parse(execFileSync(config.serverTestExecutable, ['--verify-playback', path.join(folder, silentOutput)],
       { encoding: 'utf8', windowsHide: true, timeout: 60000 })).pass)
     cases('Efficient video-only input is remuxed without re-encoding and still supports precise seeking')
     const restart = async (name, configBytes) => {

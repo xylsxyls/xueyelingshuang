@@ -17,8 +17,7 @@ async function main() {
   const report = { pass: false, boundary: 'Legacy HTTP business implementation regression, not unified Account login' }
   const reporter = { runId: 'legacy-regression-' + Date.now() + '-' + process.pid, directory: output, report,
     event: value => console.log(value), save: () => fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(report, null, 2)) }
-  const config = { ...loadConfig(), serverRoot: path.resolve(args['--bin']), voiceProvider: 'windows_sapi', uniqueProject: true,
-    serverTestExecutable: path.resolve(args['--bin'], 'CookServerTest1.1.exe'),
+  const config = { ...loadConfig(args['--bin']), serverRoot: path.resolve(args['--bin']), voiceProvider: 'windows_sapi', uniqueProject: true,
     serverStressThreads: 16, serverStressLoops: 50, serverArguments: ['--http-only', '--run-for-ms=600000'] }
   const environment = new TestEnvironment(config, reporter, new AbortController().signal)
   try {
