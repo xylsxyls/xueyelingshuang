@@ -146,7 +146,6 @@ fi
 root=$(cd "$(dirname "$thirdparty")/.." && pwd) || exit 1
 sdk=${CLOUD_REBUILD_SDK_ROOT:-$root}
 assets="$root/tools/karaoke"
-karaoke="$sdk/lib/karaoke"
 
 bash "$thirdparty" --headers-only miniaudio "$@" || exit 1
 mkdir -p "$sdk/lib" || exit 1
@@ -159,18 +158,16 @@ if [[ $platform == windows && $1 == 64 && $3 == release && ${THIRDPARTY_CRT:-mt}
     done
 fi
 if [[ $platform == windows ]]; then
-    # 运行库按名称动态加载，私有部署目录中还需保留模型和许可证。
-    mkdir -p "$karaoke" || exit 1
-    staging=$(mktemp -d "$karaoke/.runtime.XXXXXXXX") || exit 1
+    # 只向 SDK 输出运行所需的三个 DLL，许可证在制作安装包时读取。
+    staging=$(mktemp -d "$sdk/lib/.ort-runtime.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$staging"' EXIT
     CLOUD_REBUILD_SDK_ROOT="$staging" THIRDPARTY_CRT=md THIRDPARTY_INCLUDE_NAME=onnxruntime \
         bash "$thirdparty" directml-1.24.4 "$1" dll "$3" "$4" || exit 1
-    if [[ -d $staging/lib ]]; then
-        mkdir -p "$sdk/include/onnxruntime" "$karaoke/licenses" || exit 1
-        mv -f -- "$staging/include/onnxruntime/"*.h "$sdk/include/onnxruntime/" || exit 1
-        mv -f -- "$staging/lib/"*.txt "$karaoke/licenses/" || exit 1
-        mv -f -- "$staging/lib/"* "$karaoke/" || exit 1
-    fi
+    mkdir -p "$sdk/include/onnxruntime" || exit 1
+    mv -f -- "$staging/include/onnxruntime/"*.h "$sdk/include/onnxruntime/" || exit 1
+    for component in onnxruntime onnxruntime_providers_shared DirectML; do
+        mv -f -- "$staging/lib/$component.dll" "$sdk/lib/" || exit 1
+    done
 else
     bash "$thirdparty" --headers-only onnxruntime "$@" || exit 1
 fi
