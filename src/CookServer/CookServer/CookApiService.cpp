@@ -1,4 +1,5 @@
-﻿#include "CookApiService.h"
+﻿#include "CookStepSettingsCodec.h"
+#include "CookApiService.h"
 #include "CookResourcePaths.h"
 #include "Config.h"
 #include "CookHelper.h"
@@ -8,18 +9,25 @@
 #include "CookRecipePresentation.h"
 #include "CookStorageService.h"
 #include "CookVideoSegmentService.h"
+#include "CookVideoHttp.h"
+#include "CookMediaTickets.h"
+#include "CookVideoOptimizationFiles.h"
+#include "CookVideoOptimization.h"
 #include "CookVoiceService.h"
+#include "CookVoiceApi.h"
+#include "CookVoiceProcessManager.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "FFmpegCpp/FFmpegCppAPI.h"
 #include "LogManager/LogManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <stdint.h>
 #include <algorithm>
 #include <cstdlib>
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -37,26 +45,11 @@ static std::string videoContentVersion(const VideoInfo& video)
 	std::ostringstream version;
 	version << video.m_createdAtSeconds;
     const std::string path = CookResourcePaths::mediaPath(video.m_filePath);
-#ifdef _WIN32
-	WIN32_FILE_ATTRIBUTE_DATA attributes = {};
-	if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attributes))
-	{
-		ULARGE_INTEGER stamp;
-		stamp.LowPart = attributes.ftLastWriteTime.dwLowDateTime;
-		stamp.HighPart = attributes.ftLastWriteTime.dwHighDateTime;
-		ULARGE_INTEGER size;
-		size.LowPart = attributes.nFileSizeLow;
-		size.HighPart = attributes.nFileSizeHigh;
-		version << '_' << size.QuadPart << '_' << stamp.QuadPart;
-	}
-#else
-	struct stat attributes;
-	if (stat(path.c_str(), &attributes) == 0)
-	{
-		version << '_' << static_cast<unsigned long long>(attributes.st_size)
-		        << '_' << static_cast<long long>(attributes.st_mtime);
-	}
-#endif
+    uint64_t bytes = 0, stamp = 0;
+    if (CSystem::fileStampUtf8(CookServerHelper::textToJsonUtf8(path), &bytes, &stamp))
+    {
+        version << '_' << bytes << '_' << stamp;
+    }
 	return version.str();
 }
 
@@ -132,7 +125,20 @@ std::vector<std::string> CookApiService::parseRecipeIds(const std::string& body)
 bool CookApiService::authorize(const HttpRequest& request, std::string& userId, UserAccount& account, HttpResponse& response)
 {
 	std::string message;
-	if (m_accountStore.validateToken(bearerToken(request), userId, account, message))
+
+    if (m_gatewayActive)
+    {
+        if (m_gatewayIdentity.m_category != COOK_USER_INVALID &&
+            m_gatewayProfile.m_userId == m_gatewayIdentity.m_userId)
+        {
+            account = m_gatewayProfile;
+            userId = account.m_userId;
+            return true;
+        }
+        response = errorResponse(message.empty() ? "非法用户，请重新登录" : message, kHttpStatusUnauthorized, "UNAUTHORIZED");
+        return false;
+    }
+	if (m_accountStore.call([&](AccountStore& store) { return store.validateToken(bearerToken(request), userId, account, message); }))
 	{
 		return true;
 	}
@@ -184,13 +190,13 @@ std::string CookApiService::buildRegisterJson(const std::string& body)
 	std::string token;
 	std::string message;
 	int32_t expireInSeconds = 0;
-	bool ok = m_accountStore.registerAccount(request.getStringOrDefault("account", ""),
+	bool ok = m_accountStore.call([&](AccountStore& store) { return store.registerAccount(request.getStringOrDefault("account", ""),
 		request.getStringOrDefault("password", ""),
 		request.getStringOrDefault("nickname", ""),
 		account,
 		token,
 		expireInSeconds,
-		message);
+		message); });
 	document.addBool("ok", ok);
 	CookServerHelper::addString(document, "message", message);
 	if (ok)
@@ -218,12 +224,12 @@ std::string CookApiService::buildLoginJson(const std::string& body)
 	std::string token;
 	std::string message;
 	int32_t expireInSeconds = 0;
-	bool ok = m_accountStore.loginAccount(request.getStringOrDefault("account", ""),
+	bool ok = m_accountStore.call([&](AccountStore& store) { return store.loginAccount(request.getStringOrDefault("account", ""),
 		request.getStringOrDefault("password", ""),
 		account,
 		token,
 		expireInSeconds,
-		message);
+		message); });
 	document.addBool("ok", ok);
 	CookServerHelper::addString(document, "message", message);
 	if (ok)
@@ -263,14 +269,17 @@ bool CookApiService::recipeMatchesMenuCategory(const Recipe& recipe, const UserA
 	return recipe.m_category == categoryName;
 }
 
-std::string CookApiService::buildRecipesJson(const std::string& userId, bool catalog, bool includeCreationDrafts)
+std::string CookApiService::buildRecipesJson(const std::string& userId, bool catalog, bool includeCreationDrafts, bool includeGroups)
 {
 	RapidJsonDocument document;
 	document.setObject();
 	document.addBool("ok", true);
 
-	UserAccount account = m_accountStore.getAccount(userId);
-	std::vector<Recipe> recipes = m_accountStore.listRecipesForUser(userId, catalog && includeCreationDrafts);
+	UserAccount account;
+    std::vector<Recipe> recipes = m_accountStore.call([&](AccountStore& store) -> std::vector<Recipe> {
+        account = store.getAccount(userId);
+        return store.listRecipesForUser(userId, catalog && includeCreationDrafts);
+    });
 	std::vector<Recipe> visibleRecipes;
 	visibleRecipes.reserve(recipes.size());
 	std::set<std::string> categorySet;
@@ -287,11 +296,17 @@ std::string CookApiService::buildRecipesJson(const std::string& userId, bool cat
 		}
 	}
 
-    std::stable_sort(visibleRecipes.begin(), visibleRecipes.end(), [&account](const Recipe& first, const Recipe& second)
+    std::map<std::string, size_t> menuPositions;
+    for (size_t index = 0; index < account.m_menuRecipeOrder.size(); ++index)
     {
-        const std::vector<std::string>::const_iterator a = std::find(account.m_menuRecipeOrder.begin(), account.m_menuRecipeOrder.end(), first.m_id);
-        const std::vector<std::string>::const_iterator b = std::find(account.m_menuRecipeOrder.begin(), account.m_menuRecipeOrder.end(), second.m_id);
-        return a < b;
+        menuPositions.insert(std::make_pair(account.m_menuRecipeOrder[index], index));
+    }
+    std::stable_sort(visibleRecipes.begin(), visibleRecipes.end(), [&menuPositions, &account](const Recipe& first, const Recipe& second)
+    {
+        const auto a = menuPositions.find(first.m_id);
+        const auto b = menuPositions.find(second.m_id);
+        return (a == menuPositions.end() ? account.m_menuRecipeOrder.size() : a->second) <
+            (b == menuPositions.end() ? account.m_menuRecipeOrder.size() : b->second);
     });
     std::vector<std::string> categoryNames;
     const char* names[] = { "荤菜", "小荤", "蔬菜", "汤饮", "主食" };
@@ -309,33 +324,40 @@ std::string CookApiService::buildRecipesJson(const std::string& userId, bool cat
 	RapidJsonValue list;
 	list.setArray();
 	list.reserve(visibleRecipes.size());
+	std::vector<RapidJsonValue> summaries;
+	if (includeGroups) summaries.reserve(visibleRecipes.size());
 	for (size_t i = 0; i < visibleRecipes.size(); ++i)
 	{
-		list.pushValue(CookServerHelper::recipeSummaryToJson(visibleRecipes[i], &account));
+		RapidJsonValue summary = CookServerHelper::recipeSummaryToJson(visibleRecipes[i], &account);
+		list.pushValue(summary);
+		if (includeGroups) summaries.push_back(std::move(summary));
 	}
 	document.addValue("recipes", list);
-	RapidJsonValue categoryGroups;
-	categoryGroups.setArray();
-	categoryGroups.reserve(categoryNames.size());
-	for (size_t categoryIndex = 0; categoryIndex < categoryNames.size(); ++categoryIndex)
+	if (includeGroups)
 	{
-		RapidJsonValue group;
-		group.setObject();
-		CookServerHelper::addString(group, "name", categoryNames[categoryIndex]);
-		RapidJsonValue groupRecipes;
-		groupRecipes.setArray();
-		for (size_t recipeIndex = 0; recipeIndex < visibleRecipes.size(); ++recipeIndex)
+		RapidJsonValue categoryGroups;
+		categoryGroups.setArray();
+		categoryGroups.reserve(categoryNames.size());
+		for (size_t categoryIndex = 0; categoryIndex < categoryNames.size(); ++categoryIndex)
 		{
-			if (recipeMatchesMenuCategory(visibleRecipes[recipeIndex], account, categoryNames[categoryIndex]))
+			RapidJsonValue group;
+			group.setObject();
+			CookServerHelper::addString(group, "name", categoryNames[categoryIndex]);
+			RapidJsonValue groupRecipes;
+			groupRecipes.setArray();
+			for (size_t recipeIndex = 0; recipeIndex < visibleRecipes.size(); ++recipeIndex)
 			{
-				groupRecipes.pushValue(CookServerHelper::recipeSummaryToJson(visibleRecipes[recipeIndex], &account));
+				if (recipeMatchesMenuCategory(visibleRecipes[recipeIndex], account, categoryNames[categoryIndex]))
+				{
+					groupRecipes.pushValue(summaries[recipeIndex]);
+				}
 			}
+			CookServerHelper::addInt(group, "count", static_cast<int32_t>(groupRecipes.size()));
+			group.addValue("recipes", groupRecipes);
+			categoryGroups.pushValue(group);
 		}
-		CookServerHelper::addInt(group, "count", static_cast<int32_t>(groupRecipes.size()));
-		group.addValue("recipes", groupRecipes);
-		categoryGroups.pushValue(group);
+		document.addValue("categoryGroups", categoryGroups);
 	}
-	document.addValue("categoryGroups", categoryGroups);
 	document.addValue("account", CookServerHelper::accountToJson(account));
 	return document.toString();
 }
@@ -344,16 +366,16 @@ std::string CookApiService::buildRecipeDetailJson(const std::string& userId, con
 {
 	RapidJsonDocument document;
 	document.setObject();
-	UserAccount account = m_accountStore.getAccount(userId);
+	UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 	Recipe recipe;
 	std::string message;
-	bool ok = m_accountStore.getRecipeForUser(userId, recipeId, false, recipe, message);
+	bool ok = m_accountStore.call([&](AccountStore& store) { return store.getRecipeForUser(userId, recipeId, false, recipe, message); });
 	document.addBool("ok", ok);
 	CookServerHelper::addString(document, "message", ok ? "ok" : message);
 	if (ok)
 	{
-        m_accountStore.touchMenuRecipe(userId, recipeId);
-        account = m_accountStore.getAccount(userId);
+        m_accountStore.call([&](AccountStore& store) { return store.touchMenuRecipe(userId, recipeId); });
+        account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 		document.addValue("recipe", CookServerHelper::recipeToJson(recipe, &account));
 	}
 	document.addValue("account", CookServerHelper::accountToJson(account));
@@ -364,12 +386,12 @@ std::string CookApiService::buildPersonalizationDetailJson(const std::string& us
 {
 	RapidJsonDocument document;
 	document.setObject();
-	UserAccount account = m_accountStore.getAccount(userId);
+	UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 	Recipe recipe;
 	PersonalizationConfig config;
 	bool hasConfig = false;
 	std::string message;
-	bool ok = m_accountStore.getPersonalizationDetail(userId, recipeId, recipe, config, hasConfig, message);
+	bool ok = m_accountStore.call([&](AccountStore& store) { return store.getPersonalizationDetail(userId, recipeId, recipe, config, hasConfig, message); });
 	document.addBool("ok", ok);
 	CookServerHelper::addString(document, "message", ok ? "ok" : message);
 	if (ok)
@@ -387,8 +409,8 @@ std::string CookApiService::buildFeedJson(const HttpRequest& request, const std:
 	document.setObject();
 	document.addBool("ok", true);
 
-	UserAccount account = m_accountStore.getAccount(userId);
-	std::vector<Recipe> recipes = m_accountStore.listRecipesForUser(userId);
+	UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
+	std::vector<Recipe> recipes = m_accountStore.call([&](AccountStore& store) { return store.listRecipesForUser(userId); });
 	std::map<std::string, Recipe> recipesById;
 	for (size_t i = 0; i < recipes.size(); ++i)
 	{
@@ -417,15 +439,15 @@ std::string CookApiService::buildFeedJson(const HttpRequest& request, const std:
 	std::string mode = CookHelper::queryValue(request, "mode");
 	std::string currentVideoId = CookHelper::queryValue(request, "currentVideoId");
 	bool resetSeen = false;
-	std::vector<VideoInfo> videos = m_accountStore.listFeedVideosForUser(userId, requestCount, excludeVideoIds, mode, currentVideoId, resetSeen);
-	account = m_accountStore.getAccount(userId);
+	std::vector<VideoInfo> videos = m_accountStore.call([&](AccountStore& store) { return store.listFeedVideosForUser(userId, requestCount, excludeVideoIds, mode, currentVideoId, resetSeen); });
+	account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 
 	RapidJsonValue feed;
 	feed.setArray();
 	feed.reserve(videos.size());
 	for (size_t i = 0; i < videos.size(); ++i)
 	{
-		std::string videoAuthor = videos[i].m_ownerUserId == "qmzdc" ? "系统厨友" : m_accountStore.getUserDisplayName(videos[i].m_ownerUserId);
+		std::string videoAuthor = videos[i].m_ownerUserId == "qmzdc" ? "系统厨友" : m_accountStore.call([&](AccountStore& store) { return store.getUserDisplayName(videos[i].m_ownerUserId); });
 		if (videoAuthor.empty()) videoAuthor = "厨友";
 		feed.pushValue(feedVideoToJson(request, videos[i], account, recipesById, videoAuthor, static_cast<int32_t>(i)));
 	}
@@ -442,29 +464,29 @@ std::string CookApiService::buildFeedWatchJson(const std::string& userId, const 
 {
 	int32_t watchedAtSeconds = 0;
 	std::string message;
-	bool ok = m_accountStore.markVideoWatched(userId, jsonFieldString(body, "videoId"), watchedAtSeconds, message);
+	bool ok = m_accountStore.call([&](AccountStore& store) { return store.markVideoWatched(userId, jsonFieldString(body, "videoId"), watchedAtSeconds, message); });
 	RapidJsonDocument document;
 	document.setObject();
 	document.addBool("ok", ok);
 	CookServerHelper::addString(document, "message", message);
 	CookServerHelper::addInt(document, "watchedAtSeconds", watchedAtSeconds);
-	document.addValue("account", CookServerHelper::accountToJson(m_accountStore.getAccount(userId)));
+	document.addValue("account", CookServerHelper::accountToJson(m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); })));
 	return document.toString();
 }
 
 std::string CookApiService::buildAccountJson(const std::string& userId)
 {
-	UserAccount account = m_accountStore.getAccount(userId);
+	UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 	std::vector<UserContactInfo> followingUsers;
 	std::vector<UserContactInfo> friendUsers;
-	m_accountStore.listSocialUsers(userId, followingUsers, friendUsers);
+	m_accountStore.call([&](AccountStore& store) { return store.listSocialUsers(userId, followingUsers, friendUsers); });
 
 	RapidJsonDocument document;
 	document.setObject();
 	document.addBool("ok", true);
 	document.addValue("account", CookServerHelper::accountToJson(account));
     UserContactInfo profile;
-    if (m_accountStore.getPublicProfile(userId, userId, profile)) document.addValue("profile", publicProfileToJson(profile));
+    if (m_accountStore.call([&](AccountStore& store) { return store.getPublicProfile(userId, userId, profile); })) document.addValue("profile", publicProfileToJson(profile));
 	document.addValue("followingUsers", userContactListToJson(followingUsers));
 	document.addValue("friendUsers", userContactListToJson(friendUsers));
 	return document.toString();
@@ -476,7 +498,7 @@ std::string CookApiService::buildJoinRecipeJson(const std::string& userId, const
 	bool alreadyOwned = false;
 	std::string message;
 	Recipe recipe;
-	UserAccount account = purchase ? m_accountStore.purchaseRecipeWithKey(userId, recipeId, idempotencyKey, &ok, &alreadyOwned, &message, &recipe) : m_accountStore.joinRecipe(userId, recipeId, idempotencyKey, &ok, &alreadyOwned, &message, &recipe);
+	UserAccount account = purchase ? m_accountStore.call([&](AccountStore& store) { return store.purchaseRecipeWithKey(userId, recipeId, idempotencyKey, &ok, &alreadyOwned, &message, &recipe); }) : m_accountStore.call([&](AccountStore& store) { return store.joinRecipe(userId, recipeId, idempotencyKey, &ok, &alreadyOwned, &message, &recipe); });
 	RapidJsonDocument document;
 	document.setObject();
 	document.addBool("ok", ok);
@@ -495,7 +517,7 @@ std::string CookApiService::buildFavoriteToggleJson(const std::string& userId, c
 	bool ok = false;
 	bool favorite = false;
 	std::string message;
-	UserAccount account = m_accountStore.toggleFavorite(userId, targetType, targetId, &ok, &favorite, &message);
+	UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.toggleFavorite(userId, targetType, targetId, &ok, &favorite, &message); });
 	RapidJsonDocument document;
 	document.setObject();
 	document.addBool("ok", ok);
@@ -506,7 +528,7 @@ std::string CookApiService::buildFavoriteToggleJson(const std::string& userId, c
 	{
 		Recipe recipe;
 		std::string recipeMessage;
-		if (m_accountStore.getRecipeForUser(userId, targetId, false, recipe, recipeMessage))
+		if (m_accountStore.call([&](AccountStore& store) { return store.getRecipeForUser(userId, targetId, false, recipe, recipeMessage); }))
 		{
 			document.addValue("recipe", CookServerHelper::recipeToJson(recipe, &account));
 		}
@@ -514,7 +536,7 @@ std::string CookApiService::buildFavoriteToggleJson(const std::string& userId, c
 	return document.toString();
 }
 
-std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, const std::string& userId, bool includePlanId, const std::string& planId, bool summaryOnly, bool includeTimeBlocks, bool lite)
+std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, const std::string& userId, bool includePlanId, const std::string& planId, bool summaryOnly, bool includeTimeBlocks, bool lite, int32_t stoveCount)
 {
 	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
 	LOGINFO("CookApiService plan build begin userId=%s recipeCount=%d includePlanId=%d summaryOnly=%d includeTimeBlocks=%d lite=%d",
@@ -546,7 +568,7 @@ std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, c
 	{
 		Recipe recipe;
 		std::string message;
-		if (!m_accountStore.getRecipeForUser(userId, ids[i], true, recipe, message))
+		if (!m_accountStore.call([&](AccountStore& store) { return store.getRecipeForUser(userId, ids[i], true, recipe, message, !summaryOnly); }))
 		{
 			document.addBool("ok", false);
 			CookServerHelper::addString(document, "message", message);
@@ -563,7 +585,7 @@ std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, c
 		recipes.push_back(recipe);
 	}
 
-	PlanResult plan = CookSchedule::buildPlanFromRecipes(recipes);
+	PlanResult plan = CookSchedule::buildPlanFromRecipes(recipes, stoveCount);
 	std::string effectivePlanId = planId;
 	if (includePlanId && effectivePlanId.empty())
 	{
@@ -581,7 +603,7 @@ std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, c
 	}
 	else
 	{
-		UserAccount account = m_accountStore.getAccount(userId);
+		UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 		root = CookServerHelper::planToJson(plan, account, includePlanId, effectivePlanId, lite);
 		if (!lite)
 		{
@@ -614,6 +636,7 @@ std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, c
 
 std::string CookApiService::buildRequestBaseUrl(const HttpRequest& request) const
 {
+	if (m_gatewayActive) return "cook://gateway";
 	std::string host = headerValue(request, "Host");
 	if (host.empty())
 	{
@@ -697,272 +720,26 @@ bool CookApiService::parseVideoRange(const std::string& rangeHeader, int64_t fil
 
 std::string CookApiService::buildVoicePrepareJson(const HttpRequest& request)
 {
-	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
-	RapidJsonDocument body;
-	RapidJsonDocument document;
-	document.setObject();
-	if (!parseBody(request.m_body, body))
-	{
-		document.addBool("ok", false);
-		CookServerHelper::addString(document, "message", "请求体不是合法JSON");
-		return document.toString();
-	}
-
-	std::string planId = body.getStringOrDefault("planId", "");
-	std::string gender = body.getStringOrDefault("gender", "female");
-	std::vector<std::string> texts = body.getStringArrayOrEmpty("texts");
-	int32_t requiredCount = body.getIntOrDefault("requiredCount", 0);
-	bool includeRequiredAudio = body.getBoolOrDefault("includeRequiredAudio", false);
-	int32_t requiredAudioWaitMilliseconds = body.getIntOrDefault("requiredAudioWaitMilliseconds", g_config.m_voiceFetchWaitMilliseconds);
-	if (requiredAudioWaitMilliseconds < 0)
-	{
-		requiredAudioWaitMilliseconds = 0;
-	}
-	if (g_config.m_voiceFetchWaitMilliseconds > 0 && requiredAudioWaitMilliseconds > g_config.m_voiceFetchWaitMilliseconds)
-	{
-		requiredAudioWaitMilliseconds = g_config.m_voiceFetchWaitMilliseconds;
-	}
-	CookVoicePrepareResult prepare = CookVoiceService::instance().prepareVoices(planId, texts, gender, requiredCount);
-
-	std::map<std::string, CookVoiceFetchResult> requiredAudioMap;
-	int32_t requiredAudioReadyCount = 0;
-	if (includeRequiredAudio && prepare.m_ok && requiredAudioWaitMilliseconds > 0)
-	{
-		std::chrono::high_resolution_clock::time_point audioBeginTime = CSystem::GetHighTickCount();
-		for (size_t i = 0; i < prepare.m_requiredVoiceIds.size(); ++i)
-		{
-			int32_t elapsedMilliseconds = CSystem::GetHighTickCountMilliRunTime(audioBeginTime);
-			int32_t remainMilliseconds = requiredAudioWaitMilliseconds - elapsedMilliseconds;
-			if (remainMilliseconds < 0)
-			{
-				remainMilliseconds = 0;
-			}
-			CookVoiceFetchResult fetch = CookVoiceService::instance().fetchPreparedVoice(prepare.m_requiredVoiceIds[i], remainMilliseconds);
-			if (fetch.m_ready)
-			{
-				++requiredAudioReadyCount;
-			}
-			requiredAudioMap[prepare.m_requiredVoiceIds[i]] = fetch;
-		}
-	}
-
-	document.addBool("ok", prepare.m_ok);
-	CookServerHelper::addString(document, "message", prepare.m_message);
-	CookServerHelper::addString(document, "planId", prepare.m_planId);
-	CookServerHelper::addString(document, "gender", prepare.m_gender);
-	CookServerHelper::addInt(document, "requiredCount", prepare.m_requiredCount);
-	CookServerHelper::addBool(document, "requiredAudioIncluded", includeRequiredAudio);
-	CookServerHelper::addInt(document, "requiredAudioReadyCount", requiredAudioReadyCount);
-	CookServerHelper::addInt(document, "requiredAudioWaitMilliseconds", requiredAudioWaitMilliseconds);
-	CookServerHelper::addInt(document, "workerThreadCount", prepare.m_workerThreadCount);
-	CookServerHelper::addInt(document, "clientConcurrency", g_config.m_voiceClientConcurrency);
-	CookServerHelper::addInt(document, "fetchWaitMilliseconds", g_config.m_voiceFetchWaitMilliseconds);
-	CookServerHelper::addInt(document, "fetchMaxAttempts", g_config.m_voiceFetchMaxAttempts);
-
-	RapidJsonValue items;
-	items.setArray();
-	items.reserve(prepare.m_items.size());
-	for (size_t i = 0; i < prepare.m_items.size(); ++i)
-	{
-		RapidJsonValue item;
-		item.setObject();
-		CookServerHelper::addString(item, "voiceId", prepare.m_items[i].m_voiceId);
-		CookServerHelper::addString(item, "text", prepare.m_items[i].m_text);
-		CookServerHelper::addBool(item, "required", prepare.m_items[i].m_required);
-		CookServerHelper::addInt(item, "order", prepare.m_items[i].m_order);
-		std::map<std::string, CookVoiceFetchResult>::const_iterator fetchIt = requiredAudioMap.find(prepare.m_items[i].m_voiceId);
-		CookServerHelper::addString(item, "status", fetchIt != requiredAudioMap.end() ? fetchIt->second.m_status : prepare.m_items[i].m_status);
-		if (fetchIt != requiredAudioMap.end())
-		{
-			const CookVoiceFetchResult& fetch = fetchIt->second;
-			CookServerHelper::addBool(item, "ready", fetch.m_ready);
-			if (fetch.m_ready)
-			{
-				const CookVoiceTtsResult& result = fetch.m_tts;
-				CookServerHelper::addString(item, "provider", result.m_provider.empty() ? g_config.m_voiceTtsProvider : result.m_provider);
-				CookServerHelper::addString(item, "format", result.m_format);
-				CookServerHelper::addString(item, "contentType", result.m_contentType);
-				CookServerHelper::addBool(item, "cacheHit", result.m_cacheHit);
-				CookServerHelper::addInt(item, "audioBytes", result.m_audioBytes);
-				CookServerHelper::addString(item, "audioKey", result.m_audioKey);
-				CookServerHelper::addString(item, "audioUrl", buildRequestBaseUrl(request) + g_config.m_voiceAudioApiPath + "?key=" + result.m_audioKey);
-			}
-		}
-		items.pushValue(item);
-	}
-	document.addValue("items", items);
-
-	RapidJsonValue requiredIds;
-	requiredIds.setArray();
-	requiredIds.reserve(prepare.m_requiredVoiceIds.size());
-	for (size_t i = 0; i < prepare.m_requiredVoiceIds.size(); ++i)
-	{
-		CookServerHelper::pushString(requiredIds, prepare.m_requiredVoiceIds[i]);
-	}
-	document.addValue("requiredVoiceIds", requiredIds);
-
-	RapidJsonValue backgroundIds;
-	backgroundIds.setArray();
-	backgroundIds.reserve(prepare.m_backgroundVoiceIds.size());
-	for (size_t i = 0; i < prepare.m_backgroundVoiceIds.size(); ++i)
-	{
-		CookServerHelper::pushString(backgroundIds, prepare.m_backgroundVoiceIds[i]);
-	}
-	document.addValue("backgroundVoiceIds", backgroundIds);
-
-	LOGINFO("CookApiService voice prepare planId=%s total=%d required=%d includeRequiredAudio=%d requiredAudioReady=%d requiredAudioWaitMs=%d costMs=%d",
-	        prepare.m_planId.c_str(),
-	        static_cast<int32_t>(prepare.m_items.size()),
-	        static_cast<int32_t>(prepare.m_requiredVoiceIds.size()),
-	        includeRequiredAudio ? 1 : 0,
-	        requiredAudioReadyCount,
-	        requiredAudioWaitMilliseconds,
-	        CSystem::GetHighTickCountMilliRunTime(beginTime));
-	return document.toString();
+    if (CookVoiceProcessManager::instance().remote())
+        return CookVoiceProcessManager::instance().request(request.m_uri, request.m_body, m_requestCancelled, mediaGrant());
+    return CookVoiceApi::handle(request, m_requestCancelled, buildRequestBaseUrl(request), mediaGrant());
 }
 
 std::string CookApiService::buildVoiceFetchJson(const HttpRequest& request)
 {
-	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
-	RapidJsonDocument body;
-	RapidJsonDocument document;
-	document.setObject();
-	if (!parseBody(request.m_body, body))
-	{
-		document.addBool("ok", false);
-		CookServerHelper::addString(document, "errorCode", "INVALID_JSON");
-		CookServerHelper::addString(document, "message", "请求体不是合法JSON");
-		return document.toString();
-	}
-
-	std::string voiceId = body.getStringOrDefault("voiceId", "");
-	bool inlineAudio = body.getBoolOrDefault("inlineAudio", false);
-	int32_t waitMilliseconds = body.getIntOrDefault("waitMilliseconds", g_config.m_voiceFetchWaitMilliseconds);
-	if (waitMilliseconds < 0)
-	{
-		waitMilliseconds = 0;
-	}
-	if (g_config.m_voiceFetchWaitMilliseconds > 0 && waitMilliseconds > g_config.m_voiceFetchWaitMilliseconds)
-	{
-		waitMilliseconds = g_config.m_voiceFetchWaitMilliseconds;
-	}
-	CookVoiceFetchResult fetch = CookVoiceService::instance().fetchPreparedVoice(voiceId, waitMilliseconds);
-	bool failed = fetch.m_status == "failed";
-	document.addBool("ok", !failed);
-	document.addBool("ready", fetch.m_ready);
-	CookServerHelper::addString(document, "status", fetch.m_status);
-	CookServerHelper::addString(document, "voiceId", fetch.m_voiceId);
-	CookServerHelper::addString(document, "text", fetch.m_text);
-	CookServerHelper::addString(document, "message", fetch.m_ready ? "ok" : fetch.m_message);
-	if (!fetch.m_ready)
-	{
-		CookServerHelper::addString(document, "errorCode", failed ? "VOICE_FAILED" : "VOICE_PENDING");
-		LOGINFO("CookApiService voice fetch pending voiceId=%s status=%s waitMs=%d costMs=%d",
-		        voiceId.c_str(),
-		        fetch.m_status.c_str(),
-		        waitMilliseconds,
-		        CSystem::GetHighTickCountMilliRunTime(beginTime));
-		return document.toString();
-	}
-
-	CookVoiceTtsResult result = fetch.m_tts;
-	CookServerHelper::addString(document, "provider", result.m_provider.empty() ? g_config.m_voiceTtsProvider : result.m_provider);
-	CookServerHelper::addString(document, "format", result.m_format);
-	CookServerHelper::addString(document, "contentType", result.m_contentType);
-	CookServerHelper::addBool(document, "cacheHit", result.m_cacheHit);
-	CookServerHelper::addInt(document, "audioBytes", result.m_audioBytes);
-	std::string audioUrl = buildRequestBaseUrl(request) + g_config.m_voiceAudioApiPath + "?key=" + result.m_audioKey;
-	CookServerHelper::addString(document, "audioKey", result.m_audioKey);
-	CookServerHelper::addString(document, "audioUrl", audioUrl);
-	if (inlineAudio && g_config.m_voiceInlineAudioMaxBytes > 0 && result.m_audioBytes > 0 && result.m_audioBytes <= g_config.m_voiceInlineAudioMaxBytes)
-	{
-		std::string audioData = CSystem::readFile(result.m_filePath);
-		if (!audioData.empty())
-		{
-			CookServerHelper::addString(document, "audioBase64", CookHelper::base64Encode(audioData));
-			CookServerHelper::addBool(document, "audioInline", true);
-		}
-	}
-	LOGINFO("CookApiService voice fetch ready voiceId=%s audioKey=%s inline=%d costMs=%d",
-	        voiceId.c_str(),
-	        result.m_audioKey.c_str(),
-	        inlineAudio ? 1 : 0,
-	        CSystem::GetHighTickCountMilliRunTime(beginTime));
-	return document.toString();
+    if (CookVoiceProcessManager::instance().remote())
+        return CookVoiceProcessManager::instance().request(request.m_uri, request.m_body, m_requestCancelled, mediaGrant());
+    return CookVoiceApi::handle(request, m_requestCancelled, buildRequestBaseUrl(request), mediaGrant());
 }
 
 std::string CookApiService::buildVoiceTtsJson(const HttpRequest& request)
 {
-	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
-	RapidJsonDocument body;
-	RapidJsonDocument document;
-	document.setObject();
-	if (!parseBody(request.m_body, body))
-	{
-		document.addBool("ok", false);
-		CookServerHelper::addString(document, "message", "请求体不是合法JSON");
-		LOGWARNING("CookApiService voice tts failed reason=invalid_json bodyBytes=%d costMs=%d",
-		           static_cast<int32_t>(request.m_body.size()),
-		           CSystem::GetHighTickCountMilliRunTime(beginTime));
-		return document.toString();
-	}
-
-	std::string text = body.getStringOrDefault("text", "");
-	std::string gender = body.getStringOrDefault("gender", "female");
-	bool inlineAudio = body.getBoolOrDefault("inlineAudio", false);
-	LOGINFO("CookApiService voice tts begin gender=%s textBytes=%d bodyBytes=%d",
-	        gender.c_str(),
-	        static_cast<int32_t>(text.size()),
-	        static_cast<int32_t>(request.m_body.size()));
-	CookVoiceTtsResult result = CookVoiceService::instance().synthesize(text, gender);
-	document.addBool("ok", result.m_ok);
-	CookServerHelper::addString(document, "message", result.m_message);
-	CookServerHelper::addString(document, "provider", result.m_provider.empty() ? g_config.m_voiceTtsProvider : result.m_provider);
-	CookServerHelper::addString(document, "format", result.m_format);
-	CookServerHelper::addString(document, "contentType", result.m_contentType);
-	CookServerHelper::addBool(document, "cacheHit", result.m_cacheHit);
-	CookServerHelper::addInt(document, "audioBytes", result.m_audioBytes);
-	if (result.m_ok)
-	{
-		std::string audioUrl = buildRequestBaseUrl(request) + g_config.m_voiceAudioApiPath + "?key=" + result.m_audioKey;
-		CookServerHelper::addString(document, "audioKey", result.m_audioKey);
-		CookServerHelper::addString(document, "audioUrl", audioUrl);
-		if (inlineAudio && g_config.m_voiceInlineAudioMaxBytes > 0 && result.m_audioBytes > 0 && result.m_audioBytes <= g_config.m_voiceInlineAudioMaxBytes)
-		{
-			std::string audioData = CSystem::readFile(result.m_filePath);
-			if (!audioData.empty())
-			{
-				CookServerHelper::addString(document, "audioBase64", CookHelper::base64Encode(audioData));
-				CookServerHelper::addBool(document, "audioInline", true);
-				LOGINFO("CookApiService voice tts inline audio audioBytes=%d audioKey=%s",
-				        result.m_audioBytes,
-				        result.m_audioKey.c_str());
-			}
-		}
-	}
-	if (result.m_ok)
-	{
-		LOGINFO("CookApiService voice tts success provider=%s gender=%s cacheHit=%d audioBytes=%d audioKey=%s costMs=%d",
-		        result.m_provider.c_str(),
-		        gender.c_str(),
-		        result.m_cacheHit ? 1 : 0,
-		        result.m_audioBytes,
-		        result.m_audioKey.c_str(),
-		        CSystem::GetHighTickCountMilliRunTime(beginTime));
-	}
-	else
-	{
-		LOGWARNING("CookApiService voice tts failed provider=%s gender=%s message=%s textBytes=%d costMs=%d",
-		           result.m_provider.c_str(),
-		           gender.c_str(),
-		           result.m_message.c_str(),
-		           static_cast<int32_t>(text.size()),
-		           CSystem::GetHighTickCountMilliRunTime(beginTime));
-	}
-	return document.toString();
+    if (CookVoiceProcessManager::instance().remote())
+        return CookVoiceProcessManager::instance().request(request.m_uri, request.m_body, m_requestCancelled, mediaGrant());
+    return CookVoiceApi::handle(request, m_requestCancelled, buildRequestBaseUrl(request), mediaGrant());
 }
 
-HttpResponse CookApiService::buildVoiceAudioResponse(const HttpRequest& request) const
+HttpResponse CookApiService::buildVoiceAudioResponse(const HttpRequest& request)
 {
 	std::string filePath;
 	std::string contentType;
@@ -971,6 +748,14 @@ HttpResponse CookApiService::buildVoiceAudioResponse(const HttpRequest& request)
 	{
 		return errorResponse("voice audio not found", kHttpStatusNotFound, "VOICE_AUDIO_NOT_FOUND");
 	}
+
+    if (m_gatewayFileOnly)
+    {
+        m_gatewayFileSource = filePath;
+        HttpResponse response(200);
+        response.m_contentType = contentType;
+        return response;
+    }
 
 	std::string body = CSystem::readFile(filePath);
 	if (body.empty())
@@ -985,6 +770,139 @@ HttpResponse CookApiService::buildVoiceAudioResponse(const HttpRequest& request)
 	return response;
 }
 
+HttpResponse CookApiService::buildImageLeaseResponse(const std::string& path, const std::string& version,
+    const std::string& resource, const std::string& contentType)
+{
+    uint64_t bytes = 0, stamp = 0;
+    if (!CSystem::fileStampUtf8(path, &bytes, &stamp) || !bytes)
+    {
+        return errorResponse("图片不存在", 404, "IMAGE_NOT_FOUND");
+    }
+    const std::string key = CookVideoOptimizationFiles::hash(resource + "|" + version + "|" +
+        std::to_string(bytes) + "|" + std::to_string(stamp));
+    std::string url, message;
+    int32_t expires = 0;
+    const std::string format = contentType == "image/jpeg" ? "jpg" : contentType == "image/png" ? "png" : "";
+    if (key.empty() || !CookMediaTickets::issueImage(path, key, format, mediaGrant(), resource, url, message, expires))
+    {
+        return errorResponse(message, 503, "IMAGE_HTTP_UNAVAILABLE");
+    }
+    RapidJsonDocument result;
+    result.addBool("ok", true);
+    result.addString("url", url);
+    result.addString("version", key);
+    result.addString("bytes", std::to_string(bytes));
+    result.addString("format", format);
+    result.addInt("expiresInSeconds", expires);
+    HttpResponse response = CookServerHelper::jsonResponse(result.toString());
+    response.setHeader("Cache-Control", "no-store");
+    return response;
+}
+
+HttpResponse CookApiService::buildVideoPlaybackResponse(const HttpRequest& request)
+{
+    const std::string viewer = mediaViewer(request);
+    if (viewer.empty()) return errorResponse("请登录后播放视频", 401, "UNAUTHORIZED");
+    VideoInfo video;
+    std::string path;
+    std::string contentType;
+    if (!m_accountStore.call([&](AccountStore& store) { return store.getVideoFile(CookHelper::queryValue(request, "videoId"), video, path, contentType, viewer); }) || video.m_mediaType != "video")
+        return errorResponse("视频不存在或无权访问", 404, "VIDEO_NOT_FOUND");
+    std::string url, message;
+    int32_t expiresIn = 0;
+    std::string version = videoContentVersion(video);
+    RapidJsonDocument result;
+    result.addBool("ok", true);
+    if (g_config.m_videoOptimizeEnabled)
+    {
+        const CookVideoOptimizationEntry state = CookVideoOptimization::instance().request(CookServerHelper::textToJsonUtf8(path), true);
+        result.addString("processingState", state.m_state);
+        result.addBool("ready", state.m_state == "ready");
+        result.addInt("progress", state.m_progress);
+        result.addInt("retryAfterMilliseconds", 3000);
+        if (state.m_state != "ready")
+        {
+            CookServerHelper::addString(result, "message", state.m_message);
+            HttpResponse response = CookServerHelper::jsonResponse(result.toString());
+            response.setHeader("Cache-Control", "no-store");
+            return response;
+        }
+        path = CStringManager::Utf8ToAnsi(state.m_output);
+        version = state.m_contentKey;
+        result.addString("sourceBytes", std::to_string(state.m_bytes));
+        result.addString("playbackBytes", std::to_string(state.m_outputBytes));
+        result.addBool("optimized", true);
+    }
+    else
+    {
+        result.addBool("ready", true);
+        result.addString("processingState", "ready");
+        result.addBool("optimized", false);
+    }
+    if (request.m_uri == "/api/videos/processing")
+    {
+        HttpResponse response = CookServerHelper::jsonResponse(result.toString());
+        response.setHeader("Cache-Control", "no-store");
+        return response;
+    }
+    result.addString("version", version);
+    const bool segmentMode = CookHelper::queryValue(request, "mode") == "segments";
+    if (segmentMode)
+    {
+        const int32_t initial = CookHelper::queryInt(request, "initialSeconds", 3);
+        const int32_t next = CookHelper::queryInt(request, "nextSeconds", 5);
+        const int32_t index = CookHelper::queryInt(request, "segmentIndex", 0);
+        const std::string expected = CookHelper::queryValue(request, "version");
+        if (!expected.empty() && expected != version)
+        {
+            return errorResponse("视频内容已更新，请重新播放", 409, "VIDEO_VERSION_CHANGED");
+        }
+        if (initial < 1 || next < 1 || initial > g_config.m_videoSegmentMaxSeconds || next > g_config.m_videoSegmentMaxSeconds || index < 0)
+        {
+            return errorResponse("视频分段参数无效", 400, "VIDEO_SEGMENT_INVALID");
+        }
+        const int64_t start = index == 0 ? 0 : (static_cast<int64_t>(initial) + static_cast<int64_t>(index - 1) * next) * 1000;
+        const int32_t length = (index == 0 ? initial : next) * 1000;
+        if (start > INT32_MAX - length)
+        {
+            return errorResponse("视频分段位置超限", 400, "VIDEO_SEGMENT_INVALID");
+        }
+        std::string segment;
+        int32_t actualStart = 0, duration = 0;
+        if (!CookVideoSegmentService::createSegment(path, CookResourcePaths::path(g_config.m_videoSegmentCacheDirectoryName),
+            video.m_id, video.m_createdAtSeconds, g_config.m_videoSegmentMaxBytes,
+            static_cast<int32_t>(start), length, segment, actualStart, duration, message, m_requestCancelled.get()))
+        {
+            return errorResponse(message, 503, "VIDEO_SEGMENT_UNAVAILABLE");
+        }
+        path = segment;
+        result.addInt("segmentIndex", index);
+        result.addInt("initialSeconds", initial);
+        result.addInt("nextSeconds", next);
+        result.addInt("startMilliseconds", static_cast<int32_t>(start));
+        result.addInt("endMilliseconds", static_cast<int32_t>((std::min<int64_t>)(duration, start + length)));
+        result.addInt("actualStartMilliseconds", actualStart);
+        result.addInt("durationMilliseconds", duration);
+        version += "_3_" + std::to_string(initial) + "_" + std::to_string(next) + "_" + std::to_string(index);
+    }
+    uint64_t bytes = 0, stamp = 0;
+    if (!CSystem::fileStampUtf8(CookServerHelper::textToJsonUtf8(path), &bytes, &stamp) || !bytes)
+    {
+        return errorResponse("视频文件不存在", 404, "VIDEO_NOT_FOUND");
+    }
+    result.addString("bytes", std::to_string(bytes));
+    result.addString("cacheKey", version);
+    if (!CookMediaTickets::issue(CookServerHelper::textToJsonUtf8(path), version,
+        viewer, url, message, &expiresIn, mediaGrant(), video.m_id, CookHelper::queryValue(request, "refresh") == "1",
+        segmentMode ? g_config.m_videoHttpClipTicketSeconds : 0))
+        return errorResponse(message, 503, "VIDEO_HTTP_UNAVAILABLE");
+    result.addString("url", url);
+    result.addInt("expiresInSeconds", expiresIn);
+    HttpResponse response = CookServerHelper::jsonResponse(result.toString());
+    response.setHeader("Cache-Control", "no-store");
+    return response;
+}
+
 HttpResponse CookApiService::buildVideoFileResponse(const HttpRequest& request)
 {
 	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
@@ -992,12 +910,25 @@ HttpResponse CookApiService::buildVideoFileResponse(const HttpRequest& request)
 	std::string filePath;
 	std::string contentType;
 	std::string videoId = CookHelper::queryValue(request, "videoId");
-	if (!m_accountStore.getVideoFile(videoId, video, filePath, contentType, mediaViewer(request)))
+	const std::string viewer = mediaViewer(request);
+	if (!m_accountStore.call([&](AccountStore& store) { return store.getVideoFile(videoId, video, filePath, contentType, viewer); }))
 	{
 		LOGWARNING("CookApiService video file not found videoId=%s", videoId.c_str());
 		return errorResponse("video file not found", kHttpStatusNotFound, "VIDEO_NOT_FOUND");
 	}
 
+    if (CookHelper::queryValue(request, "delivery") == "http" && video.m_mediaType == "image")
+    {
+        return buildImageLeaseResponse(CookServerHelper::textToJsonUtf8(filePath), videoContentVersion(video), video.m_id, contentType);
+    }
+    if (m_gatewayFileOnly)
+    {
+        m_gatewayFileSource = filePath;
+        HttpResponse response(200);
+        response.m_contentType = contentType;
+        response.setHeader("Cache-Control", video.m_status == "published" ? "public, max-age=31536000, immutable" : "private, no-store");
+        return response;
+    }
 	std::ifstream input(filePath.c_str(), std::ios::binary | std::ios::ate);
 	if (!input)
 	{
@@ -1099,7 +1030,8 @@ HttpResponse CookApiService::buildVideoSegmentResponse(const HttpRequest& reques
 	std::string sourcePath;
 	std::string sourceContentType;
 	std::string videoId = CookHelper::queryValue(request, "videoId");
-	if (!m_accountStore.getVideoFile(videoId, video, sourcePath, sourceContentType, mediaViewer(request)) || video.m_mediaType != "video")
+	const std::string viewer = mediaViewer(request);
+	if (!m_accountStore.call([&](AccountStore& store) { return store.getVideoFile(videoId, video, sourcePath, sourceContentType, viewer); }) || video.m_mediaType != "video")
 	{
 		return errorResponse("video file not found", kHttpStatusNotFound, "VIDEO_NOT_FOUND");
 	}
@@ -1128,7 +1060,7 @@ HttpResponse CookApiService::buildVideoSegmentResponse(const HttpRequest& reques
 	if (!CookVideoSegmentService::createSegment(sourcePath, cacheDirectory, video.m_id, video.m_createdAtSeconds,
 	                                            g_config.m_videoSegmentMaxBytes,
 	                                            startMilliseconds, durationMilliseconds, segmentPath,
-	                                            actualStartMilliseconds, mediaDurationMilliseconds, errorMessage))
+	                                            actualStartMilliseconds, mediaDurationMilliseconds, errorMessage, m_requestCancelled.get()))
 	{
 		LOGWARNING("CookApiService video segment failed videoId=%s startMs=%d durationMs=%d error=%s",
 		           video.m_id.c_str(), startMilliseconds, durationMilliseconds, errorMessage.c_str());
@@ -1142,8 +1074,9 @@ HttpResponse CookApiService::buildVideoSegmentResponse(const HttpRequest& reques
 		}
 		return errorResponse("video segment is unavailable", kHttpStatusInternalServerError, "VIDEO_SEGMENT_FAILED");
 	}
-	std::string body = CSystem::readFile(segmentPath);
-	if (body.empty())
+    if (m_gatewayFileOnly) m_gatewayFileSource = segmentPath;
+	std::string body = m_gatewayFileOnly ? "" : CSystem::readFile(segmentPath);
+	if (!m_gatewayFileOnly && body.empty())
 	{
 		return errorResponse("video segment is empty", kHttpStatusInternalServerError, "VIDEO_SEGMENT_EMPTY");
 	}
@@ -1168,8 +1101,8 @@ bool CookApiService::readVideoPosterCache(const std::string& videoId, std::strin
 	{
 		return false;
 	}
-	std::lock_guard<std::mutex> lock(m_videoPosterCacheMutex);
-	std::map<std::string, VideoPosterCacheEntry>::const_iterator it = m_videoPosterCache.find(realVideoId);
+	return m_state->m_posterOwner.run([&] {
+	std::map<std::string, CookVideoPosterCacheEntry>::const_iterator it = m_videoPosterCache.find(realVideoId);
 	if (it == m_videoPosterCache.end() || it->second.m_body.empty())
 	{
 		return false;
@@ -1177,6 +1110,7 @@ bool CookApiService::readVideoPosterCache(const std::string& videoId, std::strin
 	body = it->second.m_body;
 	contentType = it->second.m_contentType.empty() ? "image/jpeg" : it->second.m_contentType;
 	return true;
+	});
 }
 
 void CookApiService::writeVideoPosterCache(const std::string& videoId, const std::string& body, const std::string& contentType)
@@ -1187,13 +1121,13 @@ void CookApiService::writeVideoPosterCache(const std::string& videoId, const std
 		return;
 	}
 
-	std::lock_guard<std::mutex> lock(m_videoPosterCacheMutex);
+	m_state->m_posterOwner.run([&] {
 	if (m_videoPosterCache.find(realVideoId) == m_videoPosterCache.end())
 	{
 		m_videoPosterCacheOrder.push_back(realVideoId);
 	}
 
-	VideoPosterCacheEntry entry;
+	CookVideoPosterCacheEntry entry;
 	entry.m_body = body;
 	entry.m_contentType = contentType.empty() ? "image/jpeg" : contentType;
 	m_videoPosterCache[realVideoId] = entry;
@@ -1209,6 +1143,7 @@ void CookApiService::writeVideoPosterCache(const std::string& videoId, const std
 	{
 		m_videoPosterCache.erase(m_videoPosterCache.begin());
 	}
+	});
 }
 
 HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request)
@@ -1224,7 +1159,8 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 	std::string videoContentType;
 	std::string videoId = CookHelper::queryValue(request, "videoId");
 	LOGINFO("CookApiService video poster request begin videoId=%s", videoId.c_str());
-	if (!m_accountStore.getVideoFile(videoId, video, videoFilePath, videoContentType, mediaViewer(request)))
+	const std::string viewer = mediaViewer(request);
+	if (!m_accountStore.call([&](AccountStore& store) { return store.getVideoFile(videoId, video, videoFilePath, videoContentType, viewer); }))
 	{
 		LOGWARNING("CookApiService video poster source not found videoId=%s", videoId.c_str());
 		return errorResponse("video file not found", kHttpStatusNotFound, "VIDEO_NOT_FOUND");
@@ -1232,7 +1168,22 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 
 	std::string cachedBody;
 	std::string cachedContentType;
-	if (readVideoPosterCache(videoId, cachedBody, cachedContentType))
+    const bool thumbnail = CookHelper::queryValue(request, "size") == "thumb";
+    const std::string posterKey = video.m_id + "_" + videoContentVersion(video) + (thumbnail ? "_thumb_240_426_70" :
+        "_poster_" + std::to_string(g_config.m_videoPosterMaxWidth) + "_" + std::to_string(g_config.m_videoPosterMaxHeight) +
+        "_" + std::to_string(g_config.m_videoPosterJpegQuality)) + (g_config.m_videoPosterApplyRotation ? "_r1" : "_r0");
+    const bool httpDelivery = CookHelper::queryValue(request, "delivery") == "http";
+    const std::string posterVersion = CookVideoOptimizationFiles::hash(posterKey);
+    const std::string posterDirectory = CookResourcePaths::path(g_config.m_videoSegmentCacheDirectoryName) + "/posters";
+    const std::string posterPath = posterDirectory + "/" + posterVersion + ".jpg";
+    HttpResponse generatedResponse;
+    const bool obtained = m_state->m_posterJobs.get(posterKey + (httpDelivery ? "_http" : "_bytes"),
+        [&] { return m_requestCancelled && m_requestCancelled->load(); }, [&]() -> HttpResponse {
+    if (httpDelivery && !posterVersion.empty() && CSystem::plainFileUtf8(CookServerHelper::textToJsonUtf8(posterPath)))
+    {
+        return HttpResponse::text("");
+    }
+    if (!httpDelivery && readVideoPosterCache(posterKey, cachedBody, cachedContentType))
 	{
 		HttpResponse response = HttpResponse::text(cachedBody);
 		response.m_contentType = cachedContentType;
@@ -1253,6 +1204,12 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 	extractOption.applyRotation = g_config.m_videoPosterApplyRotation;
 	extractOption.imageFormat = FFmpegCppImageFormatJpeg;
 	extractOption.jpegQuality = g_config.m_videoPosterJpegQuality;
+    if (thumbnail)
+    {
+        extractOption.maxWidth = 240;
+        extractOption.maxHeight = 426;
+        extractOption.jpegQuality = 70;
+    }
 	extractOption.timeoutMilliseconds = g_config.m_videoPosterTimeoutMilliseconds;
 
 	FFmpegCppImageData imageData;
@@ -1284,11 +1241,34 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 		return errorResponse("video poster generate failed", kHttpStatusNotFound, "VIDEO_POSTER_GENERATE_FAILED");
 	}
 
+    if (httpDelivery)
+    {
+        if (posterVersion.empty() || !CookHelper::ensureDirectoryTree(posterDirectory))
+        {
+            return errorResponse("Cannot prepare image cache", 503, "IMAGE_CACHE_UNAVAILABLE");
+        }
+        const std::string temporary = posterPath + ".part";
+        FILE* file = CSystem::openPrivateBinaryOutputFile(CStringManager::Utf8ToUnicode(CookServerHelper::textToJsonUtf8(temporary)));
+        bool saved = file != nullptr;
+        if (file != nullptr)
+        {
+            saved = CSystem::writeBinaryOutputFile(file, output.data(), output.size()) && CSystem::flushBinaryOutputFile(file);
+            const bool closed = CSystem::closeBinaryOutputFile(file);
+            saved = saved && closed;
+        }
+        saved = saved && CSystem::publishFileUtf8(CookServerHelper::textToJsonUtf8(temporary).c_str(), CookServerHelper::textToJsonUtf8(posterPath).c_str(), false);
+        if (!saved)
+        {
+            CSystem::deleteFile(CStringManager::Utf8ToUnicode(CookServerHelper::textToJsonUtf8(temporary)));
+            return errorResponse("Cannot save image cache", 503, "IMAGE_CACHE_UNAVAILABLE");
+        }
+        return HttpResponse::text("");
+    }
 	HttpResponse response = HttpResponse::text(output);
 	response.m_contentType = imageData.mimeType.empty() ? "image/jpeg" : imageData.mimeType;
 	response.setHeader("Cache-Control", video.m_status == "published" ? "public, max-age=86400" : "private, no-store");
 	response.setHeader("Content-Disposition", "inline; filename=\"" + video.m_id + ".jpg\"");
-	writeVideoPosterCache(video.m_id, output, response.m_contentType);
+	writeVideoPosterCache(posterKey, output, response.m_contentType);
 	LOGINFO("CookApiService video poster response videoId=%s bytes=%d width=%d height=%d costMs=%d",
 	        video.m_id.c_str(),
 	        static_cast<int32_t>(output.size()),
@@ -1296,6 +1276,12 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 	        imageData.height,
 	        CSystem::GetHighTickCountMilliRunTime(beginTime));
 	return response;
+    }, generatedResponse);
+    if (!obtained) return errorResponse("Image request unavailable", 503, "IMAGE_CACHE_UNAVAILABLE");
+    if (httpDelivery && generatedResponse.m_statusCode == 200)
+        return buildImageLeaseResponse(CookServerHelper::textToJsonUtf8(posterPath), posterVersion, video.m_id, "image/jpeg");
+    return generatedResponse;
+
 }
 
 bool CookApiService::parsePersonalizationConfig(const std::string& body,
@@ -1312,7 +1298,7 @@ bool CookApiService::parsePersonalizationConfig(const std::string& body,
 	config = PersonalizationConfig();
 	config.m_userId = userId;
 	config.m_recipeId = document.getStringOrDefault("recipeId", "");
-    RapidJson orderFields;
+    RapidJsonCpp orderFields;
     orderFields.parse(body);
     if (orderFields.hasMember("taskOrder"))
     {
@@ -1327,6 +1313,7 @@ bool CookApiService::parsePersonalizationConfig(const std::string& body,
 		return false;
 	}
 
+	if (!CookStepSettingsCodec::readOverrides(document.toString(), config, message)) return false;
 	std::vector<std::string> disabled = document.getStringArrayOrEmpty("disabledTaskIds");
 	for (size_t i = 0; i < disabled.size(); ++i)
 	{
@@ -1405,7 +1392,7 @@ bool CookApiService::parsePersonalizationConfig(const std::string& body,
 				message = "addedTask durationSeconds is invalid";
 				return false;
 			}
-			task.m_voiceText = task.m_title;
+			if (!CookStepSettingsCodec::read(addedTasks[i], task, message)) return false;
 			config.m_addedTasks.push_back(task);
 		}
 	}
@@ -1427,6 +1414,7 @@ RapidJsonValue CookApiService::personalizationTaskToJson(const CookTask& task) c
 	CookServerHelper::addString(object, "backgroundWaitMode", task.m_backgroundWaitMode);
 	CookServerHelper::addInt(object, "durationSeconds", task.m_durationSeconds);
 	CookServerHelper::addBool(object, "active", task.m_active);
+    CookStepSettingsCodec::write(object, task);
 	CookServerHelper::addString(object, "taskMode", task.m_active ? "foreground" : "background");
 	CookServerHelper::addBool(object, "manualSkippable", task.m_manualSkippable);
 	CookServerHelper::addBool(object, "canPause", task.m_canPause);
@@ -1465,6 +1453,7 @@ RapidJsonValue CookApiService::personalizationConfigToJson(const Personalization
 		overrides.pushValue(item);
 	}
 	object.addValue("durationOverrides", overrides);
+    object.addValue("stepSettingsOverrides", CookStepSettingsCodec::overridesToJson(config));
 
 	RapidJsonValue addedTasks;
 	addedTasks.setArray();
@@ -1578,7 +1567,7 @@ RapidJsonValue CookApiService::feedVideoToJson(const HttpRequest& request,
 	}
 	std::string description = video.m_caption.empty() && hasRecipe ? recipe.m_subtitle : video.m_caption;
     UserContactInfo profile;
-    const bool hasProfile = m_accountStore.getPublicProfile(account.m_userId, video.m_ownerUserId, profile, false);
+    const bool hasProfile = m_accountStore.call([&](AccountStore& store) { return store.getPublicProfile(account.m_userId, video.m_ownerUserId, profile, false); });
 	std::string author = hasProfile && !profile.m_nickname.empty() ? profile.m_nickname : (videoAuthor.empty() ? (video.m_ownerUserId.empty() ? "厨友" : video.m_ownerUserId) : videoAuthor);
 	std::string authorUserId = video.m_ownerUserId;
 	if (authorUserId.empty())
@@ -1601,6 +1590,7 @@ RapidJsonValue CookApiService::feedVideoToJson(const HttpRequest& request,
 	CookServerHelper::addString(item, "mediaType", video.m_mediaType);
 	CookServerHelper::addString(item, "videoUrl", buildVideoFileUrl(request, video.m_id) + "&v=" + videoContentVersion(video));
 	CookServerHelper::addString(item, "posterUrl", buildVideoPosterUrl(request, video.m_id));
+    CookServerHelper::addString(item, "thumbnailUrl", buildVideoPosterUrl(request, video.m_id) + "&size=thumb");
 	CookServerHelper::addString(item, "title", title);
 	CookServerHelper::addString(item, "description", description);
 	CookServerHelper::addString(item, "author", author);
@@ -1619,8 +1609,8 @@ RapidJsonValue CookApiService::feedVideoToJson(const HttpRequest& request,
 	CookServerHelper::addBool(item, "spoonVisible", hasRecipe);
 	CookServerHelper::addBool(item, "canPlayVideo", true);
 	CookServerHelper::addString(item, "sourceType", video.m_ownerUserId == "qmzdc" ? "resource" : "uploaded");
-	CookServerHelper::addInt(item, "likes", m_accountStore.countTargetLikes("video", video.m_id));
-	CookServerHelper::addInt(item, "comments", m_accountStore.countTargetComments("video", video.m_id));
+	CookServerHelper::addInt(item, "likes", m_accountStore.call([&](AccountStore& store) { return store.countTargetLikes("video", video.m_id); }));
+	CookServerHelper::addInt(item, "comments", m_accountStore.call([&](AccountStore& store) { return store.countTargetComments("video", video.m_id); }));
 	CookServerHelper::addInt(item, "rankIndex", index);
 
 	RapidJsonValue recipeIds;
@@ -1634,7 +1624,7 @@ RapidJsonValue CookApiService::feedVideoToJson(const HttpRequest& request,
 	return item;
 }
 
-HttpResponse CookApiService::handle(const HttpRequest& request)
+HttpResponse CookApiService::handleCore(const HttpRequest& request)
 {
 	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
 	std::string clientRunId = headerValue(request, "X-Cook-Run-Id");
@@ -1675,6 +1665,10 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 	{
 		response = buildVideoFileResponse(request);
 	}
+    else if (request.m_method == "GET" && (request.m_uri == "/api/videos/playback" || request.m_uri == "/api/videos/processing"))
+    {
+        response = buildVideoPlaybackResponse(request);
+    }
 	else if (request.m_method == "GET" && request.m_uri == "/api/videos/segment")
 	{
 		response = buildVideoSegmentResponse(request);
@@ -1701,6 +1695,11 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		{
 			response = authFailedResponse;
 		}
+        else if (request.m_method == "GET" && request.m_uri == "/api/diagnostics/network")
+        {
+            response = CookServerHelper::jsonResponse(CookVoiceProcessManager::instance().request(
+                "/api/diagnostics/network", "{}", m_requestCancelled));
+        }
         else if (request.m_method == "POST" && request.m_uri == "/api/users/avatar/upload")
         {
             response = uploadAvatarResponse(request, userId);
@@ -1717,13 +1716,14 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		}
 		else if (request.m_method == "POST" && request.m_uri == "/api/auth/logout")
 		{
-			m_accountStore.logout(bearerToken(request));
+			m_accountStore.call([&](AccountStore& store) { return store.logout(bearerToken(request)); });
 			response = CookServerHelper::jsonResponse("{\"ok\":true,\"message\":\"已退出登录\"}");
 		}
 		else if (request.m_method == "GET" && request.m_uri == "/api/recipes")
 		{
             const std::string scope = CookHelper::queryValue(request, "scope");
-			response = CookServerHelper::jsonResponse(buildRecipesJson(userId, scope == "catalog" || scope == "public_catalog", scope != "public_catalog"));
+			response = CookServerHelper::jsonResponse(buildRecipesJson(userId, scope == "catalog" || scope == "public_catalog", scope != "public_catalog",
+                CookHelper::queryValue(request, "groups") != "0"));
 		}
 		else if (request.m_method == "GET" && request.m_uri == "/api/recipes/detail")
 		{
@@ -1750,7 +1750,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			bool ok = false;
 			bool alreadyCheckedIn = false;
 			std::string message;
-			UserAccount newAccount = m_accountStore.checkin(userId, &ok, &alreadyCheckedIn, &message);
+			UserAccount newAccount = m_accountStore.call([&](AccountStore& store) { return store.checkin(userId, &ok, &alreadyCheckedIn, &message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -1764,7 +1764,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			std::string adToken;
 			int32_t rewardCoins = 0;
 			int32_t requiredSeconds = 0;
-			UserAccount newAccount = m_accountStore.startAdReward(userId, adToken, rewardCoins, requiredSeconds);
+			UserAccount newAccount = m_accountStore.call([&](AccountStore& store) { return store.startAdReward(userId, adToken, rewardCoins, requiredSeconds); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", true);
@@ -1779,11 +1779,11 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			bool ok = false;
 			bool alreadyRewarded = false;
 			std::string message;
-			UserAccount newAccount = m_accountStore.finishAdReward(userId,
+			UserAccount newAccount = m_accountStore.call([&](AccountStore& store) { return store.finishAdReward(userId,
 				jsonFieldString(request.m_body, "adToken"),
 				&ok,
 				&alreadyRewarded,
-				&message);
+				&message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -1816,19 +1816,19 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		else if (request.m_method == "POST" && request.m_uri == "/api/likes/toggle")
 		{
 			bool liked = false;
-			bool ok = m_accountStore.toggleLike(userId, jsonFieldString(request.m_body, "targetType"), jsonFieldString(request.m_body, "targetId"), liked);
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.toggleLike(userId, jsonFieldString(request.m_body, "targetType"), jsonFieldString(request.m_body, "targetId"), liked); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
 			CookServerHelper::addBool(document, "liked", liked);
-            CookServerHelper::addInt(document, "likes", m_accountStore.countTargetLikes(jsonFieldString(request.m_body, "targetType"), jsonFieldString(request.m_body, "targetId")));
+            CookServerHelper::addInt(document, "likes", m_accountStore.call([&](AccountStore& store) { return store.countTargetLikes(jsonFieldString(request.m_body, "targetType"), jsonFieldString(request.m_body, "targetId")); }));
 			response = CookServerHelper::jsonResponse(document.toString());
 		}
 		else if (request.m_method == "POST" && request.m_uri == "/api/follows/toggle")
 		{
 			bool following = false;
 			std::string message;
-			bool ok = m_accountStore.toggleFollow(userId, jsonFieldString(request.m_body, "targetUserId"), following, message);
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.toggleFollow(userId, jsonFieldString(request.m_body, "targetUserId"), following, message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -1836,13 +1836,13 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			CookServerHelper::addString(document, "message", message);
 			if (ok)
 			{
-				document.addValue("account", CookServerHelper::accountToJson(m_accountStore.getAccount(userId)));
+				document.addValue("account", CookServerHelper::accountToJson(m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); })));
 			}
 			response = CookServerHelper::jsonResponse(document.toString());
 		}
 		else if (request.m_method == "GET" && request.m_uri == "/api/comments/list")
 		{
-			std::vector<CommentInfo> comments = m_accountStore.listComments(CookHelper::queryValue(request, "targetType"), CookHelper::queryValue(request, "targetId"));
+			std::vector<CommentInfo> comments = m_accountStore.call([&](AccountStore& store) { return store.listComments(CookHelper::queryValue(request, "targetType"), CookHelper::queryValue(request, "targetId")); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", true);
@@ -1860,13 +1860,13 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		{
 			CommentInfo comment;
 			std::string message;
-			bool ok = m_accountStore.createComment(userId,
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.createComment(userId,
 				jsonFieldString(request.m_body, "targetType"),
 				jsonFieldString(request.m_body, "targetId"),
 				jsonFieldString(request.m_body, "content"),
 				jsonFieldInt(request.m_body, "score", 0),
 				comment,
-				message);
+				message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -1879,10 +1879,10 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		}
 		else if (request.m_method == "GET" && request.m_uri == "/api/messages/list")
 		{
-			std::vector<MessageInfo> messages = m_accountStore.listMessages(userId);
+			std::vector<MessageInfo> messages = m_accountStore.call([&](AccountStore& store) { return store.listMessages(userId); });
 			std::vector<UserContactInfo> followingUsers;
 			std::vector<UserContactInfo> friendUsers;
-			m_accountStore.listSocialUsers(userId, followingUsers, friendUsers);
+			m_accountStore.call([&](AccountStore& store) { return store.listSocialUsers(userId, followingUsers, friendUsers); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", true);
@@ -1893,7 +1893,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			{
 				RapidJsonValue item = messageToJson(messages[i]);
                 UserContactInfo sender;
-                const bool found = m_accountStore.getPublicProfile(userId, messages[i].m_fromUserId, sender, false);
+                const bool found = m_accountStore.call([&](AccountStore& store) { return store.getPublicProfile(userId, messages[i].m_fromUserId, sender, false); });
                 item.addBool("friend", found && sender.m_friend);
                 item.addBool("muted", messages[i].m_type == "chat" && (!found || !sender.m_friend));
                 if (found) item.addValue("sender", publicProfileToJson(sender));
@@ -1902,18 +1902,18 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			document.addValue("messages", list);
 			document.addValue("followingUsers", userContactListToJson(followingUsers));
 			document.addValue("friendUsers", userContactListToJson(friendUsers));
-			document.addValue("account", CookServerHelper::accountToJson(m_accountStore.getAccount(userId)));
+			document.addValue("account", CookServerHelper::accountToJson(m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); })));
 			response = CookServerHelper::jsonResponse(document.toString());
 		}
 		else if (request.m_method == "POST" && request.m_uri == "/api/messages/send")
 		{
 			MessageInfo sentMessage;
 			std::string message;
-			bool ok = m_accountStore.sendUserMessage(userId,
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.sendUserMessage(userId,
 				jsonFieldString(request.m_body, "targetUserId"),
 				jsonFieldString(request.m_body, "text"),
 				sentMessage,
-				message);
+				message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -1985,7 +1985,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			VideoInfo video;
 			if (ok)
 			{
-				ok = m_accountStore.uploadVideo(userId, mediaType, relativeFilePath, fileSizeBytes, video, message);
+				ok = m_accountStore.call([&](AccountStore& store) { return store.uploadVideo(userId, mediaType, relativeFilePath, fileSizeBytes, video, message); });
 				if (!ok) CookVideoUploadService::removeFile(relativeFilePath);
 			}
 			RapidJsonDocument document;
@@ -2010,7 +2010,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
             response = CookServerHelper::jsonResponse(buildReviewJson(request, userId));
         }
         else if ((request.m_method == "GET" && request.m_uri == "/api/recipes/creation/detail") ||
-            (request.m_method == "POST" && request.m_uri == "/api/recipes/creation/save"))
+            (request.m_method == "POST" && (request.m_uri == "/api/recipes/creation/save" || request.m_uri == "/api/recipes/creation/submit")))
         {
             response = CookServerHelper::jsonResponse(buildCreationJson(request, userId));
         }
@@ -2018,12 +2018,12 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		{
 			VideoInfo video;
 			std::string message;
-			bool ok = m_accountStore.publishVideo(userId,
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.publishVideo(userId,
 				jsonFieldString(request.m_body, "videoId"),
 				jsonFieldString(request.m_body, "caption"),
 				parseRecipeIds(request.m_body),
 				video,
-				message, jsonFieldString(request.m_body, "coverImageId"));
+				message, jsonFieldString(request.m_body, "coverImageId")); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2051,14 +2051,14 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			bool parseOk = CookRecipeConfig::loadRecipeFromJson(recipeJson, sourceRecipe, &parseMessage);
 			Recipe savedRecipe;
 			std::string message;
-			bool ok = parseOk && m_accountStore.saveCustomRecipe(userId, sourceRecipe, request.m_uri == "/api/recipes/custom/publish", savedRecipe, message);
+			bool ok = parseOk && m_accountStore.call([&](AccountStore& store) { return store.saveCustomRecipe(userId, sourceRecipe, request.m_uri == "/api/recipes/custom/publish", savedRecipe, message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
 			CookServerHelper::addString(document, "message", ok ? message : (parseOk ? message : parseMessage));
 			if (ok)
 			{
-				UserAccount newAccount = m_accountStore.getAccount(userId);
+				UserAccount newAccount = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
 				document.addValue("recipe", CookServerHelper::recipeToJson(savedRecipe, &newAccount));
 				document.addValue("account", CookServerHelper::accountToJson(newAccount));
 			}
@@ -2069,7 +2069,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			PersonalizationConfig config;
 			std::string message;
 			bool ok = parsePersonalizationConfig(request.m_body, userId, config, message) &&
-				m_accountStore.savePersonalization(userId, config, message);
+				m_accountStore.call([&](AccountStore& store) { return store.savePersonalization(userId, config, message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2116,7 +2116,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 			int32_t updatedRecipeCount = 0;
 			int32_t updatedTaskCount = 0;
 			bool ok = parseOk &&
-				m_accountStore.syncPersonalizationDurations(userId, recipeDurationOverrides, updatedRecipeCount, updatedTaskCount, message);
+				m_accountStore.call([&](AccountStore& store) { return store.syncPersonalizationDurations(userId, recipeDurationOverrides, updatedRecipeCount, updatedTaskCount, message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2128,7 +2128,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		else if (request.m_method == "POST" && request.m_uri == "/api/recipes/personalization/reset")
 		{
 			std::string message;
-			bool ok = m_accountStore.resetPersonalization(userId, jsonFieldString(request.m_body, "recipeId"), message);
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.resetPersonalization(userId, jsonFieldString(request.m_body, "recipeId"), message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2139,7 +2139,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		{
 			std::string shareId;
 			std::string message;
-			bool ok = m_accountStore.sharePersonalization(userId, jsonFieldString(request.m_body, "recipeId"), shareId, message);
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.sharePersonalization(userId, jsonFieldString(request.m_body, "recipeId"), shareId, message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2151,7 +2151,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		{
 			PersonalizationConfig config;
 			std::string message;
-			bool ok = m_accountStore.applySharedPersonalization(userId, jsonFieldString(request.m_body, "shareId"), config, message);
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.applySharedPersonalization(userId, jsonFieldString(request.m_body, "shareId"), config, message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2161,12 +2161,16 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		}
 		else if (request.m_method == "POST" && request.m_uri == "/api/plan/preview")
 		{
-			response = CookServerHelper::jsonResponse(buildPlanJson(parseRecipeIds(request.m_body), userId, false, "", jsonFieldBool(request.m_body, "summaryOnly", false), jsonFieldBool(request.m_body, "includeTimeBlocks", false), false));
+			response = CookServerHelper::jsonResponse(buildPlanJson(parseRecipeIds(request.m_body), userId, false, "", jsonFieldBool(request.m_body, "summaryOnly", false), jsonFieldBool(request.m_body, "includeTimeBlocks", false), false, CookStepSettingsCodec::planStoveCount(request.m_body)));
 		}
 		else if (request.m_method == "POST" && request.m_uri == "/api/plan/start")
 		{
-			response = CookServerHelper::jsonResponse(buildPlanJson(parseRecipeIds(request.m_body), userId, true, jsonFieldString(request.m_body, "planId"), false, false, jsonFieldBool(request.m_body, "lite", false)));
+			response = CookServerHelper::jsonResponse(buildPlanJson(parseRecipeIds(request.m_body), userId, true, jsonFieldString(request.m_body, "planId"), false, false, jsonFieldBool(request.m_body, "lite", false), CookStepSettingsCodec::planStoveCount(request.m_body)));
 		}
+        else if (request.m_method == "POST" && request.m_uri == "/api/voice/capabilities")
+        {
+            response = CookServerHelper::jsonResponse(buildVoiceTtsJson(request));
+        }
 		else if (request.m_method == "POST" && request.m_uri == "/api/voice/prepare")
 		{
 			response = CookServerHelper::jsonResponse(buildVoicePrepareJson(request));
@@ -2182,11 +2186,11 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		else if (request.m_method == "POST" && request.m_uri == "/api/cook/result/publish")
 		{
 			std::string message;
-			bool ok = m_accountStore.recordCookResult(userId,
+			bool ok = m_accountStore.call([&](AccountStore& store) { return store.recordCookResult(userId,
 				jsonFieldString(request.m_body, "planId"),
 				parseRecipeIds(request.m_body),
 				jsonFieldString(request.m_body, "imagePath"),
-				message);
+				message); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", ok);
@@ -2195,7 +2199,7 @@ HttpResponse CookApiService::handle(const HttpRequest& request)
 		}
 		else if (request.m_method == "GET" && request.m_uri == "/api/cook/history")
 		{
-			std::vector<MessageInfo> messages = m_accountStore.listMessages(userId);
+			std::vector<MessageInfo> messages = m_accountStore.call([&](AccountStore& store) { return store.listMessages(userId); });
 			RapidJsonDocument document;
 			document.setObject();
 			document.addBool("ok", true);

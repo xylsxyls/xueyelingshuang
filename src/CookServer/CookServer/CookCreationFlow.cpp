@@ -1,4 +1,6 @@
-﻿#include "CookCreationFlow.h"
+﻿#include "CookServerHelper.h"
+#include "CookStepSettingsCodec.h"
+#include "CookCreationFlow.h"
 #include "CookRecipeConfig.h"
 #include "CookRecipePresentation.h"
 #include "Config.h"
@@ -132,7 +134,7 @@ bool CookCreationFlow::buildSteps(const Recipe& base, const std::vector<CookTask
             task.m_canLeaveKitchen = value.m_canLeaveKitchen;
         }
         task.m_title = value.m_title;
-        task.m_voiceText = value.m_title;
+        task.m_voiceText = CookServerHelper::joinJsonUtf8Text(value.m_title, value.m_detail.empty() ? "" : "。", value.m_detail);
         task.m_detail = value.m_detail;
         task.m_durationSeconds = value.m_durationSeconds;
         if (replaceStructure)
@@ -140,6 +142,9 @@ bool CookCreationFlow::buildSteps(const Recipe& base, const std::vector<CookTask
             applyMode(task, value.m_active, created);
             structureChanged = structureChanged || i >= base.m_tasks.size() || base.m_tasks[i].m_id != task.m_id;
         }
+        if (value.m_stepSettingsSpecified) static_cast<CookStepSettings&>(task) = value;
+        else if (!task.m_active && task.m_preparationSeconds < 5) task.m_preparationSeconds = 5;
+        if (!CookStepSettingsCodec::normalize(task, message)) return false;
         result.m_tasks.push_back(task);
         position[task.m_id] = i;
     }

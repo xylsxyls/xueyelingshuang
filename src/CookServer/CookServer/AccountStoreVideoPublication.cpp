@@ -7,7 +7,6 @@
 bool AccountStore::publishVideo(const std::string &userId, const std::string &videoId, const std::string &caption,
     const std::vector<std::string> &recipeIds, VideoInfo &video, std::string &message, const std::string &coverImageId)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount &account = ensureNoLock(userId);
     const std::string id = CookHelper::normalizeVideoId(videoId);
     const std::map<std::string, VideoInfo>::iterator found = m_videos.find(id);

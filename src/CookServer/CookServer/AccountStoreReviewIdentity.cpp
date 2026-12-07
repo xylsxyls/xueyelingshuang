@@ -1,6 +1,6 @@
 ﻿#include "AccountStore.h"
 #include "CookServerHelper.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 bool AccountStore::migrateReviewIdentityNoLock(bool &changed, std::string &message)
 {

@@ -4,7 +4,6 @@
 
 bool AccountStore::getCreationRecipe(const std::string& userId, const std::string& recipeId, Recipe& recipe, std::string& message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     const Recipe* base = findCreationRecipeNoLock(userId, recipeId);
     if (base == nullptr || base->m_authorUserId != userId)
@@ -24,7 +23,6 @@ bool AccountStore::saveCreationSteps(const std::string& userId, const std::strin
     Recipe& recipe, std::string& message, const std::vector<std::string>& mediaIds, bool mediaSpecified,
     const std::string& coverImageId, bool coverSpecified)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     const Recipe* base = findCreationRecipeNoLock(userId, recipeId);
     if (base == nullptr || base->m_authorUserId != userId)
@@ -72,14 +70,30 @@ bool AccountStore::saveCreationSteps(const std::string& userId, const std::strin
     {
         edited.m_coverImageId = coverImageId;
     }
-    if (edited.m_creationId.empty())
-    {
-        edited.m_creationId = "creation_" + CSystem::uuid(0);
-    }
-    if (!submitCreationNoLock(userId, edited, "", true, message))
+    if (!submitCreationNoLock(userId, edited, "", false, message))
     {
         return false;
     }
     recipe = edited;
     return true;
+}
+
+bool AccountStore::submitSavedCreation(const std::string &userId, const std::string &recipeId,
+    const std::string &revision, Recipe &recipe, std::string &message)
+{
+    loadIfNeededNoLock();
+    const Recipe *saved = findCreationRecipeNoLock(userId, recipeId);
+    if (saved == nullptr || revision.empty() || saved->m_currentRevisionId != revision)
+    {
+        message = "草稿已经变化，请刷新创作列表后重新提交";
+        return false;
+    }
+    recipe = *saved;
+    decorateCreationNoLock(userId, recipe);
+    if (!recipe.m_canSubmit)
+    {
+        message = "内容没有变化，无需重复提交";
+        return true;
+    }
+    return submitCreationNoLock(userId, recipe, "", true, message);
 }

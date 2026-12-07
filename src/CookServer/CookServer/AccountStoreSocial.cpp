@@ -5,7 +5,6 @@
 
 bool AccountStore::getPublicProfile(const std::string& viewerId, const std::string& targetId, UserContactInfo& info, bool includeStatistics)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& viewer = ensureNoLock(viewerId);
     std::map<std::string, UserAccount>::const_iterator target = m_accounts.find(targetId);
     if (target == m_accounts.end()) return false;
@@ -29,7 +28,6 @@ bool AccountStore::getPublicProfile(const std::string& viewerId, const std::stri
 
 std::vector<UserContactInfo> AccountStore::listFollowers(const std::string& userId)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& viewer = ensureNoLock(userId);
     std::vector<UserContactInfo> result;
     for (std::map<std::string, UserAccount>::const_iterator it = m_accounts.begin(); it != m_accounts.end(); ++it)
@@ -45,7 +43,6 @@ std::vector<UserContactInfo> AccountStore::listFollowers(const std::string& user
 
 std::vector<MessageInfo> AccountStore::listConversation(const std::string& userId, const std::string& peerId)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& viewer = ensureNoLock(userId);
     std::vector<MessageInfo> result;
     for (size_t i = 0; i < m_messages.size(); ++i)
@@ -59,7 +56,6 @@ std::vector<MessageInfo> AccountStore::listConversation(const std::string& userI
 
 void AccountStore::readConversation(const std::string& userId, const std::string& peerId)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& viewer = ensureNoLock(userId);
     bool changed = false;
     for (size_t i = 0; i < m_messages.size(); ++i)
@@ -86,7 +82,6 @@ bool AccountStore::updateIntroduction(const std::string& userId, const std::stri
         if ((ch & 0xC0) != 0x80) ++count;
     }
     if (count > 20) { message = "Introduction cannot exceed 20 characters"; return false; }
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& account = ensureNoLock(userId);
     if (account.m_introduction != introduction) { account.m_introduction = introduction; saveNoLock(); }
     message = "ok";

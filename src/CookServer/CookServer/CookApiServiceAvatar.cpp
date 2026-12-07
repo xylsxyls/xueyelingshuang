@@ -1,12 +1,20 @@
 ﻿#include "CookApiService.h"
+#include "CookRecipePresentation.h"
+#include "CookVoiceService.h"
 #include "CookAvatarHelper.h"
 #include "CookHelper.h"
 #include "CookServerHelper.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 bool CookApiService::initialize(std::string& message)
 {
-    return m_accountStore.initialize(message);
+    CookRecipePresentation::imageRuntimeReady();
+    if (!m_state->m_posterOwner.start() || !CookVoiceService::instance().start() || !m_videoUploadService.startWorker() || !m_accountStore.start())
+    {
+        message = "Cook account worker could not start";
+        return false;
+    }
+    return m_accountStore.call([&](AccountStore& store) { return store.initialize(message); });
 }
 
 HttpResponse CookApiService::buildAvatarResponse(const HttpRequest& request)
@@ -15,11 +23,17 @@ HttpResponse CookApiService::buildAvatarResponse(const HttpRequest& request)
     const std::string requestedKey = CookHelper::queryValue(request, "key");
     std::string currentKey;
     HttpResponse response;
+    const bool httpDelivery = CookHelper::queryValue(request, "delivery") == "http";
     if (userId.empty() || !CookAvatarHelper::isKey(requestedKey) ||
-        !m_accountStore.getAvatarKey(userId, currentKey) || currentKey != requestedKey ||
-        !CookAvatarHelper::read(currentKey, response.m_body, response.m_contentType))
+        !m_accountStore.call([&](AccountStore& store) { return store.getAvatarKey(userId, currentKey); }) || currentKey != requestedKey ||
+        !((m_gatewayFileOnly || httpDelivery) ? CookAvatarHelper::filePath(currentKey, m_gatewayFileSource, response.m_contentType) :
+          CookAvatarHelper::read(currentKey, response.m_body, response.m_contentType)))
     {
         return errorResponse("Avatar is unavailable", 404, "AVATAR_NOT_FOUND");
+    }
+    if (httpDelivery)
+    {
+        return buildImageLeaseResponse(CookServerHelper::textToJsonUtf8(m_gatewayFileSource), requestedKey, "avatar:" + userId, response.m_contentType);
     }
     response.m_statusCode = 200;
     response.m_headers["Cache-Control"] = "public, max-age=3600, immutable";
@@ -42,7 +56,7 @@ HttpResponse CookApiService::uploadAvatarResponse(const HttpRequest& request, co
     }
     if (ok)
     {
-        ok = m_accountStore.updateAvatar(userId, key, oldKey, message);
+        ok = m_accountStore.call([&](AccountStore& store) { return store.updateAvatar(userId, key, oldKey, message); });
         if (!ok)
         {
             CookAvatarHelper::remove(key);
@@ -55,7 +69,7 @@ HttpResponse CookApiService::uploadAvatarResponse(const HttpRequest& request, co
     if (ok)
     {
         UserContactInfo profile;
-        if (m_accountStore.getPublicProfile(userId, userId, profile))
+        if (m_accountStore.call([&](AccountStore& store) { return store.getPublicProfile(userId, userId, profile); }))
         {
             result.addValue("profile", publicProfileToJson(profile));
         }

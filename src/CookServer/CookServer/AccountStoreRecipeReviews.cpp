@@ -3,14 +3,13 @@
 #include "CookRecipeDelta.h"
 #include "CookServerHelper.h"
 #include "Config.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 #include <limits.h>
 
 bool AccountStore::listRecipeReviews(const std::string &userId, const std::string &state, const std::string &cursor,
     int32_t count, RapidJsonDocument &result, std::string &message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     if (!reviewerNoLock(userId) || (state != "pending" && state != "processed"))
     {
@@ -93,7 +92,6 @@ bool AccountStore::listRecipeReviews(const std::string &userId, const std::strin
 bool AccountStore::getRecipeReview(const std::string &userId, const std::string &recipeId, const std::string &reviewId,
     RapidJsonDocument &result, std::string &message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     std::string selected = reviewId;
     if (selected.empty())
@@ -179,7 +177,6 @@ bool AccountStore::getRecipeReview(const std::string &userId, const std::string 
 bool AccountStore::decideRecipeReview(const std::string &userId, const std::string &reviewId,
     const std::string &decision, const std::string &reason, RapidJsonDocument &result, std::string &message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     result.setObject();
     if (!reviewerNoLock(userId))

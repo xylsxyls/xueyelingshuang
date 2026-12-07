@@ -1,12 +1,11 @@
 ﻿#include "AccountStore.h"
 #include "Config.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 
 bool AccountStore::listRecipeReviewHistory(const std::string &userId, const std::string &recipeId,
     const std::string &cursor, int32_t count, RapidJsonDocument &result, std::string &message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     const std::map<std::string, std::vector<std::string>>::const_iterator row = m_recipeReviewOrder.find(recipeId);
     if (row == m_recipeReviewOrder.end() || row->second.empty() || count < 1)

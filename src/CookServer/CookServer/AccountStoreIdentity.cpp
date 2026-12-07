@@ -3,6 +3,88 @@
 #include "CookCatalog.h"
 #include "CookServerHelper.h"
 #include "LogManager/LogManagerAPI.h"
+#include "CookHelper.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
+
+bool AccountStore::attachVerifiedIdentity(const std::string& userId, const std::string& login, const std::string& nickname,
+                                        UserAccount& account, std::string& message)
+{
+    loadIfNeededNoLock();
+    account = UserAccount();
+    if (m_loadFailed || userId.empty() || userId.size() > 34 || login.empty() || login.size() > 64 || nickname.size() > 128)
+    {
+        message = "统一身份或业务资料无效";
+        return false;
+    }
+    const std::string normalizedLogin = CookHelper::lowerAscii(login);
+    const auto indexed = m_accountIndex.find(normalizedLogin);
+    const auto existing = m_accounts.find(userId);
+    if ((indexed != m_accountIndex.end() && indexed->second != userId) ||
+        (existing != m_accounts.end() && CookHelper::lowerAscii(existing->second.m_account) != normalizedLogin))
+    {
+        message = "旧账号尚未完成统一身份迁移，拒绝关联其他用户资产";
+        return false;
+    }
+    if (existing != m_accounts.end())
+    {
+        account = existing->second;
+        return true;
+    }
+    UserAccount created;
+    created.m_userId = userId;
+    created.m_account = normalizedLogin;
+    created.m_role = "user";
+    created.m_nickname = nickname.empty() ? login : nickname;
+    created.m_coins = g_config.m_accountDefaultCoins;
+    created.m_yuanbao = g_config.m_accountDefaultYuanbao;
+    created.m_createdAtSeconds = nowSecondsNoLock();
+    created.m_lastLoginAtSeconds = created.m_createdAtSeconds;
+    refreshOwnedRecipesNoLock(created);
+    refreshMenuNoLock(created);
+    m_accounts[userId] = created;
+    m_accountIndex[normalizedLogin] = userId;
+    if (!saveNoLock(true))
+    {
+        m_accounts.erase(userId);
+        m_accountIndex.erase(normalizedLogin);
+        message = "业务资料保存失败，请重试";
+        return false;
+    }
+    account = created;
+    message.clear();
+    return true;
+}
+
+bool AccountStore::exportLegacyCredentials(std::string& json, std::string& message)
+{
+    loadIfNeededNoLock();
+    if (m_loadFailed)
+    {
+        message = "旧账号加载失败";
+        return false;
+    }
+    RapidJsonDocument document;
+    document.setObject();
+    document.addInt("version", 1);
+    RapidJsonValue accounts;
+    accounts.setArray();
+    for (const auto& item : m_accounts)
+    {
+        if (item.second.m_passwordHash.empty()) continue;
+        RapidJsonValue value;
+        value.setObject();
+        value.addString("userId", item.first);
+        value.addString("login", item.second.m_account);
+        value.addString("salt", item.second.m_passwordSalt);
+        value.addString("hash", item.second.m_passwordHash);
+        value.addInt("createdUtc", item.second.m_createdAtSeconds);
+        accounts.pushValue(value);
+    }
+    document.addValue("accounts", accounts);
+    json = document.toString();
+    message.clear();
+    return json.size() <= 4194304;
+}
 
 bool AccountStore::migrateSystemIdNoLock(bool& changed, std::string& message)
 {
@@ -150,7 +232,6 @@ bool AccountStore::migrateSystemIdNoLock(bool& changed, std::string& message)
 
 bool AccountStore::initialize(std::string& message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     if (m_loadFailed)
     {

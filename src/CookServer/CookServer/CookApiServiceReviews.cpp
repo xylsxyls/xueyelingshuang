@@ -2,7 +2,7 @@
 #include "CookHelper.h"
 #include "CookServerHelper.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <limits.h>
 
 std::string CookApiService::buildReviewJson(const HttpRequest &request, const std::string &userId)
@@ -21,18 +21,18 @@ std::string CookApiService::buildReviewJson(const HttpRequest &request, const st
     }
     if (request.m_method == "GET" && request.m_uri == "/api/recipes/reviews/list")
     {
-        ok = m_accountStore.listRecipeReviews(userId, CookHelper::queryValue(request, "state"),
-            CookHelper::queryValue(request, "cursor"), static_cast<int32_t>(countValue), result, message);
+        ok = m_accountStore.call([&](AccountStore& store) { return store.listRecipeReviews(userId, CookHelper::queryValue(request, "state"),
+            CookHelper::queryValue(request, "cursor"), static_cast<int32_t>(countValue), result, message); });
     }
     else if (request.m_method == "GET" && request.m_uri == "/api/recipes/reviews/history")
     {
-        ok = m_accountStore.listRecipeReviewHistory(userId, CookHelper::queryValue(request, "recipeId"),
-            CookHelper::queryValue(request, "cursor"), static_cast<int32_t>(countValue), result, message);
+        ok = m_accountStore.call([&](AccountStore& store) { return store.listRecipeReviewHistory(userId, CookHelper::queryValue(request, "recipeId"),
+            CookHelper::queryValue(request, "cursor"), static_cast<int32_t>(countValue), result, message); });
     }
     else if (request.m_method == "GET")
     {
-        ok = m_accountStore.getRecipeReview(userId, CookHelper::queryValue(request, "recipeId"),
-            CookHelper::queryValue(request, "reviewId"), result, message);
+        ok = m_accountStore.call([&](AccountStore& store) { return store.getRecipeReview(userId, CookHelper::queryValue(request, "recipeId"),
+            CookHelper::queryValue(request, "reviewId"), result, message); });
     }
     else
     {
@@ -42,12 +42,12 @@ std::string CookApiService::buildReviewJson(const HttpRequest &request, const st
             body.getStringOrDefault("decision", missing) != missing)
         {
             const std::string reason = body.getStringOrDefault("reason", "");
-            RapidJson members;
+            RapidJsonCpp members;
             const bool hasReason = members.parse(request.m_body) && members.hasMember("reason");
             if (!hasReason || body.getStringOrDefault("reason", missing) != missing)
             {
-                ok = m_accountStore.decideRecipeReview(userId, body.getStringOrDefault("reviewId", ""),
-                    body.getStringOrDefault("decision", ""), reason, result, message);
+                ok = m_accountStore.call([&](AccountStore& store) { return store.decideRecipeReview(userId, body.getStringOrDefault("reviewId", ""),
+                    body.getStringOrDefault("decision", ""), reason, result, message); });
             }
             else
             {
@@ -66,7 +66,7 @@ std::string CookApiService::buildReviewJson(const HttpRequest &request, const st
 
 std::string CookApiService::mediaViewer(const HttpRequest &request)
 {
-    if (headerValue(request, "Authorization").empty())
+    if (!m_gatewayActive && headerValue(request, "Authorization").empty())
     {
         return "";
     }

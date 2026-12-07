@@ -61,7 +61,6 @@ void AccountStore::refreshMenuNoLock(UserAccount& account) const
 UserAccount AccountStore::joinRecipe(const std::string& userId, const std::string& recipeId,
     const std::string& idempotencyKey, bool* ok, bool* alreadyOwned, std::string* message, Recipe* recipe)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& account = ensureNoLock(userId);
     const Recipe* base = findBaseRecipeNoLock(normalizeRecipeIdNoLock(recipeId));
     if (ok) *ok = false;
@@ -93,7 +92,6 @@ UserAccount AccountStore::joinRecipe(const std::string& userId, const std::strin
 
 bool AccountStore::removeMenuRecipe(const std::string& userId, const std::string& recipeId, std::string& message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& account = ensureNoLock(userId);
     const std::string id = normalizeRecipeIdNoLock(recipeId);
     if (account.m_purchasedRecipeIds.count(id) != 0)
@@ -115,7 +113,6 @@ bool AccountStore::removeMenuRecipe(const std::string& userId, const std::string
 
 void AccountStore::touchMenuRecipe(const std::string& userId, const std::string& recipeId)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount& account = ensureNoLock(userId);
     std::vector<std::string>::iterator it = std::find(account.m_menuRecipeOrder.begin(), account.m_menuRecipeOrder.end(), recipeId);
     if (it == account.m_menuRecipeOrder.end() || it == account.m_menuRecipeOrder.begin()) return;

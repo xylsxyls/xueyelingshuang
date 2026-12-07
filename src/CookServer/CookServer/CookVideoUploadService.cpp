@@ -105,7 +105,20 @@ void CookVideoUploadService::pruneExpiredNoLock(int64_t now)
 {
 	for (std::map<std::string, Session>::iterator it = m_sessions.begin(); it != m_sessions.end();)
 	{
-		if (now - it->second.m_createdAtSeconds > kSessionLifetimeSeconds)
+        Session& session = it->second;
+        if (session.m_transfer)
+        {
+            const int state = session.m_transfer->state.load();
+            if (state == Succeeded || state == Failed)
+            {
+                session.m_gatewayWriting = false;
+                session.m_cancelRequested = state == Failed;
+                if (state == Succeeded) session.m_receivedBytes = session.m_expectedBytes;
+                m_transfers.erase(it->first);
+                session.m_transfer.reset();
+            }
+        }
+		if (!it->second.m_gatewayWriting && (it->second.m_cancelRequested || now - it->second.m_createdAtSeconds > kSessionLifetimeSeconds))
 		{
 			std::remove(it->second.m_tempPath.c_str());
 			m_sessions.erase(it++);
@@ -125,6 +138,7 @@ bool CookVideoUploadService::start(const std::string& userId,
                                    VideoUploadInfo& upload,
                                    std::string& message)
 {
+    if (!m_owner.current()) return m_owner.run([&] { return start(userId, mediaType, fileName, expectedBytes, maxBytes, upload, message); });
 	if (userId.empty() || (mediaType != "video" && mediaType != "image" && mediaType != "photo") || expectedBytes <= 0 || maxBytes <= 0 ||
 	    expectedBytes > maxBytes || expectedBytes > INT32_MAX)
 	{
@@ -139,7 +153,6 @@ bool CookVideoUploadService::start(const std::string& userId,
 		return false;
 	}
 
-	std::lock_guard<std::mutex> lock(m_mutex);
 	pruneExpiredNoLock(nowSeconds());
 	if (m_sessions.size() >= kMaxUploadSessions)
 	{
@@ -210,7 +223,7 @@ bool CookVideoUploadService::append(const std::string& userId,
                                     int64_t& receivedBytes,
                                     std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_owner.current()) return m_owner.run([&] { return append(userId, uploadId, offset, chunk, receivedBytes, message); });
 	pruneExpiredNoLock(nowSeconds());
 	std::map<std::string, Session>::iterator it = m_sessions.find(uploadId);
 	if (it == m_sessions.end() || it->second.m_userId != userId)
@@ -223,6 +236,11 @@ bool CookVideoUploadService::append(const std::string& userId,
 	    offset > session.m_expectedBytes || static_cast<int64_t>(chunk.size()) > session.m_expectedBytes - offset)
 	{
 		message = "视频分块范围无效";
+		return false;
+	}
+	if (session.m_gatewayWriting || session.m_cancelRequested)
+	{
+		message = "上传任务正在文件流中使用或已取消";
 		return false;
 	}
 	if (offset < session.m_receivedBytes && offset + static_cast<int64_t>(chunk.size()) <= session.m_receivedBytes)
@@ -276,7 +294,7 @@ bool CookVideoUploadService::finish(const std::string& userId,
                                     std::string& mediaType,
                                     std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_owner.current()) return m_owner.run([&] { return finish(userId, uploadId, relativeFilePath, fileSizeBytes, mediaType, message); });
 	pruneExpiredNoLock(nowSeconds());
 	std::map<std::string, Session>::iterator it = m_sessions.find(uploadId);
 	if (it == m_sessions.end() || it->second.m_userId != userId)
@@ -285,6 +303,11 @@ bool CookVideoUploadService::finish(const std::string& userId,
 		return false;
 	}
 	Session session = it->second;
+    if (session.m_gatewayWriting || session.m_cancelRequested)
+    {
+        message = "上传文件尚未提交或已经取消";
+        return false;
+    }
 	if (session.m_receivedBytes != session.m_expectedBytes || session.m_expectedBytes > INT32_MAX)
 	{
 		message = "视频文件尚未完整上传";
@@ -320,9 +343,22 @@ void CookVideoUploadService::removeFile(const std::string& relativeFilePath)
 
 bool CookVideoUploadService::cancel(const std::string& userId, const std::string& uploadId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_owner.current()) return m_owner.run([&] { return cancel(userId, uploadId); });
 	std::map<std::string, Session>::iterator it = m_sessions.find(uploadId);
 	if (it == m_sessions.end() || it->second.m_userId != userId) return false;
+    if (it->second.m_gatewayWriting)
+    {
+        int expected = Writing;
+        if (!it->second.m_transfer->state.compare_exchange_strong(expected, CancelRequested) && expected != CancelRequested)
+        {
+            m_transfers.erase(uploadId);
+            std::remove(it->second.m_tempPath.c_str());
+            m_sessions.erase(it);
+            return true;
+        }
+        it->second.m_cancelRequested = true;
+        return true;
+    }
 	std::remove(it->second.m_tempPath.c_str());
 	m_sessions.erase(it);
 	return true;

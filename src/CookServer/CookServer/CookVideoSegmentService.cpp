@@ -1,10 +1,10 @@
-#include "CookVideoSegmentService.h"
-#ifdef _WIN32
+﻿#include "CookVideoSegmentService.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "CookHelper.h"
 #include "CSystem/CSystemAPI.h"
+#include "CStringManager/CStringManagerAPI.h"
 extern "C"
 {
 #include <ffmpeg/libavcodec/avcodec.h>
@@ -15,33 +15,25 @@ extern "C"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
+#include "CookMediaJobs.h"
 #include <sstream>
 #include <vector>
-#include <windows.h>
-#endif
-
-#ifdef _WIN32
 namespace
 {
-struct SegmentPacket
+struct SegmentResult
 {
-	AVPacket* packet;
-	int streamIndex;
-	int64_t timestampUs;
-
-	SegmentPacket() : packet(nullptr), streamIndex(-1), timestampUs(0) {}
+    SegmentResult() : ok(false), start(0), duration(0) {}
+    bool ok;
+    int32_t start;
+    int32_t duration;
+    std::string message;
 };
-
-std::mutex& segmentLockFor(const std::string& path)
-{
-	static std::mutex locks[32];
-	return locks[std::hash<std::string>()(path) % 32];
-}
+CookMediaJobs<SegmentResult> s_segments;
 
 std::string ffmpegErrorText(int error)
 {
@@ -81,11 +73,14 @@ int64_t packetTimestampUs(const AVPacket* packet, const AVStream* stream)
 	return timestamp == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(timestamp, stream->time_base, AV_TIME_BASE_Q);
 }
 
-void freeBufferedPackets(std::vector<SegmentPacket>& packets)
+/** 释放已复制的包，vector本身不拥有FFmpeg资源
+@param [in,out] packets 释放后清空的包集合
+*/
+void freeBufferedPackets(std::vector<AVPacket*>& packets)
 {
 	for (size_t i = 0; i < packets.size(); ++i)
 	{
-		av_packet_free(&packets[i].packet);
+		av_packet_free(&packets[i]);
 	}
 	packets.clear();
 }
@@ -127,25 +122,66 @@ bool writePacket(AVFormatContext* outputContext,
 	return true;
 }
 
+/** 仅查询调用者的取消标志，FFmpeg回调中不做业务处理
+@param [in] opaque 借用的原子取消标志，可空
+@return 非零表示中止读取
+*/
+int segmentInterrupted(void* opaque)
+{
+    const std::atomic<bool>* cancelled = static_cast<const std::atomic<bool>*>(opaque);
+    return cancelled != nullptr && cancelled->load() ? 1 : 0;
+}
+
+/** 从实际关键帧开始复制有界媒体包，返回与源视频一致的时间映射
+@param [in] sourcePath 源文件路径
+@param [in] temporaryPath 本次独占的临时输出
+@param [in] startMilliseconds 目标起点
+@param [in] durationMilliseconds 目标时长
+@param [out] actualStartMilliseconds 实际呈现起点
+@param [out] mediaDurationMilliseconds 源视频总长
+@param [out] errorMessage 失败说明
+@param [in] maxSegmentBytes 输出及初始包预算
+@param [in] cancelled 借用的取消标志，可空
+@return 输出是否完整，调用者负责发布或删除临时文件
+*/
 bool extractSegment(const std::string& sourcePath,
 	                const std::string& temporaryPath,
 	                int32_t startMilliseconds,
 	                int32_t durationMilliseconds,
 	                int32_t& actualStartMilliseconds,
 	                int32_t& mediaDurationMilliseconds,
-	                std::string& errorMessage)
+                    std::string& errorMessage, int64_t maxSegmentBytes, const std::atomic<bool>* cancelled)
 {
 	AVFormatContext* inputContext = nullptr;
 	AVFormatContext* outputContext = nullptr;
 	AVPacket* packet = nullptr;
 	AVDictionary* muxOptions = nullptr;
-	std::vector<SegmentPacket> initialPackets;
+	std::vector<AVPacket*> initialPackets;
 	std::vector<int> streamMapping;
 	bool outputOpened = false;
 	bool headerWritten = false;
 	bool resultOk = false;
 	int videoStreamIndex = -1;
-	int result = avformat_open_input(&inputContext, sourcePath.c_str(), nullptr, nullptr);
+    int result = 0;
+    try
+    {
+        initialPackets.reserve(2048);
+        streamMapping.reserve(32);
+    }
+    catch (...)
+    {
+        errorMessage = "allocate bounded segment packet table failed";
+        return false;
+    }
+    inputContext = avformat_alloc_context();
+    if (inputContext == nullptr)
+    {
+        errorMessage = "allocate segment input failed";
+        goto cleanup;
+    }
+    inputContext->interrupt_callback.callback = segmentInterrupted;
+    inputContext->interrupt_callback.opaque = const_cast<std::atomic<bool>*>(cancelled);
+    result = avformat_open_input(&inputContext, CStringManager::AnsiToUtf8(sourcePath).c_str(), nullptr, nullptr);
 	if (result < 0)
 	{
 		errorMessage = "open source video failed: " + ffmpegErrorText(result);
@@ -157,6 +193,11 @@ bool extractSegment(const std::string& sourcePath,
 		errorMessage = "read source video metadata failed: " + ffmpegErrorText(result);
 		goto cleanup;
 	}
+    if (inputContext->nb_streams > 32)
+    {
+        errorMessage = "source video has too many streams";
+        goto cleanup;
+    }
 	if (inputContext->duration <= 0)
 	{
 		errorMessage = "source video duration is unavailable";
@@ -184,7 +225,8 @@ bool extractSegment(const std::string& sourcePath,
 	}
 	{
 		AVStream* videoStream = inputContext->streams[videoStreamIndex];
-		int64_t seekTimestamp = av_rescale_q(startMilliseconds, AVRational{1, 1000}, videoStream->time_base);
+		const int64_t origin = inputContext->start_time == AV_NOPTS_VALUE ? 0 : inputContext->start_time;
+        int64_t seekTimestamp = av_rescale_q(origin + static_cast<int64_t>(startMilliseconds) * 1000, AV_TIME_BASE_Q, videoStream->time_base);
 		result = av_seek_frame(inputContext, videoStreamIndex, seekTimestamp, AVSEEK_FLAG_BACKWARD);
 		if (result < 0)
 		{
@@ -195,7 +237,7 @@ bool extractSegment(const std::string& sourcePath,
 	}
 
 	streamMapping.assign(inputContext->nb_streams, -1);
-	result = avformat_alloc_output_context2(&outputContext, nullptr, "mp4", temporaryPath.c_str());
+	result = avformat_alloc_output_context2(&outputContext, nullptr, "mp4", CStringManager::AnsiToUtf8(temporaryPath).c_str());
 	if (result < 0 || outputContext == nullptr)
 	{
 		errorMessage = result < 0 ? "create MP4 segment failed: " + ffmpegErrorText(result) : "create MP4 segment failed";
@@ -228,10 +270,17 @@ bool extractSegment(const std::string& sourcePath,
 		}
 		outputStream->codecpar->codec_tag = 0;
 		outputStream->time_base = inputStream->time_base;
+        outputStream->sample_aspect_ratio = inputStream->sample_aspect_ratio;
+        result = av_dict_copy(&outputStream->metadata, inputStream->metadata, 0);
+        if (result < 0)
+        {
+            errorMessage = "copy segment stream metadata failed";
+            goto cleanup;
+        }
 	}
 	if ((outputContext->oformat->flags & AVFMT_NOFILE) == 0)
 	{
-		result = avio_open(&outputContext->pb, temporaryPath.c_str(), AVIO_FLAG_WRITE);
+		result = avio_open(&outputContext->pb, CStringManager::AnsiToUtf8(temporaryPath).c_str(), AVIO_FLAG_WRITE);
 		if (result < 0)
 		{
 			errorMessage = "open MP4 segment output failed: " + ffmpegErrorText(result);
@@ -240,6 +289,10 @@ bool extractSegment(const std::string& sourcePath,
 		outputOpened = true;
 	}
 	av_dict_set(&muxOptions, "movflags", "faststart", 0);
+    // Present time zero at the actual keyframe. The client seeks by the returned
+    // actualStartMilliseconds; an edit list is used only for codec reordering delay.
+	av_dict_set(&muxOptions, "use_editlist", "1", 0);
+	outputContext->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
 
 	packet = av_packet_alloc();
 	if (packet == nullptr)
@@ -248,12 +301,19 @@ bool extractSegment(const std::string& sourcePath,
 		goto cleanup;
 	}
 	{
-		const int64_t endUs = static_cast<int64_t>(startMilliseconds + durationMilliseconds) * 1000;
+		const int64_t origin = inputContext->start_time == AV_NOPTS_VALUE ? 0 : inputContext->start_time;
+        const int64_t endUs = origin + (static_cast<int64_t>(startMilliseconds) + durationMilliseconds) * 1000;
 		int64_t segmentStartUs = AV_NOPTS_VALUE;
 		bool foundVideoKeyFrame = false;
 		int packetCount = 0;
+        int64_t initialBytes = 0;
 		while (!foundVideoKeyFrame && packetCount < 2048)
 		{
+            if (cancelled != nullptr && cancelled->load())
+            {
+                errorMessage = "video segment cancelled";
+                goto cleanup;
+            }
 			result = av_read_frame(inputContext, packet);
 			if (result < 0)
 			{
@@ -280,25 +340,39 @@ bool extractSegment(const std::string& sourcePath,
 				continue;
 			}
 			if (segmentStartUs == AV_NOPTS_VALUE || timestampUs < segmentStartUs) segmentStartUs = timestampUs;
-			SegmentPacket saved;
-			saved.packet = av_packet_clone(packet);
-			saved.streamIndex = streamIndex;
-			saved.timestampUs = timestampUs;
+            initialBytes += (std::max)(0, packet->size);
+            if (initialBytes > maxSegmentBytes)
+            {
+                errorMessage = "video keyframe preroll exceeds byte limit";
+                goto cleanup;
+            }
+            AVPacket* saved = av_packet_clone(packet);
 			av_packet_unref(packet);
-			if (saved.packet == nullptr)
+			if (saved == nullptr)
 			{
 				errorMessage = "copy initial video segment packet failed";
 				goto cleanup;
 			}
 			initialPackets.push_back(saved);
-			if (streamIndex == videoStreamIndex) foundVideoKeyFrame = true;
+            if (streamIndex == videoStreamIndex)
+            {
+                foundVideoKeyFrame = true;
+                segmentStartUs = saved->pts == AV_NOPTS_VALUE ? timestampUs :
+                    av_rescale_q(saved->pts, stream->time_base, AV_TIME_BASE_Q);
+            }
 		}
 		if (!foundVideoKeyFrame || segmentStartUs == AV_NOPTS_VALUE)
 		{
 			errorMessage = "no key frame found near requested video segment";
 			goto cleanup;
 		}
-		actualStartMilliseconds = static_cast<int32_t>(std::max<int64_t>(0, segmentStartUs / 1000));
+        actualStartMilliseconds = static_cast<int32_t>((std::max<int64_t>)(0, (segmentStartUs - origin) / 1000));
+        if (actualStartMilliseconds > startMilliseconds)
+        {
+            errorMessage = "keyframe starts after requested position";
+            goto cleanup;
+        }
+        const int64_t presentationStartUs = origin + static_cast<int64_t>(actualStartMilliseconds) * 1000;
 		result = avformat_write_header(outputContext, &muxOptions);
 		if (result < 0)
 		{
@@ -308,16 +382,28 @@ bool extractSegment(const std::string& sourcePath,
 		headerWritten = true;
 		for (size_t i = 0; i < initialPackets.size(); ++i)
 		{
-			if (initialPackets[i].timestampUs <= endUs &&
-			    !writePacket(outputContext, inputContext, streamMapping, initialPackets[i].packet, segmentStartUs, errorMessage))
+            AVPacket* initial = initialPackets[i];
+            const int64_t timestamp = packetTimestampUs(initial, inputContext->streams[initial->stream_index]);
+            if (timestamp <= endUs &&
+                !writePacket(outputContext, inputContext, streamMapping, initial, presentationStartUs, errorMessage))
 			{
 				goto cleanup;
 			}
 		}
+        if (outputContext->pb != nullptr && avio_tell(outputContext->pb) > maxSegmentBytes)
+        {
+            errorMessage = "video segment exceeds configured byte limit";
+            goto cleanup;
+        }
 		freeBufferedPackets(initialPackets);
 
 		while (true)
 		{
+            if (cancelled != nullptr && cancelled->load())
+            {
+                errorMessage = "video segment cancelled";
+                goto cleanup;
+            }
 			result = av_read_frame(inputContext, packet);
 			if (result == AVERROR_EOF) break;
 			if (result < 0)
@@ -339,12 +425,17 @@ bool extractSegment(const std::string& sourcePath,
 				if (streamIndex == videoStreamIndex) break;
 				continue;
 			}
-			if (!writePacket(outputContext, inputContext, streamMapping, packet, segmentStartUs, errorMessage))
+			if (!writePacket(outputContext, inputContext, streamMapping, packet, presentationStartUs, errorMessage))
 			{
 				av_packet_unref(packet);
 				goto cleanup;
 			}
-			av_packet_unref(packet);
+            av_packet_unref(packet);
+            if (outputContext->pb != nullptr && avio_tell(outputContext->pb) > maxSegmentBytes)
+            {
+                errorMessage = "video segment exceeds configured byte limit";
+                goto cleanup;
+            }
 		}
 	}
 	result = av_write_trailer(outputContext);
@@ -370,15 +461,98 @@ cleanup:
 
 uint64_t sourceLastWriteStamp(const std::string& sourcePath)
 {
-	WIN32_FILE_ATTRIBUTE_DATA attributes = {};
-	if (!GetFileAttributesExA(sourcePath.c_str(), GetFileExInfoStandard, &attributes)) return 0;
-	ULARGE_INTEGER stamp;
-	stamp.LowPart = attributes.ftLastWriteTime.dwLowDateTime;
-	stamp.HighPart = attributes.ftLastWriteTime.dwHighDateTime;
-	return stamp.QuadPart;
+    uint64_t bytes = 0, stamp = 0;
+    CSystem::fileStampUtf8(CStringManager::AnsiToUtf8(sourcePath), &bytes, &stamp);
+    return stamp;
 }
 }
-#endif
+
+static bool generateSegment(const std::string& sourcePath, const std::string& cacheDirectory,
+    int64_t maxSegmentBytes, int32_t startMilliseconds, int32_t durationMilliseconds,
+    const std::string& segmentPath, int32_t& actualStartMilliseconds, int32_t& mediaDurationMilliseconds,
+    std::string& errorMessage, const std::atomic<bool>* cancelled)
+{
+    if (cancelled != nullptr && cancelled->load())
+    {
+        errorMessage = "video segment cancelled";
+        return false;
+    }
+	if (CSystem::DirOrFileExist(segmentPath))
+	{
+		std::ifstream cached(segmentPath.c_str(), std::ios::binary | std::ios::ate);
+		std::ifstream metadata((segmentPath + ".meta").c_str());
+		int cachedActualStart = 0;
+		int cachedDuration = 0;
+		const std::streamoff cachedBytes = cached.tellg();
+		if (cached.good() && cachedBytes > 0 && cachedBytes <= maxSegmentBytes &&
+		    metadata >> cachedActualStart >> cachedDuration && cachedDuration > startMilliseconds &&
+            cachedActualStart >= 0 && cachedActualStart <= startMilliseconds)
+		{
+			actualStartMilliseconds = cachedActualStart;
+			mediaDurationMilliseconds = cachedDuration;
+			return true;
+		}
+        cached.close();
+        metadata.close();
+		std::remove(segmentPath.c_str());
+		std::remove((segmentPath + ".meta").c_str());
+	}
+	if (!CookHelper::ensureDirectoryTree(cacheDirectory))
+	{
+		errorMessage = "create video segment cache directory failed";
+		return false;
+	}
+	int64_t sequence = 0;
+	static std::atomic<int64_t> nextTemporaryId(0);
+	sequence = ++nextTemporaryId;
+	std::string temporaryPath = segmentPath + ".tmp_" + std::to_string(sequence);
+	if (!extractSegment(sourcePath, temporaryPath, startMilliseconds, durationMilliseconds,
+	                    actualStartMilliseconds, mediaDurationMilliseconds, errorMessage, maxSegmentBytes, cancelled))
+	{
+		std::remove(temporaryPath.c_str());
+		return false;
+	}
+	std::ifstream output(temporaryPath.c_str(), std::ios::binary | std::ios::ate);
+	if (!output.good() || output.tellg() <= 0)
+	{
+        output.close();
+		std::remove(temporaryPath.c_str());
+		errorMessage = "generated video segment is empty";
+		return false;
+	}
+	if (static_cast<int64_t>(output.tellg()) > maxSegmentBytes)
+	{
+        output.close();
+		std::remove(temporaryPath.c_str());
+		errorMessage = "generated video segment exceeds configured size limit";
+		return false;
+	}
+	output.close();
+	std::remove(segmentPath.c_str());
+	if (std::rename(temporaryPath.c_str(), segmentPath.c_str()) != 0)
+	{
+		std::remove(temporaryPath.c_str());
+		errorMessage = "publish generated video segment failed";
+		return false;
+	}
+    const std::string metadataTemporary = segmentPath + ".meta.part";
+    std::ofstream metadata(metadataTemporary.c_str(), std::ios::out | std::ios::trunc);
+    metadata << actualStartMilliseconds << ' ' << mediaDurationMilliseconds << '\n';
+    metadata.flush();
+    const bool saved = metadata.good();
+    metadata.close();
+    if (!saved || !metadata.good() ||
+        !CSystem::publishFileUtf8(CStringManager::AnsiToUtf8(metadataTemporary).c_str(),
+            CStringManager::AnsiToUtf8(segmentPath + ".meta").c_str(), true))
+    {
+        std::remove(metadataTemporary.c_str());
+        std::remove(segmentPath.c_str());
+        
+        errorMessage = "publish video segment metadata failed";
+        return false;
+    }
+	return true;
+}
 
 bool CookVideoSegmentService::createSegment(const std::string& sourcePath,
 	                                       const std::string& cacheDirectory,
@@ -390,24 +564,15 @@ bool CookVideoSegmentService::createSegment(const std::string& sourcePath,
 	                                       std::string& segmentPath,
 	                                       int32_t& actualStartMilliseconds,
 	                                       int32_t& mediaDurationMilliseconds,
-	                                       std::string& errorMessage)
+                                           std::string& errorMessage, const std::atomic<bool>* cancelled)
 {
-#ifndef _WIN32
-	(void)sourcePath;
-	(void)cacheDirectory;
-	(void)videoId;
-	(void)sourceVersionSeconds;
-	(void)maxSegmentBytes;
-	(void)startMilliseconds;
-	(void)durationMilliseconds;
-	segmentPath.clear();
-	actualStartMilliseconds = 0;
-	mediaDurationMilliseconds = 0;
-	errorMessage = "time-segment generation is currently supported by the Windows server build";
-	return false;
-#else
 	segmentPath.clear();
 	errorMessage.clear();
+    if (cancelled != nullptr && cancelled->load())
+    {
+        errorMessage = "video segment cancelled";
+        return false;
+    }
 	actualStartMilliseconds = 0;
 	mediaDurationMilliseconds = 0;
 	if (sourcePath.empty() || cacheDirectory.empty() || videoId.empty() || maxSegmentBytes <= 0 || startMilliseconds < 0 || durationMilliseconds <= 0)
@@ -424,73 +589,23 @@ bool CookVideoSegmentService::createSegment(const std::string& sourcePath,
 	const int64_t sourceBytes = static_cast<int64_t>(source.tellg());
 	const uint64_t sourceWriteStamp = sourceLastWriteStamp(sourcePath);
 	std::ostringstream name;
-	name << safePathPart(videoId) << '_' << sourceVersionSeconds << '_' << sourceBytes << '_' << sourceWriteStamp
+	name << safePathPart(videoId) << "_edit3_" << sourceVersionSeconds << '_' << sourceBytes << '_' << sourceWriteStamp
 	     << '_' << startMilliseconds << '_' << durationMilliseconds << ".mp4";
 	segmentPath = CookHelper::appendPathSeparator(cacheDirectory) + name.str();
-	std::mutex& lock = segmentLockFor(segmentPath);
-	std::lock_guard<std::mutex> guard(lock);
-	if (CSystem::DirOrFileExist(segmentPath))
-	{
-		std::ifstream cached(segmentPath.c_str(), std::ios::binary | std::ios::ate);
-		std::ifstream metadata((segmentPath + ".meta").c_str());
-		int cachedActualStart = 0;
-		int cachedDuration = 0;
-		const std::streamoff cachedBytes = cached.tellg();
-		if (cached.good() && cachedBytes > 0 && cachedBytes <= maxSegmentBytes &&
-		    metadata >> cachedActualStart >> cachedDuration && cachedDuration > 0)
-		{
-			actualStartMilliseconds = cachedActualStart;
-			mediaDurationMilliseconds = cachedDuration;
-			return true;
-		}
-		std::remove(segmentPath.c_str());
-		std::remove((segmentPath + ".meta").c_str());
-	}
-	if (!CookHelper::ensureDirectoryTree(cacheDirectory))
-	{
-		errorMessage = "create video segment cache directory failed";
-		return false;
-	}
-	int64_t sequence = 0;
-	static std::atomic<int64_t> nextTemporaryId(0);
-	sequence = ++nextTemporaryId;
-	std::string temporaryPath = segmentPath + ".tmp_" + std::to_string(sequence);
-	if (!extractSegment(sourcePath, temporaryPath, startMilliseconds, durationMilliseconds,
-	                    actualStartMilliseconds, mediaDurationMilliseconds, errorMessage))
-	{
-		std::remove(temporaryPath.c_str());
-		segmentPath.clear();
-		return false;
-	}
-	std::ifstream output(temporaryPath.c_str(), std::ios::binary | std::ios::ate);
-	if (!output.good() || output.tellg() <= 0)
-	{
-		std::remove(temporaryPath.c_str());
-		segmentPath.clear();
-		errorMessage = "generated video segment is empty";
-		return false;
-	}
-	if (static_cast<int64_t>(output.tellg()) > maxSegmentBytes)
-	{
-		std::remove(temporaryPath.c_str());
-		segmentPath.clear();
-		errorMessage = "generated video segment exceeds configured size limit";
-		return false;
-	}
-	output.close();
-	std::remove(segmentPath.c_str());
-	if (std::rename(temporaryPath.c_str(), segmentPath.c_str()) != 0)
-	{
-		std::remove(temporaryPath.c_str());
-		segmentPath.clear();
-		errorMessage = "publish generated video segment failed";
-		return false;
-	}
-	std::ofstream metadata((segmentPath + ".meta").c_str(), std::ios::out | std::ios::trunc);
-	if (metadata.good())
-	{
-		metadata << actualStartMilliseconds << ' ' << mediaDurationMilliseconds << '\n';
-	}
-	return true;
-#endif
+    SegmentResult result;
+    const bool available = s_segments.get(segmentPath, [cancelled] { return cancelled && cancelled->load(); }, [&] {
+        SegmentResult value;
+        value.ok = generateSegment(sourcePath, cacheDirectory, maxSegmentBytes, startMilliseconds, durationMilliseconds,
+            segmentPath, value.start, value.duration, value.message, cancelled);
+        return value;
+    }, result);
+    if (!available || !result.ok)
+    {
+        segmentPath.clear();
+        errorMessage = available ? result.message : "video segment cancelled or busy";
+        return false;
+    }
+    actualStartMilliseconds = result.start;
+    mediaDurationMilliseconds = result.duration;
+    return true;
 }

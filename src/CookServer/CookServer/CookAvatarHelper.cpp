@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "CookHelper.h"
 #include "CookRecipePresentation.h"
+#include "CookServerHelper.h"
 #include "CSystem/CSystemAPI.h"
 #include <cstdio>
 #include <fstream>
@@ -10,6 +11,20 @@
 std::string CookAvatarHelper::root()
 {
     return CookResourcePaths::path(g_config.m_avatarDirectoryName);
+}
+
+bool CookAvatarHelper::filePath(const std::string& key, std::string& path, std::string& contentType)
+{
+    path.clear();
+    contentType.clear();
+    if (!isKey(key)) return false;
+    const std::string candidate = root() + "/" + key;
+    const std::string utf8Path = CookServerHelper::textToJsonUtf8(candidate);
+    intptr_t file = CSystem::openFileHandle(utf8Path.c_str(), 1);
+    if (file == -1 || !CSystem::closeFileHandle(&file)) return false;
+    path = candidate;
+    contentType = key.substr(32) == ".png" ? "image/png" : "image/jpeg";
+    return true;
 }
 
 bool CookAvatarHelper::isKey(const std::string& key)

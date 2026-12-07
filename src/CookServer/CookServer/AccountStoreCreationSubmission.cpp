@@ -2,12 +2,13 @@
 #include "CookHelper.h"
 #include "CookRecipeConfig.h"
 #include "CookRecipeDelta.h"
+#include "CookScheduleSteps.h"
 #include "CookRecipePresentation.h"
 #include "CookResourcePaths.h"
 #include "Config.h"
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 #include <limits.h>
 
@@ -30,6 +31,8 @@ bool AccountStore::submitCreationNoLock(
         return false;
     }
     recipe.m_priceCoins = recipe.m_priceType == "coin" ? recipe.m_priceAmount : 0;
+    std::vector<CookTask> checkedStages;
+    if (!CookScheduleSteps::expand(recipe.m_tasks, 8, checkedStages, message)) return false;
     recipe.m_defaultOwned = recipe.m_priceType == "free";
     std::set<std::string> media;
     std::map<std::string, VideoInfo> mediaBefore;
@@ -74,12 +77,19 @@ bool AccountStore::submitCreationNoLock(
     }
     if (!publish)
     {
-        const std::string pendingId = hadDraft ? oldDraft.m_currentRevisionId : "";
-        const bool supersede = m_recipeReviews.count(pendingId) != 0 && m_recipeReviews[pendingId].m_state == "pending";
-        if (supersede)
+        const Recipe *saved = hadDraft ? &oldDraft : oldPublicPointer;
+        RapidJsonDocument changes;
+        if (saved != nullptr && CookRecipeDelta::compare(recipeToStorageJsonNoLock(*saved),
+                recipeToStorageJsonNoLock(recipe), changes) && CookRecipeDelta::empty(changes))
         {
-            m_recipeReviews[pendingId].m_state = "superseded";
+            recipe = *saved;
+            decorateCreationNoLock(userId, recipe);
+            message = "内容没有变化，草稿已保存";
+            return true;
         }
+        std::map<std::string, PersonalizationConfig> checkedPersonal, checkedShared;
+        if (!preparePublicationNoLock(recipe, checkedPersonal, checkedShared, message)) return false;
+        if (recipe.m_creationId.empty()) recipe.m_creationId = "creation_" + CSystem::uuid(0);
         recipe.m_status = "draft";
         recipe.m_currentRevisionId = "draft_" + CSystem::uuid(0);
         m_creationDrafts[recipe.m_id] = recipe;
@@ -91,10 +101,6 @@ bool AccountStore::submitCreationNoLock(
         }
         if (!saveNoLock(true))
         {
-            if (supersede)
-            {
-                m_recipeReviews[pendingId].m_state = "pending";
-            }
             if (hadDraft)
             {
                 m_creationDrafts[recipe.m_id] = oldDraft;

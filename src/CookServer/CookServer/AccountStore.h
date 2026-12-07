@@ -2,7 +2,6 @@
 #include "CookModels.h"
 #include "CookReviewRevision.h"
 #include <map>
-#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -70,6 +69,17 @@ public:
     */
     bool getCreationRecipe(const std::string& userId, const std::string& recipeId, Recipe& recipe, std::string& message);
 
+    /** 仅提交已保存的本人草稿；版本比较和额度扣除在同一临界区完成。
+    @param [in] userId 已认证作者
+    @param [in] recipeId 稳定菜谱ID
+    @param [in] revision 列表读取的已保存版本
+    @param [out] recipe 实际提交后的版本及状态
+    @param [out] message 成功或冲突原因
+    @return 同步持久化成功或幂等重复提交为true
+    */
+    bool submitSavedCreation(const std::string &userId, const std::string &recipeId,
+        const std::string &revision, Recipe &recipe, std::string &message);
+
     /** 按原始步骤ID更新标题、说明、用时及定价，保留其余菜谱字段
     @param [in] userId 已认证的作者ID
     @param [in] recipeId 菜谱ID
@@ -96,6 +106,24 @@ public:
 	@return 成功返回true；身份冲突或持久化失败返回false
 	*/
 	bool initialize(std::string& message);
+
+    /** 建立经AccountServer认证的业务资料，不校验客户端身份或授予VIP
+    @param [in] userId AccountServer稳定ID
+    @param [in] login AccountServer登录名
+    @param [in] nickname 新用户昵称
+    @param [out] account 业务资料快照，保留已有角色和资产
+    @param [out] message 失败原因
+    @return 身份关联及保存成功
+    */
+    bool attachVerifiedIdentity(const std::string& userId, const std::string& login, const std::string& nickname,
+                                UserAccount& account, std::string& message);
+
+    /** 导出本地旧凭据给停机迁移工具，只含已有盐/摘要，不含明文
+    @param [out] json 有界本地迁移清单
+    @param [out] message 失败原因
+    @return 是否取得清单
+    */
+    bool exportLegacyCredentials(std::string& json, std::string& message);
 
 	/** 替换本人头像引用，数据库提交失败保留旧引用
 	@param [in] userId token所属用户ID
@@ -452,8 +480,9 @@ public:
 	@param [out] recipe 菜谱快照
 	@param [out] message 结果说明
 	@return 返回是否找到并满足权限
-	*/
-	bool getRecipeForUser(const std::string& userId, const std::string& recipeId, bool requireOwned, Recipe& recipe, std::string& message);
+	@param [in] includeMedia 是否补充媒体展示信息，纯排程摘要不扫描媒体目录
+    */
+	bool getRecipeForUser(const std::string& userId, const std::string& recipeId, bool requireOwned, Recipe& recipe, std::string& message, bool includeMedia = true);
 
 	/** 查询单个菜谱的原始步骤和当前个性化配置，不应用禁用和耗时覆盖
 	@param [in] userId 用户ID
@@ -523,6 +552,12 @@ public:
 	*/
     bool getVideoFile(const std::string& videoId, VideoInfo& video, std::string& filePath, std::string& contentType,
         const std::string& viewerUserId = "");
+
+    /** 为后台处理复制已知视频源，不改变原片、发布或审核状态
+    @param [in,out] after 上次扫描的ID，空值从头开始，到达末尾后清空
+    @return 一页内最多64项服务端路径，禁止返回给客户端
+    */
+    std::vector<std::string> videoOptimizationSources(std::string& after);
 
 	/** 统计目标点赞数
 	@param [in] targetType 目标类型
@@ -833,7 +868,7 @@ private:
     bool migrateReviewIdentityNoLock(bool& changed, std::string& message);
 
 	// 保护仓库内存表和加载状态
-	std::mutex m_mutex;
+	// Accessed only by the owning CookAccountOwner executor.
 	// 已加载的账号表，key为用户ID
 	std::map<std::string, UserAccount> m_accounts;
 	// 登录账号到用户ID索引

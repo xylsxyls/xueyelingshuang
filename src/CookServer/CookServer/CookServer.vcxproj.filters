@@ -42,7 +42,11 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="CookMediaDiagnostics.h" />
     <ClInclude Include="CookAvatarHelper.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="CookAccountOwner.h">
+      <Filter>账号状态</Filter>
+    </ClInclude>
     <ClInclude Include="AccountStore.h">
       <Filter>账号状态</Filter>
     </ClInclude>
@@ -62,7 +66,7 @@
     <ClInclude Include="CookHttpApiHandler.h">
       <Filter>HTTP层</Filter>
     </ClInclude>
-    <ClInclude Include="CookHttpServer.h">
+    <ClInclude Include="CookBusinessHttpServer.h">
       <Filter>HTTP层</Filter>
     </ClInclude>
     <ClInclude Include="CookRecipePresentation.h"><Filter>头文件</Filter></ClInclude>
@@ -73,6 +77,9 @@
     <ClInclude Include="CookRecipeConfig.h">
       <Filter>菜谱目录</Filter>
     </ClInclude>
+    <ClInclude Include="CookScheduleSteps.h" />
+    <ClInclude Include="CookScheduleResources.h" />
+    <ClInclude Include="CookStepSettingsCodec.h" />
     <ClInclude Include="CookSchedule.h">
       <Filter>排程算法</Filter>
     </ClInclude>
@@ -88,12 +95,6 @@
     <ClInclude Include="CookDependencyService.h">
       <Filter>存储层</Filter>
     </ClInclude>
-    <ClInclude Include="CookVoiceService.h">
-      <Filter>API服务</Filter>
-    </ClInclude>
-    <ClInclude Include="CookWindowsVoiceSelector.h">
-      <Filter>API服务</Filter>
-    </ClInclude>
     <ClInclude Include="CookStorageService.h">
       <Filter>存储层</Filter>
     </ClInclude>
@@ -107,6 +108,7 @@
       <ClInclude Include="CookRecipeDelta.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="CookMediaDiagnostics.cpp" />
     <ClCompile Include="CookRecipeImagePoster.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -164,7 +166,7 @@
     <ClCompile Include="CookHttpApiHandler.cpp">
       <Filter>HTTP层</Filter>
     </ClCompile>
-    <ClCompile Include="CookHttpServer.cpp">
+    <ClCompile Include="CookBusinessHttpServer.cpp">
       <Filter>HTTP层</Filter>
     </ClCompile>
     <ClCompile Include="CookModels.cpp">
@@ -173,6 +175,9 @@
     <ClCompile Include="CookRecipeConfig.cpp">
       <Filter>菜谱目录</Filter>
     </ClCompile>
+    <ClCompile Include="CookScheduleSteps.cpp" />
+    <ClCompile Include="CookScheduleResources.cpp" />
+    <ClCompile Include="CookStepSettingsCodec.cpp" />
     <ClCompile Include="CookSchedule.cpp">
       <Filter>排程算法</Filter>
     </ClCompile>
@@ -188,12 +193,6 @@
     <ClCompile Include="CookDependencyService.cpp">
       <Filter>存储层</Filter>
     </ClCompile>
-    <ClCompile Include="CookVoiceService.cpp">
-      <Filter>API服务</Filter>
-    </ClCompile>
-    <ClCompile Include="CookWindowsVoiceSelector.cpp">
-      <Filter>API服务</Filter>
-    </ClCompile>
     <ClCompile Include="CookStorageService.cpp">
       <Filter>存储层</Filter>
     </ClCompile>
@@ -207,5 +206,79 @@
       <ClCompile Include="CookResourcePaths.cpp"><Filter>源文件</Filter></ClCompile>
       <ClCompile Include="CookReviewRevision.cpp"><Filter>源文件</Filter></ClCompile>
       <ClCompile Include="CookRecipeDelta.cpp"><Filter>源文件</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CookGatewayHost.h" />
+    <ClInclude Include="CookGatewayMessage.h" />
+    <ClInclude Include="CookGatewayModels.h" />
+    <ClInclude Include="CookGatewayExecution.h" />
+    <ClInclude Include="CookGatewayNetwork.h" />
+    <ClInclude Include="CookGatewayWire.h" />
+    <ClInclude Include="CookGatewayWorker.h" />
+    <ClInclude Include="CookApiSharedState.h" />
+    <ClInclude Include="CookVoiceProcessManager.h" />
+    <ClInclude Include="CookVoiceProcessTask.h" />
+    <ClCompile Include="CookVoiceProcessManager.cpp" />
+    <ClCompile Include="CookVoiceProcessTask.cpp" />
+    <ClInclude Include="CookGatewayDispatcher.h" />
+    <ClInclude Include="CookGatewayEventTask.h" />
+    <ClCompile Include="CookGatewayDispatcher.cpp" />
+    <ClCompile Include="CookGatewayEventTask.cpp" />
+    <ClCompile Include="CookGatewayHost.cpp" />
+    <ClCompile Include="CookGatewayMessage.cpp" />
+    <ClCompile Include="CookGatewayModels.cpp" />
+    <ClCompile Include="CookGatewayExecution.cpp" />
+    <ClCompile Include="CookGatewayNetwork.cpp" />
+    <ClCompile Include="CookGatewayWire.cpp" />
+    <ClCompile Include="CookGatewayWorker.cpp" />
+    <ClCompile Include="CookApiServiceGateway.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CookGatewayFiles.h" />
+    <ClCompile Include="CookGatewayFiles.cpp" />
+    <ClCompile Include="CookVideoUploadGateway.cpp" />
+    <ClInclude Include="CookVideoHttp.h" />
+    <ClCompile Include="CookVideoHttp.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountStoreVideoOptimization.cpp" />
+    <ClCompile Include="CookStorageVideoOptimization.cpp" />
+    <ClCompile Include="CookVideoOptimization.cpp" />
+    <ClCompile Include="CookVideoOptimizationEncode.cpp" />
+    <ClCompile Include="CookVideoOptimizationFiles.cpp" />
+    <ClCompile Include="CookVideoOptimizationTask.cpp" />
+    <ClInclude Include="CookVideoOptimization.h" />
+    <ClInclude Include="CookVideoOptimizationFiles.h" />
+    <ClInclude Include="CookVideoOptimizationTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookServerText.cpp" />
+    <ClCompile Include="CookMediaTickets.cpp" />
+    <ClCompile Include="CookMediaLease.cpp" />
+    <ClCompile Include="CookVoiceService.cpp" />
+    <ClCompile Include="CookWindowsVoiceSelector.cpp" />
+    <ClCompile Include="CookVoiceApi.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CookMediaTickets.h" />
+    <ClInclude Include="CookMediaLease.h" />
+    <ClInclude Include="CookVideoHttpProtocolTest.h" />
+    <ClInclude Include="CookVoiceService.h" />
+    <ClInclude Include="CookWindowsVoiceSelector.h" />
+    <ClInclude Include="CookVoiceApi.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookVoiceServiceState.cpp" />
+    <ClInclude Include="CookVoiceServiceState.h" />
+    <ClInclude Include="CookStateOwner.h" />
+    <ClInclude Include="CookMediaJobs.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="维护工具">
+      <UniqueIdentifier>{49249F7C-BB51-5FB0-85CD-C0C128E895D4}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookSnapshotRecovery.cpp"><Filter>维护工具</Filter></ClCompile>
   </ItemGroup>
 </Project>

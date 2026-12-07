@@ -11,14 +11,14 @@ m_stopped(false)
 
 }
 
-void CookStorageSyncTask::setParam(const std::string& stateText, int64_t version)
+void CookStorageSyncTask::setParam(const std::shared_ptr<const std::string>& stateText, int64_t version)
 {
 	m_stateText = stateText;
 	m_version = version;
 	m_stopped.store(false);
 }
 
-void CookStorageSyncTask::DoTask()
+void CookStorageSyncTask::doTask()
 {
 	for (int32_t attempt = 1; attempt <= 3; ++attempt)
 	{
@@ -29,7 +29,7 @@ void CookStorageSyncTask::DoTask()
 			           attempt);
 			return;
 		}
-		if (CookStorageService::instance().syncStateSnapshotToMysql(m_stateText, m_version))
+		if (CookStorageService::instance().syncStateSnapshotToMysql(*m_stateText, m_version))
 		{
 			return;
 		}
@@ -40,25 +40,15 @@ void CookStorageSyncTask::DoTask()
 	}
 	LOGERROR("CookStorageSyncTask mysql sync failed finally version=%lld bytes=%d",
 	         static_cast<long long>(m_version),
-	         static_cast<int32_t>(m_stateText.size()));
+	         static_cast<int32_t>(m_stateText->size()));
 }
 
-void CookStorageSyncTask::StopTask()
+void CookStorageSyncTask::stopTask()
 {
 	m_stopped.store(true);
 }
 
-bool CookStorageSyncTask::ReExecute()
+bool CookStorageSyncTask::reExecute()
 {
 	return true;
-}
-
-CTask* CookStorageSyncTask::Clone()
-{
-	CookStorageSyncTask* task = new CookStorageSyncTask();
-	if (task != nullptr)
-	{
-		task->setParam(m_stateText, m_version);
-	}
-	return task;
 }

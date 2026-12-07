@@ -5,6 +5,8 @@ VisualStudioVersion = 12.0.31101.0
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CookServer", "CookServer\CookServer.vcxproj", "{75281B86-B4AF-499C-A5AF-5F1BC7641ADD}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CookHttpServer", "CookServer\CookHttpServer.vcxproj", "{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -21,6 +23,14 @@ Global
 		{75281B86-B4AF-499C-A5AF-5F1BC7641ADD}.Release|Win32.Build.0 = Release|Win32
 		{75281B86-B4AF-499C-A5AF-5F1BC7641ADD}.Release|x64.ActiveCfg = Release|x64
 		{75281B86-B4AF-499C-A5AF-5F1BC7641ADD}.Release|x64.Build.0 = Release|x64
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Debug|Win32.ActiveCfg = Debug|Win32
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Debug|Win32.Build.0 = Debug|Win32
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Debug|x64.ActiveCfg = Debug|x64
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Debug|x64.Build.0 = Debug|x64
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Release|Win32.ActiveCfg = Release|Win32
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Release|Win32.Build.0 = Release|Win32
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Release|x64.ActiveCfg = Release|x64
+		{963D6A7F-06D8-4ED3-941C-FC25CC920B2A}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

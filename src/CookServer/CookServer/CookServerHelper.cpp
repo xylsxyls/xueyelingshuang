@@ -1,4 +1,5 @@
-﻿#include "CookServerHelper.h"
+﻿#include "CookStepSettingsCodec.h"
+#include "CookServerHelper.h"
 #include "AccountStore.h"
 #include "Config.h"
 #include "CookCatalog.h"
@@ -37,6 +38,7 @@ static const char* kCookServerRoutes[] =
 	"/api/recipes/custom/save",
     "/api/recipes/creation/detail",
     "/api/recipes/creation/save",
+    "/api/recipes/creation/submit",
     "/api/recipes/reviews/list",
     "/api/recipes/reviews/detail",
     "/api/recipes/reviews/history",
@@ -58,6 +60,8 @@ static const char* kCookServerRoutes[] =
 	"/api/messages/list",
 	"/api/messages/send",
 	"/api/videos/file",
+    "/api/videos/playback",
+    "/api/videos/processing",
 	"/api/videos/segment",
 	"/api/videos/poster",
 	"/api/videos/upload/start",
@@ -68,6 +72,7 @@ static const char* kCookServerRoutes[] =
 	"/api/videos/attach",
 	"/api/plan/preview",
 	"/api/plan/start",
+    "/api/voice/capabilities",
 	"/api/voice/prepare",
 	"/api/voice/fetch",
 	"/api/voice/tts",
@@ -108,128 +113,6 @@ std::string CookServerHelper::joinSet(const std::set<std::string>& values, char 
 int32_t CookServerHelper::ceilMinutes(int32_t seconds)
 {
 	return (seconds + 59) / 60;
-}
-
-bool CookServerHelper::isUtf8Text(const std::string& text)
-{
-	const unsigned char* data = reinterpret_cast<const unsigned char*>(text.data());
-	size_t index = 0;
-	while (index < text.size())
-	{
-		unsigned char ch = data[index];
-		if (ch <= 0x7F)
-		{
-			++index;
-		}
-		else if ((ch & 0xE0) == 0xC0)
-		{
-			if (index + 1 >= text.size() || (data[index + 1] & 0xC0) != 0x80 || ch < 0xC2)
-			{
-				return false;
-			}
-			index += 2;
-		}
-		else if ((ch & 0xF0) == 0xE0)
-		{
-			if (index + 2 >= text.size() || (data[index + 1] & 0xC0) != 0x80 || (data[index + 2] & 0xC0) != 0x80)
-			{
-				return false;
-			}
-			if ((ch == 0xE0 && data[index + 1] < 0xA0) || (ch == 0xED && data[index + 1] >= 0xA0))
-			{
-				return false;
-			}
-			index += 3;
-		}
-		else if ((ch & 0xF8) == 0xF0)
-		{
-			if (index + 3 >= text.size() || (data[index + 1] & 0xC0) != 0x80 || (data[index + 2] & 0xC0) != 0x80 || (data[index + 3] & 0xC0) != 0x80)
-			{
-				return false;
-			}
-			if ((ch == 0xF0 && data[index + 1] < 0x90) || (ch == 0xF4 && data[index + 1] >= 0x90) || ch > 0xF4)
-			{
-				return false;
-			}
-			index += 4;
-		}
-		else
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
-std::string CookServerHelper::textToJsonUtf8(const std::string& text)
-{
-	if (CookServerHelper::isUtf8Text(text))
-	{
-		return text;
-	}
-#ifdef _WIN32
-	std::string utf8Text = CStringManager::AnsiToUtf8(text);
-	return utf8Text.empty() && !text.empty() ? text : utf8Text;
-#else
-	return text;
-#endif
-}
-
-std::string CookServerHelper::joinJsonUtf8Text(const std::string& first, const std::string& second)
-{
-	return CookServerHelper::textToJsonUtf8(first) + CookServerHelper::textToJsonUtf8(second);
-}
-
-std::string CookServerHelper::joinJsonUtf8Text(const std::string& first, const std::string& second, const std::string& third)
-{
-	return CookServerHelper::textToJsonUtf8(first) + CookServerHelper::textToJsonUtf8(second) + CookServerHelper::textToJsonUtf8(third);
-}
-
-void CookServerHelper::addString(RapidJsonValue& object, const char* key, const std::string& text)
-{
-	object.addString(key, CookServerHelper::textToJsonUtf8(text));
-}
-
-void CookServerHelper::addString(RapidJsonDocument& object, const char* key, const std::string& text)
-{
-	object.addString(key, CookServerHelper::textToJsonUtf8(text));
-}
-
-void CookServerHelper::addInt(RapidJsonValue& object, const char* key, int32_t number)
-{
-	object.addInt(key, number);
-}
-
-void CookServerHelper::addInt(RapidJsonDocument& object, const char* key, int32_t number)
-{
-	object.addInt(key, number);
-}
-
-void CookServerHelper::addBool(RapidJsonValue& object, const char* key, bool value)
-{
-	object.addBool(key, value);
-}
-
-void CookServerHelper::addBool(RapidJsonDocument& object, const char* key, bool value)
-{
-	object.addBool(key, value);
-}
-
-void CookServerHelper::pushString(RapidJsonValue& array, const std::string& text)
-{
-	array.pushString(CookServerHelper::textToJsonUtf8(text));
-}
-
-void CookServerHelper::addStringArray(RapidJsonValue& object, const char* key, const std::vector<std::string>& values)
-{
-	RapidJsonValue array;
-	array.setArray();
-	array.reserve(values.size());
-	for (size_t i = 0; i < values.size(); ++i)
-	{
-		CookServerHelper::pushString(array, values[i]);
-	}
-	object.addValue(key, array);
 }
 
 RapidJsonValue CookServerHelper::accountToJson(const UserAccount& account)
@@ -332,6 +215,7 @@ RapidJsonValue CookServerHelper::recipeToJson(const Recipe& recipe, const UserAc
     object.addString("creationId", recipe.m_creationId);
     object.addStringArray("mediaIds", recipe.m_mediaIds);
     object.addString("reviewState", recipe.m_reviewState);
+    object.addBool("canSubmit", recipe.m_canSubmit);
     object.addString("reviewId", recipe.m_reviewId);
     object.addInt("reviewNumber", recipe.m_reviewNumber);
     object.addString("reviewReason", recipe.m_reviewReason);
@@ -346,6 +230,9 @@ RapidJsonValue CookServerHelper::recipeToJson(const Recipe& recipe, const UserAc
 	CookServerHelper::addString(object, "difficulty", recipe.m_difficulty);
 	CookServerHelper::addString(object, "coverImageId", recipe.m_coverImageId);
     CookServerHelper::addString(object, "coverImageUrl", recipe.m_coverImageId.empty() ? "" : "/api/videos/file?videoId=" + recipe.m_coverImageId);
+    const std::string thumbnailId = !recipe.m_coverImageId.empty() ? recipe.m_coverImageId :
+        !recipe.m_videoId.empty() ? recipe.m_videoId : !recipe.m_mediaIds.empty() ? recipe.m_mediaIds[0] : "";
+    CookServerHelper::addString(object, "thumbnailUrl", thumbnailId.empty() ? "" : "/api/videos/poster?videoId=" + thumbnailId + "&size=thumb");
     CookServerHelper::addString(object, "videoId", recipe.m_videoId);
     CookServerHelper::addString(object, "videoUrl", recipe.m_videoId.empty() ? "" : "/api/videos/file?videoId=" + recipe.m_videoId);
     CookServerHelper::addString(object, "posterUrl", (recipe.m_videoId.empty() && recipe.m_mediaIds.empty()) ? "" : "/api/videos/poster?videoId=" + (recipe.m_videoId.empty() ? recipe.m_mediaIds[0] : recipe.m_videoId));
@@ -410,6 +297,7 @@ RapidJsonValue CookServerHelper::recipeToJson(const Recipe& recipe, const UserAc
 			CookServerHelper::addString(task, "backgroundWaitMode", recipe.m_tasks[i].m_backgroundWaitMode);
 			CookServerHelper::addInt(task, "durationSeconds", recipe.m_tasks[i].m_durationSeconds);
 			CookServerHelper::addBool(task, "active", recipe.m_tasks[i].m_active);
+            CookStepSettingsCodec::write(task, recipe.m_tasks[i]);
 			CookServerHelper::addBool(task, "canPause", recipe.m_tasks[i].m_canPause);
 			CookServerHelper::addBool(task, "continuesDuringPause", recipe.m_tasks[i].m_continuesDuringPause);
 			CookServerHelper::addBool(task, "canLeaveKitchen", recipe.m_tasks[i].m_canLeaveKitchen);
@@ -422,7 +310,7 @@ RapidJsonValue CookServerHelper::recipeToJson(const Recipe& recipe, const UserAc
 		object.addValue("tasks", tasks);
 	}
 
-	PlanResult single = CookSchedule::buildPlanFromRecipes(std::vector<Recipe>(1, recipe));
+	PlanResult single = CookSchedule::buildPlanFromRecipes(std::vector<Recipe>(1, recipe), 8);
 	CookServerHelper::addInt(object, "estimatedSeconds", single.m_totalSeconds);
 	CookServerHelper::addInt(object, "estimatedMinutes", CookServerHelper::ceilMinutes(single.m_totalSeconds));
 	CookServerHelper::addInt(object, "activeSeconds", single.m_activeSeconds);
@@ -442,6 +330,7 @@ RapidJsonValue CookServerHelper::recipeSummaryToJson(const Recipe& recipe, const
     object.addString("creationId", recipe.m_creationId);
     object.addStringArray("mediaIds", recipe.m_mediaIds);
     object.addString("reviewState", recipe.m_reviewState);
+    object.addBool("canSubmit", recipe.m_canSubmit);
     object.addString("reviewId", recipe.m_reviewId);
     object.addInt("reviewNumber", recipe.m_reviewNumber);
     object.addString("reviewReason", recipe.m_reviewReason);
@@ -456,6 +345,9 @@ RapidJsonValue CookServerHelper::recipeSummaryToJson(const Recipe& recipe, const
 	CookServerHelper::addString(object, "difficulty", recipe.m_difficulty);
 	CookServerHelper::addString(object, "coverImageId", recipe.m_coverImageId);
     CookServerHelper::addString(object, "coverImageUrl", recipe.m_coverImageId.empty() ? "" : "/api/videos/file?videoId=" + recipe.m_coverImageId);
+    const std::string thumbnailId = !recipe.m_coverImageId.empty() ? recipe.m_coverImageId :
+        !recipe.m_videoId.empty() ? recipe.m_videoId : !recipe.m_mediaIds.empty() ? recipe.m_mediaIds[0] : "";
+    CookServerHelper::addString(object, "thumbnailUrl", thumbnailId.empty() ? "" : "/api/videos/poster?videoId=" + thumbnailId + "&size=thumb");
     CookServerHelper::addString(object, "videoId", recipe.m_videoId);
     CookServerHelper::addString(object, "videoUrl", recipe.m_videoId.empty() ? "" : "/api/videos/file?videoId=" + recipe.m_videoId);
     CookServerHelper::addString(object, "posterUrl", (recipe.m_videoId.empty() && recipe.m_mediaIds.empty()) ? "" : "/api/videos/poster?videoId=" + (recipe.m_videoId.empty() ? recipe.m_mediaIds[0] : recipe.m_videoId));
@@ -486,7 +378,7 @@ RapidJsonValue CookServerHelper::recipeSummaryToJson(const Recipe& recipe, const
 	CookServerHelper::addString(object, "personalizationSummary", recipe.m_personalizationSummary);
 	CookServerHelper::addStringArray(object, "tags", recipe.m_tags);
 
-	PlanResult single = CookSchedule::buildPlanFromRecipes(std::vector<Recipe>(1, recipe));
+	PlanResult single = CookSchedule::buildPlanFromRecipes(std::vector<Recipe>(1, recipe), 8);
 	CookServerHelper::addInt(object, "estimatedSeconds", single.m_totalSeconds);
 	CookServerHelper::addInt(object, "estimatedMinutes", CookServerHelper::ceilMinutes(single.m_totalSeconds));
 	CookServerHelper::addInt(object, "activeSeconds", single.m_activeSeconds);
@@ -505,6 +397,8 @@ RapidJsonValue CookServerHelper::planToJson(const PlanResult& plan, const UserAc
 		return root;
 	}
 	root.addBool("ok", true);
+    root.addInt("stoveCount", plan.m_stoveCount);
+    root.addInt("schedulingVersion", 2);
 	root.addBool("lite", lite);
 	const int32_t recipeTotal = static_cast<int32_t>(plan.m_recipes.size());
 	const int32_t timelineTotal = static_cast<int32_t>(plan.m_timeline.size());
@@ -569,6 +463,10 @@ RapidJsonValue CookServerHelper::planToJson(const PlanResult& plan, const UserAc
 		CookServerHelper::addString(item, "recipeTitle", recipeTitleIt == recipeTitles.end() ? task.m_recipeId : recipeTitleIt->second);
 		CookServerHelper::addString(item, "title", task.m_title);
 		CookServerHelper::addString(item, "detail", task.m_detail);
+        item.addString("sourceTaskId", task.m_sourceTaskId);
+        item.addString("phase", task.m_phase);
+        item.addString("resource", task.m_resource);
+        CookStepSettingsCodec::write(item, task);
 		if (!lite)
 		{
 			CookServerHelper::addString(item, "resource", task.m_resource);
@@ -641,6 +539,8 @@ RapidJsonValue CookServerHelper::planSummaryToJson(const PlanResult& plan, bool 
 		return root;
 	}
 	root.addBool("ok", true);
+    root.addInt("stoveCount", plan.m_stoveCount);
+    root.addInt("schedulingVersion", 2);
 	CookServerHelper::addBool(root, "summaryOnly", true);
 	CookServerHelper::addBool(root, "includeTimeBlocks", includeTimeBlocks);
 	if (includePlanId)

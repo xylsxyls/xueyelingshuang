@@ -1,7 +1,9 @@
 ﻿#include "CookResourcePaths.h"
 #include "Config.h"
 #include "CookHelper.h"
+#include "CookServerHelper.h"
 #include "CSystem/CSystemAPI.h"
+#include "CStringManager/CStringManagerAPI.h"
 #include <set>
 #include <vector>
 
@@ -72,6 +74,16 @@ bool CookResourcePaths::prepare(std::string &message)
 {
     const std::string exe = CSystem::canonicalPath(CSystem::GetCurrentExePath(), true);
     std::string configured = g_config.m_resourceRootPath;
+#ifdef _WIN32
+    // 旧磁盘与迁移接口使用系统编码；INI可能由UTF8启动脚本生成。
+    const std::string configuredUtf8 = CookServerHelper::textToJsonUtf8(configured);
+    configured = CStringManager::Utf8ToAnsi(configuredUtf8);
+    if (CStringManager::AnsiToUtf8(configured) != configuredUtf8)
+    {
+        message = "Storage.ResourceRoot cannot be represented in the Windows system encoding";
+        return false;
+    }
+#endif
     if (!configured.empty() && configured[0] != '/' && configured[0] != '\\' &&
         configured.find(':') == std::string::npos)
     {

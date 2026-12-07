@@ -1,7 +1,8 @@
-﻿#include "CookApiService.h"
+﻿#include "CookStepSettingsCodec.h"
+#include "CookApiService.h"
 #include "CookServerHelper.h"
 #include "CookHelper.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 std::string CookApiService::buildCreationJson(const HttpRequest& request, const std::string& userId)
 {
@@ -10,7 +11,17 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
     bool ok = false;
     if (request.m_method == "GET")
     {
-        ok = m_accountStore.getCreationRecipe(userId, CookHelper::queryValue(request, "recipeId"), recipe, message);
+        ok = m_accountStore.call([&](AccountStore& store) { return store.getCreationRecipe(userId, CookHelper::queryValue(request, "recipeId"), recipe, message); });
+    }
+    else if (request.m_uri == "/api/recipes/creation/submit")
+    {
+        RapidJsonDocument body;
+        if (parseBody(request.m_body, body))
+        {
+            ok = m_accountStore.call([&](AccountStore& store) { return store.submitSavedCreation(userId, body.getStringOrDefault("recipeId", ""),
+                body.getStringOrDefault("currentRevisionId", ""), recipe, message); });
+        }
+        else message = "提交参数无效";
     }
     else
     {
@@ -28,7 +39,7 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
             editorVersion = body.getIntOrDefault("editorVersion", 0);
             if (editorVersion == 0)
             {
-                RapidJson members;
+                RapidJsonCpp members;
                 valid = valid && members.parse(request.m_body) && !members.hasMember("editorVersion");
                 editorVersion = 1;
             }
@@ -37,7 +48,7 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
             if (!hasPrice)
             {
                 // 兼容未提交定价的旧客户端，同时区分字段缺失与显式非法值。
-                RapidJson members;
+                RapidJsonCpp members;
                 valid = valid && members.parse(request.m_body);
                 hasPrice = members.hasMember("priceType") || members.hasMember("priceAmount");
             }
@@ -75,6 +86,7 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
                     step.m_backgroundWaitMode = values[i].getStringOrDefault("backgroundWaitMode", "watch");
                     step.m_canLeaveKitchen = values[i].getBoolOrDefault("canLeaveKitchen", false);
                 }
+                if (!CookStepSettingsCodec::read(values[i], step, message)) { valid = false; break; }
                 steps.push_back(step);
             }
         }
@@ -82,7 +94,7 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
         {
             std::vector<std::string> mediaIds;
             std::string coverImageId;
-            RapidJson members;
+            RapidJsonCpp members;
             const bool parsedMembers = members.parse(request.m_body);
             const bool mediaSpecified = parsedMembers && members.hasMember("mediaIds");
             const bool coverSpecified = parsedMembers && members.hasMember("coverImageId");
@@ -99,9 +111,9 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
             }
             if (valid)
             {
-                ok = m_accountStore.saveCreationSteps(userId, body.getStringOrDefault("recipeId", ""),
+                ok = m_accountStore.call([&](AccountStore& store) { return store.saveCreationSteps(userId, body.getStringOrDefault("recipeId", ""),
                     body.getStringOrDefault("currentRevisionId", ""), steps, priceType, priceAmount, editorVersion, recipe, message,
-                    mediaIds, mediaSpecified, coverImageId, coverSpecified);
+                    mediaIds, mediaSpecified, coverImageId, coverSpecified); });
             }
             else
             {
@@ -119,7 +131,7 @@ std::string CookApiService::buildCreationJson(const HttpRequest& request, const 
     CookServerHelper::addString(result, "message", message);
     if (ok)
     {
-        const UserAccount account = m_accountStore.getAccount(userId);
+        const UserAccount account = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
         result.addValue("recipe", CookServerHelper::recipeToJson(recipe, &account));
     }
     return result.toString();

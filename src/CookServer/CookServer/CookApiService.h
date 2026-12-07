@@ -3,9 +3,10 @@
 #include "CookModels.h"
 #include "CookVideoUploadService.h"
 #include "HttpService/HttpServiceAPI.h"
+#include "CookGatewayModels.h"
+#include "CookApiSharedState.h"
 #include <deque>
 #include <map>
-#include <mutex>
 #include <string>
 
 class RapidJsonDocument;
@@ -16,11 +17,19 @@ class RapidJsonValue;
 class CookApiService
 {
 public:
+    /** 初始化为无网关身份 */
+    CookApiService();
 	/** 初始化账号身份，在开始接受HTTP请求前调用
 	@param [out] message 启动失败说明
 	@return 初始化成功返回true
 	*/
 	bool initialize(std::string& message);
+
+    /** 后台视频扫描入口，不经过客户端路由
+    @param [in,out] after 分页游标，到达末尾后清空
+    @return 复制的已知视频源路径
+    */
+    std::vector<std::string> videoOptimizationSources(std::string& after);
 
 	/** 处理一条HTTP请求
 	@param [in] request HttpService解析出的请求对象
@@ -28,7 +37,87 @@ public:
 	*/
 	HttpResponse handle(const HttpRequest& request);
 
+    /** 使用网关已核验的身份执行原业务，每次调用创建独立请求上下文
+    @param [in] request 原业务路由
+    @param [in] identity AccountServer结果，默认非法
+    @param [in] nickname 新资料昵称
+    @param [out] fileSource 非空时只预检授权媒体，本机路径不发给客户端
+    @param [in] cancelled 请求取消标记，可空；借用对象由shared_ptr保持至调用完成
+    @return 原业务响应与服务端用户类别
+    */
+    HttpResponse handleGateway(const HttpRequest& request, const CookGatewayIdentity& identity, const std::string& nickname,
+        std::string* fileSource = nullptr, const std::shared_ptr<std::atomic<bool>>& cancelled = std::shared_ptr<std::atomic<bool>>());
+
+    /** 本地停机迁移清单，不通过业务路由公开
+    @param [out] json 旧凭据清单
+    @param [out] message 错误说明
+    @return 取得成功
+    */
+    bool exportLegacyCredentials(std::string& json, std::string& message);
+
+    /** 业务执行者为已核验身份预留原start接口产生的上传任务
+    @param [in] userId 统一身份
+    @param [in] uploadId 任务号
+    @param [in] total 文件大小
+    @param [out] path 仅服务端使用的UTF8路径
+    @return 是否预留成功
+    */
+    bool reserveGatewayUpload(const std::string& userId, const std::string& uploadId, uint64_t total, std::string& path);
+
+    /** 文件关闭后非阻塞提交元数据，不执行磁盘操作
+    @param [in] userId 任务身份
+    @param [in] uploadId 任务号
+    @param [in] total 原长度
+    @param [in] success 摘要、flush及close已完成
+    @return OK、NEED_MORE锁忙或失败
+    */
+    int32_t tryFinishGatewayUpload(const std::string& userId, const std::string& uploadId, uint64_t total, bool success);
+
 private:
+    /** 禁止复制带请求上下文的服务对象
+    @param [in] other 原对象
+    */
+    CookApiService(const CookApiService& other);
+
+    /** 禁止赋值共享引用和请求身份
+    @param [in] other 原对象
+    @return 不可调用
+    */
+    CookApiService& operator=(const CookApiService& other);
+
+    /** 建立轻量请求执行对象，共享仓库而不共享身份
+    @param [in] state 宿主的业务资源
+    */
+    explicit CookApiService(const std::shared_ptr<CookApiSharedState>& state);
+
+    /** 在本请求专有身份上下文中执行并补充类别字段
+    @param [in] request 业务路由
+    @param [in] identity 已核验身份
+    @param [in] nickname 首次资料昵称
+    @param [out] fileSource 可空的服务器媒体路径
+    @return 实际业务响应
+    */
+    HttpResponse handleVerified(const HttpRequest& request, const CookGatewayIdentity& identity,
+        const std::string& nickname, std::string* fileSource);
+    /** 网关认证后签发完整视频或固定编号片段的有限期HTTP能力
+    @param [in] request 带视频标识、分段模式、编号及可选内容版本的请求
+    @return 已核验的媒体描述或明确错误，不包含视频正文
+    */
+    HttpResponse buildVideoPlaybackResponse(const HttpRequest& request);
+    /** 在资源业务权限已核验后生成图片下载描述
+    @param [in] path UTF8资源路径
+    @param [in] version 源文件版本
+    @param [in] resource 业务资源标识
+    @param [in] contentType 图片MIME类型
+    @return 地址、内容标识、字节数和有效期；失败返回明确错误
+    */
+    HttpResponse buildImageLeaseResponse(const std::string& path, const std::string& version,
+        const std::string& resource, const std::string& contentType);
+    /** 在请求专有上下文中执行路由，共享仓库自行保护事务
+    @param [in] request 内部请求
+    @return 原响应
+    */
+    HttpResponse handleCore(const HttpRequest& request);
     /** 构造审核列表、详情及唯一决定的响应
     @param [in] request 实际HTTP请求
     @param [in] userId token校验后的调用者
@@ -41,6 +130,9 @@ private:
     @return 有效token所属身份，缺失或无效为空
     */
     std::string mediaViewer(const HttpRequest& request);
+
+    /** 仅当前已核验父RPC产生媒体元数据；不含token，不接受客户端提供。 */
+    std::string mediaGrant() const;
 
     /** 处理作者原始菜谱读取及步骤编辑
     @param [in] request 带菜谱ID或完整编辑列表的请求
@@ -66,11 +158,6 @@ private:
     RapidJsonValue publicProfileToJson(const UserContactInfo& info) const;
     /** 处理菜单移除、公开主页、粉丝和会话。@param [in] request 请求 @param [in] userId 认证用户 @return JSON */
     std::string buildSocialJson(const HttpRequest& request, const std::string& userId);
-	struct VideoPosterCacheEntry
-	{
-		std::string m_body;
-		std::string m_contentType;
-	};
 
 	/** 从HTTP请求头读取字段，忽略大小写
 	@param [in] request HTTP请求
@@ -173,9 +260,10 @@ private:
 	@param [in] userId 用户ID
 	@param [in] catalog 是否返回全部可见菜谱
     @param [in] includeCreationDrafts 作者列表是否采用最新私有投稿，公开目录不采用
+    @param [in] includeGroups 是否附带兼容分组，精简调用方从同一recipes列表分组
 	@return 返回菜谱列表、分类和账号状态
 	*/
-	std::string buildRecipesJson(const std::string& userId, bool catalog = false, bool includeCreationDrafts = true);
+	std::string buildRecipesJson(const std::string& userId, bool catalog = false, bool includeCreationDrafts = true, bool includeGroups = true);
 
 	/** 构建菜谱详情JSON
 	@param [in] userId 用户ID
@@ -237,7 +325,7 @@ private:
 	@param [in] lite 是否只返回步骤页启动必需字段
 	@return 返回排程结果或错误说明
 	*/
-	std::string buildPlanJson(const std::vector<std::string>& ids, const std::string& userId, bool includePlanId, const std::string& planId, bool summaryOnly, bool includeTimeBlocks, bool lite);
+	std::string buildPlanJson(const std::vector<std::string>& ids, const std::string& userId, bool includePlanId, const std::string& planId, bool summaryOnly, bool includeTimeBlocks, bool lite, int32_t stoveCount);
 
 	/** 构建服务端语音合成JSON
 	@param [in] request HTTP请求，用于生成同源音频URL
@@ -261,7 +349,7 @@ private:
 	@param [in] request HTTP请求
 	@return 返回音频二进制响应
 	*/
-	HttpResponse buildVoiceAudioResponse(const HttpRequest& request) const;
+	HttpResponse buildVoiceAudioResponse(const HttpRequest& request);
 
 	/** 构建视频文件响应，支持Range分段读取
 	@param [in] request HTTP请求
@@ -388,11 +476,22 @@ private:
 	                               int32_t index);
 
 private:
+    // 宿主和所有在途请求共同持有同一个存储对象
+    std::shared_ptr<CookApiSharedState> m_state;
+    // 以下身份、媒体预检状态仅由本次请求执行者使用
+    bool m_gatewayActive;
+    CookGatewayIdentity m_gatewayIdentity;
+    // Current verified request only; never a cross-request authorization cache.
+    UserAccount m_gatewayProfile;
+    // 文件预检只返回元信息，实际字节由NetFileIo/NetFileTransfer异步处理
+    bool m_gatewayFileOnly;
+    std::string m_gatewayFileSource;
 	// 账号、钱包、内容和用户菜谱状态仓库
-	AccountStore m_accountStore;
-	CookVideoUploadService m_videoUploadService;
+    CookAccountOwner& m_accountStore;
+    CookVideoUploadService& m_videoUploadService;
+    // 只取消本次等待或直接合成，不取消其他请求共享的预生成语音
+    std::shared_ptr<std::atomic<bool>> m_requestCancelled;
 	// 视频第一帧图片内存缓存，避免重复解析同一个视频文件
-	std::mutex m_videoPosterCacheMutex;
-	std::map<std::string, VideoPosterCacheEntry> m_videoPosterCache;
-	std::deque<std::string> m_videoPosterCacheOrder;
+    std::map<std::string, CookVideoPosterCacheEntry>& m_videoPosterCache;
+    std::deque<std::string>& m_videoPosterCacheOrder;
 };

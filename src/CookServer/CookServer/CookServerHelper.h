@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "CookModels.h"
 #include "HttpService/HttpServiceAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <stdint.h>
 #include <set>
 #include <string>

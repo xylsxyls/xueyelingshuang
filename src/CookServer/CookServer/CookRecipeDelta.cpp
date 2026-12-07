@@ -8,7 +8,7 @@ static const char *kRecipeDeltaFields[] = {"schemaVersion", "id", "creationId", 
     "defaultOwned", "systemRecipe", "customRecipe", "tags", "tools", "ingredients"};
 static const char *kTaskDeltaFields[] = {"id", "title", "detail", "resource", "voiceText", "safetyLevel",
     "backgroundWaitMode", "durationSeconds", "active", "manualSkippable", "canPause", "continuesDuringPause",
-    "canLeaveKitchen", "dependencies"};
+    "canLeaveKitchen", "dependencies", "preparationSeconds", "stoveStarts", "stoveEnds"};
 
 bool CookRecipeDelta::knownField(const std::string &field, bool task)
 {
@@ -176,6 +176,10 @@ bool CookRecipeDelta::apply(const std::string &before, const std::string &deltaJ
         {
             return false;
         }
+        // taskMode is a redundant storage label, not an independent history
+        // field. Old deltas changed active but left the baseline label stale;
+        // derive it again so replay preserves foreground/background changes.
+        tasks[order[i]].addString("taskMode", tasks[order[i]].getBoolOrDefault("active", false) ? "foreground" : "background");
         restored.pushValue(tasks[order[i]]);
     }
     result.addValue("tasks", restored);

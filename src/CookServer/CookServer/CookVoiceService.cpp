@@ -1,4 +1,8 @@
 ﻿#include "CookVoiceService.h"
+#include "CookMediaJobs.h"
+
+static CookMediaJobs<CookVoiceTtsResult> s_audioJobs;
+#include "CookVoiceServiceState.h"
 #include "CookResourcePaths.h"
 #include "CookWindowsVoiceSelector.h"
 #include "Config.h"
@@ -9,14 +13,12 @@
 #include "LogManager/LogManagerAPI.h"
 #include <algorithm>
 #include <cctype>
-#include <condition_variable>
 #include <cstdio>
 #include <ctime>
 #include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -40,7 +42,6 @@
 	const char kVoiceStatusFailed[] = "failed";
 	const int32_t kVoiceRequiredPriority = 100;
 	const int32_t kVoiceNormalPriority = 10;
-	const int32_t kVoiceTaskId = 5207001;
 
 #ifdef _WIN32
 	template <typename InterfaceType>
@@ -61,102 +62,6 @@
 	}
 
 #endif
-
-	struct CookVoicePreparedJob
-	{
-		CookVoicePreparedJob() :
-		m_required(false),
-		m_order(0),
-		m_queued(false),
-		m_priority(0)
-		{
-			m_status = kVoiceStatusPending;
-		}
-
-		std::string m_voiceId;
-		std::string m_text;
-		std::string m_gender;
-		std::string m_status;
-		std::string m_message;
-		bool m_required;
-		int32_t m_order;
-		bool m_queued;
-		int32_t m_priority;
-		CookVoiceTtsResult m_result;
-		std::condition_variable m_condition;
-	};
-
-	struct CookVoicePreparedPlan
-	{
-		CookVoicePreparedPlan() :
-		m_backgroundQueued(false)
-		{
-		}
-
-		std::string m_planId;
-		std::vector<std::string> m_requiredVoiceIds;
-		std::vector<std::string> m_backgroundVoiceIds;
-		bool m_backgroundQueued;
-	};
-
-	class CookVoiceGenerateTask : public CTask
-	{
-	public:
-		CookVoiceGenerateTask(const std::string& voiceId) :
-		CTask(kVoiceTaskId),
-		m_voiceId(voiceId),
-		m_cancelToken(new std::atomic<bool>(false)),
-		m_requeueToken(new std::atomic<bool>(false))
-		{
-		}
-
-		virtual void DoTask()
-		{
-			CookVoiceService::instance().executePreparedVoiceJob(m_voiceId, m_cancelToken, m_requeueToken);
-		}
-
-		virtual void StopTask()
-		{
-			m_cancelToken->store(true);
-		}
-
-		virtual bool ReExecute()
-		{
-			m_requeueToken->store(true);
-			return true;
-		}
-
-		virtual CTask* Clone()
-		{
-			// ReExecute uses this clone to restart the same voice job after a priority preemption.
-			// Keep the business parameters and create a fresh cancellation token in the constructor.
-			return new CookVoiceGenerateTask(m_voiceId);
-		}
-
-	private:
-		std::string m_voiceId;
-		std::shared_ptr<std::atomic<bool>> m_cancelToken;
-		std::shared_ptr<std::atomic<bool>> m_requeueToken;
-	};
-
-struct CookVoiceServiceState
-{
-	CookVoiceServiceState() :
-	m_tempSerial(0),
-	m_nextWorkerIndex(0),
-	m_workersInitialized(false)
-	{
-	}
-
-	std::mutex m_mutex;
-	uint64_t m_tempSerial;
-	std::map<std::string, std::shared_ptr<CookVoicePreparedJob>> m_jobMap;
-	std::map<std::string, std::shared_ptr<CookVoicePreparedPlan>> m_planMap;
-	std::map<std::string, std::shared_ptr<std::mutex>> m_audioMutexMap;
-	std::vector<uint32_t> m_workerThreadIds;
-	size_t m_nextWorkerIndex;
-	bool m_workersInitialized;
-};
 
 CookVoiceTtsResult::CookVoiceTtsResult() :
 m_ok(false),
@@ -208,6 +113,11 @@ CookVoiceService::~CookVoiceService()
 	m_state = nullptr;
 }
 
+bool CookVoiceService::start()
+{
+    return m_state->m_owner.start();
+}
+
 bool CookVoiceService::enabled() const
 {
 	std::string provider = configuredProvider();
@@ -217,9 +127,57 @@ bool CookVoiceService::enabled() const
 		provider == kVoiceProviderCommandMp3;
 }
 
-CookVoiceTtsResult CookVoiceService::synthesize(const std::string& textUtf8, const std::string& gender)
+bool CookVoiceService::supportsGender(const std::string& gender, std::string& message) const
 {
-	return synthesizeInternal(textUtf8, gender, std::shared_ptr<std::atomic<bool>>());
+    if (!enabled())
+    {
+        message = "server tts disabled";
+        return false;
+    }
+    if (configuredProvider() != kVoiceProviderWindowsSapi)
+    {
+        if (gender == "male")
+        {
+            message = "男声仅使用系统Kangkang，当前服务未启用系统语音";
+            return false;
+        }
+        return true;
+    }
+#ifdef _WIN32
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE)
+    {
+        message = "系统语音初始化失败 " + hresultText(initialized);
+        return false;
+    }
+    ISpVoice* voice = nullptr;
+    const HRESULT created = CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice,
+        reinterpret_cast<void**>(&voice));
+    bool available = false;
+    if (SUCCEEDED(created) && voice)
+    {
+        available = CookWindowsVoiceSelector::select(voice, gender, L"中文语音", message);
+        voice->Release();
+    }
+    else
+    {
+        message = "系统语音对象不可用 " + hresultText(created);
+    }
+    if (SUCCEEDED(initialized))
+    {
+        CoUninitialize();
+    }
+    return available;
+#else
+    message = "当前服务器不支持Windows系统语音";
+    return false;
+#endif
+}
+
+CookVoiceTtsResult CookVoiceService::synthesize(const std::string& textUtf8, const std::string& gender,
+    const std::shared_ptr<std::atomic<bool>>& cancelToken)
+{
+    return synthesizeInternal(textUtf8, gender, cancelToken);
 }
 
 CookVoiceTtsResult CookVoiceService::synthesizeInternal(const std::string& textUtf8, const std::string& gender, const std::shared_ptr<std::atomic<bool>>& cancelToken)
@@ -282,7 +240,6 @@ CookVoiceTtsResult CookVoiceService::synthesizeInternal(const std::string& textU
 	}
 
 	{
-		std::lock_guard<std::mutex> lock(m_state->m_mutex);
 		int32_t cachedBytes = fileSizeBytes(result.m_filePath);
 		if (cachedBytes > 0)
 		{
@@ -307,43 +264,10 @@ CookVoiceTtsResult CookVoiceService::synthesizeInternal(const std::string& textU
 		}
 	}
 
-	std::string tempPath;
-	{
-		std::lock_guard<std::mutex> lock(m_state->m_mutex);
-		++m_state->m_tempSerial;
-		std::ostringstream oss;
-		oss << result.m_filePath << ".tmp." << m_state->m_tempSerial << "." << result.m_format;
-		tempPath = oss.str();
-		if (CSystem::DirOrFileExist(tempPath))
+    const bool obtained = s_audioJobs.get(result.m_audioKey, [&] { return isVoiceTaskCancelled(cancelToken); }, [&]() -> CookVoiceTtsResult {
+        const std::string tempPath = result.m_filePath + ".tmp." + std::to_string(++m_state->m_tempSerial) + "." + result.m_format;
+        const int32_t waitMs = CSystem::GetHighTickCountMilliRunTime(beginTime);
 		{
-			CSystem::deleteFile(tempPath.c_str());
-		}
-	}
-
-	std::shared_ptr<std::mutex> generateMutex = audioMutexForKey(result.m_audioKey);
-	{
-		std::chrono::high_resolution_clock::time_point waitBeginTime = CSystem::GetHighTickCount();
-		std::unique_lock<std::mutex> generateLock(*generateMutex, std::defer_lock);
-		while (!generateLock.try_lock())
-		{
-			if (isVoiceTaskCancelled(cancelToken))
-			{
-				CSystem::deleteFile(tempPath.c_str());
-				result.m_message = "voice synthesize cancelled";
-				LOGINFO("CookVoiceService synthesize cancelled waiting generate lock audioKey=%s costMs=%d",
-				        result.m_audioKey.c_str(),
-				        CSystem::GetHighTickCountMilliRunTime(beginTime));
-				return result;
-			}
-			CSystem::Sleep(20);
-		}
-		int32_t waitMs = CSystem::GetHighTickCountMilliRunTime(waitBeginTime);
-		LOGINFO("CookVoiceService synthesize generate lock audioKey=%s waitMs=%d",
-		        result.m_audioKey.c_str(),
-		        waitMs);
-
-		{
-			std::lock_guard<std::mutex> lock(m_state->m_mutex);
 			int32_t cachedBytes = fileSizeBytes(result.m_filePath);
 			if (cachedBytes > 0)
 			{
@@ -396,7 +320,6 @@ CookVoiceTtsResult CookVoiceService::synthesizeInternal(const std::string& textU
 		}
 
 		{
-			std::lock_guard<std::mutex> lock(m_state->m_mutex);
 			if (std::rename(tempPath.c_str(), result.m_filePath.c_str()) != 0)
 			{
 				CSystem::deleteFile(tempPath.c_str());
@@ -410,7 +333,6 @@ CookVoiceTtsResult CookVoiceService::synthesizeInternal(const std::string& textU
 			}
 			result.m_audioBytes = fileSizeBytes(result.m_filePath);
 		}
-	}
 
 	result.m_ok = result.m_format == kVoiceFormatWav ? result.m_audioBytes > 44 : result.m_audioBytes > 0;
 	result.m_message = result.m_ok ? "ok" : "voice file is empty";
@@ -431,6 +353,9 @@ CookVoiceTtsResult CookVoiceService::synthesizeInternal(const std::string& textU
 		         CSystem::GetHighTickCountMilliRunTime(beginTime));
 	}
 	return result;
+    }, result);
+    if (!obtained) { result.m_ok = false; result.m_message = "voice synthesize cancelled or busy"; }
+    return result;
 }
 
 CookVoicePrepareResult CookVoiceService::prepareVoices(const std::string& planId, const std::vector<std::string>& texts, const std::string& gender, int32_t requiredCount)
@@ -463,11 +388,10 @@ CookVoicePrepareResult CookVoiceService::prepareVoices(const std::string& planId
 		return result;
 	}
 
-	ensureVoiceWorkers();
 	std::shared_ptr<CookVoicePreparedPlan> plan(new CookVoicePreparedPlan);
 
-	{
-		std::lock_guard<std::mutex> lock(m_state->m_mutex);
+	m_state->m_owner.run([&] {
+		ensureVoiceWorkers();
 		if (planId.empty())
 		{
 			++m_state->m_tempSerial;
@@ -530,7 +454,7 @@ CookVoicePrepareResult CookVoiceService::prepareVoices(const std::string& planId
 		}
 		m_state->m_planMap[plan->m_planId] = plan;
 		queueBackgroundForReadyPlansNoLock();
-	}
+	});
 
 	LOGINFO("CookVoiceService prepare voices planId=%s gender=%s total=%d required=%d background=%d workers=%d costMs=%d",
 	        plan->m_planId.c_str(),
@@ -544,7 +468,8 @@ CookVoicePrepareResult CookVoiceService::prepareVoices(const std::string& planId
 	return result;
 }
 
-CookVoiceFetchResult CookVoiceService::fetchPreparedVoice(const std::string& voiceId, int32_t waitMilliseconds)
+CookVoiceFetchResult CookVoiceService::fetchPreparedVoice(const std::string& voiceId, int32_t waitMilliseconds,
+    const std::atomic<bool>* cancelToken)
 {
 	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
 	CookVoiceFetchResult result;
@@ -557,30 +482,33 @@ CookVoiceFetchResult CookVoiceService::fetchPreparedVoice(const std::string& voi
 	}
 
 	std::shared_ptr<CookVoicePreparedJob> job;
-	{
-		std::unique_lock<std::mutex> lock(m_state->m_mutex);
-		std::map<std::string, std::shared_ptr<CookVoicePreparedJob>>::iterator it = m_state->m_jobMap.find(voiceId);
-		if (it == m_state->m_jobMap.end())
-		{
-			result.m_status = kVoiceStatusFailed;
-			result.m_message = "prepared voice not found";
-			return result;
-		}
-		job = it->second;
-		result.m_text = job->m_text;
-		if (job->m_status == kVoiceStatusPending)
-		{
-			enqueuePreparedVoiceNoLock(voiceId, job->m_required ? kVoiceRequiredPriority : kVoiceNormalPriority);
-		}
-		int32_t safeWait = std::max(0, waitMilliseconds);
-		if (safeWait > 0 && job->m_status != kVoiceStatusReady && job->m_status != kVoiceStatusFailed)
-		{
-			job->m_condition.wait_for(lock, std::chrono::milliseconds(safeWait));
-		}
-		result.m_status = job->m_status;
-		result.m_message = job->m_message;
-		result.m_tts = job->m_result;
-	}
+    m_state->m_owner.run([&] {
+        const auto found = m_state->m_jobMap.find(voiceId);
+        if (found == m_state->m_jobMap.end()) return;
+        job = found->second;
+        if (job->m_status == kVoiceStatusPending)
+            enqueuePreparedVoiceNoLock(voiceId, job->m_required ? kVoiceRequiredPriority : kVoiceNormalPriority);
+    });
+    if (!job)
+    {
+        result.m_status = kVoiceStatusFailed;
+        result.m_message = "prepared voice not found";
+        return result;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds((std::max)(0, waitMilliseconds));
+    while (!job->m_terminal.load() && !(cancelToken && cancelToken->load()))
+    {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) break;
+        if (job->m_changed.wait(static_cast<uint32_t>((std::min)(static_cast<int64_t>(50), static_cast<int64_t>(left)))))
+            job->m_changed.signal();
+    }
+    m_state->m_owner.run([&] {
+        result.m_text = job->m_text;
+        result.m_status = job->m_status;
+        result.m_message = job->m_message;
+        result.m_tts = job->m_result;
+    });
 
 	result.m_ready = result.m_status == kVoiceStatusReady && result.m_tts.m_ok;
 	result.m_ok = result.m_ready;
@@ -608,37 +536,36 @@ CookVoiceFetchResult CookVoiceService::fetchPreparedVoice(const std::string& voi
 void CookVoiceService::executePreparedVoiceJob(const std::string& voiceId, const std::shared_ptr<std::atomic<bool>>& cancelToken, const std::shared_ptr<std::atomic<bool>>& requeueToken)
 {
 	std::shared_ptr<CookVoicePreparedJob> job;
-	{
-		std::lock_guard<std::mutex> lock(m_state->m_mutex);
+	bool required = false;
+	if (!m_state->m_owner.run([&]() -> bool {
 		std::map<std::string, std::shared_ptr<CookVoicePreparedJob>>::iterator it = m_state->m_jobMap.find(voiceId);
 		if (it == m_state->m_jobMap.end())
 		{
-			return;
+			return false;
 		}
 		job = it->second;
 		if (job->m_status == kVoiceStatusReady)
 		{
 			job->m_queued = false;
-			job->m_condition.notify_all();
-			return;
+			return false;
 		}
 		if (isVoiceTaskCancelled(cancelToken))
 		{
 			job->m_queued = false;
-			job->m_condition.notify_all();
-			return;
+			return false;
 		}
 		job->m_status = kVoiceStatusRunning;
 		job->m_message = "running";
-	}
+		required = job->m_required;
+		return true;
+	})) return;
 
 	LOGINFO("CookVoiceService job begin voiceId=%s required=%d textBytes=%d",
 	        job->m_voiceId.c_str(),
-	        job->m_required ? 1 : 0,
+	        required ? 1 : 0,
 	        static_cast<int32_t>(job->m_text.size()));
 	CookVoiceTtsResult tts = synthesizeInternal(job->m_text, job->m_gender, cancelToken);
-	{
-		std::lock_guard<std::mutex> lock(m_state->m_mutex);
+	m_state->m_owner.run([&] {
 		if (isVoiceTaskCancelled(cancelToken))
 		{
 			job->m_status = kVoiceStatusPending;
@@ -652,19 +579,19 @@ void CookVoiceService::executePreparedVoiceJob(const std::string& voiceId, const
 				job->m_message = "cancelled";
 				job->m_queued = false;
 			}
-			job->m_condition.notify_all();
 			LOGINFO("CookVoiceService job cancelled voiceId=%s required=%d",
 			        job->m_voiceId.c_str(),
-			        job->m_required ? 1 : 0);
+			        required ? 1 : 0);
 			return;
 		}
 		job->m_result = tts;
 		job->m_status = tts.m_ok ? kVoiceStatusReady : kVoiceStatusFailed;
 		job->m_message = tts.m_ok ? "ok" : tts.m_message;
 		job->m_queued = false;
-		job->m_condition.notify_all();
+		job->m_terminal.store(true);
+		job->m_changed.signal();
 		queueBackgroundForReadyPlansNoLock();
-	}
+	});
 	LOGINFO("CookVoiceService job finish voiceId=%s status=%s audioKey=%s audioBytes=%d",
 	        job->m_voiceId.c_str(),
 	        tts.m_ok ? kVoiceStatusReady : kVoiceStatusFailed,
@@ -674,26 +601,25 @@ void CookVoiceService::executePreparedVoiceJob(const std::string& voiceId, const
 
 void CookVoiceService::shutdown()
 {
-	if (m_state == nullptr)
+	if (m_state == nullptr || !m_state->m_owner.ready())
 	{
 		return;
 	}
 
 	std::vector<uint32_t> workerThreadIds;
-	{
-		std::lock_guard<std::mutex> lock(m_state->m_mutex);
+	m_state->m_owner.run([&] {
 		workerThreadIds.swap(m_state->m_workerThreadIds);
 		m_state->m_workersInitialized = false;
 		m_state->m_nextWorkerIndex = 0;
 		m_state->m_planMap.clear();
 		m_state->m_jobMap.clear();
-		m_state->m_audioMutexMap.clear();
-	}
+	});
 
 	for (size_t i = 0; i < workerThreadIds.size(); ++i)
 	{
-		CTaskThreadManager::Instance().Uninit(workerThreadIds[i]);
+		CTaskThreadManager::instance().uninit(workerThreadIds[i]);
 	}
+	m_state->m_owner.stop();
 	if (!workerThreadIds.empty())
 	{
 		LOGINFO("CookVoiceService shutdown workers=%d", static_cast<int32_t>(workerThreadIds.size()));
@@ -702,7 +628,6 @@ void CookVoiceService::shutdown()
 
 void CookVoiceService::ensureVoiceWorkers()
 {
-	std::lock_guard<std::mutex> lock(m_state->m_mutex);
 	if (m_state->m_workersInitialized)
 	{
 		return;
@@ -710,7 +635,7 @@ void CookVoiceService::ensureVoiceWorkers()
 	int32_t workerCount = std::max(1, g_config.m_voiceWorkerThreadCount);
 	for (int32_t i = 0; i < workerCount; ++i)
 	{
-		uint32_t threadId = CTaskThreadManager::Instance().Init();
+		uint32_t threadId = CTaskThreadManager::instance().init();
 		if (threadId != 0)
 		{
 			m_state->m_workerThreadIds.push_back(threadId);
@@ -740,17 +665,28 @@ bool CookVoiceService::enqueuePreparedVoiceNoLock(const std::string& voiceId, in
 	}
 	size_t workerIndex = m_state->m_nextWorkerIndex++ % m_state->m_workerThreadIds.size();
 	uint32_t threadId = m_state->m_workerThreadIds[workerIndex];
-	std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+	std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
 	if (thread == nullptr)
 	{
 		return false;
 	}
 	job->m_status = kVoiceStatusPending;
+	job->m_terminal.store(false);
+	job->m_changed.wait(0);
 	job->m_message = "queued";
 	job->m_queued = true;
 	job->m_priority = priority;
 	std::shared_ptr<CTask> task(new CookVoiceGenerateTask(voiceId));
-	thread->PostTask(task, priority);
+    // A timeout retry gets independent cancellation tokens for the same immutable voice identity.
+    const bool retryable = task->clone([voiceId]() -> CTask* {
+        return new CookVoiceGenerateTask(voiceId);
+    });
+    if (!retryable || !thread->tryPostTask(task, priority))
+	{
+		job->m_queued = false;
+		job->m_message = "voice queue busy";
+		return false;
+	}
 	LOGINFO("CookVoiceService enqueue voiceId=%s priority=%d threadId=%u",
 	        voiceId.c_str(),
 	        priority,
@@ -760,25 +696,37 @@ bool CookVoiceService::enqueuePreparedVoiceNoLock(const std::string& voiceId, in
 
 void CookVoiceService::queueBackgroundForReadyPlansNoLock()
 {
-	for (std::map<std::string, std::shared_ptr<CookVoicePreparedPlan>>::iterator it = m_state->m_planMap.begin(); it != m_state->m_planMap.end(); ++it)
+    for (auto it = m_state->m_planMap.begin(); it != m_state->m_planMap.end();)
 	{
 		std::shared_ptr<CookVoicePreparedPlan> plan = it->second;
 		if (plan == nullptr || plan->m_backgroundQueued)
 		{
+            it = m_state->m_planMap.erase(it);
 			continue;
 		}
 		bool requiredReady = true;
+		bool requiredFailed = false;
 		for (size_t i = 0; i < plan->m_requiredVoiceIds.size(); ++i)
 		{
 			std::map<std::string, std::shared_ptr<CookVoicePreparedJob>>::iterator jobIt = m_state->m_jobMap.find(plan->m_requiredVoiceIds[i]);
 			if (jobIt == m_state->m_jobMap.end() || jobIt->second == nullptr || jobIt->second->m_status != kVoiceStatusReady)
 			{
 				requiredReady = false;
-				break;
+				if (jobIt != m_state->m_jobMap.end() && jobIt->second != nullptr && jobIt->second->m_status == kVoiceStatusFailed)
+				{
+					requiredFailed = true;
+					break;
+				}
 			}
+		}
+		if (requiredFailed)
+		{
+			it = m_state->m_planMap.erase(it);
+			continue;
 		}
 		if (!requiredReady)
 		{
+            ++it;
 			continue;
 		}
 		plan->m_backgroundQueued = true;
@@ -789,20 +737,9 @@ void CookVoiceService::queueBackgroundForReadyPlansNoLock()
 		LOGINFO("CookVoiceService background queued planId=%s count=%d",
 		        plan->m_planId.c_str(),
 		        static_cast<int32_t>(plan->m_backgroundVoiceIds.size()));
+        // 后台任务已由jobMap和CTask持有；fetch按voiceId查询，不需要再扫描本计划。
+        it = m_state->m_planMap.erase(it);
 	}
-}
-
-std::shared_ptr<std::mutex> CookVoiceService::audioMutexForKey(const std::string& audioKey)
-{
-	std::lock_guard<std::mutex> lock(m_state->m_mutex);
-	std::map<std::string, std::shared_ptr<std::mutex>>::iterator it = m_state->m_audioMutexMap.find(audioKey);
-	if (it != m_state->m_audioMutexMap.end())
-	{
-		return it->second;
-	}
-	std::shared_ptr<std::mutex> mutex(new std::mutex);
-	m_state->m_audioMutexMap[audioKey] = mutex;
-	return mutex;
 }
 
 bool CookVoiceService::resolveAudioFile(const std::string& audioKey, std::string& filePath, std::string& contentType, std::string& format) const
@@ -910,7 +847,8 @@ std::string CookVoiceService::buildAudioKey(const std::string& textUtf8, const s
 {
 	std::string provider = configuredProvider();
 	std::string format = audioFormatForProvider(provider);
-	const std::string selectionVersion = provider == kVoiceProviderWindowsSapi ? "sapi-selector-v2|" : "";
+	std::string selectionVersion = provider == kVoiceProviderWindowsSapi ?
+        (gender == "male" ? "sapi-kangkang-v3|" : "sapi-selector-v2|") : "";
 	return gender + "_" + CookHelper::hashHex128(selectionVersion + provider + "|" + format + "|" + gender + "|" + textUtf8) + "." + format;
 }
 
@@ -1072,7 +1010,7 @@ bool CookVoiceService::generateCommandAudioFile(const std::string& textUtf8, con
 }
 
 #ifdef _WIN32
-bool CookVoiceService::runCommandCancelable(const std::string& command, bool useShell, const std::shared_ptr<std::atomic<bool>>& cancelToken, std::string& output, int32_t& exitCode, std::string& message) const
+bool CookVoiceService::runCommandCancelable(const std::string& command, bool useShell, const std::shared_ptr<std::atomic<bool>>& cancelToken, std::string& output, int32_t& exitCode, std::string& message, bool utf8Command) const
 {
 	output.clear();
 	exitCode = -1;
@@ -1101,9 +1039,9 @@ bool CookVoiceService::runCommandCancelable(const std::string& command, bool use
 	}
 	::SetHandleInformation(readHandle, HANDLE_FLAG_INHERIT, 0);
 
-	STARTUPINFOA startupInfo = { 0 };
+	STARTUPINFOW startupInfo = { 0 };
 	PROCESS_INFORMATION processInfo = { 0 };
-	startupInfo.cb = sizeof(STARTUPINFOA);
+	startupInfo.cb = sizeof(STARTUPINFOW);
 	startupInfo.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
 	startupInfo.hStdError = writeHandle;
 	startupInfo.hStdOutput = writeHandle;
@@ -1111,9 +1049,10 @@ bool CookVoiceService::runCommandCancelable(const std::string& command, bool use
 	startupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
 
 	std::string processCommand = useShell ? "cmd.exe /C " + command : command;
-	std::vector<char> commandBuffer(processCommand.begin(), processCommand.end());
-	commandBuffer.push_back('\0');
-	if (!::CreateProcessA(nullptr, &commandBuffer[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startupInfo, &processInfo))
+	std::wstring wideCommand = utf8Command ? CStringManager::Utf8ToUnicode(processCommand) : CStringManager::AnsiToUnicode(processCommand);
+	std::vector<wchar_t> commandBuffer(wideCommand.begin(), wideCommand.end());
+	commandBuffer.push_back(L'\0');
+	if (!::CreateProcessW(nullptr, &commandBuffer[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startupInfo, &processInfo))
 	{
 		::CloseHandle(readHandle);
 		::CloseHandle(writeHandle);
@@ -1124,12 +1063,15 @@ bool CookVoiceService::runCommandCancelable(const std::string& command, bool use
 	writeHandle = nullptr;
 
 	bool cancelled = false;
+	bool timedOut = false;
+	const ULONGLONG began = ::GetTickCount64();
 	bool processEnded = false;
 	char buffer[4096] = { 0 };
 	while (!processEnded)
 	{
-		if (isVoiceTaskCancelled(cancelToken))
+		if (isVoiceTaskCancelled(cancelToken) || ::GetTickCount64() - began >= 60000)
 		{
+			timedOut = ::GetTickCount64() - began >= 60000;
 			cancelled = true;
 			::TerminateProcess(processInfo.hProcess, 1);
 			::WaitForSingleObject(processInfo.hProcess, 1000);
@@ -1144,7 +1086,7 @@ bool CookVoiceService::runCommandCancelable(const std::string& command, bool use
 			if (::ReadFile(readHandle, buffer, bytesToRead, &bytesRead, nullptr) && bytesRead > 0)
 			{
 				buffer[bytesRead] = '\0';
-				output.append(buffer, bytesRead);
+				if (output.size() < 65536) output.append(buffer, (std::min)(static_cast<size_t>(bytesRead), 65536 - output.size()));
 				continue;
 			}
 		}
@@ -1174,7 +1116,7 @@ bool CookVoiceService::runCommandCancelable(const std::string& command, bool use
 			break;
 		}
 		buffer[bytesRead] = '\0';
-		output.append(buffer, bytesRead);
+		if (output.size() < 65536) output.append(buffer, (std::min)(static_cast<size_t>(bytesRead), 65536 - output.size()));
 	}
 
 	DWORD processExitCode = 0;
@@ -1189,7 +1131,7 @@ bool CookVoiceService::runCommandCancelable(const std::string& command, bool use
 	if (cancelled)
 	{
 		exitCode = -2;
-		message = "voice synthesize cancelled";
+		message = timedOut ? "语音生成超时，请稍后重试" : "voice synthesize cancelled";
 		return false;
 	}
 	return true;

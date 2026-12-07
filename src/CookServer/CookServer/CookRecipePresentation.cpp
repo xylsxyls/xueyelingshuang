@@ -8,7 +8,6 @@
 using std::min;
 using std::max;
 #include <gdiplus.h>
-#include <mutex>
 #else
 #include "FFmpegCpp/FFmpegCppAPI.h"
 #endif
@@ -16,6 +15,27 @@ using std::max;
 #include <cctype>
 #include <cstdlib>
 #include <cmath>
+
+bool CookRecipePresentation::imageRuntimeReady()
+{
+#ifdef _WIN32
+    struct ImageRuntime
+    {
+        ImageRuntime() : token(0)
+        {
+            Gdiplus::GdiplusStartupInput input;
+            if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) token = 0;
+        }
+        ~ImageRuntime() { if (token) Gdiplus::GdiplusShutdown(token); }
+        ULONG_PTR token;
+    };
+    // Warmed by CookApiService before starting request workers (including v120).
+    static ImageRuntime runtime;
+    return runtime.token != 0;
+#else
+    return true;
+#endif
+}
 
 bool CookRecipePresentation::ValidateTitle(const std::string& title)
 {
@@ -68,11 +88,7 @@ bool CookRecipePresentation::validateImage(const std::string& path, uint32_t max
 {
 #ifdef _WIN32
     // Windows 自带 PNG/JPEG 解码器，封面解码不占用账户数据锁。
-    static std::mutex imageMutex;
-    std::lock_guard<std::mutex> lock(imageMutex);
-    Gdiplus::GdiplusStartupInput input;
-    ULONG_PTR token = 0;
-    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return false;
+    if (!imageRuntimeReady()) return false;
     bool valid = false;
     {
         const std::wstring widePath = CStringManager::AnsiToUnicode(path);
@@ -85,7 +101,6 @@ bool CookRecipePresentation::validateImage(const std::string& path, uint32_t max
                 (!square || image.GetWidth() == image.GetHeight()) &&
                 image.GetPixel(0, 0, &pixel) == Gdiplus::Ok;
     }
-    Gdiplus::GdiplusShutdown(token);
     return valid;
 #else
     FFmpegCpp reader;

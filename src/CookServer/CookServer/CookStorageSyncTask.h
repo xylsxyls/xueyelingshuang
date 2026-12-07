@@ -18,28 +18,25 @@ public:
 	@param [in] stateText 状态快照文本
 	@param [in] version 状态版本
 	*/
-	void setParam(const std::string& stateText, int64_t version);
+	void setParam(const std::shared_ptr<const std::string>& stateText, int64_t version);
 
 	/** 执行同步任务
 	*/
-	virtual void DoTask();
+	virtual void doTask();
 
 	/** 请求停止任务
 	*/
-	virtual void StopTask();
+	virtual void stopTask();
 
 	/** 被高优先级任务打断后需要重做
 	@return 返回true
 	*/
-	virtual bool ReExecute();
+	virtual bool reExecute();
 
-	/** 克隆一个带完整参数的新任务
-	@return 返回新任务指针
-	*/
-	virtual CTask* Clone();
+
 
 private:
-	std::string m_stateText;
+	std::shared_ptr<const std::string> m_stateText;
 	int64_t m_version;
 	std::atomic<bool> m_stopped;
 };

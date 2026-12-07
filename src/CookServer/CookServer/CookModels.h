@@ -19,9 +19,23 @@ struct Ingredient
 	std::string m_amount;
 };
 
+/** 作者和个性化共用的准备时长与物理灶台设置 */
+struct CookStepSettings
+{
+    /** 兼容旧后台步骤，默认准备5秒，灶台沿原资源字段推导 */
+    CookStepSettings();
+    // 后台步骤在等待前的独占前台准备，前台步骤规范为0
+    int32_t m_preparationSeconds;
+    // 从步骤开始取得，直到对应结束步骤完成才释放；可同时持有多个
+    std::vector<int32_t> m_stoveStarts;
+    std::vector<int32_t> m_stoveEnds;
+    // 区分旧资源字段与用户明确选择不使用灶台
+    bool m_stovesExplicit;
+};
+
 /** 一个可被排程系统安排到时间线上的做菜步骤
 */
-struct CookTask
+struct CookTask : public CookStepSettings
 {
 	/** 构造函数
 	*/
@@ -33,6 +47,11 @@ struct CookTask
 	std::string m_shortId;
 	// 步骤所属菜谱ID
 	std::string m_recipeId;
+    // 仅派生排程使用：原作者步骤ID与action/prepare/wait阶段
+    std::string m_sourceTaskId;
+    std::string m_phase;
+    // 编辑输入是否显式包含完整新设置，用于兼容旧客户端的局部编辑
+    bool m_stepSettingsSpecified;
 	// 步骤标题，适合在时间线和语音提醒中短句展示
 	std::string m_title;
 	// 步骤详细说明，面向零基础用户描述做到什么程度
@@ -94,6 +113,8 @@ public:
     int32_t m_dailyRecipesRemaining;
     // 是否适用普通账号额度
     bool m_submissionLimited;
+    // 服务端比较最新提交内容后派生；草稿保存不等于公开或送审
+    bool m_canSubmit;
 	// 菜谱标题
 	std::string m_title;
 	// 菜谱分类，用于菜单左侧分类和搜索筛选
@@ -188,6 +209,8 @@ struct PlanResult
 	std::vector<Recipe> m_recipeCopies;
 	// 按开始时间排序后的完整时间线
 	std::vector<ScheduledTask> m_timeline;
+    // 本次排程实际灶台总数，1至8
+    int32_t m_stoveCount;
 	// 可自由离开厨房的大段时间
 	std::vector<FreeBlock> m_freeBlocks;
 	// 从开始到能吃上的总耗时秒数
@@ -419,6 +442,8 @@ struct PersonalizationConfig
 	std::set<std::string> m_disabledTaskIds;
 	// 步骤时长覆盖，key可为完整步骤ID或短ID
 	std::map<std::string, int32_t> m_durationOverrides;
+    // 独立于原有主时长，保存准备时间及灶台的用户覆盖
+    std::map<std::string, CookStepSettings> m_stepSettingsOverrides;
 	// 用户新增步骤
 	std::vector<CookTask> m_addedTasks;
     // 原始与新增步骤的完整展示及插入顺序；缺失时兼容旧追加模式。

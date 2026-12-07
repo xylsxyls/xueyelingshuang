@@ -21,6 +21,9 @@ public:
 	*/
 	bool init();
 
+	/** Load an explicitly named Cook configuration for offline snapshot recovery. */
+	bool initForRecovery(const std::string& path);
+
 	/** 反初始化配置，清空当前配置值，使实例可以再次init
 	*/
 	void uninit();
@@ -51,7 +54,7 @@ private:
 
 	/** 从exe同级CookServer.ini读取可变配置，文件不存在时保持默认值
 	*/
-	void loadIniOverrides();
+	void loadIniOverrides(const Cini& ini);
 
 	/** 获取ini配置文件完整路径
 	@return 返回exe同级配置文件路径
@@ -109,12 +112,52 @@ public:
 	std::string m_httpListenHost;
 	// HTTP服务端口，微信小程序、Android和iOS客户端共用同一套HTTP API
 	uint16_t m_httpPort;
+    // 仅视频走独立HTTP子进程；其他业务保持网关路径。
+    bool m_videoHttpEnabled;
+    std::string m_videoHttpListenHost;
+    uint16_t m_videoHttpPort;
+    std::string m_videoHttpPublicBaseUrl;
+    int32_t m_videoHttpWorkers;
+    int32_t m_videoHttpMaxConnections;
+    int32_t m_videoHttpTicketSeconds;
+    // 小片段和图片短期签发，内容缓存不随地址到期失效
+    int32_t m_videoHttpClipTicketSeconds;
+    int32_t m_videoHttpImageTicketSeconds;
+    int32_t m_videoHttpIdleMilliseconds;
+    // 购买的公网出口容量，仅用于诊断对照，0表示未知，单位Kbps
+    int32_t m_publicBandwidthKbps;
+    int32_t m_videoHttpHeaderBytes;
+    int32_t m_videoHttpChunkBytes;
+    int32_t m_videoHttpMaxTickets;
+    // 启动时读取的视频处理参数；任务及结果不写回INI
+    bool m_videoOptimizeEnabled;
+    int32_t m_videoOptimizeMaxEdge;
+    int32_t m_videoOptimizeShortEdge;
+    int32_t m_videoOptimizeFrameRate;
+    int32_t m_videoOptimizeVideoKbps;
+    int32_t m_videoOptimizeMaxKbps;
+    int32_t m_videoOptimizeAudioKbps;
+    int32_t m_videoOptimizeKeyFrameSeconds;
+    int32_t m_videoOptimizeQueueLimit;
+    int32_t m_videoOptimizeScanSeconds;
+    int32_t m_videoOptimizeTimeoutMilliseconds;
+    int32_t m_videoOptimizeThrottleMilliseconds;
 	// 当前API版本，用于健康检查和客户端兼容性判断
 	std::string m_apiVersion;
 	// TCP监听队列长度，保留给后续HttpService参数扩展使用
 	int32_t m_httpBacklog;
 	// HTTP工作线程数量，影响同时处理请求的能力
 	int32_t m_httpWorkerThreads;
+    // 网关普通业务执行者数量，1至16；同账户操作固定到一个执行者
+    int32_t m_gatewayBusinessThreads;
+    // 语音同步等待的隔离执行者数量，1至8
+    int32_t m_gatewayVoiceThreads;
+    // 媒体I/O和排程计算的隔离执行者数量，1至8
+    int32_t m_gatewayMediaThreads;
+    // 排程计算执行者数量，独立于封面处理
+    int32_t m_gatewayPlanThreads;
+    // HTTP进程中的语音控制执行者，1至8；不占网络和磁盘线程
+    int32_t m_voiceProcessControlThreads;
 	// 单个HTTP请求体最大字节数，防止异常请求占用过多内存
 	int64_t m_maxRequestBytes;
 	// 是否自动补充跨域响应头

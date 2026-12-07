@@ -1,4 +1,6 @@
-﻿#include "CookPersonalizationFlow.h"
+﻿#include "CookServerHelper.h"
+#include "CookStepSettingsCodec.h"
+#include "CookPersonalizationFlow.h"
 #include "CookRecipeConfig.h"
 #include "CookHelper.h"
 #include <algorithm>
@@ -26,11 +28,16 @@ bool CookPersonalizationFlow::Build(const Recipe& base, const PersonalizationCon
         task.m_recipeId = base.m_id;
         if (task.m_shortId.empty() || tasks.count(task.m_id) != 0 || task.m_durationSeconds <= 0)
         { message = "Added step has a duplicate ID or invalid duration"; return false; }
-        task.m_voiceText = task.m_title;
+        task.m_voiceText = CookServerHelper::joinJsonUtf8Text(task.m_title, task.m_detail.empty() ? "" : "。", task.m_detail);
         tasks[task.m_id] = task;
         added.insert(task.m_id);
     }
     Recipe submitted = base;
+    for (auto it = config.m_stepSettingsOverrides.begin(); it != config.m_stepSettingsOverrides.end(); ++it)
+    {
+        if (tasks.count(CookHelper::fullDependencyId(base.m_id, it->first)) == 0)
+        { message = "Step settings refer to an unknown step"; return false; }
+    }
     submitted.m_tasks.clear();
     for (std::map<std::string, CookTask>::const_iterator it = tasks.begin(); it != tasks.end(); ++it)
     {
@@ -112,6 +119,8 @@ bool CookPersonalizationFlow::Build(const Recipe& base, const PersonalizationCon
         {
             if (it->second >= 0 && CookHelper::taskIdMatches(task, it->first)) task.m_durationSeconds = it->second;
         }
+        CookStepSettingsCodec::applyOverrides(config, task);
+        if (!CookStepSettingsCodec::normalize(task, message)) return false;
         result.m_tasks.push_back(task);
     }
     return result.m_tasks.empty() || CookRecipeConfig::validateTaskGraph(result, &message);

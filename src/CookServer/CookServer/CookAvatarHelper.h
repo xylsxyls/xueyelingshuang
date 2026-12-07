@@ -28,6 +28,14 @@ public:
     */
     static bool read(const std::string& key, std::string& bytes, std::string& contentType);
 
+    /** 取得已校验头像的本机路径，只供服务器异步文件执行者
+    @param [in] key 合法头像键
+    @param [out] path 本机路径，不发送给客户端
+    @param [out] contentType MIME
+    @return 存在普通头像文件
+    */
+    static bool filePath(const std::string& key, std::string& path, std::string& contentType);
+
     /** 删除本工程生成的头像文件，不接受外部路径
     @param [in] key 图片键
     */

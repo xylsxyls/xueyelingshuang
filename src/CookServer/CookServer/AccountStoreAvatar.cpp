@@ -9,7 +9,6 @@ bool AccountStore::updateAvatar(const std::string& userId, const std::string& im
         message = "Invalid avatar key";
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     std::map<std::string, UserAccount>::iterator account = m_accounts.find(userId);
     if (account == m_accounts.end())
@@ -35,7 +34,6 @@ bool AccountStore::updateAvatar(const std::string& userId, const std::string& im
 
 bool AccountStore::getAvatarKey(const std::string& userId, std::string& imageKey)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     loadIfNeededNoLock();
     const std::map<std::string, UserAccount>::const_iterator account = m_accounts.find(userId);
     if (account == m_accounts.end())

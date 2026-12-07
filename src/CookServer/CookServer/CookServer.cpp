@@ -2,9 +2,14 @@
 #include "CookCatalog.h"
 #include "CookResourcePaths.h"
 #include "CookDependencyService.h"
-#include "CookHttpServer.h"
+#include "CookBusinessHttpServer.h"
 #include "CookStorageService.h"
 #include "CookVoiceService.h"
+#include "CookVoiceProcessManager.h"
+#include "CookGatewayHost.h"
+#include "CookVideoHttp.h"
+#include "CookVideoOptimization.h"
+#include "CookServerHelper.h"
 #include "Config.h"
 #include "CDump/CDumpAPI.h"
 #include "CSystem/CSystemAPI.h"
@@ -14,6 +19,10 @@
 #include <atomic>
 #include <csignal>
 #include <iostream>
+#include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 // 服务退出标记，由系统信号回调写入，主线程循环读取。
 static std::atomic<bool> s_stopRequested(false);
@@ -27,6 +36,30 @@ static void OnSignal(int32_t signalValue)
 	s_stopRequested.store(true);
 }
 
+#ifdef _WIN32
+// 生命周期为整个进程；不在仍有控制回调等待时关闭句柄
+static HANDLE s_shutdownFinished = nullptr;
+
+/** Windows控制台关闭请求只置停止标记，并给生命周期所有者有限收尾窗口
+@param [in] control Windows控制事件
+@return 是否由本程序处理
+*/
+static BOOL WINAPI OnConsoleControl(DWORD control)
+{
+    if (control != CTRL_C_EVENT && control != CTRL_BREAK_EVENT && control != CTRL_CLOSE_EVENT &&
+        control != CTRL_LOGOFF_EVENT && control != CTRL_SHUTDOWN_EVENT)
+    {
+        return FALSE;
+    }
+    s_stopRequested.store(true);
+    if (control != CTRL_C_EVENT && control != CTRL_BREAK_EVENT && s_shutdownFinished != nullptr)
+    {
+        WaitForSingleObject(s_shutdownFinished, 4500);
+    }
+    return TRUE;
+}
+#endif
+
 /** 判断服务是否已经收到退出请求
 @return 返回true表示需要退出主循环
 */
@@ -38,10 +71,20 @@ static bool IsStopRequested()
 /** CookServer控制台程序入口
 @return 返回0表示正常退出，返回非0表示启动失败
 */
-int32_t main()
+int32_t main(int32_t argc, char** argv)
 {
-	static bool s_declareDumpFile = CDump::declareDumpFile();
-	(void)s_declareDumpFile;
+    CookGatewayConfiguration gatewayConfiguration;
+    std::vector<std::string> arguments;
+    std::string optionMessage;
+    if (!CSystem::commandArguments(argc, argv, arguments)) return 1;
+    if (!arguments.empty() && arguments.front() == "--reconcile-redis")
+        return CookStorageService::instance().reconcileRedis(arguments);
+    static bool s_declareDumpFile = CDump::declareDumpFile();
+    if (!CookGatewayHost::parse(arguments, gatewayConfiguration, optionMessage))
+    {
+        std::cerr << "CookServer options: " << optionMessage << std::endl;
+        return 1;
+    }
 
 	if (!Config::instance().init())
 	{
@@ -52,6 +95,17 @@ int32_t main()
 	LogManagerConfig logConfig;
 	logConfig.m_fileId = 0;
 	logConfig.m_path = g_config.m_logPath;
+#ifdef _WIN32
+    // LogManager沿用Windows窄路径；配置中的UTF8必须在调用边界转为系统编码。
+    const std::string logPathUtf8 = CookServerHelper::textToJsonUtf8(g_config.m_logPath);
+    logConfig.m_path = CStringManager::Utf8ToAnsi(logPathUtf8);
+    if (CStringManager::AnsiToUtf8(logConfig.m_path) != logPathUtf8)
+    {
+        std::cerr << "CookServer log path cannot be represented in the Windows system encoding." << std::endl;
+        Config::instance().uninit();
+        return 1;
+    }
+#endif
 	logConfig.m_maxFileBytes = g_config.m_logMaxFileBytes;
 	logConfig.m_maxFileCount = g_config.m_logMaxFileCount;
 	logConfig.m_checkFileSizeInterval = g_config.m_logCheckFileSizeInterval;
@@ -144,9 +198,27 @@ int32_t main()
 	}
 
 	// 注册控制台退出信号，避免服务进程只能被强杀。
+#ifdef _WIN32
+    s_shutdownFinished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (s_shutdownFinished == nullptr || !SetConsoleCtrlHandler(OnConsoleControl, TRUE))
+    {
+        LOGERROR("CookServer cannot install Windows shutdown control handler");
+        LogManager::instance().uninitAll();
+        return 1;
+    }
+#endif
 	std::signal(SIGINT, OnSignal);
 	std::signal(SIGTERM, OnSignal);
 	LOGINFO("CookServer signal handlers registered.");
+#ifdef _WIN32
+    // Console text selection must not suspend writes while a logging lock is held.
+    DWORD consoleMode = 0;
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    if (GetConsoleMode(input, &consoleMode))
+    {
+        SetConsoleMode(input, (consoleMode | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE);
+    }
+#endif
 
 	CookApiService apiService;
 	std::string identityMessage;
@@ -159,10 +231,60 @@ int32_t main()
 		Config::instance().uninit();
 		return 1;
 	}
-	CookHttpServer httpServer(&apiService);
-	if (!httpServer.start())
+    if (!gatewayConfiguration.m_exportPath.empty())
+    {
+        std::string json;
+        std::string message;
+        bool ok = apiService.exportLegacyCredentials(json, message);
+        intptr_t output = ok ? CSystem::openFileHandle(gatewayConfiguration.m_exportPath.c_str(), 2) : -1;
+        ok = ok && output != -1;
+        if (output != -1)
+        {
+            ok = CSystem::writeFileHandle(output, 0, reinterpret_cast<const uint8_t*>(json.data()), static_cast<uint32_t>(json.size())) &&
+                 CSystem::flushFileHandle(output);
+            const bool closed = CSystem::closeFileHandle(&output);
+            ok = ok && closed;
+        }
+        NetInterface::wipe(json.empty() ? nullptr : reinterpret_cast<uint8_t*>(&json[0]), static_cast<uint32_t>(json.size()));
+        CookStorageService::instance().shutdown();
+        CookCatalog::uninit();
+        LogManager::instance().uninitAll();
+        Config::instance().uninit();
+        std::cout << (ok ? "COOK_ACCOUNTS_EXPORTED" : "COOK_EXPORT_FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+    CookVideoHttp videoHttp;
+    std::string videoHttpMessage;
+    if (!videoHttp.start(videoHttpMessage))
+    {
+        LOGERROR("CookServer video HTTP startup failed reason=%s", videoHttpMessage.c_str());
+        CookStorageService::instance().shutdown();
+        CookCatalog::uninit();
+        return 1;
+    }
+    CookGatewayHost gateway(gatewayConfiguration, apiService);
+    if (!CookVideoOptimization::instance().start(&apiService))
+    {
+        LOGERROR("CookServer video optimization startup failed");
+        videoHttp.stop();
+        CookStorageService::instance().shutdown();
+        return 1;
+    }
+	CookBusinessHttpServer httpServer(&apiService);
+    const bool httpEnabled = !gatewayConfiguration.m_enabled || gatewayConfiguration.m_legacyHttp;
+	const bool ownsVoiceReceive = !gatewayConfiguration.m_enabled && CookVoiceProcessManager::instance().remote();
+	if (ownsVoiceReceive && !CookVoiceProcessManager::instance().startReceive())
+    {
+        CookVideoOptimization::instance().stop();
+        videoHttp.stop();
+        CookStorageService::instance().shutdown();
+        return 1;
+    }
+	if ((gatewayConfiguration.m_enabled && !gateway.start()) || (httpEnabled && !httpServer.start()))
 	{
 		LOGFATAL("CookServer http server start failed.");
+        gateway.stop();
+		CookVideoOptimization::instance().stop();
 		CookStorageService::instance().shutdown();
 		CookCatalog::uninit();
 		LogManager::instance().uninitAll();
@@ -173,17 +295,40 @@ int32_t main()
 	std::cout << "Press Ctrl+C to stop CookServer." << std::endl;
 	LOGINFO("CookServer startup complete.");
 	// 主线程只负责保持进程存活，HTTP工作线程由HttpService内部管理。
-	while (!IsStopRequested())
+    const auto began = std::chrono::steady_clock::now();
+    uint64_t announced = 0;
+	while (!IsStopRequested() && !gateway.failed() && videoHttp.alive())
 	{
+        if (gatewayConfiguration.m_enabled && gateway.endpoint() && gateway.endpoint() != announced)
+        {
+            announced = gateway.endpoint();
+            std::cout << "COOK_GATEWAY_READY endpoint=" << announced << " product=" << gatewayConfiguration.m_product << std::endl;
+        }
+        const uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - began).count());
+        if ((gatewayConfiguration.m_runForMs && elapsed >= gatewayConfiguration.m_runForMs) ||
+            (!gatewayConfiguration.m_stopFile.empty() && CSystem::fileExists(CStringManager::Utf8ToUnicode(gatewayConfiguration.m_stopFile))))
+        {
+            s_stopRequested.store(true);
+            break;
+        }
 		CSystem::Sleep(g_config.m_mainLoopSleepMilliseconds);
 	}
-	LOGWARNING("CookServer stop signal received.");
+	LOGINFO("CookServer stop requested.");
 	httpServer.stop();
+    const bool gatewayFailed = (gatewayConfiguration.m_enabled && gateway.failed()) || !videoHttp.alive();
+    gateway.stop();
+    CookVideoOptimization::instance().stop();
+    if (ownsVoiceReceive) CookVoiceProcessManager::instance().shutdown(true);
+    videoHttp.stop();
 	CookVoiceService::instance().shutdown();
 	CookStorageService::instance().shutdown();
 	CookCatalog::uninit();
 	LOGINFO("CookServer shutdown complete.");
 	LogManager::instance().uninitAll();
 	Config::instance().uninit();
-	return 0;
+#ifdef _WIN32
+    SetEvent(s_shutdownFinished);
+#endif
+	return gatewayFailed ? 1 : 0;
 }

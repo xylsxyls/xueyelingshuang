@@ -2,7 +2,7 @@
 #include "CookHelper.h"
 #include "CookServerHelper.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 
 RapidJsonValue CookApiService::publicProfileToJson(const UserContactInfo& info) const
@@ -31,16 +31,16 @@ std::string CookApiService::buildSocialJson(const HttpRequest& request, const st
         const bool parsed = body.parse(request.m_body) && body.isObject() && body.getStringOrDefault("introduction", missing) != missing;
         const std::string target = parsed ? body.getStringOrDefault("userId", userId) : "";
         std::string message;
-        const bool ok = parsed && target == userId && m_accountStore.updateIntroduction(userId, body.getStringOrDefault("introduction", ""), message);
+        const bool ok = parsed && target == userId && m_accountStore.call([&](AccountStore& store) { return store.updateIntroduction(userId, body.getStringOrDefault("introduction", ""), message); });
         document.addBool("ok", ok);
         CookServerHelper::addString(document, "message", ok ? "ok" : (message.empty() ? "Only your own introduction can be updated" : message));
-        if (ok) { UserContactInfo profile; m_accountStore.getPublicProfile(userId, userId, profile); document.addValue("profile", publicProfileToJson(profile)); }
+        if (ok) { UserContactInfo profile; m_accountStore.call([&](AccountStore& store) { return store.getPublicProfile(userId, userId, profile); }); document.addValue("profile", publicProfileToJson(profile)); }
         return document.toString();
     }
     if (request.m_uri == "/api/recipes/menu/remove")
     {
         std::string message;
-        const bool ok = m_accountStore.removeMenuRecipe(userId, jsonFieldString(request.m_body, "recipeId"), message);
+        const bool ok = m_accountStore.call([&](AccountStore& store) { return store.removeMenuRecipe(userId, jsonFieldString(request.m_body, "recipeId"), message); });
         document.addBool("ok", ok);
         CookServerHelper::addString(document, "message", message);
         return document.toString();
@@ -54,7 +54,7 @@ std::string CookApiService::buildSocialJson(const HttpRequest& request, const st
             CookServerHelper::addString(document, "message", "Only your own fans list is available");
             return document.toString();
         }
-        const std::vector<UserContactInfo> followers = m_accountStore.listFollowers(userId);
+        const std::vector<UserContactInfo> followers = m_accountStore.call([&](AccountStore& store) { return store.listFollowers(userId); });
         const std::string cursor = CookHelper::queryValue(request, "cursor");
         const int32_t count = std::max(1, std::min(60, CookHelper::queryValue(request, "count").empty() ? 30 : static_cast<int32_t>(CStringManager::atoi64(CookHelper::queryValue(request, "count").c_str()))));
         RapidJsonValue list;
@@ -78,25 +78,25 @@ std::string CookApiService::buildSocialJson(const HttpRequest& request, const st
     {
         VideoInfo video;
         std::string path, contentType;
-        const bool ok = m_accountStore.getVideoFile(CookHelper::queryValue(request, "videoId"), video, path, contentType, userId) && (video.m_mediaType == "video" || video.m_mediaType == "image");
+        const bool ok = m_accountStore.call([&](AccountStore& store) { return store.getVideoFile(CookHelper::queryValue(request, "videoId"), video, path, contentType, userId); }) && (video.m_mediaType == "video" || video.m_mediaType == "image");
         document.addBool("ok", ok);
         if (ok)
         {
-            const UserAccount viewer = m_accountStore.getAccount(userId);
+            const UserAccount viewer = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
             std::map<std::string, Recipe> recipes;
             for (size_t i = 0; i < video.m_recipeIds.size(); ++i)
             {
                 Recipe recipe;
                 std::string message;
-                if (m_accountStore.getRecipeForUser(userId, video.m_recipeIds[i], false, recipe, message)) recipes[recipe.m_id] = recipe;
+                if (m_accountStore.call([&](AccountStore& store) { return store.getRecipeForUser(userId, video.m_recipeIds[i], false, recipe, message); })) recipes[recipe.m_id] = recipe;
             }
-            document.addValue("item", feedVideoToJson(request, video, viewer, recipes, m_accountStore.getUserDisplayName(video.m_ownerUserId), 0));
+            document.addValue("item", feedVideoToJson(request, video, viewer, recipes, m_accountStore.call([&](AccountStore& store) { return store.getUserDisplayName(video.m_ownerUserId); }), 0));
         }
         else CookServerHelper::addString(document, "message", "Video is unavailable");
         return document.toString();
     }
     UserContactInfo profile;
-    if (targetId.empty() || !m_accountStore.getPublicProfile(userId, targetId, profile))
+    if (targetId.empty() || !m_accountStore.call([&](AccountStore& store) { return store.getPublicProfile(userId, targetId, profile); }))
     {
         document.addBool("ok", false);
         CookServerHelper::addString(document, "message", "User not found");
@@ -115,15 +115,15 @@ std::string CookApiService::buildSocialJson(const HttpRequest& request, const st
         const std::vector<std::string> exclusions = CookServerHelper::split(CookHelper::queryValue(request, "excludeIds"), ',');
         const std::set<std::string> exclude(exclusions.begin(), exclusions.end());
         bool reset = false;
-        const std::vector<VideoInfo> videos = m_accountStore.listFeedVideosForUser(targetId, count + 1, exclude, mode, "", reset);
-        const UserAccount viewer = m_accountStore.getAccount(userId);
+        const std::vector<VideoInfo> videos = m_accountStore.call([&](AccountStore& store) { return store.listFeedVideosForUser(targetId, count + 1, exclude, mode, "", reset); });
+        const UserAccount viewer = m_accountStore.call([&](AccountStore& store) { return store.getAccount(userId); });
         std::map<std::string, Recipe> recipes;
-        const std::vector<Recipe> visibleRecipes = m_accountStore.listRecipesForUser(userId);
+        const std::vector<Recipe> visibleRecipes = m_accountStore.call([&](AccountStore& store) { return store.listRecipesForUser(userId); });
         for (size_t i = 0; i < visibleRecipes.size(); ++i) recipes[visibleRecipes[i].m_id] = visibleRecipes[i];
         RapidJsonValue list;
         list.setArray();
         for (size_t i = 0; i < videos.size() && i < static_cast<size_t>(count); ++i)
-            list.pushValue(feedVideoToJson(request, videos[i], viewer, recipes, m_accountStore.getUserDisplayName(videos[i].m_ownerUserId), static_cast<int32_t>(i)));
+            list.pushValue(feedVideoToJson(request, videos[i], viewer, recipes, m_accountStore.call([&](AccountStore& store) { return store.getUserDisplayName(videos[i].m_ownerUserId); }), static_cast<int32_t>(i)));
         document.addBool("ok", true);
         document.addBool("hasMore", videos.size() > static_cast<size_t>(count));
         document.addValue("items", list);
@@ -131,13 +131,13 @@ std::string CookApiService::buildSocialJson(const HttpRequest& request, const st
     }
     if (request.m_uri == "/api/messages/read")
     {
-        m_accountStore.readConversation(userId, targetId);
+        m_accountStore.call([&](AccountStore& store) { return store.readConversation(userId, targetId); });
         document.addBool("ok", true);
         return document.toString();
     }
     if (request.m_uri == "/api/messages/conversation")
     {
-        const std::vector<MessageInfo> messages = m_accountStore.listConversation(userId, targetId);
+        const std::vector<MessageInfo> messages = m_accountStore.call([&](AccountStore& store) { return store.listConversation(userId, targetId); });
         const std::string before = CookHelper::queryValue(request, "beforeId");
         size_t end = messages.size();
         if (!before.empty())

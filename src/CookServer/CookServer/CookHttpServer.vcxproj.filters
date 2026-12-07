@@ -1,0 +1,42 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="CookMediaDiagnostics.cpp" />
+    <ClCompile Include="CookHttpServer.cpp" />
+    <ClCompile Include="CookVideoHttpServer.cpp" />
+    <ClCompile Include="CookVideoHttpProtocol.cpp" />
+    <ClCompile Include="CookVideoHttpNetworkTask.cpp" />
+    <ClCompile Include="CookVoiceService.cpp" />
+    <ClCompile Include="CookWindowsVoiceSelector.cpp" />
+    <ClCompile Include="CookVoiceApi.cpp" />
+    <ClCompile Include="CookMediaTickets.cpp" />
+    <ClCompile Include="CookMediaLease.cpp" />
+    <ClCompile Include="CookVoiceProcessManager.cpp" />
+    <ClCompile Include="CookVoiceProcessTask.cpp" />
+    <ClCompile Include="Config.cpp" />
+    <ClCompile Include="CookHelper.cpp" />
+    <ClCompile Include="CookResourcePaths.cpp" />
+    <ClCompile Include="CookServerText.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CookMediaDiagnostics.h" />
+    <ClInclude Include="CookHttpServer.h" />
+    <ClInclude Include="CookVideoHttpNetworkTask.h" />
+    <ClInclude Include="CookVideoHttpProtocol.h" />
+      <ClInclude Include="CookVideoHttpProtocolTest.h" />
+    <ClInclude Include="CookVideoHttpServer.h" />
+    <ClInclude Include="CookVoiceApi.h" />
+    <ClInclude Include="CookVoiceService.h" />
+    <ClInclude Include="CookWindowsVoiceSelector.h" />
+    <ClInclude Include="CookMediaTickets.h" />
+    <ClInclude Include="CookMediaLease.h" />
+    <ClInclude Include="CookVoiceProcessManager.h" />
+    <ClInclude Include="CookVoiceProcessTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookVoiceServiceState.cpp" />
+    <ClInclude Include="CookVoiceServiceState.h" />
+    <ClInclude Include="CookStateOwner.h" />
+    <ClInclude Include="CookMediaJobs.h" />
+  </ItemGroup>
+</Project>

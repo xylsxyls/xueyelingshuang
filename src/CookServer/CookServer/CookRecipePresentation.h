@@ -5,6 +5,7 @@
 class CookRecipePresentation
 {
 public:
+    static bool imageRuntimeReady();
     /** 校验步骤短标题。@param [in] title UTF-8标题 @return 1至8个字符 */
     static bool ValidateTitle(const std::string& title);
     /** 校验新菜谱。@param [in] recipe 菜谱 @param [out] message 错误说明 @return 合法 */

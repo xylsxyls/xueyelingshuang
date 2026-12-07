@@ -1,4 +1,6 @@
 ﻿#include "CookSchedule.h"
+#include "CookScheduleSteps.h"
+#include "CookScheduleResources.h"
 #include "CookCatalog.h"
 #include "Config.h"
 #include "LogManager/LogManagerAPI.h"
@@ -143,220 +145,20 @@ void CookSchedule::addGapToPlan(PlanResult& plan,
 
 void CookSchedule::schedulePreparedPlan(PlanResult& plan, const std::vector<CookTask>& tasks)
 {
-	std::set<std::string> scheduledIds;
-	std::map<std::string, ScheduledTask> done;
-	std::map<std::string, int32_t> resourceAvailable;
-	int32_t userAvailable = 0;
-
-	std::map<std::string, const CookTask*> taskById;
-	std::map<std::string, std::vector<std::string>> childrenByTaskId;
-	for (size_t i = 0; i < tasks.size(); ++i)
-	{
-		taskById[tasks[i].m_id] = &tasks[i];
-		for (size_t j = 0; j < tasks[i].m_dependencies.size(); ++j)
-		{
-			childrenByTaskId[tasks[i].m_dependencies[j]].push_back(tasks[i].m_id);
-		}
-	}
-
-	std::map<std::string, int32_t> waitScoreCache;
-	std::map<std::string, int32_t> criticalScoreCache;
-	std::set<std::string> waitScoreVisiting;
-	std::set<std::string> criticalScoreVisiting;
-
-	// waitScore入参：taskId是待评分步骤ID。
-	// waitScore出参：无。
-	// waitScore返回值：返回该步骤之后能尽早启动的后台等待链秒数。
-	std::function<int32_t(const std::string&)> waitScore = [&](const std::string& taskId) -> int32_t
-	{
-		std::map<std::string, int32_t>::const_iterator cacheIt = waitScoreCache.find(taskId);
-		if (cacheIt != waitScoreCache.end())
-		{
-			return cacheIt->second;
-		}
-		if (waitScoreVisiting.find(taskId) != waitScoreVisiting.end())
-		{
-			return 0;
-		}
-		std::map<std::string, const CookTask*>::const_iterator taskIt = taskById.find(taskId);
-		if (taskIt == taskById.end() || taskIt->second == nullptr)
-		{
-			return 0;
-		}
-
-		waitScoreVisiting.insert(taskId);
-		const CookTask& task = *taskIt->second;
-		int32_t bestChildScore = 0;
-		std::map<std::string, std::vector<std::string>>::const_iterator childrenIt = childrenByTaskId.find(taskId);
-		if (childrenIt != childrenByTaskId.end())
-		{
-			for (size_t i = 0; i < childrenIt->second.size(); ++i)
-			{
-				bestChildScore = std::max(bestChildScore, waitScore(childrenIt->second[i]));
-			}
-		}
-		int32_t score = bestChildScore;
-		if (!task.m_active && (CookSchedule::isFreeBackgroundWait(task) || task.m_continuesDuringPause))
-		{
-			score += task.m_durationSeconds;
-		}
-		waitScoreVisiting.erase(taskId);
-		waitScoreCache[taskId] = score;
-		return score;
-	};
-
-	// criticalScore入参：taskId是待评分步骤ID。
-	// criticalScore出参：无。
-	// criticalScore返回值：返回从该步骤开始的最长依赖链秒数。
-	std::function<int32_t(const std::string&)> criticalScore = [&](const std::string& taskId) -> int32_t
-	{
-		std::map<std::string, int32_t>::const_iterator cacheIt = criticalScoreCache.find(taskId);
-		if (cacheIt != criticalScoreCache.end())
-		{
-			return cacheIt->second;
-		}
-		if (criticalScoreVisiting.find(taskId) != criticalScoreVisiting.end())
-		{
-			return 0;
-		}
-		std::map<std::string, const CookTask*>::const_iterator taskIt = taskById.find(taskId);
-		if (taskIt == taskById.end() || taskIt->second == nullptr)
-		{
-			return 0;
-		}
-
-		criticalScoreVisiting.insert(taskId);
-		const CookTask& task = *taskIt->second;
-		int32_t bestChildScore = 0;
-		std::map<std::string, std::vector<std::string>>::const_iterator childrenIt = childrenByTaskId.find(taskId);
-		if (childrenIt != childrenByTaskId.end())
-		{
-			for (size_t i = 0; i < childrenIt->second.size(); ++i)
-			{
-				bestChildScore = std::max(bestChildScore, criticalScore(childrenIt->second[i]));
-			}
-		}
-		int32_t score = task.m_durationSeconds + bestChildScore;
-		criticalScoreVisiting.erase(taskId);
-		criticalScoreCache[taskId] = score;
-		return score;
-	};
-
-	while (scheduledIds.size() < tasks.size())
-	{
-		int32_t bestIndex = -1;
-		int32_t bestStart = 0;
-
-		for (size_t i = 0; i < tasks.size(); ++i)
-		{
-			const CookTask& task = tasks[i];
-			if (scheduledIds.find(task.m_id) != scheduledIds.end())
-			{
-				continue;
-			}
-			if (!CookSchedule::dependenciesDone(task, done))
-			{
-				continue;
-			}
-
-			int32_t start = CookSchedule::dependenciesEnd(task, done);
-			if (!task.m_resource.empty())
-			{
-				start = std::max(start, resourceAvailable[task.m_resource]);
-			}
-			if (task.m_active)
-			{
-				start = std::max(start, userAvailable);
-			}
-
-			bool choose = false;
-			if (bestIndex < 0 || start < bestStart)
-			{
-				choose = true;
-			}
-			else if (start == bestStart)
-			{
-				const CookTask& currentBest = tasks[static_cast<size_t>(bestIndex)];
-				if (!task.m_active && currentBest.m_active)
-				{
-					choose = true;
-				}
-				else if (task.m_active == currentBest.m_active)
-				{
-					int32_t taskWaitScore = waitScore(task.m_id);
-					int32_t bestWaitScore = waitScore(currentBest.m_id);
-					if (taskWaitScore > bestWaitScore)
-					{
-						choose = true;
-					}
-					else if (taskWaitScore == bestWaitScore && criticalScore(task.m_id) > criticalScore(currentBest.m_id))
-					{
-						choose = true;
-					}
-				}
-			}
-
-			if (choose)
-			{
-				bestIndex = static_cast<int32_t>(i);
-				bestStart = start;
-			}
-		}
-
-		if (bestIndex < 0)
-		{
-			LOGERROR("CookSchedule buildPlan stopped, unresolved dependencies totalTasks=%d scheduledTasks=%d",
-			         static_cast<int32_t>(tasks.size()),
-			         static_cast<int32_t>(scheduledIds.size()));
-			plan.m_errorMessage = "Plan contains unresolved task dependencies";
-			break;
-		}
-
-		const CookTask& task = tasks[static_cast<size_t>(bestIndex)];
-		ScheduledTask scheduled;
-		static_cast<CookTask&>(scheduled) = task;
-		scheduled.m_startSeconds = bestStart;
-		scheduled.m_endSeconds = bestStart + task.m_durationSeconds;
-		plan.m_timeline.push_back(scheduled);
-		done[scheduled.m_id] = scheduled;
-		scheduledIds.insert(scheduled.m_id);
-		LOGDEBUG("CookSchedule task scheduled taskId=%s recipeId=%s startSeconds=%d endSeconds=%d active=%d resource=%s",
-		         scheduled.m_id.c_str(),
-		         scheduled.m_recipeId.c_str(),
-		         scheduled.m_startSeconds,
-		         scheduled.m_endSeconds,
-		         scheduled.m_active ? 1 : 0,
-		         scheduled.m_resource.c_str());
-
-		if (scheduled.m_active)
-		{
-			userAvailable = scheduled.m_endSeconds;
-			plan.m_activeSeconds += scheduled.m_durationSeconds;
-		}
-		if (!scheduled.m_resource.empty())
-		{
-			resourceAvailable[scheduled.m_resource] = scheduled.m_endSeconds;
-		}
-		plan.m_totalSeconds = std::max(plan.m_totalSeconds, scheduled.m_endSeconds);
-	}
-	if (!plan.m_errorMessage.empty())
-	{
-		plan.m_timeline.clear();
-		plan.m_freeBlocks.clear();
-		plan.m_totalSeconds = 0;
-		plan.m_activeSeconds = 0;
-		plan.m_freeSeconds = 0;
-		plan.m_edgeSeconds = 0;
-		return;
-	}
-
-	std::sort(plan.m_timeline.begin(), plan.m_timeline.end(), [](const ScheduledTask& lhs, const ScheduledTask& rhs) {
-		if (lhs.m_startSeconds != rhs.m_startSeconds)
-		{
-			return lhs.m_startSeconds < rhs.m_startSeconds;
-		}
-		return lhs.m_active < rhs.m_active;
-	});
+    std::vector<CookTask> expanded;
+    if (!CookScheduleSteps::expand(tasks, plan.m_stoveCount, expanded, plan.m_errorMessage) ||
+        !CookScheduleResources::run(expanded, plan.m_stoveCount, plan.m_timeline, plan.m_errorMessage))
+    {
+        plan.m_timeline.clear();
+        plan.m_totalSeconds = plan.m_activeSeconds = plan.m_freeSeconds = plan.m_edgeSeconds = 0;
+        return;
+    }
+    for (size_t index = 0; index < plan.m_timeline.size(); ++index)
+    {
+        const ScheduledTask& task = plan.m_timeline[index];
+        plan.m_totalSeconds = (std::max)(plan.m_totalSeconds, task.m_endSeconds);
+        if (task.m_active) plan.m_activeSeconds += task.m_durationSeconds;
+    }
 
 	std::vector<std::pair<int32_t, int32_t>> activeIntervals;
 	for (size_t i = 0; i < plan.m_timeline.size(); ++i)
@@ -394,10 +196,11 @@ void CookSchedule::schedulePreparedPlan(PlanResult& plan, const std::vector<Cook
 	         plan.m_edgeSeconds);
 }
 
-PlanResult CookSchedule::buildPlan(const std::vector<std::string>& recipeIds)
+PlanResult CookSchedule::buildPlan(const std::vector<std::string>& recipeIds, int32_t stoveCount)
 {
 	LOGDEBUG("CookSchedule buildPlan begin recipeCount=%d", static_cast<int32_t>(recipeIds.size()));
 	PlanResult plan;
+    plan.m_stoveCount = stoveCount;
 	std::vector<CookTask> tasks;
 	std::set<std::string> selected;
 
@@ -430,10 +233,11 @@ PlanResult CookSchedule::buildPlan(const std::vector<std::string>& recipeIds)
 	return plan;
 }
 
-PlanResult CookSchedule::buildPlanFromRecipes(const std::vector<Recipe>& recipes)
+PlanResult CookSchedule::buildPlanFromRecipes(const std::vector<Recipe>& recipes, int32_t stoveCount)
 {
 	LOGDEBUG("CookSchedule buildPlanFromRecipes begin recipeCount=%d", static_cast<int32_t>(recipes.size()));
 	PlanResult plan;
+    plan.m_stoveCount = stoveCount;
 	std::vector<CookTask> tasks;
 	std::set<std::string> selected;
 

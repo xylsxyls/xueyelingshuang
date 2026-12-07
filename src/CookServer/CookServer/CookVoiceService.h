@@ -1,8 +1,7 @@
-#pragma once
+﻿#pragma once
 #include <atomic>
 #include <stdint.h>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -90,13 +89,16 @@ public:
 	@return Service singleton.
 	*/
 	static CookVoiceService& instance();
+    bool start();
 
 	/** Generate audio or return a cached file.
 	@param [in] textUtf8 UTF-8 text to speak.
 	@param [in] gender female or male.
+	@param [in] cancelToken Optional request cancellation; never reused after cancellation.
 	@return TTS result.
 	*/
-	CookVoiceTtsResult synthesize(const std::string& textUtf8, const std::string& gender);
+	CookVoiceTtsResult synthesize(const std::string& textUtf8, const std::string& gender,
+        const std::shared_ptr<std::atomic<bool>>& cancelToken = std::shared_ptr<std::atomic<bool>>());
 
 	/** Prepare a plan voice list and enqueue initial required voices first.
 	@param [in] planId Plan id, may be empty.
@@ -110,9 +112,11 @@ public:
 	/** Fetch a prepared voice item, waiting briefly when it is still being generated.
 	@param [in] voiceId Prepared voice id returned by prepareVoices.
 	@param [in] waitMilliseconds Maximum wait time in milliseconds.
+	@param [in] cancelToken Optional cancellation of this wait, not the shared generation job.
 	@return Voice status and generated audio information when ready.
 	*/
-	CookVoiceFetchResult fetchPreparedVoice(const std::string& voiceId, int32_t waitMilliseconds);
+	CookVoiceFetchResult fetchPreparedVoice(const std::string& voiceId, int32_t waitMilliseconds,
+        const std::atomic<bool>* cancelToken = nullptr);
 
 	/** Internal worker entry used by CTaskThreadManager tasks.
 	@param [in] voiceId Prepared voice id.
@@ -138,6 +142,13 @@ public:
 	@return True when the configured provider is enabled.
 	*/
 	bool enabled() const;
+
+    /** 在语音工作Task中检查当前系统能否选择指定音色，不写注册表
+    @param [in] gender female或male；male仅接受中文Kangkang
+    @param [out] message 不可用的实际原因
+    @return 是否已成功选择系统声音；未承诺一次实际合成已经完成
+    */
+    bool supportsGender(const std::string& gender, std::string& message) const;
 
 private:
 	/** Constructor.
@@ -214,11 +225,7 @@ private:
 	*/
 	void queueBackgroundForReadyPlansNoLock();
 
-	/** Get per-audio-key generation mutex.
-	@param [in] audioKey Audio key.
-	@return Shared mutex for this audio key.
-	*/
-	std::shared_ptr<std::mutex> audioMutexForKey(const std::string& audioKey);
+	
 
 	/** Get normalized provider name from current config.
 	@return Provider name.
@@ -290,9 +297,10 @@ private:
 	@param [out] output Captured process output.
 	@param [out] exitCode Process exit code.
 	@param [out] message Failure message.
+	@param [in] utf8Command Interpret command as UTF-8 rather than the legacy system code page.
 	@return True when the process exits normally and was not cancelled.
 	*/
-	bool runCommandCancelable(const std::string& command, bool useShell, const std::shared_ptr<std::atomic<bool>>& cancelToken, std::string& output, int32_t& exitCode, std::string& message) const;
+	bool runCommandCancelable(const std::string& command, bool useShell, const std::shared_ptr<std::atomic<bool>>& cancelToken, std::string& output, int32_t& exitCode, std::string& message, bool utf8Command = false) const;
 #endif
 
 #ifdef _WIN32

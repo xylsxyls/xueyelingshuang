@@ -1,6 +1,8 @@
 ﻿#include "Config.h"
+#include <algorithm>
 #include "Cini/CiniAPI.h"
 #include "CSystem/CSystemAPI.h"
+#include "CStringManager/CStringManagerAPI.h"
 #include <cctype>
 #include <cstdlib>
 
@@ -17,8 +19,38 @@ m_reviewReasonMaxBytes(2000),
 m_reviewPageMaxItems(60),
 m_submissionTimezoneMinutes(480),
 m_httpPort(0),
+m_videoHttpEnabled(false),
+m_videoHttpPort(0),
+m_videoHttpWorkers(0),
+m_videoHttpMaxConnections(0),
+m_videoHttpTicketSeconds(0),
+m_videoHttpClipTicketSeconds(0),
+m_videoHttpImageTicketSeconds(0),
+m_videoHttpIdleMilliseconds(0),
+m_publicBandwidthKbps(4000),
+m_videoHttpHeaderBytes(0),
+m_videoHttpChunkBytes(0),
+m_videoHttpMaxTickets(0),
+m_videoOptimizeEnabled(false),
+m_videoOptimizeMaxEdge(854),
+m_videoOptimizeShortEdge(480),
+m_videoOptimizeFrameRate(24),
+m_videoOptimizeVideoKbps(480),
+m_videoOptimizeMaxKbps(640),
+m_videoOptimizeAudioKbps(48),
+m_videoOptimizeKeyFrameSeconds(2),
+m_videoOptimizeQueueLimit(64),
+m_videoOptimizeScanSeconds(30),
+m_videoOptimizeTimeoutMilliseconds(1200000),
+m_videoOptimizeThrottleMilliseconds(1),
+
 m_httpBacklog(0),
 m_httpWorkerThreads(0),
+m_gatewayBusinessThreads(4),
+m_gatewayVoiceThreads(2),
+m_gatewayMediaThreads(2),
+m_gatewayPlanThreads(2),
+m_voiceProcessControlThreads(4),
 m_maxRequestBytes(0),
 m_enableCors(false),
 m_mysqlPort(0),
@@ -102,7 +134,11 @@ bool Config::init()
 		return true;
 	}
 	setDefaults();
-	loadIniOverrides();
+	const std::string path = iniPath();
+	if (CSystem::DirOrFileExist(path))
+	{
+		loadIniOverrides(Cini(path, true));
+	}
 	m_isInit = true;
 	return true;
 }
@@ -113,9 +149,41 @@ void Config::setDefaults()
 	m_serverPublicIp = "175.24.198.162";
 	m_httpListenHost = "0.0.0.0";
 	m_httpPort = 5207;
+    m_videoHttpEnabled = true;
+    m_videoHttpListenHost = "0.0.0.0";
+    m_videoHttpPort = 5208;
+    m_videoHttpPublicBaseUrl.clear();
+    m_videoHttpWorkers = 4;
+    m_videoHttpMaxConnections = 64;
+    m_videoHttpTicketSeconds = 7200;
+    m_videoHttpClipTicketSeconds = 120;
+    m_videoHttpImageTicketSeconds = 120;
+    m_videoHttpIdleMilliseconds = 15000;
+    m_publicBandwidthKbps = 4000;
+    m_videoHttpHeaderBytes = 8192;
+    m_videoHttpChunkBytes = 32768;
+    m_videoHttpMaxTickets = 4096;
+    m_videoOptimizeEnabled = true;
+    m_videoOptimizeMaxEdge = 854;
+    m_videoOptimizeShortEdge = 480;
+    m_videoOptimizeFrameRate = 24;
+    m_videoOptimizeVideoKbps = 480;
+    m_videoOptimizeMaxKbps = 640;
+    m_videoOptimizeAudioKbps = 48;
+    m_videoOptimizeKeyFrameSeconds = 2;
+    m_videoOptimizeQueueLimit = 64;
+    m_videoOptimizeScanSeconds = 30;
+    m_videoOptimizeTimeoutMilliseconds = 1200000;
+    m_videoOptimizeThrottleMilliseconds = 1;
+
 	m_apiVersion = "cook-phase1-0.2.0";
 	m_httpBacklog = 128;
 	m_httpWorkerThreads = 16;
+    m_gatewayBusinessThreads = 4;
+    m_gatewayVoiceThreads = 2;
+    m_gatewayMediaThreads = 2;
+    m_gatewayPlanThreads = 2;
+    m_voiceProcessControlThreads = 4;
 	m_maxRequestBytes = 1024LL * 1024LL;
 	m_enableCors = true;
 	m_corsAllowOrigin = "*";
@@ -218,17 +286,82 @@ void Config::setDefaults()
 	m_logArchiveOldLog = true;
 }
 
-void Config::loadIniOverrides()
+bool Config::initForRecovery(const std::string& path)
 {
-	std::string path = iniPath();
-	if (!CSystem::DirOrFileExist(path))
+	Cini ini("", true);
+	std::vector<uint8_t> contents;
+	if (m_isInit || !CSystem::readBinaryFile(CStringManager::Utf8ToUnicode(path), 1024 * 1024, contents) ||
+	    !ini.loadData(std::string(contents.begin(), contents.end())))
 	{
-		return;
+		return false;
 	}
+	if (ini.getAllKey("MySQL").empty() || ini.getAllKey("Redis").empty()) return false;
+	setDefaults();
+	loadIniOverrides(ini);
+	m_isInit = true;
+	return true;
+}
 
-	Cini ini(path, true);
+void Config::loadIniOverrides(const Cini& ini)
+{
 	m_serverPublicIp = readIniString(ini, "Server", "PublicIp", m_serverPublicIp);
 	m_httpListenHost = readIniString(ini, "Server", "ListenHost", m_httpListenHost);
+    m_videoHttpEnabled = readIniBool(ini, "VideoHttp", "Enabled", m_videoHttpEnabled);
+    m_videoHttpListenHost = readIniString(ini, "VideoHttp", "ListenHost", m_videoHttpListenHost);
+    const int32_t videoPort = readIniInt32(ini, "VideoHttp", "Port", m_videoHttpPort);
+    if (videoPort > 0 && videoPort <= 65535) m_videoHttpPort = static_cast<uint16_t>(videoPort);
+    m_videoHttpPublicBaseUrl = readIniString(ini, "VideoHttp", "PublicBaseUrl", m_videoHttpPublicBaseUrl);
+    m_videoHttpWorkers = readIniInt32(ini, "VideoHttp", "DiskWorkers", m_videoHttpWorkers);
+    if (m_videoHttpWorkers < 1 || m_videoHttpWorkers > 16) m_videoHttpWorkers = 4;
+    m_videoHttpMaxConnections = readIniInt32(ini, "VideoHttp", "MaxConnections", m_videoHttpMaxConnections);
+    if (m_videoHttpMaxConnections < 1 || m_videoHttpMaxConnections > 256) m_videoHttpMaxConnections = 64;
+    m_videoHttpTicketSeconds = readIniInt32(ini, "VideoHttp", "TicketSeconds", m_videoHttpTicketSeconds);
+    if (m_videoHttpTicketSeconds < 60 || m_videoHttpTicketSeconds > 86400) m_videoHttpTicketSeconds = 7200;
+    m_videoHttpClipTicketSeconds = readIniInt32(ini, "VideoHttp", "ClipTicketSeconds", m_videoHttpClipTicketSeconds);
+    if (m_videoHttpClipTicketSeconds < 60 || m_videoHttpClipTicketSeconds > m_videoHttpTicketSeconds)
+    {
+        m_videoHttpClipTicketSeconds = (std::min)(120, m_videoHttpTicketSeconds);
+    }
+    m_videoHttpImageTicketSeconds = readIniInt32(ini, "VideoHttp", "ImageTicketSeconds", m_videoHttpImageTicketSeconds);
+    if (m_videoHttpImageTicketSeconds < 60 || m_videoHttpImageTicketSeconds > m_videoHttpTicketSeconds)
+    {
+        m_videoHttpImageTicketSeconds = (std::min)(120, m_videoHttpTicketSeconds);
+    }
+    m_videoHttpMaxTickets = readIniInt32(ini, "VideoHttp", "MaxTickets", m_videoHttpMaxTickets);
+    if (m_videoHttpMaxTickets < 64 || m_videoHttpMaxTickets > 65536)
+    {
+        m_videoHttpMaxTickets = 4096;
+    }
+    m_publicBandwidthKbps = readIniInt32(ini, "VideoHttp", "PublicBandwidthKbps", m_publicBandwidthKbps);
+    if (m_publicBandwidthKbps < 0 || m_publicBandwidthKbps > 10000000) m_publicBandwidthKbps = 0;
+    m_videoHttpIdleMilliseconds = readIniInt32(ini, "VideoHttp", "IdleMilliseconds", m_videoHttpIdleMilliseconds);
+    m_videoOptimizeEnabled = readIniBool(ini, "VideoOptimize", "Enabled", m_videoOptimizeEnabled);
+    m_videoOptimizeMaxEdge = readIniInt32(ini, "VideoOptimize", "MaxEdge", m_videoOptimizeMaxEdge);
+    if (m_videoOptimizeMaxEdge < 128 || m_videoOptimizeMaxEdge > 1920) m_videoOptimizeMaxEdge = 854;
+    m_videoOptimizeShortEdge = readIniInt32(ini, "VideoOptimize", "ShortEdge", m_videoOptimizeShortEdge);
+    if (m_videoOptimizeShortEdge < 128 || m_videoOptimizeShortEdge > 1080) m_videoOptimizeShortEdge = 480;
+    m_videoOptimizeFrameRate = readIniInt32(ini, "VideoOptimize", "FrameRate", m_videoOptimizeFrameRate);
+    if (m_videoOptimizeFrameRate < 10 || m_videoOptimizeFrameRate > 30) m_videoOptimizeFrameRate = 24;
+    m_videoOptimizeVideoKbps = readIniInt32(ini, "VideoOptimize", "VideoKbps", m_videoOptimizeVideoKbps);
+    if (m_videoOptimizeVideoKbps < 128 || m_videoOptimizeVideoKbps > 4000) m_videoOptimizeVideoKbps = 480;
+    m_videoOptimizeMaxKbps = readIniInt32(ini, "VideoOptimize", "MaxKbps", m_videoOptimizeMaxKbps);
+    if (m_videoOptimizeMaxKbps < 128 || m_videoOptimizeMaxKbps > 6000) m_videoOptimizeMaxKbps = 640;
+    m_videoOptimizeAudioKbps = readIniInt32(ini, "VideoOptimize", "AudioKbps", m_videoOptimizeAudioKbps);
+    if (m_videoOptimizeAudioKbps < 32 || m_videoOptimizeAudioKbps > 128) m_videoOptimizeAudioKbps = 48;
+    m_videoOptimizeKeyFrameSeconds = readIniInt32(ini, "VideoOptimize", "KeyFrameSeconds", m_videoOptimizeKeyFrameSeconds);
+    if (m_videoOptimizeKeyFrameSeconds < 1 || m_videoOptimizeKeyFrameSeconds > 5) m_videoOptimizeKeyFrameSeconds = 2;
+    m_videoOptimizeQueueLimit = readIniInt32(ini, "VideoOptimize", "QueueLimit", m_videoOptimizeQueueLimit);
+    if (m_videoOptimizeQueueLimit < 1 || m_videoOptimizeQueueLimit > 256) m_videoOptimizeQueueLimit = 64;
+    m_videoOptimizeScanSeconds = readIniInt32(ini, "VideoOptimize", "ScanSeconds", m_videoOptimizeScanSeconds);
+    if (m_videoOptimizeScanSeconds < 5 || m_videoOptimizeScanSeconds > 3600) m_videoOptimizeScanSeconds = 30;
+    m_videoOptimizeTimeoutMilliseconds = readIniInt32(ini, "VideoOptimize", "TimeoutMilliseconds", m_videoOptimizeTimeoutMilliseconds);
+    if (m_videoOptimizeTimeoutMilliseconds < 30000 || m_videoOptimizeTimeoutMilliseconds > 7200000) m_videoOptimizeTimeoutMilliseconds = 1200000;
+    m_videoOptimizeThrottleMilliseconds = readIniInt32(ini, "VideoOptimize", "ThrottleMilliseconds", m_videoOptimizeThrottleMilliseconds);
+    if (m_videoOptimizeThrottleMilliseconds < 0 || m_videoOptimizeThrottleMilliseconds > 20) m_videoOptimizeThrottleMilliseconds = 1;
+    if (m_videoOptimizeMaxKbps < m_videoOptimizeVideoKbps) m_videoOptimizeMaxKbps = m_videoOptimizeVideoKbps;
+    if (m_videoOptimizeShortEdge > m_videoOptimizeMaxEdge) m_videoOptimizeShortEdge = m_videoOptimizeMaxEdge;
+
+    if (m_videoHttpIdleMilliseconds < 1000 || m_videoHttpIdleMilliseconds > 120000) m_videoHttpIdleMilliseconds = 15000;
 	int32_t httpPort = readIniInt32(ini, "Server", "Port", static_cast<int32_t>(m_httpPort));
 	if (httpPort > 0 && httpPort <= 65535)
 	{
@@ -237,6 +370,16 @@ void Config::loadIniOverrides()
 	m_apiVersion = readIniString(ini, "Server", "ApiVersion", m_apiVersion);
 	m_httpBacklog = readIniInt32(ini, "Server", "Backlog", m_httpBacklog);
 	m_httpWorkerThreads = readIniInt32(ini, "Server", "WorkerThreads", m_httpWorkerThreads);
+    m_gatewayBusinessThreads = readIniInt32(ini, "Gateway", "BusinessThreads", m_gatewayBusinessThreads);
+    m_gatewayVoiceThreads = readIniInt32(ini, "Gateway", "VoiceThreads", m_gatewayVoiceThreads);
+    m_gatewayPlanThreads = readIniInt32(ini, "Gateway", "PlanThreads", m_gatewayPlanThreads);
+    if (m_gatewayPlanThreads < 1 || m_gatewayPlanThreads > 8) m_gatewayPlanThreads = 2;
+    m_gatewayMediaThreads = readIniInt32(ini, "Gateway", "MediaThreads", m_gatewayMediaThreads);
+    if (m_gatewayBusinessThreads < 1 || m_gatewayBusinessThreads > 16) m_gatewayBusinessThreads = 4;
+    if (m_gatewayVoiceThreads < 1 || m_gatewayVoiceThreads > 8) m_gatewayVoiceThreads = 2;
+    if (m_gatewayMediaThreads < 1 || m_gatewayMediaThreads > 8) m_gatewayMediaThreads = 2;
+    m_voiceProcessControlThreads = readIniInt32(ini, "Voice", "ControlThreads", m_voiceProcessControlThreads);
+    if (m_voiceProcessControlThreads < 1 || m_voiceProcessControlThreads > 8) m_voiceProcessControlThreads = 4;
 	m_maxRequestBytes = readIniInt64(ini, "Server", "MaxRequestBytes", m_maxRequestBytes);
 	m_enableCors = readIniBool(ini, "Server", "EnableCors", m_enableCors);
 	m_corsAllowOrigin = readIniString(ini, "Server", "CorsAllowOrigin", m_corsAllowOrigin);
@@ -580,6 +723,20 @@ void Config::uninit()
 	m_serverPublicIp.clear();
 	m_httpListenHost.clear();
 	m_httpPort = 0;
+    m_videoHttpEnabled = false;
+    m_videoHttpPort = 0;
+    m_videoHttpListenHost.clear();
+    m_videoHttpPublicBaseUrl.clear();
+    m_videoHttpWorkers = 0;
+    m_videoHttpMaxConnections = 0;
+    m_videoHttpTicketSeconds = 0;
+    m_videoHttpClipTicketSeconds = 0;
+    m_videoHttpImageTicketSeconds = 0;
+    m_videoHttpIdleMilliseconds = 0;
+    m_videoHttpHeaderBytes = 0;
+    m_videoHttpChunkBytes = 0;
+    m_videoHttpMaxTickets = 0;
+    m_videoOptimizeEnabled = false;
 	m_apiVersion.clear();
 	m_httpBacklog = 0;
 	m_httpWorkerThreads = 0;

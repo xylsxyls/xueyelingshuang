@@ -1,6 +1,11 @@
 ﻿#include "CookModels.h"
 
+CookStepSettings::CookStepSettings() : m_preparationSeconds(5), m_stovesExplicit(false)
+{
+}
+
 CookTask::CookTask() :
+m_stepSettingsSpecified(false),
 m_durationSeconds(0),
 m_active(false),
 m_manualSkippable(false),
@@ -19,6 +24,7 @@ m_reviewedAtSeconds(0),
 m_changesRemaining(0),
 m_dailyRecipesRemaining(0),
 m_submissionLimited(false),
+m_canSubmit(false),
 m_priceCoins(0),
 m_priceAmount(0),
 m_defaultOwned(false),
@@ -44,6 +50,7 @@ m_endSeconds(0)
 }
 
 PlanResult::PlanResult() :
+m_stoveCount(2),
 m_totalSeconds(0),
 m_activeSeconds(0),
 m_freeSeconds(0),
@@ -53,6 +60,7 @@ m_edgeSeconds(0)
 }
 
 PlanResult::PlanResult(const PlanResult& other) :
+m_stoveCount(2),
 m_totalSeconds(0),
 m_activeSeconds(0),
 m_freeSeconds(0),
@@ -70,6 +78,7 @@ PlanResult& PlanResult::operator=(const PlanResult& other)
 
 	m_recipeCopies = other.m_recipeCopies;
 	m_timeline = other.m_timeline;
+	m_stoveCount = other.m_stoveCount;
 	m_freeBlocks = other.m_freeBlocks;
 	m_totalSeconds = other.m_totalSeconds;
 	m_activeSeconds = other.m_activeSeconds;

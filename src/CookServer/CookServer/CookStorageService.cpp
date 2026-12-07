@@ -86,6 +86,8 @@ bool CookStorageService::init()
 	}
 	if (!startSyncThreads())
 	{
+        for (uint32_t id : m_syncThreadIds) CTaskThreadManager::instance().waitForEnd(id);
+        m_syncThreadIds.clear();
 		m_enabled.store(false);
 		m_initialized.store(false);
 		m_redisPool.uninit();
@@ -115,13 +117,12 @@ void CookStorageService::shutdown()
 	LOGINFO("CookStorageService shutdown begin.");
 	std::vector<uint32_t> threadIds;
 	{
-		std::lock_guard<std::mutex> lock(m_mutex);
 		threadIds.swap(m_syncThreadIds);
 		m_nextSyncThreadIndex = 0;
 	}
 	for (size_t i = 0; i < threadIds.size(); ++i)
 	{
-		CTaskThreadManager::Instance().WaitForEnd(threadIds[i]);
+		CTaskThreadManager::instance().waitForEnd(threadIds[i]);
 	}
 
 	std::string redisStateText;
@@ -160,7 +161,7 @@ bool CookStorageService::loadAccountState(std::string& stateText, bool* readErro
 	}
 
 	int64_t version = 0;
-	if (loadRedisStateSnapshot(stateText, version))
+	if (loadRedisStateSnapshot(stateText, version) && version >= m_stateVersion.load())
 	{
 		int64_t currentVersion = m_stateVersion.load();
 		if (version > currentVersion)
@@ -188,7 +189,7 @@ bool CookStorageService::loadAccountState(std::string& stateText, bool* readErro
 	return false;
 }
 
-bool CookStorageService::saveAccountStateAsync(const std::string& stateText)
+bool CookStorageService::saveAccountStateAsync(std::string stateText)
 {
 	if (!isEnabled())
 	{
@@ -200,29 +201,41 @@ bool CookStorageService::saveAccountStateAsync(const std::string& stateText)
 		LOGERROR("CookStorageService write redis failed, fallback mysql sync version=%lld bytes=%d",
 		         static_cast<long long>(version),
 		         static_cast<int32_t>(stateText.size()));
-		return saveAccountStateSync(stateText);
+		return syncStateSnapshotToMysql(stateText, version);
 	}
 
 	std::shared_ptr<CookStorageSyncTask> task(new CookStorageSyncTask());
-	task->setParam(stateText, version);
+    const auto snapshot = std::make_shared<const std::string>(std::move(stateText));
+    task->setParam(snapshot, version);
+    // Redo factory retains this snapshot version; a failed registration must not enqueue a non-retryable task.
+    if (!task->clone([snapshot, version]() -> CTask* {
+        std::unique_ptr<CookStorageSyncTask> copy(new CookStorageSyncTask());
+        copy->setParam(snapshot, version);
+        return copy.release();
+    }))
+    {
+        return syncStateSnapshotToMysql(*snapshot, version);
+    }
 	uint32_t threadId = 0;
 	{
-		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_syncThreadIds.empty())
 		{
 			threadId = m_syncThreadIds[m_nextSyncThreadIndex++ % m_syncThreadIds.size()];
 		}
 	}
-	std::shared_ptr<CTaskThread> thread = CTaskThreadManager::Instance().GetThreadInterface(threadId);
+	std::shared_ptr<CTaskThread> thread = CTaskThreadManager::instance().getThreadInterface(threadId);
 	if (thread == nullptr)
 	{
 		LOGERROR("CookStorageService sync thread missing, fallback mysql sync version=%lld", static_cast<long long>(version));
-		return saveAccountStateSync(stateText);
+		return syncStateSnapshotToMysql(*snapshot, version);
 	}
-	thread->PostTask(task, g_config.m_storageSyncTaskPriority);
+	if (!thread->tryPostTask(task, g_config.m_storageSyncTaskPriority, true, false))
+	{
+		return syncStateSnapshotToMysql(*snapshot, version);
+	}
 	LOGDEBUG("CookStorageService async state saved to redis and queued mysql sync version=%lld bytes=%d",
 	         static_cast<long long>(version),
-	         static_cast<int32_t>(stateText.size()));
+	         static_cast<int32_t>(snapshot->size()));
 	return true;
 }
 
@@ -271,9 +284,10 @@ bool CookStorageService::initMysql()
 		return false;
 	}
 	MysqlCppConfig config = mysqlConfig(true);
-	if (!m_mysqlPool.init(config, static_cast<size_t>(g_config.m_mysqlPoolSize)))
+	std::string error;
+	if (!m_mysqlPool.init(config, static_cast<size_t>(g_config.m_mysqlPoolSize), error))
 	{
-		LOGERROR("CookStorageService mysql pool init failed error=%s", m_mysqlPool.lastError().c_str());
+		LOGERROR("CookStorageService mysql pool init failed error=%s", error.c_str());
 		return false;
 	}
 	return createMysqlTables();
@@ -282,9 +296,10 @@ bool CookStorageService::initMysql()
 bool CookStorageService::initRedis()
 {
 	HiRedisConfig config = redisConfig();
-	if (!m_redisPool.init(config, static_cast<size_t>(g_config.m_redisPoolSize)))
+	std::string error;
+	if (!m_redisPool.init(config, static_cast<size_t>(g_config.m_redisPoolSize), error))
 	{
-		LOGERROR("CookStorageService redis pool init failed error=%s", m_redisPool.lastError().c_str());
+		LOGERROR("CookStorageService redis pool init failed error=%s", error.c_str());
 		return false;
 	}
 	std::shared_ptr<HiRedis> redis = acquireRedis();
@@ -298,10 +313,9 @@ bool CookStorageService::initRedis()
 
 bool CookStorageService::startSyncThreads()
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	for (int32_t i = 0; i < g_config.m_storageSyncThreadCount; ++i)
 	{
-		uint32_t threadId = CTaskThreadManager::Instance().Init();
+		uint32_t threadId = CTaskThreadManager::instance().init();
 		if (threadId == 0)
 		{
 			LOGERROR("CookStorageService create sync thread failed index=%d", i);
@@ -360,6 +374,10 @@ bool CookStorageService::createMysqlTables()
 	{
 		return false;
 	}
+    if (!executeMysqlUpdate(mysql, "CREATE TABLE IF NOT EXISTS cook_video_optimization (jobKey CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, recordValue MEDIUMTEXT NOT NULL, updateTime DATETIME NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"))
+    {
+        return false;
+    }
 	return true;
 }
 
@@ -410,15 +428,21 @@ bool CookStorageService::loadMysqlStateSnapshot(std::string& stateText, int64_t&
 	{
 		return false;
 	}
-	std::shared_ptr<MysqlCppPrepareStatement> statement = mysql->prepare(
-		"SELECT snapshotValue, updateVersion FROM cook_state_snapshot WHERE snapshotKey=?");
+	return readMysqlSnapshot(*mysql, stateText, version, readError);
+}
+
+bool CookStorageService::readMysqlSnapshot(MysqlCpp& mysql, std::string& stateText, int64_t& version, bool* readError)
+{
+	std::shared_ptr<MysqlCppPrepareStatement> statement = mysql.prepare(
+		"SELECT snapshotValue, updateVersion, OCTET_LENGTH(snapshotValue) AS snapshotBytes "
+		"FROM cook_state_snapshot WHERE snapshotKey=?");
 	if (statement == nullptr || !statement->isValid())
 	{
-		LOGERROR("CookStorageService prepare mysql load snapshot failed error=%s", mysql->lastError().c_str());
+		LOGERROR("CookStorageService prepare mysql load snapshot failed error=%s", mysql.lastError().c_str());
 		return false;
 	}
 	statement->setString(0, mysqlSnapshotKey());
-	std::shared_ptr<MysqlCppResultSet> resultSet = mysql->query(statement, true);
+	std::shared_ptr<MysqlCppResultSet> resultSet = mysql.query(statement, true);
 	if (resultSet == nullptr || !resultSet->isValid())
 	{
 		return false;
@@ -431,7 +455,7 @@ bool CookStorageService::loadMysqlStateSnapshot(std::string& stateText, int64_t&
 		}
 		return false;
 	}
-	std::istream* blobStream = resultSet->getBlob("snapshotValue");
+	std::unique_ptr<std::istream> blobStream(resultSet->getBlob("snapshotValue"));
 	if (blobStream == nullptr)
 	{
 		LOGERROR("CookStorageService mysql snapshot blob is null.");
@@ -440,6 +464,11 @@ bool CookStorageService::loadMysqlStateSnapshot(std::string& stateText, int64_t&
 	std::ostringstream oss;
 	oss << blobStream->rdbuf();
 	stateText = oss.str();
+	if (blobStream->bad() || resultSet->getInt64("snapshotBytes") != static_cast<int64_t>(stateText.size()))
+	{
+		stateText.clear();
+		return false;
+	}
 	version = resultSet->getInt64("updateVersion");
 	if (readError != nullptr)
 	{
@@ -450,60 +479,53 @@ bool CookStorageService::loadMysqlStateSnapshot(std::string& stateText, int64_t&
 
 bool CookStorageService::loadRedisStateSnapshot(std::string& stateText, int64_t& version)
 {
-	stateText.clear();
-	version = 0;
-	std::shared_ptr<HiRedis> redis = acquireRedis();
-	if (redis == nullptr)
-	{
-		return false;
-	}
-	if (!redis->keyExist(redisSnapshotKey()))
-	{
-		return false;
-	}
-	std::shared_ptr<HiRedisResultSet> stateResult = redis->get(redisSnapshotKey());
-	if (stateResult == nullptr || !stateResult->isValid() || stateResult->isNull())
-	{
-		return false;
-	}
-	std::shared_ptr<HiRedisResultSet> versionResult = redis->get(redisSnapshotVersionKey());
-	stateText = stateResult->toString();
-	if (versionResult != nullptr && versionResult->isValid() && !versionResult->isNull())
-	{
-		version = versionResult->toInt64();
-	}
-	return true;
+    stateText.clear();
+    version = 0;
+    std::shared_ptr<HiRedis> redis = acquireRedis();
+    if (redis == nullptr)
+    {
+        return false;
+    }
+    // One Redis command observes the body and version in the same database instant.
+    const std::shared_ptr<HiRedisResultSet> result = redis->command(
+        std::vector<std::string>{"MGET", redisSnapshotKey(), redisSnapshotVersionKey()});
+    if (!result || !result->isValid() || result->size() != 2)
+    {
+        return false;
+    }
+    const std::string text = result->at(1);
+    if (text.empty() || text.size() > 19 || text.find_first_not_of("0123456789") != std::string::npos ||
+        (text.size() == 19 && text > "9223372036854775807"))
+    {
+        return false;
+    }
+    version = CStringManager::atoi64(text.c_str());
+    stateText = result->at(0);
+    return !stateText.empty() || version == 0;
 }
 
 bool CookStorageService::writeRedisStateSnapshot(const std::string& stateText, int64_t version)
 {
-	std::shared_ptr<HiRedis> redis = acquireRedis();
-	if (redis == nullptr)
-	{
-		return false;
-	}
-	std::vector<HiRedisCommand> commands;
-	commands.push_back(HiRedisCommand(std::vector<std::string>{"SET", redisSnapshotKey(), stateText}));
-	commands.push_back(HiRedisCommand(std::vector<std::string>{"SET", redisSnapshotVersionKey(), CStringManager::toStringInt64(version)}));
-	std::vector<std::shared_ptr<HiRedisResultSet>> results = redis->pipeline(commands);
-	if (results.size() != commands.size())
-	{
-		LOGERROR("CookStorageService redis pipeline result size invalid size=%d expected=%d",
-		         static_cast<int32_t>(results.size()),
-		         static_cast<int32_t>(commands.size()));
-		return false;
-	}
-	for (size_t i = 0; i < results.size(); ++i)
-	{
-		if (results[i] == nullptr || !results[i]->toStatus())
-		{
-			LOGERROR("CookStorageService redis set snapshot failed index=%d error=%s",
-			         static_cast<int32_t>(i),
-			         results[i] == nullptr ? "null result" : results[i]->error().c_str());
-			return false;
-		}
-	}
-	return true;
+    std::shared_ptr<HiRedis> redis = acquireRedis();
+    if (redis == nullptr || version < 0)
+    {
+        return false;
+    }
+    // Decimal string comparison avoids Lua double rounding of int64 versions.
+    // The existing keys remain compatible with backups and the previous schema.
+    const std::string script =
+        "local old=redis.call('GET',KEYS[2]); local v=ARGV[2]; "
+        "if old and (not string.match(old,'^%d+$') or #old>19) then return -1 end; "
+        "if old and (#old>#v or (#old==#v and old>v)) then return 0 end; "
+        "redis.call('MSET',KEYS[1],ARGV[1],KEYS[2],v); return 1";
+    const std::shared_ptr<HiRedisResultSet> result = redis->command(std::vector<std::string>{
+        "EVAL", script, "2", redisSnapshotKey(), redisSnapshotVersionKey(), stateText, CStringManager::toStringInt64(version)});
+    if (!result || !result->isValid() || result->toInt64() < 0)
+    {
+        LOGERROR("CookStorageService atomic Redis snapshot write failed version=%lld", static_cast<long long>(version));
+        return false;
+    }
+    return true;
 }
 
 bool CookStorageService::writeMysqlStateSnapshot(const std::string& stateText, int64_t version)
@@ -568,24 +590,26 @@ bool CookStorageService::executeMysqlUpdate(const std::shared_ptr<MysqlCpp>& mys
 
 std::shared_ptr<MysqlCpp> CookStorageService::acquireMysql()
 {
-	std::shared_ptr<MysqlCpp> mysql = m_mysqlPool.acquire(g_config.m_mysqlAcquireTimeoutMilliseconds);
+	std::string error;
+	std::shared_ptr<MysqlCpp> mysql = m_mysqlPool.acquire(g_config.m_mysqlAcquireTimeoutMilliseconds, error);
 	if (mysql == nullptr)
 	{
 		LOGERROR("CookStorageService acquire mysql failed timeoutMs=%d error=%s",
 		         g_config.m_mysqlAcquireTimeoutMilliseconds,
-		         m_mysqlPool.lastError().c_str());
+		         error.c_str());
 	}
 	return mysql;
 }
 
 std::shared_ptr<HiRedis> CookStorageService::acquireRedis()
 {
-	std::shared_ptr<HiRedis> redis = m_redisPool.acquire(g_config.m_redisCommandTimeoutMilliseconds);
+	std::string error;
+	std::shared_ptr<HiRedis> redis = m_redisPool.acquire(g_config.m_redisCommandTimeoutMilliseconds, error);
 	if (redis == nullptr)
 	{
 		LOGERROR("CookStorageService acquire redis failed timeoutMs=%d error=%s",
 		         g_config.m_redisCommandTimeoutMilliseconds,
-		         m_redisPool.lastError().c_str());
+		         error.c_str());
 	}
 	return redis;
 }

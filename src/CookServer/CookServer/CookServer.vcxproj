@@ -39,14 +39,14 @@
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v120</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v120</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
@@ -73,7 +73,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
@@ -83,14 +83,14 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)1.0</TargetName>
+    <TargetName>$(ProjectName)1.1</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\include\;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows\ffmpeg;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;STATIC_LIB;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>$(ProjectDir)..\..\..\tools\DebugTest\SendToMessageTest.h;$(ProjectDir)..\..\..\common\LogSender\LogSenderAPI.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -100,7 +100,7 @@
     <Link>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;$(ProjectDir)..\..\..\tools\ffmpeg\lib\$(Platform)\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManagerd.lib;Semaphored.lib;MysqlCppd.lib;HiRedisd.lib;FFmpegCppd.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManagerd.lib;NetInterfaced.lib;NetWorkd.lib;NetSenderd.lib;Semaphored.lib;MysqlCppd.lib;HiRedisd.lib;FFmpegCppd.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -108,7 +108,7 @@
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\include\;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows\ffmpeg;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;STATIC_LIB;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>$(ProjectDir)..\..\..\tools\DebugTest\SendToMessageTest.h;$(ProjectDir)..\..\..\common\LogSender\LogSenderAPI.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -118,7 +118,7 @@
     <Link>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;$(ProjectDir)..\..\..\tools\ffmpeg\lib\$(Platform)\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManagerd.lib;Semaphored.lib;MysqlCppd.lib;HiRedisd.lib;FFmpegCppd.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManagerd.lib;NetInterfaced.lib;NetWorkd.lib;NetSenderd.lib;Semaphored.lib;MysqlCppd.lib;HiRedisd.lib;FFmpegCppd.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -128,11 +128,11 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\include\;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows\ffmpeg;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;STATIC_LIB;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>$(ProjectDir)..\..\..\tools\DebugTest\SendToMessageTest.h;$(ProjectDir)..\..\..\common\LogSender\LogSenderAPI.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <WholeProgramOptimization>true</WholeProgramOptimization>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -140,7 +140,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;$(ProjectDir)..\..\..\tools\ffmpeg\lib\$(Platform)\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManager.lib;Semaphore.lib;MysqlCpp.lib;HiRedis.lib;FFmpegCpp.lib;avformatstatic32.lib;avcodecstatic32.lib;swscalestatic32.lib;swresamplestatic32.lib;avutilstatic32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManager.lib;NetInterface.lib;NetWork.lib;NetSender.lib;Semaphore.lib;MysqlCpp.lib;HiRedis.lib;FFmpegCpp.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -150,11 +150,11 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\include\;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows;$(ProjectDir)..\..\..\tools\ffmpeg\include\ffmpegwindows\ffmpeg;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;STATIC_LIB;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>$(ProjectDir)..\..\..\tools\DebugTest\SendToMessageTest.h;$(ProjectDir)..\..\..\common\LogSender\LogSenderAPI.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <WholeProgramOptimization>true</WholeProgramOptimization>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -162,11 +162,13 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;$(ProjectDir)..\..\..\tools\ffmpeg\lib\$(Platform)\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManager.lib;Semaphore.lib;MysqlCpp.lib;HiRedis.lib;FFmpegCpp.lib;avformatstatic64.lib;avcodecstatic64.lib;swscalestatic64.lib;swresamplestatic64.lib;avutilstatic64.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Gdiplus.lib;Ws2_32.lib;Advapi32.lib;User32.lib;Ole32.lib;Sapi.lib;Bcrypt.lib;CTaskThreadManager.lib;NetInterface.lib;NetWork.lib;NetSender.lib;Semaphore.lib;MysqlCpp.lib;HiRedis.lib;FFmpegCpp.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="CookMediaDiagnostics.h" />
     <ClInclude Include="CookAvatarHelper.h" />
+    <ClInclude Include="CookAccountOwner.h" />
     <ClInclude Include="AccountStore.h" />
     <ClInclude Include="CookApiService.h" />
     <ClInclude Include="CookVideoSegmentService.h" />
@@ -176,18 +178,19 @@
     <ClInclude Include="CookDependencyService.h" />
     <ClInclude Include="CookHelper.h" />
     <ClInclude Include="CookHttpApiHandler.h" />
-    <ClInclude Include="CookHttpServer.h" />
+    <ClInclude Include="CookBusinessHttpServer.h" />
     <ClInclude Include="CookModels.h" />
     <ClInclude Include="CookRecipePresentation.h" />
     <ClInclude Include="CookPersonalizationFlow.h" />
     <ClInclude Include="CookRecipeConfig.h" />
+    <ClInclude Include="CookScheduleSteps.h" />
+    <ClInclude Include="CookScheduleResources.h" />
+    <ClInclude Include="CookStepSettingsCodec.h" />
     <ClInclude Include="CookSchedule.h" />
     <ClInclude Include="CookServer.h" />
     <ClInclude Include="CookServerHelper.h" />
     <ClInclude Include="CookStorageService.h" />
     <ClInclude Include="CookStorageSyncTask.h" />
-    <ClInclude Include="CookVoiceService.h" />
-    <ClInclude Include="CookWindowsVoiceSelector.h" />
 
     <ClInclude Include="CookCreationFlow.h" />
       <ClInclude Include="CookResourcePaths.h" />
@@ -195,6 +198,7 @@
       <ClInclude Include="CookRecipeDelta.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="CookMediaDiagnostics.cpp" />
     <ClCompile Include="CookRecipeImagePoster.cpp" />
     <ClCompile Include="AccountStoreReviewIdentity.cpp" />
     <ClCompile Include="AccountStoreVideoPublication.cpp" />
@@ -224,16 +228,17 @@
     <ClCompile Include="CookDependencyService.cpp" />
     <ClCompile Include="CookHelper.cpp" />
     <ClCompile Include="CookHttpApiHandler.cpp" />
-    <ClCompile Include="CookHttpServer.cpp" />
+    <ClCompile Include="CookBusinessHttpServer.cpp" />
     <ClCompile Include="CookModels.cpp" />
     <ClCompile Include="CookRecipeConfig.cpp" />
+    <ClCompile Include="CookScheduleSteps.cpp" />
+    <ClCompile Include="CookScheduleResources.cpp" />
+    <ClCompile Include="CookStepSettingsCodec.cpp" />
     <ClCompile Include="CookSchedule.cpp" />
     <ClCompile Include="CookServer.cpp" />
     <ClCompile Include="CookServerHelper.cpp" />
     <ClCompile Include="CookStorageService.cpp" />
     <ClCompile Include="CookStorageSyncTask.cpp" />
-    <ClCompile Include="CookVoiceService.cpp" />
-    <ClCompile Include="CookWindowsVoiceSelector.cpp" />
 
     <ClCompile Include="CookCreationFlow.cpp" />
 
@@ -242,7 +247,129 @@
       <ClCompile Include="CookReviewRevision.cpp" />
       <ClCompile Include="CookRecipeDelta.cpp" />
   </ItemGroup>
+  <PropertyGroup>
+    <StandaloneScope>cook</StandaloneScope>
+    <StandaloneStatic>true</StandaloneStatic>
+    <StandaloneVersionScript Condition="'$(Configuration)'=='Debug'">version_debug.sh</StandaloneVersionScript>
+    <StandaloneVersionScript Condition="'$(Configuration)'!='Debug'">version_release.sh</StandaloneVersionScript>
+    <StandaloneAutoPrepareDependencies>false</StandaloneAutoPrepareDependencies>
+  </PropertyGroup>
+  <Target Name="CheckPreparedCookSdk" BeforeTargets="PrepareForBuild" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneAutoPrepareDependencies)'=='false'">
+    <ItemGroup>
+      <CookPreparedLibrary Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
+      <CookPreparedHeader Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
+      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" />
+      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(StandaloneHeaderDir)%(CookPreparedHeader.Identity)\%(CookPreparedHeader.Identity)API.h')" Text="Cook headers missing. Run the existing version script before building this project; VS does not build dependencies." />
+    <Error Condition="!Exists('$(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="Cook dependency missing: $(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib. Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
+    <Error Condition="!Exists('%(CookPreparedRuntime.Identity)')" Text="Cook runtime missing: %(CookPreparedRuntime.Identity). Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClInclude Include="CookGatewayHost.h" />
+    <ClInclude Include="CookGatewayMessage.h" />
+    <ClInclude Include="CookGatewayModels.h" />
+    <ClInclude Include="CookGatewayExecution.h" />
+    <ClInclude Include="CookGatewayNetwork.h" />
+    <ClInclude Include="CookGatewayWire.h" />
+    <ClInclude Include="CookGatewayWorker.h" />
+    <ClInclude Include="CookApiSharedState.h" />
+    <ClInclude Include="CookVoiceProcessManager.h" />
+    <ClInclude Include="CookVoiceProcessTask.h" />
+    <ClCompile Include="CookVoiceProcessManager.cpp" />
+    <ClCompile Include="CookVoiceProcessTask.cpp" />
+    <ClInclude Include="CookGatewayDispatcher.h" />
+    <ClInclude Include="CookGatewayEventTask.h" />
+    <ClCompile Include="CookGatewayDispatcher.cpp" />
+    <ClCompile Include="CookGatewayEventTask.cpp" />
+    <ClCompile Include="CookGatewayHost.cpp" />
+    <ClCompile Include="CookGatewayMessage.cpp" />
+    <ClCompile Include="CookGatewayModels.cpp" />
+    <ClCompile Include="CookGatewayExecution.cpp" />
+    <ClCompile Include="CookGatewayNetwork.cpp" />
+    <ClCompile Include="CookGatewayWire.cpp" />
+    <ClCompile Include="CookGatewayWorker.cpp" />
+    <ClCompile Include="CookApiServiceGateway.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CookGatewayFiles.h" />
+    <ClCompile Include="CookGatewayFiles.cpp" />
+    <ClCompile Include="CookVideoUploadGateway.cpp" />
+    <ClInclude Include="CookVideoHttp.h" />
+    <ClCompile Include="CookVideoHttp.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AccountStoreVideoOptimization.cpp" />
+    <ClCompile Include="CookStorageVideoOptimization.cpp" />
+    <ClCompile Include="CookVideoOptimization.cpp" />
+    <ClCompile Include="CookVideoOptimizationEncode.cpp" />
+    <ClCompile Include="CookVideoOptimizationFiles.cpp" />
+    <ClCompile Include="CookVideoOptimizationTask.cpp" />
+    <ClInclude Include="CookVideoOptimization.h" />
+    <ClInclude Include="CookVideoOptimizationFiles.h" />
+    <ClInclude Include="CookVideoOptimizationTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookServerText.cpp" />
+    <ClCompile Include="CookMediaTickets.cpp" />
+    <ClCompile Include="CookMediaLease.cpp" />
+    <ClInclude Include="CookMediaTickets.h" />
+    <ClInclude Include="CookMediaLease.h" />
+      <ClInclude Include="CookVideoHttpProtocolTest.h" />
+    <ClCompile Include="CookVoiceService.cpp" />
+    <ClInclude Include="CookVoiceService.h" />
+    <ClCompile Include="CookWindowsVoiceSelector.cpp" />
+    <ClInclude Include="CookWindowsVoiceSelector.h" />
+    <ClCompile Include="CookVoiceApi.cpp" />
+    <ClInclude Include="CookVoiceApi.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CookVoiceServiceState.cpp" />
+    <ClInclude Include="CookVoiceServiceState.h" />
+    <ClInclude Include="CookStateOwner.h" />
+    <ClInclude Include="CookMediaJobs.h" />
+  </ItemGroup>
+  <PropertyGroup>
+    <PreparedSdkRoot>$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneSuffix Condition="'$(Configuration)'!='Debug'" />
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(NetGatewayTestInstance)'=='true'">NET_GATEWAY_TEST_INSTANCE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)libuv;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>CStringManager$(StandaloneSuffix).lib;CSystem$(StandaloneSuffix).lib;LockFreeMap$(StandaloneSuffix).lib;LockFreeHashMap$(StandaloneSuffix).lib;LockFreeQueue$(StandaloneSuffix).lib;Semaphore$(StandaloneSuffix).lib;SharedMemory$(StandaloneSuffix).lib;CTaskThreadManager$(StandaloneSuffix).lib;Compress$(StandaloneSuffix).lib;CorrespondParam$(StandaloneSuffix).lib;ProcessWork$(StandaloneSuffix).lib;CDump$(StandaloneSuffix).lib;NetChannel$(StandaloneSuffix).lib;NetInterface$(StandaloneSuffix).lib;Variant$(StandaloneSuffix).lib;ProtoMessageManager$(StandaloneSuffix).lib;NetWork$(StandaloneSuffix).lib;NetSender$(StandaloneSuffix).lib;mbedtls$(StandaloneSuffix).lib;zstd$(StandaloneSuffix).lib;libprotobuf-lite$(StandaloneSuffix).lib;ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckPreparedGatewaySdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h') or !Exists('$(StandaloneLibraryDir)NetInterface$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).lib')" Text="请先运行现有version脚本准备对应位数／配置的网关SDK。VS只编译当前工程，不自动编译依赖，也不回退共享旧库。" />
+  </Target>
+  <ItemGroup>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>FFMPEGCPP_WINDOWS_ANSI_PATH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StandaloneHeaderDir)civetweb;$(StandaloneHeaderDir)hiredisinclude;$(StandaloneHeaderDir)mysql-connector-cpp;$(StandaloneHeaderDir)ffmpeg;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link><AdditionalDependencies>Cini$(StandaloneSuffix).lib;IntDateTime$(StandaloneSuffix).lib;LogManager$(StandaloneSuffix).lib;RapidJsonCpp$(StandaloneSuffix).lib;HttpService$(StandaloneSuffix).lib;MysqlCpp$(StandaloneSuffix).lib;FFmpegCpp$(StandaloneSuffix).lib;HiRedis$(StandaloneSuffix).lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <Target Name="CopyPreparedCookRuntime" AfterTargets="Build">
+    <Copy SourceFiles="$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll;$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
+    <ClCompile Include="CookSnapshotRecovery.cpp" />
+  </ItemGroup>
 </Project>

@@ -2,7 +2,6 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include "FFmpegCpp/FFmpegCppAPI.h"
 #include <algorithm>
-#include <mutex>
 #ifdef _WIN32
 #include <Windows.h>
 #include <objidl.h>
@@ -20,14 +19,7 @@ bool CookRecipePresentation::imagePoster(
         return false;
     }
 #ifdef _WIN32
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    Gdiplus::GdiplusStartupInput startup;
-    ULONG_PTR token = 0;
-    if (Gdiplus::GdiplusStartup(&token, &startup, nullptr) != Gdiplus::Ok)
-    {
-        return false;
-    }
+    if (!imageRuntimeReady()) return false;
     IStream *stream = nullptr;
     bool valid = false;
     try
@@ -88,7 +80,6 @@ bool CookRecipePresentation::imagePoster(
     {
         stream->Release();
     }
-    Gdiplus::GdiplusShutdown(token);
     return valid;
 #else
     FFmpegCppImageData image;

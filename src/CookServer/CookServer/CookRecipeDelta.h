@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <string>
 
 /** 菜谱固定存储Schema的差异与重建；不接受客户端提供的历史补丁 */

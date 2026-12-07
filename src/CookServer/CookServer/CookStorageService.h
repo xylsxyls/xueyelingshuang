@@ -4,7 +4,6 @@
 #include "MysqlCpp/MysqlCppAPI.h"
 #include <atomic>
 #include <memory>
-#include <mutex>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -20,6 +19,9 @@ public:
 	@return 返回存储服务单例
 	*/
 	static CookStorageService& instance();
+
+	/** Run the manual MySQL-to-Redis recovery command before normal service startup. */
+	int reconcileRedis(const std::vector<std::string>& arguments);
 
 	/** 初始化Redis、MySQL和后台同步线程
 	@return 成功返回true，否则返回false
@@ -46,13 +48,27 @@ public:
 	@param [in] stateText 状态快照文本
 	@return Redis写入或同步兜底成功返回true，否则返回false
 	*/
-	bool saveAccountStateAsync(const std::string& stateText);
+	bool saveAccountStateAsync(std::string stateText);
 
 	/** 同步写入MySQL，主要用于Redis失败兜底或关闭前补偿
 	@param [in] stateText 状态快照文本
 	@return 成功返回true，否则返回false
 	*/
 	bool saveAccountStateSync(const std::string& stateText);
+
+    /** 读取单个视频处理记录，调用方只能在后台Task中使用
+    @param [in] key SHA256任务标识
+    @param [out] record 有界JSON；无记录时为空
+    @return 查询成功，包括无记录
+    */
+    bool loadVideoOptimization(const std::string& key, std::string& record);
+
+    /** 持久化单个视频处理记录，不修改账户快照或INI
+    @param [in] key SHA256任务标识
+    @param [in] record 不超过16KiB的JSON
+    @return MySQL确认成功
+    */
+    bool saveVideoOptimization(const std::string& key, const std::string& record);
 
 	/** 后台任务入口：把指定版本状态同步到MySQL
 	@param [in] stateText 状态快照文本
@@ -123,6 +139,7 @@ private:
 	@return 读取到快照返回true，否则返回false
 	*/
 	bool loadMysqlStateSnapshot(std::string& stateText, int64_t& version, bool* readError = nullptr);
+	bool readMysqlSnapshot(MysqlCpp& mysql, std::string& stateText, int64_t& version, bool* readError);
 
 	/** 读取Redis状态快照
 	@param [out] stateText 状态文本
@@ -208,5 +225,5 @@ private:
 	MysqlCppConnectionPool m_mysqlPool;
 	std::vector<uint32_t> m_syncThreadIds;
 	size_t m_nextSyncThreadIndex;
-	std::mutex m_mutex;
+	// Worker list freezes before serving and is retired after business callers stop.
 };

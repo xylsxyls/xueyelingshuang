@@ -9,15 +9,17 @@ class CookSchedule
 public:
 	/** 根据多个菜谱ID计算一整顿饭的并行时间线
 	@param [in] recipeIds 用户本次选择的菜谱ID列表
+    @param [in] stoveCount 实际灶台总数
 	@return 返回包含总耗时、操作时间、自由时间和步骤时间线的排程结果
 	*/
-	static PlanResult buildPlan(const std::vector<std::string>& recipeIds);
+	static PlanResult buildPlan(const std::vector<std::string>& recipeIds, int32_t stoveCount = 2);
 
 	/** 根据多个菜谱副本计算一整顿饭的并行时间线，用于用户个性化菜谱和自定义菜谱
 	@param [in] recipes 用户本次选择的菜谱副本列表
+    @param [in] stoveCount 实际灶台总数
 	@return 返回包含总耗时、操作时间、自由时间和步骤时间线的排程结果
 	*/
-	static PlanResult buildPlanFromRecipes(const std::vector<Recipe>& recipes);
+	static PlanResult buildPlanFromRecipes(const std::vector<Recipe>& recipes, int32_t stoveCount = 2);
 
 private:
 	/** 对已经准备好的步骤列表执行排程计算

@@ -1,4 +1,6 @@
-﻿#include "CookCatalog.h"
+﻿#include "CookServerHelper.h"
+#include "CookStepSettingsCodec.h"
+#include "CookCatalog.h"
 #include "CookResourcePaths.h"
 #include "Config.h"
 #include "CookRecipeConfig.h"
@@ -145,7 +147,7 @@ void CookCatalog::addTask(
 	task.m_title = title;
 	task.m_detail = detail;
 	task.m_resource = resource;
-	task.m_voiceText = title;
+	task.m_voiceText = CookServerHelper::joinJsonUtf8Text(title, detail.empty() ? "" : "。", detail);
 	task.m_safetyLevel = safetyLevel;
 	task.m_durationSeconds = durationSeconds;
 	task.m_active = active;

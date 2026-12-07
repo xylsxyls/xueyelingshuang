@@ -1,7 +1,8 @@
-﻿#include "CookRecipeConfig.h"
+﻿#include "CookStepSettingsCodec.h"
+#include "CookRecipeConfig.h"
 #include "CookServerHelper.h"
 #include "CSystem/CSystemAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <map>
 #include <set>
 
@@ -137,7 +138,8 @@ bool CookRecipeConfig::parseTask(const RapidJsonValue& value, const std::string&
 	{
 		return CookRecipeConfig::setError(errorMessage, "task durationSeconds is invalid: " + task.m_id);
 	}
-	task.m_voiceText = task.m_title;
+	std::string settingsError;
+    if (!CookStepSettingsCodec::read(value, task, settingsError)) return CookRecipeConfig::setError(errorMessage, settingsError);
 	std::vector<std::string> dependencies = value.getStringArrayOrEmpty("dependencies");
 	for (size_t i = 0; i < dependencies.size(); ++i)
 	{

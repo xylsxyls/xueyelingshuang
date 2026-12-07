@@ -29,6 +29,11 @@ bool CookCreationFlow::rebasePersonalization(const Recipe& base, const Recipe& e
     }
     std::set<std::string> available = kept;
     available.insert(added.begin(), added.end());
+    for (auto it = result.m_stepSettingsOverrides.begin(); it != result.m_stepSettingsOverrides.end();)
+    {
+        if (available.count(CookHelper::fullDependencyId(base.m_id, it->first)) == 0) result.m_stepSettingsOverrides.erase(it++);
+        else ++it;
+    }
     for (std::map<std::string, int32_t>::iterator it = result.m_durationOverrides.begin(); it != result.m_durationOverrides.end();)
     {
         if (available.count(CookHelper::fullDependencyId(base.m_id, it->first)) == 0)

@@ -7,7 +7,6 @@
 bool AccountStore::saveCustomRecipe(
     const std::string &userId, const Recipe &sourceRecipe, bool published, Recipe &recipe, std::string &message)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     UserAccount &account = ensureNoLock(userId);
     if (sourceRecipe.m_id.empty() || sourceRecipe.m_id.size() > 128 || sourceRecipe.m_tasks.empty() ||
         !CookRecipePresentation::Validate(sourceRecipe, message))

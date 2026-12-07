@@ -5,7 +5,7 @@
 #include "CookRecipeDelta.h"
 #include "Config.h"
 #include "CStringManager/CStringManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 
 bool AccountStore::reviewerNoLock(const std::string &userId) const
@@ -39,8 +39,31 @@ void AccountStore::decorateCreationNoLock(const std::string &userId, Recipe &rec
     {
         return;
     }
-    const std::map<std::string, CookReviewRevision>::const_iterator review =
-        m_recipeReviews.find(recipe.m_currentRevisionId);
+    const std::map<std::string, std::vector<std::string>>::const_iterator order = m_recipeReviewOrder.find(recipe.m_id);
+    const std::string latest = order != m_recipeReviewOrder.end() && !order->second.empty() ? order->second.back() : "";
+    const std::map<std::string, CookReviewRevision>::const_iterator review = m_recipeReviews.find(latest);
+    recipe.m_canSubmit = recipe.m_status == "draft";
+    if (review != m_recipeReviews.end() && recipe.m_canSubmit)
+    {
+        Recipe submitted;
+        RapidJsonDocument changes;
+        std::string error;
+        recipe.m_canSubmit = restoreReviewNoLock(latest, submitted, error) &&
+            CookRecipeDelta::compare(recipeToStorageJsonNoLock(submitted), recipeToStorageJsonNoLock(recipe), changes) &&
+            !CookRecipeDelta::empty(changes);
+    }
+    else if (recipe.m_canSubmit)
+    {
+        const Recipe *baseline = findBaseRecipeNoLock(recipe.m_id);
+        if (baseline != nullptr && baseline->m_status == "published")
+        {
+            Recipe published = *baseline;
+            published.m_creationId = recipe.m_creationId;
+            RapidJsonDocument changes;
+            recipe.m_canSubmit = CookRecipeDelta::compare(recipeToStorageJsonNoLock(published),
+                recipeToStorageJsonNoLock(recipe), changes) && !CookRecipeDelta::empty(changes);
+        }
+    }
     if (review != m_recipeReviews.end())
     {
         recipe.m_reviewState = review->second.m_requiresReview ? review->second.m_state : "published";
@@ -160,7 +183,7 @@ bool AccountStore::restoreReviewNoLock(const std::string &reviewId, Recipe &reci
     const std::string &id = record->second.m_recipeId;
     const std::map<std::string, Recipe>::const_iterator latest = m_creationDrafts.find(id),
                                                         published = m_customRecipes.find(id);
-    if (latest != m_creationDrafts.end() && latest->second.m_currentRevisionId == reviewId)
+    if (latest != m_creationDrafts.end() && latest->second.m_status != "draft" && latest->second.m_currentRevisionId == reviewId)
     {
         recipe = latest->second;
         return true;

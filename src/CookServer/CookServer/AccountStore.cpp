@@ -1,4 +1,5 @@
-﻿#include "AccountStore.h"
+﻿#include "CookStepSettingsCodec.h"
+#include "AccountStore.h"
 #include "CookResourcePaths.h"
 #include "CookPersonalizationFlow.h"
 #include "CookRecipePresentation.h"
@@ -11,7 +12,7 @@
 #include "CSystem/CSystemAPI.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "LogManager/LogManagerAPI.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -540,7 +541,8 @@ void AccountStore::applyPersonalizationNoLock(const std::string& userId, Recipe&
 		keptTasks[i].m_dependencies = dependencies;
 	}
 
-	recipe.m_tasks = keptTasks;
+	for (size_t i = 0; i < keptTasks.size(); ++i) CookStepSettingsCodec::applyOverrides(config, keptTasks[i]);
+    recipe.m_tasks = keptTasks;
 	recipe.m_personalizationApplied = true;
 	recipe.m_personalizationSummary = "已应用你的菜谱个性化设置";
 }
@@ -601,6 +603,7 @@ std::string AccountStore::recipeToStorageJsonNoLock(const Recipe& recipe) const
 		CookServerHelper::addString(item, "backgroundWaitMode", task.m_backgroundWaitMode);
 		CookServerHelper::addInt(item, "durationSeconds", task.m_durationSeconds);
 		CookServerHelper::addBool(item, "active", task.m_active);
+        CookStepSettingsCodec::write(item, task);
 		CookServerHelper::addString(item, "taskMode", task.m_active ? "foreground" : "background");
 		CookServerHelper::addBool(item, "manualSkippable", task.m_manualSkippable);
 		CookServerHelper::addBool(item, "canPause", task.m_canPause);
@@ -650,6 +653,7 @@ std::string AccountStore::personalizationToStorageJsonNoLock(const Personalizati
 		overrides.pushValue(item);
 	}
 	document.addValue("durationOverrides", overrides);
+    document.addValue("stepSettingsOverrides", CookStepSettingsCodec::overridesToJson(config));
 
 	RapidJsonValue addedTasks;
 	addedTasks.setArray();
@@ -668,6 +672,7 @@ std::string AccountStore::personalizationToStorageJsonNoLock(const Personalizati
 		CookServerHelper::addString(item, "backgroundWaitMode", task.m_backgroundWaitMode);
 		CookServerHelper::addInt(item, "durationSeconds", task.m_durationSeconds);
 		CookServerHelper::addBool(item, "active", task.m_active);
+        CookStepSettingsCodec::write(item, task);
 		CookServerHelper::addString(item, "taskMode", task.m_active ? "foreground" : "background");
 		CookServerHelper::addBool(item, "manualSkippable", task.m_manualSkippable);
 		CookServerHelper::addBool(item, "canPause", task.m_canPause);
@@ -703,6 +708,8 @@ bool AccountStore::personalizationFromStorageJsonNoLock(const std::string& userI
 	config.m_userId = userId;
 	config.m_recipeId = recipeId;
 	config.m_updatedAtSeconds = document.getIntOrDefault("updatedAtSeconds", nowSecondsNoLock());
+    std::string settingsError;
+    if (!CookStepSettingsCodec::readOverrides(document.toString(), config, settingsError)) return false;
     config.m_taskOrder = document.getStringArrayOrEmpty("taskOrder");
 	insertRecipeIdsNoLock(config.m_disabledTaskIds, document.getStringArrayOrEmpty("disabledTaskIds"));
 
@@ -765,7 +772,8 @@ bool AccountStore::personalizationFromStorageJsonNoLock(const std::string& userI
 		{
 			task.m_canLeaveKitchen = task.m_backgroundWaitMode == "free";
 		}
-		std::vector<std::string> dependencies = addedTaskValues[i].getStringArrayOrEmpty("dependencies");
+		if (!CookStepSettingsCodec::read(addedTaskValues[i], task, settingsError)) return false;
+        std::vector<std::string> dependencies = addedTaskValues[i].getStringArrayOrEmpty("dependencies");
 		for (size_t j = 0; j < dependencies.size(); ++j)
 		{
 			std::string dependencyId = CookHelper::fullDependencyId(recipeId, dependencies[j]);
@@ -887,7 +895,7 @@ void AccountStore::loadIfNeededNoLock()
 				m_accounts[account.m_userId] = account;
 				if (!account.m_account.empty())
 				{
-					m_accountIndex[account.m_account] = account.m_userId;
+					m_accountIndex[CookHelper::lowerAscii(account.m_account)] = account.m_userId;
 				}
 			}
 		}
@@ -1062,6 +1070,16 @@ void AccountStore::loadIfNeededNoLock()
 			m_idempotencyKeys.insert(parts[1]);
 		}
 	}
+    m_accountIndex.clear();
+    for (const auto& item : m_accounts)
+    {
+        const std::string login = CookHelper::lowerAscii(item.second.m_account);
+        if (!login.empty() && !m_accountIndex.insert(std::make_pair(login, item.first)).second)
+        {
+            m_loadFailed = true;
+            LOGERROR("Cook business account login index conflict; identity association refused");
+        }
+    }
     if (!rebuildReviewIndexesNoLock())
     {
         m_loadFailed = true;
@@ -1258,17 +1276,18 @@ bool AccountStore::saveNoLock(bool durable)
 		return false;
 	}
 	std::string stateText = memoryOutput.str();
+	const int32_t stateBytes = static_cast<int32_t>(stateText.size());
 	if (!(durable ? CookStorageService::instance().saveAccountStateSync(stateText) :
-	    CookStorageService::instance().saveAccountStateAsync(stateText)))
+	    CookStorageService::instance().saveAccountStateAsync(std::move(stateText))))
 	{
 		LOGERROR("AccountStore save failed, storage service rejected accountCount=%d bytes=%d",
 		         static_cast<int32_t>(m_accounts.size()),
-		         static_cast<int32_t>(stateText.size()));
+		         stateBytes);
 		return false;
 	}
 	LOGDEBUG("AccountStore state saved to Redis/MySQL accountCount=%d bytes=%d",
 	         static_cast<int32_t>(m_accounts.size()),
-	         static_cast<int32_t>(stateText.size()));
+	         stateBytes);
 	return true;
 }
 
@@ -1291,7 +1310,7 @@ UserAccount& AccountStore::ensureNoLock(const std::string& userId)
 		refreshOwnedRecipesNoLock(account);
         refreshMenuNoLock(account);
 		m_accounts[id] = account;
-		m_accountIndex[account.m_account] = account.m_userId;
+		m_accountIndex[CookHelper::lowerAscii(account.m_account)] = account.m_userId;
 		addMessageNoLock("qmzdc", id, "system", "欢迎使用会做饭", "第一期账号已创建，默认菜谱已经加入菜单。");
 		saveNoLock();
 		LOGINFO("AccountStore create compatibility account userId=%s", id.c_str());
@@ -1349,7 +1368,6 @@ bool AccountStore::registerAccount(const std::string& accountName,
                                    int32_t& expireInSeconds,
                                    std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string realAccountName = normalizeAccountNameNoLock(accountName);
 	if (realAccountName.size() < 3 || realAccountName.size() > 64)
@@ -1430,7 +1448,6 @@ bool AccountStore::loginAccount(const std::string& accountName,
                                 int32_t& expireInSeconds,
                                 std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string realAccountName = normalizeAccountNameNoLock(accountName);
 	std::map<std::string, std::string>::const_iterator indexIt = m_accountIndex.find(realAccountName);
@@ -1471,7 +1488,6 @@ bool AccountStore::loginAccount(const std::string& accountName,
 
 bool AccountStore::validateToken(const std::string& token, std::string& userId, UserAccount& account, std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	if (token.empty())
 	{
@@ -1499,7 +1515,6 @@ bool AccountStore::validateToken(const std::string& token, std::string& userId, 
 
 bool AccountStore::logout(const std::string& token)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string tokenHash = hashTextNoLock(token);
 	std::map<std::string, AuthSessionInfo>::iterator it = m_sessions.find(tokenHash);
@@ -1514,13 +1529,11 @@ bool AccountStore::logout(const std::string& token)
 
 UserAccount AccountStore::getAccount(const std::string& userId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	return ensureNoLock(userId);
 }
 
 std::string AccountStore::getUserDisplayName(const std::string& userId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::map<std::string, UserAccount>::const_iterator accountIt = m_accounts.find(userId);
 	return accountIt == m_accounts.end() ? std::string() : accountIt->second.m_nickname;
@@ -1534,7 +1547,6 @@ UserAccount AccountStore::purchaseRecipeWithKey(const std::string& userId,
                                      std::string* message,
                                      Recipe* recipe)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realRecipeId = normalizeRecipeIdNoLock(recipeId);
 	const Recipe* baseRecipe = findBaseRecipeNoLock(realRecipeId);
@@ -1723,7 +1735,6 @@ UserAccount AccountStore::purchaseRecipe(const std::string& userId, const std::s
 
 UserAccount AccountStore::checkin(const std::string& userId, bool* ok, bool* alreadyCheckedIn, std::string* message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string today = todayTextNoLock();
 	if (account.m_lastCheckinDate == today)
@@ -1762,7 +1773,6 @@ UserAccount AccountStore::checkin(const std::string& userId, bool* ok, bool* alr
 
 UserAccount AccountStore::startAdReward(const std::string& userId, std::string& adToken, int32_t& rewardCoins, int32_t& requiredSeconds)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	AdRewardInfo reward;
 	reward.m_adToken = makeIdNoLock("ad");
@@ -1784,7 +1794,6 @@ UserAccount AccountStore::finishAdReward(const std::string& userId,
                                          bool* alreadyRewarded,
                                          std::string* message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::map<std::string, AdRewardInfo>::iterator rewardIt = m_adRewards.find(adToken);
 	if (rewardIt == m_adRewards.end() || rewardIt->second.m_userId != account.m_userId)
@@ -1861,7 +1870,6 @@ UserAccount AccountStore::toggleFavorite(const std::string& userId,
                                          bool* favorite,
                                          std::string* message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realType = targetType.empty() ? "recipe" : targetType;
 	std::string realTargetId = realType == "recipe" ? normalizeRecipeIdNoLock(targetId) : CookHelper::normalizeVideoId(targetId);
@@ -1959,7 +1967,6 @@ UserAccount AccountStore::toggleFavorite(const std::string& userId, const std::s
 
 bool AccountStore::toggleLike(const std::string& userId, const std::string& targetType, const std::string& targetId, bool& liked)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realType = targetType.empty() ? "video" : targetType;
 	std::string realTargetId = realType == "recipe" ? normalizeRecipeIdNoLock(targetId) : CookHelper::normalizeVideoId(targetId);
@@ -2023,7 +2030,6 @@ void AccountStore::addMessageNoLock(const std::string& fromUserId,
 
 bool AccountStore::toggleFollow(const std::string& userId, const std::string& targetUserId, bool& following, std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string targetInput = normalizeAccountNameNoLock(targetUserId);
 	if (targetInput.empty())
@@ -2076,7 +2082,6 @@ void AccountStore::listSocialUsers(const std::string& userId,
                                    std::vector<UserContactInfo>& followingUsers,
                                    std::vector<UserContactInfo>& friendUsers)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	followingUsers.clear();
 	friendUsers.clear();
@@ -2102,7 +2107,6 @@ bool AccountStore::sendUserMessage(const std::string& userId,
                                    MessageInfo& sentMessage,
                                    std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	sentMessage = MessageInfo();
 	std::string targetInput = normalizeAccountNameNoLock(targetUserId);
@@ -2154,7 +2158,6 @@ bool AccountStore::createComment(const std::string& userId,
                                  CommentInfo& comment,
                                  std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realType = targetType.empty() ? "recipe" : targetType;
 	std::string realTargetId = realType == "recipe" ? normalizeRecipeIdNoLock(targetId) : CookHelper::normalizeVideoId(targetId);
@@ -2213,7 +2216,6 @@ bool AccountStore::createComment(const std::string& userId,
 
 std::vector<CommentInfo> AccountStore::listComments(const std::string& targetType, const std::string& targetId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string realType = targetType.empty() ? "recipe" : targetType;
 	std::string realTargetId = realType == "recipe" ? normalizeRecipeIdNoLock(targetId) :
@@ -2235,7 +2237,6 @@ std::vector<CommentInfo> AccountStore::listComments(const std::string& targetTyp
 
 std::vector<MessageInfo> AccountStore::listMessages(const std::string& userId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::vector<MessageInfo> result;
 	for (size_t i = 0; i < m_messages.size(); ++i)
@@ -2285,7 +2286,6 @@ bool AccountStore::uploadVideo(const std::string& userId,
         message = "Cover must be a square PNG or JPEG, at most 4 MiB and 4096 pixels";
         return false;
     }
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	video = VideoInfo();
 	video.m_id = makeIdNoLock("video");
@@ -2311,7 +2311,6 @@ bool AccountStore::savePersonalization(const std::string& userId, const Personal
 {
     for (size_t i = 0; i < config.m_addedTasks.size(); ++i)
         if (!CookRecipePresentation::ValidateTitle(config.m_addedTasks[i].m_title)) { message = "Step title must contain 1 to 8 characters"; return false; }
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	const Recipe* recipe = findBaseRecipeNoLock(config.m_recipeId);
 	if (recipe == nullptr)
@@ -2341,7 +2340,6 @@ bool AccountStore::syncPersonalizationDurations(const std::string& userId,
                                                 int32_t& updatedTaskCount,
                                                 std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	updatedRecipeCount = 0;
 	updatedTaskCount = 0;
@@ -2387,11 +2385,13 @@ bool AccountStore::syncPersonalizationDurations(const std::string& userId,
 				continue;
 			}
 
-			const CookTask* matchedTask = nullptr;
+			const bool preparation = taskIt->first.size() > 8 && taskIt->first.substr(taskIt->first.size() - 8) == "~prepare";
+            const std::string sourceId = preparation ? taskIt->first.substr(0, taskIt->first.size() - 8) : taskIt->first;
+            const CookTask* matchedTask = nullptr;
 			int32_t addedTaskIndex = -1;
 			for (size_t i = 0; i < recipe->m_tasks.size(); ++i)
 			{
-				if (CookHelper::taskIdMatches(recipe->m_tasks[i], taskIt->first))
+				if (CookHelper::taskIdMatches(recipe->m_tasks[i], sourceId))
 				{
 					matchedTask = &recipe->m_tasks[i];
 					break;
@@ -2401,7 +2401,7 @@ bool AccountStore::syncPersonalizationDurations(const std::string& userId,
 			{
 				for (size_t i = 0; i < config.m_addedTasks.size(); ++i)
 				{
-					if (CookHelper::taskIdMatches(config.m_addedTasks[i], taskIt->first))
+					if (CookHelper::taskIdMatches(config.m_addedTasks[i], sourceId))
 					{
 						matchedTask = &config.m_addedTasks[i];
 						addedTaskIndex = static_cast<int32_t>(i);
@@ -2427,7 +2427,19 @@ bool AccountStore::syncPersonalizationDurations(const std::string& userId,
 				continue;
 			}
 
-			if (addedTaskIndex >= 0) config.m_addedTasks[addedTaskIndex].m_durationSeconds = taskIt->second;
+			if (taskIt->second > 86400 || (preparation && matchedTask->m_active)) continue;
+            if (preparation)
+            {
+                if (addedTaskIndex >= 0) config.m_addedTasks[addedTaskIndex].m_preparationSeconds = (std::max)(5, taskIt->second);
+                else
+                {
+                    CookTask personal = *matchedTask;
+                    CookStepSettingsCodec::applyOverrides(config, personal);
+                    personal.m_preparationSeconds = (std::max)(5, taskIt->second);
+                    config.m_stepSettingsOverrides[matchedTask->m_id] = CookStepSettingsCodec::effective(personal);
+                }
+            }
+            else if (addedTaskIndex >= 0) config.m_addedTasks[addedTaskIndex].m_durationSeconds = taskIt->second;
 			else config.m_durationOverrides[matchedTask->m_id] = taskIt->second;
 			++updatedTaskCount;
 			recipeUpdated = true;
@@ -2455,7 +2467,6 @@ bool AccountStore::syncPersonalizationDurations(const std::string& userId,
 
 bool AccountStore::resetPersonalization(const std::string& userId, const std::string& recipeId, std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realRecipeId = normalizeRecipeIdNoLock(recipeId);
 	m_personalizations.erase(account.m_userId + "|" + realRecipeId);
@@ -2466,7 +2477,6 @@ bool AccountStore::resetPersonalization(const std::string& userId, const std::st
 
 bool AccountStore::sharePersonalization(const std::string& userId, const std::string& recipeId, std::string& shareId, std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realRecipeId = normalizeRecipeIdNoLock(recipeId);
 	std::map<std::string, PersonalizationConfig>::const_iterator it = m_personalizations.find(account.m_userId + "|" + realRecipeId);
@@ -2484,7 +2494,6 @@ bool AccountStore::sharePersonalization(const std::string& userId, const std::st
 
 bool AccountStore::applySharedPersonalization(const std::string& userId, const std::string& shareId, PersonalizationConfig& config, std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::map<std::string, PersonalizationConfig>::const_iterator it = m_sharedPersonalizations.find(shareId);
 	if (it == m_sharedPersonalizations.end())
@@ -2509,7 +2518,6 @@ bool AccountStore::applySharedPersonalization(const std::string& userId, const s
 
 std::vector<Recipe> AccountStore::listRecipesForUser(const std::string& userId, bool includeCreationDrafts)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::vector<Recipe> result;
 	const std::vector<Recipe>& systemRecipes = CookCatalog::recipeCatalog();
@@ -2567,9 +2575,8 @@ std::vector<Recipe> AccountStore::listRecipesForUser(const std::string& userId, 
 	return result;
 }
 
-bool AccountStore::getRecipeForUser(const std::string& userId, const std::string& recipeId, bool requireOwned, Recipe& recipe, std::string& message)
+bool AccountStore::getRecipeForUser(const std::string& userId, const std::string& recipeId, bool requireOwned, Recipe& recipe, std::string& message, bool includeMedia)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	const Recipe* baseRecipe = findBaseRecipeNoLock(recipeId);
 	if (baseRecipe == nullptr)
@@ -2592,7 +2599,10 @@ bool AccountStore::getRecipeForUser(const std::string& userId, const std::string
 	{
 		applyPersonalizationNoLock(account.m_userId, recipe);
 	}
-    decorateRecipeMediaNoLock(recipe);
+    if (includeMedia)
+    {
+        decorateRecipeMediaNoLock(recipe);
+    }
 	message = "ok";
 	return true;
 }
@@ -2604,7 +2614,6 @@ bool AccountStore::getPersonalizationDetail(const std::string& userId,
                                             bool& hasConfig,
                                             std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	const Recipe* baseRecipe = findBaseRecipeNoLock(recipeId);
 	config = PersonalizationConfig();
@@ -2642,7 +2651,6 @@ bool AccountStore::recordCookResult(const std::string& userId,
                                     const std::string& imagePath,
                                     std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string text = "完成排程 " + planId + "，菜谱：" + CookHelper::joinVector(recipeIds, ',');
 	if (!imagePath.empty())
@@ -2662,7 +2670,6 @@ std::vector<VideoInfo> AccountStore::listFeedVideosForUser(const std::string& us
                                                            const std::string& avoidVideoId,
                                                            bool& resetSeen)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	syncResourceVideosNoLock(false);
 	resetSeen = false;
@@ -2888,7 +2895,6 @@ bool AccountStore::markVideoWatched(const std::string& userId,
                                     int32_t& watchedAtSeconds,
                                     std::string& message)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	UserAccount& account = ensureNoLock(userId);
 	std::string realVideoId = CookHelper::normalizeVideoId(videoId);
 	syncResourceVideosNoLock(false);
@@ -2920,7 +2926,6 @@ bool AccountStore::markVideoWatched(const std::string& userId,
 bool AccountStore::getVideoFile(const std::string& videoId, VideoInfo& video, std::string& filePath, std::string& contentType,
     const std::string& viewerUserId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string realVideoId = CookHelper::normalizeVideoId(videoId);
 	syncResourceVideosNoLock(false);
@@ -2952,7 +2957,6 @@ bool AccountStore::getVideoFile(const std::string& videoId, VideoInfo& video, st
 
 int32_t AccountStore::countTargetLikes(const std::string& targetType, const std::string& targetId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string key = targetKeyNoLock(targetType, targetId);
 	int32_t count = 0;
@@ -2968,7 +2972,6 @@ int32_t AccountStore::countTargetLikes(const std::string& targetType, const std:
 
 int32_t AccountStore::countTargetComments(const std::string& targetType, const std::string& targetId)
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
 	loadIfNeededNoLock();
 	std::string realType = targetType.empty() ? "recipe" : targetType;
 	std::string realTargetId = realType == "recipe" ? normalizeRecipeIdNoLock(targetId) : targetId;

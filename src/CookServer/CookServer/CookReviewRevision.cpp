@@ -1,5 +1,5 @@
 ﻿#include "CookReviewRevision.h"
-#include "RapidJson/RapidJsonAPI.h"
+#include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 CookReviewRevision::CookReviewRevision() :
     m_submissionNumber(0),
