@@ -1,9 +1,9 @@
-"$CLOUD_REBUILD" NetSender "${1:-32}" dll debug same || exit 1
-"$CLOUD_REBUILD" CDump "${1:-32}" dll debug same || exit 1
-"$CLOUD_REBUILD" LogManager "${1:-32}" dll debug same || exit 1
+"$CLOUD_REBUILD" NetSender "${1:-64}" dll debug same || exit 1
+"$CLOUD_REBUILD" CDump "${1:-64}" dll debug same || exit 1
+"$CLOUD_REBUILD" LogManager "${1:-64}" dll debug same || exit 1
 
 #--------------------------------------------------------------------
-bash "${XUEYELINGSHUANG}tools/thirdparty.sh" protobuf-3.3.0 "${1:-32}" lib debug same || exit 1
+bash "${XUEYELINGSHUANG}tools/thirdparty.sh" protobuf-3.3.0 "${1:-64}" lib debug same || exit 1
 schema="${XUEYELINGSHUANG}src/LogTest/LogTest"
 if [[ -n ${PROTOC_EXECUTABLE:-} ]]; then
     protoc=$PROTOC_EXECUTABLE

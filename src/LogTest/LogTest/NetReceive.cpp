@@ -41,10 +41,25 @@ static bool LoadDevice(uint8_t (&device)[16])
     return CSystem::closeFileHandle(&file) && valid && std::memcmp(device, zero, sizeof(device)) != 0;
 }
 
+/** 推进网关控制并记录异步错误
+@param [in] sender 主线程驱动的桌面网关门面
+@return 本轮控制状态，退出时须继续轮询至 NI_OK
+*/
+static int32_t PollGatewayControl(NetSender& sender)
+{
+    const int32_t result = sender.pollGatewayControl();
+    if (result < NI_OK)
+    {
+        std::fprintf(stderr, "LogTest gateway control failed (%d)\n", result);
+        std::fflush(stderr);
+    }
+    return result;
+}
+
 NetReceive::NetReceive(LogOutput& screen, LogOutput& file) :
     m_screen(screen), m_file(file), m_options(), m_client(nullptr), m_queue(false),
     m_name(CSystem::getComputerName()), m_next(), m_registered(0), m_generation(0), m_pending(0),
-    m_retryAt(0), m_requestLimit(0), m_dropped(0), m_connecting(false), m_reset(false)
+    m_retryAt(0), m_startResult(NI_READY), m_requestLimit(0), m_dropped(0), m_connecting(false), m_reset(false)
 {
 }
 
@@ -201,10 +216,30 @@ void NetReceive::advance()
 void NetReceive::poll()
 {
     NetSender& sender = NetSender::instance();
-    sender.pollGatewayControl();
+    const int32_t control = PollGatewayControl(sender);
     const uint64_t now = NetInterface::monotonicMilliseconds();
-    if (!m_connecting && now >= m_retryAt)
+    if (!m_connecting && control < NI_OK)
     {
+        m_startResult = control;
+        m_retryAt = now + 1000;
+    }
+    if (!m_connecting && control == NI_OK && now >= m_retryAt)
+    {
+        if (m_startResult != NI_OK)
+        {
+            const int32_t started = sender.controlGateway(NET_SENDER_GATEWAY_START);
+            if (started != NI_OK && started != m_startResult)
+            {
+                std::fprintf(stderr, "LogTest gateway start failed (%d)\n", started);
+                std::fflush(stderr);
+            }
+            m_startResult = started;
+            if (started != NI_OK)
+            {
+                m_retryAt = now + 1000;
+            }
+            return;
+        }
         int32_t result = m_client ? NI_OK : sender.createClient(m_client);
         if (result == NI_OK)
         {
@@ -215,6 +250,10 @@ void NetReceive::poll()
             result = sender.connectServiceGateway(m_client, PROJECT_LOGTEST, m_options, this);
         }
         m_connecting = result == NI_OK;
+        if (!m_connecting)
+        {
+            m_startResult = NI_READY;
+        }
         m_retryAt = now + 1000;
     }
     if (m_connecting)
@@ -233,12 +272,13 @@ void NetReceive::poll()
         {
             onSessionClosed(0, state, 0);
             m_connecting = false;
+            m_startResult = NI_READY;
             m_retryAt = now + 1000;
         }
     }
 }
 
-void NetReceive::shutdown()
+bool NetReceive::shutdown()
 {
     NetSender& sender = NetSender::instance();
     const uint64_t deadline = NetInterface::monotonicMilliseconds() + 5000;
@@ -262,8 +302,20 @@ void NetReceive::shutdown()
             CSystem::Sleep(1);
         }
     }
-    while (sender.pollGatewayControl() != NI_OK)
+    int32_t detached = sender.controlGateway(NET_SENDER_GATEWAY_DETACH);
+    while (detached == NI_LIMIT_EXCEEDED)
+    {
+        PollGatewayControl(sender);
+        CSystem::Sleep(1);
+        detached = sender.controlGateway(NET_SENDER_GATEWAY_DETACH);
+    }
+    if (detached != NI_OK)
+    {
+        std::fprintf(stderr, "LogTest gateway detach failed (%d)\n", detached);
+    }
+    while (PollGatewayControl(sender) != NI_OK)
     {
         CSystem::Sleep(1);
     }
+    return detached == NI_OK;
 }

@@ -71,7 +71,7 @@ int main()
     uint32_t fileId = 0;
     const bool outputs = StartOutput(screen, screenId) && StartOutput(file, fileId);
     const bool external = outputs && NetSenderDesktopBackend::prepareExternalReceiver() == NI_OK;
-    const bool receiving = external && work.setReceiveName("LogTest1.2") &&
+    const bool receiving = external && work.setReceiveName("LogTest1.3") &&
         work.addProcessReceiveCallback(&receive) && work.initReceive();
     const bool online = receiving && execution.status() == NI_OK && network.init();
     if (!online)
@@ -88,12 +88,11 @@ int main()
         CSystem::Sleep(execution.remainingWaitMs(online ? 2 : 25));
     }
     g_stopping.store(true);
-    network.shutdown();
-    bool clean = true;
+    bool clean = !online || network.shutdown();
     if (external)
     {
         work.uninitReceive();
-        clean = NetSenderDesktopBackend::externalReceiverStopped() == NI_OK;
+        clean = NetSenderDesktopBackend::externalReceiverStopped() == NI_OK && clean;
     }
     if (screenId)
     {

@@ -20,7 +20,7 @@ public:
     bool init();
     void submit(const std::string& bytes);
     void poll();
-    void shutdown();
+    bool shutdown();
 
 private:
     void onSessionReady(uint64_t generation, uint32_t requests, uint32_t chunk) override;
@@ -41,6 +41,7 @@ private:
     uint64_t m_generation;
     uint64_t m_pending;
     uint64_t m_retryAt;
+    int32_t m_startResult;
     std::set<uint64_t> m_requests;
     uint32_t m_requestLimit;
     std::atomic<uint32_t> m_dropped;
