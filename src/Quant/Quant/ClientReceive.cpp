@@ -67,7 +67,7 @@ void ClientReceive::onSessionClosed(uint64_t, int32_t, int32_t)
 void ClientReceive::onSessionResult(uint64_t generation, uint64_t id, uint32_t product,
     uint32_t type, uint32_t status, const uint8_t*, uint32_t)
 {
-    if (generation != m_session || id != m_pending || product != PROJECT_QUANT_GATEWAY)
+    if (m_reconnect || m_stop.load() || generation != m_session || id != m_pending || product != PROJECT_QUANT_GATEWAY)
     {
         return;
     }
@@ -155,24 +155,40 @@ void ClientReceive::doTask()
     NetExecution execution;
     NetSenderExecutionScope scope(execution);
     NetSender& sender = NetSender::instance();
-    bool attached = false;
+    bool startAccepted = false;
     bool configured = false;
     bool running = false;
     auto retry = std::chrono::steady_clock::now();
+    unsigned startDelay = 1;
+    const auto retryStart = [&](int32_t error) {
+        std::fprintf(stderr, "Quant gateway START failed (%d), retry in %u s\n", error, startDelay);
+        startAccepted = false;
+        m_registered.store(0);
+        if (running)
+        {
+            m_reconnect = true;
+            sender.closeGateway(m_client);
+        }
+        retry = std::chrono::steady_clock::now() + std::chrono::seconds(startDelay);
+        if (startDelay < 16) startDelay *= 2;
+    };
     while (!m_stop.load() && execution.status() == NI_OK)
     {
         execution.begin();
-        if (!running && std::chrono::steady_clock::now() >= retry)
+        if (!startAccepted && !running && std::chrono::steady_clock::now() >= retry)
+        {
+            const int32_t result = sender.controlGateway(NET_SENDER_GATEWAY_START);
+            if (result == NI_OK) startAccepted = true;
+            else retryStart(result);
+        }
+        const int32_t control = sender.pollGatewayControl();
+        if (control < NI_OK && startAccepted) retryStart(control);
+        if (startAccepted && control == NI_OK && !running && std::chrono::steady_clock::now() >= retry)
         {
             m_reconnect = false;
-            // START uses the SDK's sibling NetClientManager/Guard discovery.
-            int32_t result = attached ? NI_OK : sender.controlGateway(NET_SENDER_GATEWAY_START);
-            if (result == NI_OK)
-            {
-                attached = true;
-                configured = configured || (!m_name.empty() && m_name.size() <= 255 && loadDevice());
-                result = configured ? NI_OK : NI_INVALID_ARGUMENT;
-            }
+            startDelay = 1;
+            configured = configured || (!m_name.empty() && m_name.size() <= 255 && loadDevice());
+            int32_t result = configured ? NI_OK : NI_INVALID_ARGUMENT;
             if (result == NI_OK && !m_client)
             {
                 result = sender.createClient(m_client);
@@ -187,19 +203,15 @@ void ClientReceive::doTask()
                 result = sender.connectServiceGateway(m_client, PROJECT_QUANT_GATEWAY, m_options, this);
             }
             running = result == NI_OK;
+            if (!running && configured) startAccepted = false;
             retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        }
-        const int32_t control = sender.pollGatewayControl();
-        if (control < NI_OK)
-        {
-            std::fprintf(stderr, "Quant gateway control failed (%d)\n", control);
         }
         if (running)
         {
             int32_t result = sender.pollGateway(m_client);
             if (result == NI_READY)
             {
-                if (!m_stop.load() && sender.gatewayReady(m_client))
+                if (startAccepted && !m_stop.load() && sender.gatewayReady(m_client))
                 {
                     submitNext();
                 }
@@ -212,7 +224,11 @@ void ClientReceive::doTask()
             {
                 onSessionClosed(0, result, 0);
                 running = false;
-                retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                if (startAccepted)
+                {
+                    startAccepted = false;
+                    retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                }
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(execution.remainingWaitMs(running ? 2 : 25)));
@@ -226,20 +242,16 @@ void ClientReceive::doTask()
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
-    if (attached)
+    // Even a failed asynchronous START may already have bound a ticket.
+    int32_t detached = sender.controlGateway(NET_SENDER_GATEWAY_DETACH);
+    while (detached == NI_LIMIT_EXCEEDED || detached == NI_READY)
     {
-        int32_t detached = sender.controlGateway(NET_SENDER_GATEWAY_DETACH);
-        while (detached == NI_LIMIT_EXCEEDED || detached == NI_READY)
-        {
-            sender.pollGatewayControl();
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-            detached = sender.controlGateway(NET_SENDER_GATEWAY_DETACH);
-        }
-        if (detached != NI_OK)
-        {
-            std::fprintf(stderr, "Quant gateway detach failed (%d)\n", detached);
-        }
+        sender.pollGatewayControl();
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        detached = sender.controlGateway(NET_SENDER_GATEWAY_DETACH);
     }
+    if (detached != NI_OK)
+        std::fprintf(stderr, "Quant gateway detach failed (%d)\n", detached);
     while (sender.pollGatewayControl() != NI_OK)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
