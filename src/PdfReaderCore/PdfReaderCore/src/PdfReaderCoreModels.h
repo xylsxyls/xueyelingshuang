@@ -9,5 +9,7 @@ struct PdfReaderCorePageEntry
 {
     PdfDocument* document;
     int32_t pageIndex;
-    std::wstring sourcePath;
+    // 提交前已校验的PDF点尺寸；后续快照读取不再解析源文档。
+    double width;
+    double height;
 };

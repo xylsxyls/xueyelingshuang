@@ -196,6 +196,15 @@ private:
     */
     std::vector<PdfEnginePageRef> pageRefs() const;
 
+    /** 在提交前验证所有页尺寸并复制到临时页表；失败不修改当前文档
+    @param [in] document 已装载的候选PDF
+    @param [out] pages 完整候选页表
+    @param [out] errorText 本次错误详情
+    @return 所有页面有效才返回true
+    */
+    bool collectPages(PdfDocument& document,
+        std::vector<PdfReaderCorePageEntry>& pages, std::string& errorText);
+
     /** 替换当前错误详情
     @param [out] errorText 可空的本次错误详情输出
     */
@@ -204,7 +213,7 @@ private:
     /** 将所选页写到同目录临时文件再替换；失败保留原目标和恢复文件
     */
     bool savePages(const std::wstring& outputPath,
-        const std::vector<PdfEnginePageRef>& refs, std::string* errorText);
+        const std::vector<PdfEnginePageRef>& refs, std::string* errorText, bool overwrite = true);
 
 private:
     PdfReaderCoreConfig m_config;

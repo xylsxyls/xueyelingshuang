@@ -9,7 +9,7 @@ std::string PdfReaderCoreExportHelper::pageFileName(const std::string& directory
 }
 
 bool PdfReaderCoreExportHelper::savePages(PdfEngine& engine, const std::wstring& outputPath,
-    const std::vector<PdfEnginePageRef>& refs, std::string* errorText)
+    const std::vector<PdfEnginePageRef>& refs, std::string* errorText, bool overwrite)
 {
     if (outputPath.empty())
     {
@@ -25,11 +25,15 @@ bool PdfReaderCoreExportHelper::savePages(PdfEngine& engine, const std::wstring&
         CSystem::deleteFile(temporary);
         return false;
     }
-    if (!CSystem::replaceFile(temporary, outputPath))
+    const std::string source = CStringManager::UnicodeToUtf8(temporary);
+    const std::string destination = CStringManager::UnicodeToUtf8(outputPath);
+    if (!CSystem::publishFileUtf8(source.c_str(), destination.c_str(), overwrite))
     {
         if (errorText)
         {
-            *errorText = "failed to replace output PDF; recovered PDF: " + CStringManager::UnicodeToUtf8(temporary);
+            *errorText = !overwrite && CSystem::fileExists(outputPath) ?
+                "output file already exists: " + destination + "; recovered PDF: " + source :
+                "failed to replace output PDF; recovered PDF: " + source;
         }
         return false;
     }

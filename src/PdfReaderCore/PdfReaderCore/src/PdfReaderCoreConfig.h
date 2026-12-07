@@ -11,6 +11,8 @@ public:
     uint64_t m_maxRenderPixels;
     // 逐页导出文件名中页码的最少十进制位数，范围1..9；不足时左补0，例如3生成_001.pdf，不截断更长页码
     int32_t m_exportNumberWidth;
+    // 文档提交前允许的最大页边长，单位PDF点；超限拒绝候选文档，不影响已打开文档。
+    double m_maxPageDimensionPoints;
 public:
     /** 默认 6400 万像素、三位序号，不创建引擎或读取全局配置
     */

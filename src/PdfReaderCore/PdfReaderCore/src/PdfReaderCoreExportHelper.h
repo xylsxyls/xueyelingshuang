@@ -20,5 +20,5 @@ public:
     /** 同目录临时写入后替换，替换失败保留恢复文件并输出错误
     */
     static bool savePages(PdfEngine& engine, const std::wstring& outputPath,
-        const std::vector<PdfEnginePageRef>& refs, std::string* errorText);
+        const std::vector<PdfEnginePageRef>& refs, std::string* errorText, bool overwrite = true);
 };

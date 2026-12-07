@@ -62,6 +62,36 @@ PdfReaderCoreAPI int32_t pdfReaderCoreInitWithConfig(PdfReaderCoreHandle handle,
     catch (...) { return PdfReaderCoreCResultHelper::runResult(handle, PdfReaderCoreCResultInternalError); }
 }
 
+PdfReaderCoreAPI void pdfReaderCoreDefaultConfigV2(PdfReaderCoreCConfigV2* config)
+{
+    if (!config) { return; }
+    const PdfReaderCoreConfig defaults;
+    config->structSize = sizeof(*config);
+    config->version = 2;
+    config->maxRenderPixels = defaults.m_maxRenderPixels;
+    config->exportNumberWidth = defaults.m_exportNumberWidth;
+    config->maxPageDimensionPoints = defaults.m_maxPageDimensionPoints;
+}
+
+PdfReaderCoreAPI int32_t pdfReaderCoreInitWithConfigV2(PdfReaderCoreHandle handle, const PdfReaderCoreCConfigV2* config)
+{
+    if (!handle || !config || config->structSize != sizeof(*config) || config->version != 2)
+    {
+        return handle ? PdfReaderCoreCResultHelper::runResult(handle, PdfReaderCoreCResultInvalidParam) : PdfReaderCoreCResultInvalidParam;
+    }
+    try
+    {
+        PdfReaderCoreConfig value;
+        value.m_maxRenderPixels = config->maxRenderPixels;
+        value.m_exportNumberWidth = config->exportNumberWidth;
+        value.m_maxPageDimensionPoints = config->maxPageDimensionPoints;
+        std::string error;
+        return handle->core.init(value, &error) ? PdfReaderCoreCResultHelper::runResult(handle, PdfReaderCoreCResultSuccess) :
+            PdfReaderCoreCResultHelper::runError(handle, PdfReaderCoreCResultInvalidParam, error);
+    }
+    catch (...) { return PdfReaderCoreCResultHelper::runResult(handle, PdfReaderCoreCResultInternalError); }
+}
+
 PdfReaderCoreAPI void pdfReaderCoreUninit(PdfReaderCoreHandle handle)
 {
     if (!handle)

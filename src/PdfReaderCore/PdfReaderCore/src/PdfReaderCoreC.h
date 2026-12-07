@@ -41,6 +41,20 @@ typedef struct PdfReaderCoreCConfig
     int32_t exportNumberWidth;
 } PdfReaderCoreCConfig;
 
+/* 扩展配置单独版本化，旧Config的大小、DefaultConfig及InitWithConfig保持不变。 */
+typedef struct PdfReaderCoreCConfigV2
+{
+    uint32_t structSize;
+    uint32_t version;
+    uint64_t maxRenderPixels;
+    int32_t exportNumberWidth;
+    // 提交文档前允许的最大页边长，PDF点；无效尺寸拒绝且保留原文档。
+    double maxPageDimensionPoints;
+} PdfReaderCoreCConfigV2;
+
+PdfReaderCoreAPI void pdfReaderCoreDefaultConfigV2(PdfReaderCoreCConfigV2* config);
+PdfReaderCoreAPI int32_t pdfReaderCoreInitWithConfigV2(PdfReaderCoreHandle handle, const PdfReaderCoreCConfigV2* config);
+
 PdfReaderCoreAPI void pdfReaderCoreDefaultConfig(PdfReaderCoreCConfig* config);
 PdfReaderCoreAPI int32_t pdfReaderCoreInitWithConfig(PdfReaderCoreHandle handle, const PdfReaderCoreCConfig* config);
 

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <utility>
 #include <limits>
+#include <cmath>
 
 PdfReaderCorePageInfo::PdfReaderCorePageInfo()
     : width(0.0), height(0.0)
@@ -119,14 +120,11 @@ bool PdfReaderCore::open(const std::wstring& filePath,
     std::wstring mainPath = filePath;
     std::string mainPassword = password;
     documents.push_back(std::move(document));
-    pages.reserve(documentPtr->pageCount());
-    for (int32_t i = 0; i < documentPtr->pageCount(); ++i)
+    if (!collectPages(*documentPtr, pages, error))
     {
-        PdfReaderCorePageEntry entry;
-        entry.document = documentPtr;
-        entry.pageIndex = i;
-        entry.sourcePath = filePath;
-        pages.push_back(entry);
+        setError(error);
+        if (errorText) { *errorText = error; }
+        return false;
     }
     m_pages.swap(pages);
     m_documents.swap(documents);
@@ -211,19 +209,9 @@ bool PdfReaderCore::pageInfo(int32_t pageIndex,
         }
         return false;
     }
-    PdfEnginePageSize size;
     const PdfReaderCorePageEntry& entry = m_pages[static_cast<size_t>(pageIndex)];
-    if (!entry.document->getPageSize(entry.pageIndex, &size, &error))
-    {
-        setError(error);
-        if (errorText)
-        {
-            *errorText = error;
-        }
-        return false;
-    }
-    info->width = size.width;
-    info->height = size.height;
+    info->width = entry.width;
+    info->height = entry.height;
     m_lastError.clear();
     return true;
 }
@@ -325,14 +313,11 @@ bool PdfReaderCore::insertDocument(const std::wstring& filePath,
         return false;
     }
     std::vector<PdfReaderCorePageEntry> inserted;
-    inserted.reserve(document->pageCount());
-    for (int32_t i = 0; i < document->pageCount(); ++i)
+    if (!collectPages(*document, inserted, error))
     {
-        PdfReaderCorePageEntry entry;
-        entry.document = document.get();
-        entry.pageIndex = i;
-        entry.sourcePath = filePath;
-        inserted.push_back(entry);
+        setError(error);
+        if (errorText) { *errorText = error; }
+        return false;
     }
     // 所有可能分配内存的操作先在临时页表完成，再一并提交文档所有权和页序。
     std::vector<PdfReaderCorePageEntry> pages = m_pages;
@@ -362,11 +347,15 @@ bool PdfReaderCore::movePage(int32_t fromIndex, int32_t toIndex, std::string* er
     }
     if (fromIndex != toIndex)
     {
-        PdfReaderCorePageEntry entry = m_pages[static_cast<size_t>(fromIndex)];
-        std::vector<PdfReaderCorePageEntry> pages = m_pages;
-        pages.erase(pages.begin() + fromIndex);
-        pages.insert(pages.begin() + toIndex, entry);
-        m_pages.swap(pages);
+        // 页条目只有指针、页号和尺寸；旋转不分配也不改变文档所有权。
+        if (fromIndex < toIndex)
+        {
+            std::rotate(m_pages.begin() + fromIndex, m_pages.begin() + fromIndex + 1, m_pages.begin() + toIndex + 1);
+        }
+        else
+        {
+            std::rotate(m_pages.begin() + toIndex, m_pages.begin() + fromIndex, m_pages.begin() + fromIndex + 1);
+        }
     }
     m_lastError.clear();
     return true;
@@ -377,7 +366,9 @@ std::vector<PdfEnginePageRef> PdfReaderCore::pageRefs() const
     std::vector<PdfEnginePageRef> refs;
     refs.reserve(m_pages.size());
     for (size_t i = 0; i < m_pages.size(); ++i)
+    {
         refs.push_back(PdfEnginePageRef(m_pages[i].document, m_pages[i].pageIndex));
+    }
     return refs;
 }
 
@@ -575,7 +566,7 @@ bool PdfReaderCore::saveEachPage(const std::wstring& outputDirectory,
         std::vector<PdfEnginePageRef> refs;
         refs.push_back(PdfEnginePageRef(m_pages[static_cast<size_t>(i)].document,
                                         m_pages[static_cast<size_t>(i)].pageIndex));
-        if (!savePages(outputPath, refs, &error))
+        if (!savePages(outputPath, refs, &error, overwrite))
         {
             setError(error);
             if (errorText)
@@ -590,9 +581,38 @@ bool PdfReaderCore::saveEachPage(const std::wstring& outputDirectory,
 }
 
 bool PdfReaderCore::savePages(const std::wstring& outputPath,
-    const std::vector<PdfEnginePageRef>& refs, std::string* errorText)
+    const std::vector<PdfEnginePageRef>& refs, std::string* errorText, bool overwrite)
 {
-    return PdfReaderCoreExportHelper::savePages(m_engine, outputPath, refs, errorText);
+    return PdfReaderCoreExportHelper::savePages(m_engine, outputPath, refs, errorText, overwrite);
+}
+
+bool PdfReaderCore::collectPages(PdfDocument& document,
+    std::vector<PdfReaderCorePageEntry>& pages, std::string& errorText)
+{
+    if (document.pageCount() <= 0)
+    {
+        errorText = "invalid empty PDF document";
+        return false;
+    }
+    pages.reserve(document.pageCount());
+    for (int32_t index = 0; index < document.pageCount(); ++index)
+    {
+        PdfEnginePageSize size;
+        if (!document.getPageSize(index, &size, &errorText)) { return false; }
+        if (!std::isfinite(size.width) || !std::isfinite(size.height) || size.width <= 0 || size.height <= 0 ||
+            size.width > m_config.m_maxPageDimensionPoints || size.height > m_config.m_maxPageDimensionPoints)
+        {
+            errorText = "invalid PDF page dimensions";
+            return false;
+        }
+        PdfReaderCorePageEntry entry;
+        entry.document = &document;
+        entry.pageIndex = index;
+        entry.width = size.width;
+        entry.height = size.height;
+        pages.push_back(entry);
+    }
+    return true;
 }
 
 void PdfReaderCore::setError(const std::string& errorText)

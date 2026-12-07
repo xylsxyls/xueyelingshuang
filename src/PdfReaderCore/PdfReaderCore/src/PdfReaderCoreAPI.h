@@ -8,8 +8,10 @@
 
 #ifdef PDFREADERCORE_USE_C_API
 #include "PdfReaderCoreC.h"
+#include "PdfReaderCoreAccountC.h"
 #else
 #include "PdfReaderCore.h"
+#include "PdfReaderAccount.h"
 #endif
 
 #ifdef _WIN32

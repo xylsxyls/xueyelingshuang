@@ -47,4 +47,30 @@
   <ItemGroup><Filter Include="Export"><UniqueIdentifier>{65a3035d-267c-40f9-a441-389bfa0c21c5}</UniqueIdentifier></Filter></ItemGroup>
   <ItemGroup><Filter Include="Models"><UniqueIdentifier>{0ab322c5-1361-409e-99b5-7a9980c33228}</UniqueIdentifier></Filter></ItemGroup>
   <ItemGroup><ClCompile Include="..\src\PdfReaderCoreCResultHelper.cpp"><Filter>Bridge</Filter></ClCompile><ClInclude Include="..\src\PdfReaderCoreCResultHelper.h"><Filter>Bridge</Filter></ClInclude></ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\PdfReaderAccount.cpp" />
+    <ClInclude Include="..\src\PdfReaderAccount.h" />
+    <ClCompile Include="..\src\PdfReaderAccountCommand.cpp" />
+    <ClInclude Include="..\src\PdfReaderAccountCommand.h" />
+    <ClCompile Include="..\src\PdfReaderAccountEvent.cpp" />
+    <ClInclude Include="..\src\PdfReaderAccountEvent.h" />
+    <ClCompile Include="..\src\PdfReaderAccountTask.cpp" />
+    <ClCompile Include="..\src\PdfReaderAccountRuntime.cpp" />
+    <ClInclude Include="..\src\PdfReaderAccountTask.h" />
+    <ClInclude Include="..\src\PdfReaderAccountRuntime.h" />
+    <ClCompile Include="..\src\PdfReaderAccountWire.cpp" />
+    <ClInclude Include="..\src\PdfReaderAccountWire.h" />
+    <ClCompile Include="..\src\PdfReaderCoreAccountC.cpp" />
+    <ClInclude Include="..\src\PdfReaderCoreAccountC.h" />
+    <ClCompile Include="..\src\PdfReaderCoreAccountConfig.cpp" />
+    <ClInclude Include="..\src\PdfReaderCoreAccountTypes.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\PdfReaderNetworkProvider.h" />
+    <ClInclude Include="..\src\PdfReaderAccountNetworkHelper.h" />
+    <ClInclude Include="..\src\PdfReaderAccountNetworkHelper.inl" />
+    <ClCompile Include="..\src\PdfReaderAccountNetworkHelper.cpp" />
+    <ClInclude Include="..\src\PdfReaderAccountEventQueue.h" />
+    <ClCompile Include="..\src\PdfReaderAccountEventQueue.cpp" />
+  </ItemGroup>
 </Project>
