@@ -4,7 +4,7 @@
 #include <string>
 #include "LogPackage.h"
 
-const std::string LOGTEST_CLIENT_VERSION = "1.2";
+const std::string LOGTEST_CLIENT_VERSION = "1.3";
 
 class LogSenderAPI LogSenderInterface
 {
