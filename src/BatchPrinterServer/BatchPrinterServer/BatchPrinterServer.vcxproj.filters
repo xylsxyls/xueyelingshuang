@@ -24,4 +24,26 @@
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BatchPrinterServerConfig.cpp" />
+    <ClInclude Include="BatchPrinterServerConfig.h" />
+    <ClCompile Include="BatchPrinterServerDispatcher.cpp" />
+    <ClInclude Include="BatchPrinterServerDispatcher.h" />
+    <ClCompile Include="BatchPrinterServerHelper.cpp" />
+    <ClInclude Include="BatchPrinterServerHelper.h" />
+    <ClCompile Include="BatchPrinterServerNetworkTask.cpp" />
+    <ClInclude Include="BatchPrinterServerNetworkTask.h" />
+    <ClCompile Include="BatchPrinterServerPacket.cpp" />
+    <ClInclude Include="BatchPrinterServerPacket.h" />
+    <ClCompile Include="BatchPrinterServerCompletionSlot.cpp" />
+    <ClInclude Include="BatchPrinterServerCompletionSlot.h" />
+    <ClCompile Include="BatchPrinterServerState.cpp" />
+    <ClInclude Include="BatchPrinterServerState.h" />
+    <ClCompile Include="BatchPrinterServerWorkTask.cpp" />
+    <ClInclude Include="BatchPrinterServerWorkTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BatchPrinterServerSignal.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="BatchPrinterServerSignal.h"><Filter>Header Files</Filter></ClInclude>
+  </ItemGroup>
 </Project>

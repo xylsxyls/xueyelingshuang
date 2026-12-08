@@ -2,7 +2,7 @@
     "cmake.sourceDirectory": "${workspaceFolder}/BatchPrinterServer/",
     "cmake.configureArgs": [
         "-DLIBRARIESRELY=",
-        "-DBIT=32",
+        "-DBIT=64",
         "-DDEBUGRELEASE=debug"
     ]
 }
