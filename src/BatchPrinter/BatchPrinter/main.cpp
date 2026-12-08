@@ -1,41 +1,59 @@
 ﻿#include "BatchPrinter.h"
-#include <QtWidgets/QApplication>
-#include <stdint.h>
+#include "BatchPrinterAccountBridge.h"
+#include <QSettings>
+#include <QUuid>
+#include <cstring>
+#include "Config.h"
+#include "CDump/CDumpAPI.h"
+#include "LogManager/LogManagerAPI.h"
+#include <QApplication>
+#include <QFont>
 
-#ifdef __unix__
-#include <signal.h>
-#include <stdlib.h>
-
-//ctrl+c消息捕获函数
-void CtrlCMessage(int eve)
+/** 桌面启动入口
+@param [in] argc 参数数量
+@param [in] argv 参数数组
+@return Qt事件循环退出码
+*/
+int main(int argc, char* argv[])
 {
-	if (eve == 2)
-	{
-		//关闭退出事件
-		//RCSend("close BatchPrinterTest");
-		exit(0);
-	}	
-}
-
-struct CtrlC
-{
-	CtrlC()
-	{
-		struct sigaction sigIntHandler;
-		sigIntHandler.sa_handler = CtrlCMessage;
-		sigemptyset(&sigIntHandler.sa_mask);
-		sigIntHandler.sa_flags = 0;
-		sigaction(SIGINT, &sigIntHandler, nullptr);
-	}
-};
-
-CtrlC g_ctrlc;
+    Config::instance();
+    QApplication app(argc, argv);
+    app.setOrganizationName(QStringLiteral("BatchPrinter"));
+    app.setApplicationName(QStringLiteral("BatchPrinter"));
+#if defined(Q_OS_MAC)
+    app.setFont(QFont(QStringLiteral("PingFang SC"), 10));
+#else
+    app.setFont(QFont(QStringLiteral("Microsoft YaHei"), 10));
 #endif
-
-int32_t main(int argc, char* argv[])
-{
-	QApplication app(argc, argv);
-	BatchPrinter window;
-	window.show();
-	return app.exec();
+    app.setApplicationVersion(QStringLiteral("1.1"));
+    g_config.init();
+    CDump::declareDumpFile(g_config.logPath().toLocal8Bit().constData());
+    LogManager::instance();
+    LogManagerConfig log;
+    log.m_path = g_config.logPath().toUtf8().constData();
+    log.m_maxFileBytes = 10 * 1024 * 1024;
+    log.m_maxFileCount = 5;
+    LogManager::instance().init(log);
+    int result = 0;
+    {
+        BatchPrinterCoreAccountConfig config;
+        QSettings settings;
+        const QString key = QStringLiteral("account/device");
+        QUuid device(settings.value(key).toString());
+        if (device.isNull())
+        {
+            device = QUuid::createUuid();
+            settings.setValue(key, device.toString());
+            settings.sync();
+        }
+        const QByteArray bytes = device.toRfc4122();
+        std::memcpy(config.m_device, bytes.constData(), sizeof(config.m_device));
+        BatchPrinterAccountBridge account(config, settings.status() == QSettings::NoError);
+        BatchPrinter window(nullptr, &account);
+        window.show();
+        result = app.exec();
+        account.stop();
+    }
+    LogManager::instance().uninit(0);
+    return result;
 }

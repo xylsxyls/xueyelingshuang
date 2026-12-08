@@ -1,103 +1,64 @@
-﻿#设置CMAKE最低版本
-CMAKE_MINIMUM_REQUIRED(VERSION 3.10.1)
-SET(CMAKE_CXX_STANDARD 11)
-
-SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
-
-#SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -finput-charset='gb2312'")
-#SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -finput-charset='gb2312'")
-
-if(${DEBUGRELEASE} STREQUAL "debug")
-#设置项目名称
-SET(PROJECT_NAME BatchPrinterd)
-SET(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
-SET(CMAKE_BUILD_TYPE "Debug")
-elseif(${DEBUGRELEASE} STREQUAL "release")
-#设置项目名称
-SET(PROJECT_NAME BatchPrinter)
-SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O0")
-SET(CMAKE_BUILD_TYPE "Release")
+cmake_minimum_required(VERSION 3.15)
+project(BatchPrinter VERSION 1.1 LANGUAGES CXX)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+get_filename_component(repository "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(SDK_ROOT "${repository}" CACHE PATH "Prepared target-architecture SDK")
+if(DEBUGRELEASE STREQUAL "debug" OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(suffix d)
 endif()
-
-if(${BIT} STREQUAL "32")
-    MESSAGE(STATUS "using 32bits (x86)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
-    SET(QT5_GCC "$ENV{QT5GCC32}")
-elseif(${BIT} STREQUAL "64")
-    MESSAGE(STATUS "using 64bits (x86_64)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m64")
-    SET(QT5_GCC "$ENV{QT5GCC64}")
-elseif(${BIT} STREQUAL "arm32")
-    MESSAGE(STATUS "using arm32 (armhf)")
-    SET(CMAKE_C_COMPILER "arm-linux-gnueabihf-gcc")
-    SET(CMAKE_CXX_COMPILER "arm-linux-gnueabihf-g++")
-elseif(${BIT} STREQUAL "arm64")
-    MESSAGE(STATUS "using arm64 (aarch64)")
-    SET(CMAKE_C_COMPILER "aarch64-linux-gnu-gcc")
-    SET(CMAKE_CXX_COMPILER "aarch64-linux-gnu-g++")
-else()
-    MESSAGE(FATAL_ERROR "Unknown BIT value: ${BIT}. Please set BIT to '32', '64', 'arm32', or 'arm64'")
+if(BIT STREQUAL "arm32" OR BIT STREQUAL "arm64")
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "(arm|aarch64|ARM)")
+        message(FATAL_ERROR "Use an ARM target toolchain or native ARM compiler")
+    endif()
 endif()
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+if(QT_VERSION_MAJOR EQUAL 6)
+    set(CMAKE_CXX_STANDARD 17)
+endif()
+file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 
-#建立项目
-PROJECT(${PROJECT_NAME})
+add_executable(BatchPrinter MACOSX_BUNDLE ${sources})
+target_include_directories(BatchPrinter PRIVATE "${SDK_ROOT}/include")
+target_link_directories(BatchPrinter PRIVATE "${SDK_ROOT}/lib")
+target_link_libraries(BatchPrinter PRIVATE Qt${QT_VERSION_MAJOR}::Widgets BatchPrinterCore${suffix}
+    QtControls${suffix} CDump${suffix} LogManager${suffix} CStringManager${suffix} CSystem${suffix})
+foreach(dep IN LISTS LIBRARIESRELY)
+    if(IS_ABSOLUTE "${dep}")
+        target_link_libraries(BatchPrinter PRIVATE "${dep}")
+    else()
+        target_link_libraries(BatchPrinter PRIVATE "${SDK_ROOT}/lib/${dep}")
+    endif()
+endforeach()
+set_target_properties(BatchPrinter PROPERTIES BUILD_RPATH "${SDK_ROOT}/lib")
+set_target_properties(BatchPrinter PROPERTIES MACOSX_BUNDLE_SHORT_VERSION_STRING "1.1" MACOSX_BUNDLE_BUNDLE_VERSION "1.1")
 
-#MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
-#${PROJECT_SOURCE_DIR}="xueyelingshuang/src/BatchPrinter/BatchPrinter"
-SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-#SET(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-
-#添加包含目录
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../include/)
-
-#添加库目录
-LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
-
-SET(CMAKE_INCLUDE_CURRENT_DIR ON) 
-
-#添加QT库
-SET(CMAKE_AUTOMOC ON)
-SET(CMAKE_AUTORCC ON)
-SET(CMAKE_AUTOUIC ON)
-
-SET(Qt5_DIR "${QT5_GCC}/lib/cmake/Qt5")
-
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
-
-#添加Qt依赖库
-SET(QTRELY Widgets;Core;Gui;Qml;Quick)
-
-list(APPEND QTRELYLIST ${QTRELY})
-foreach (EVERYQTRELY ${QTRELYLIST})
-SET(Qt5${EVERYQTRELY}_DIR "${QT5_GCC}/lib/cmake/Qt5${EVERYQTRELY}")
-FIND_PACKAGE(Qt5${EVERYQTRELY})
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/Qt${EVERYQTRELY}/")
-endforeach ()
-
-#查找当前文件夹中的所有源代码文件，也可以通过Set命令将所有文件设置为一个变量
-AUX_SOURCE_DIRECTORY("${PROJECT_SOURCE_DIR}/" DIR_SRCS)
-#查找当前文件夹中所有的ui文件
-FILE(GLOB UI_FILES "${PROJECT_SOURCE_DIR}/*.ui")
-#转换UI文件
-QT5_WRAP_UI(WRAP_FILES ${UI_FILES})
-#设置qrc
-SET(RCC_FILES "${PROJECT_SOURCE_DIR}/BatchPrinter.qrc")
-
-#编译可执行程序
-ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES})
-##如果要生成静态链接库
-##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-##如果要生成动态链接库
-##ADD_LIBRARY(${PROJECT_NAME} SHARED ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-foreach (EVERYQTRELY ${QTRELYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${QT5_GCC}/lib/libQt5${EVERYQTRELY}.so")
-endforeach ()
-
-#添加库
-list(APPEND LIBRARYLIST ${LIBRARIESRELY})
-foreach (EVERYLIBRARY ${LIBRARYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
-endforeach ()
+set(package_dir "$<TARGET_FILE_DIR:BatchPrinter>")
+if(APPLE)
+    set(package_dir "$<TARGET_BUNDLE_DIR:BatchPrinter>/..")
+endif()
+set(package_inputs "${CMAKE_CURRENT_SOURCE_DIR}/setup.sh")
+if(WIN32)
+    list(APPEND package_inputs "${CMAKE_CURRENT_SOURCE_DIR}/BatchPrinter.iss")
+endif()
+# Stage repository runtimes from the target SDK. setup.sh packages the linked dependencies.
+if(UNIX)
+    foreach(name BatchPrinterCore PdfEngine pdfium Account NetSender NetInterface NetChannel ProcessWork
+            SharedMemory CEncodeDecode Compress CorrespondParam ProtoMessageManager Variant CStringManager
+            CSystem CTaskThreadManager Semaphore LockFreeMap LockFreeHashMap LockFreeQueue ReadWriteMutex
+            IntDateTime LogManager CDump QssString QtControls DialogManager ManagerBase EO_XmlSax2Parser)
+        if(APPLE)
+            file(GLOB runtime CONFIGURE_DEPENDS "${SDK_ROOT}/lib/lib${name}.dylib" "${SDK_ROOT}/lib/lib${name}.[0-9]*.dylib")
+        else()
+            file(GLOB runtime CONFIGURE_DEPENDS "${SDK_ROOT}/lib/lib${name}.so" "${SDK_ROOT}/lib/lib${name}.so.[0-9]*")
+        endif()
+        list(APPEND package_inputs ${runtime})
+    endforeach()
+endif()
+set_property(TARGET BatchPrinter APPEND PROPERTY LINK_DEPENDS ${package_inputs})
+add_custom_command(TARGET BatchPrinter POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${package_inputs} "${package_dir}"
+    COMMENT "Copying BatchPrinter packaging inputs to the output directory"
+    VERBATIM)

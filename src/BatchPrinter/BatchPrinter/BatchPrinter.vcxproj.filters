@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="Source Files">
@@ -64,5 +64,14 @@
     <CustomBuild Include="BatchPrinter.h">
       <Filter>Header Files</Filter>
     </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BatchPrinterAccountBridge.cpp" />
+    <ClInclude Include="BatchPrinterAccountBridge.h" />
+    <ClCompile Include="BatchPrinterAccountPanel.cpp" />
+    <ClInclude Include="BatchPrinterAccountPanel.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="BatchPrinter.rc" />
   </ItemGroup>
 </Project>
