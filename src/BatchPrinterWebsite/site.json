@@ -1,0 +1,22 @@
+{
+  "name": "BatchPrinter",
+  "name_zh": "批量打印助手",
+  "site_url": "https://batchprinter-official-20261026.hanyt2021.chatgpt.site",
+  "version": "1.1",
+  "release_date": "2026-12-08",
+  "icp_number": "",
+  "public_security_number": "",
+  "downloads": {
+    "windows": [
+      {
+        "label": "Windows x64",
+        "file": "BatchPrinter-1.1-Windows-x64-Setup.exe",
+        "source": "../../common/BatchPrinter/BatchPrinter-1.1-Windows-x64-Setup.exe",
+        "url": "",
+        "sha256": "a9311eaca5330899e9842025782699009a8c509fef30321ec0a5133a98cffae7"
+      }
+    ],
+    "macos": [],
+    "linux": []
+  }
+}
