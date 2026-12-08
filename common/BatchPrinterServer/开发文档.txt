@@ -1,0 +1,11 @@
+BatchPrinterServer 1.1 服务端开发说明
+
+src/BatchPrinterServer 为独立服务进程，使用 PROJECT_BATCH_PRINTER，在 NetServerManager 上以产品 106 登记。网络任务从网关获取带身份的消息，Dispatcher 检查产品、消息类型、来源、期限及大小，工作线程将已接纳的账号请求转发给 AccountServer 并关联原始请求。身份和订单数据归 AccountServer 管理，业务服务无需配置 MySQL。
+BatchPrinterServerState 管理代次、请求和取消额度，CTaskThreadManager 调度工作者。默认 4 个工作者、128 个在途请求、2 MiB 在途字节，单帧上限 8208 字节，取消和生命周期事件使用独立预算。停止及过期按代次回收，工作线程不直接修改 Qt 或执行本地打印。
+Windows 使用 Git Bash 执行 src/BatchPrinterServer/version_release.sh，再以 VS2013 Release|x64 构建 BatchPrinterServer.sln。测试工程先执行自己的 version_release.sh，然后构建 BatchPrinterServerTest.sln。服务端静态链接项目依赖，直接发布和运行 common/BatchPrinterServer/BatchPrinterServer1.1.exe。
+运行 BatchPrinterServer1.1.exe --help 可查看命令。正常登记需要 NetServerManager 及其登记凭据，账号业务需要可用的 AccountServer。可通过 --gateway-pid=<进程号> 连接指定网关，--stop-file=<路径> 提供受控停止，--run-for-ms=<毫秒> 用于限时验证。BATCHPRINTER_SERVICE_READY 表示已登记服务，停止标记为 BATCHPRINTER_SERVICE_STOPPED。
+日常回归执行 BatchPrinterServerTest1.1.exe --report=<报告路径>。需要隔离数据库、重启或特定权益数据的联调用例通过 --case、--gateway-pid、--login 和 --password-file 单独选取。详细前置条件和编号在 src/BatchPrinterServerTest/BatchPrinterServerTest/BatchPrinterServerTest.h。
+
+Windows x64 Release 实测（2026-12-08）
+23 个编号全部通过。正式测试 EXE 运行 11 个独立用例；另 12 项使用相同的用例函数和正式 Core 账号源码，在 Windows 上选用进程内 NetWork 字节宿主连到私有回环网关，运行登记后的 BatchPrinterServer、AccountServer 及独立 MySQL。涵盖无账号服务、注册/密码登录、权限自然到期、错误答案耗尽、同单重复答题、服务重启与账号服务恢复和连续查询刷新。本次在线链路采用进程内提供方，独立于用户现有桌面客户端网关。
+发布 EXE 仅导入 Windows 系统库。服务端符号归档包含与发布 EXE 的 GUID、Age 匹配的 PDB。

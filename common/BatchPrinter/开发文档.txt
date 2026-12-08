@@ -1,0 +1,42 @@
+BatchPrinter 1.1 客户端开发说明
+
+工程与调用顺序
+src/BatchPrinter 提供 Qt Widgets 主窗口、预览和账号弹框。主窗口通过 QtControls 的 WindowTitleBar 在最小化按钮左侧添加账号入口。DialogManager 注册账号窗口工厂，以主窗口区分非模态实例。弹框使用 CustomDialog 的标题栏关闭控件，内容视图根据表单和错误提示计算高度。重复点击入口唤起已有弹框，主窗口关闭时释放所属弹框。发布目录随附 DialogManager 动态库。
+启动时从可执行文件目录的 BatchPrinter.ini 读取设备 UUID。首次创建时只读既有设备配置，使用同目录临时文件和原子发布处理多进程竞争。配置只含设备标识。账号连接由应用持有，关闭弹框会销毁输入控件，已登录会话继续有效。本地打印 Core 使用独立句柄，界面从回调复制消息与图像，在 GUI 线程更新控件。
+客户端入口先关闭 LogManager。仅在启动参数含独立的 debug（忽略大小写）时，在窗口工厂和账号任务启动前开启文件日志，通过 DialogManager::setLogCallback 和 qInstallMessageHandler 接入弹框及 Qt 控件诊断。运行中的 .0.log 写在可执行文件旁，正常退出后归入同级日志归档目录。窗口与账号任务释放后撤销回调并关闭日志。启用日志却无法写入时，主界面显示提示。界面上的打印进度和错误独立显示，CDump 也独立处理崩溃，在程序目录写入诊断。
+Linux、Linux ARM 和 macOS 的打印 PDF 优先使用可执行文件旁独占创建的临时文件，提交、取消及失败后清理。目录只读时在 Core 配置的内存预算内暂存完整 PDF，再交给系统 CUPS 队列；超过预算会返回可见错误。
+src/BatchPrinterCore 封装文件系统、清单、分页、预览和打印系统。BpcDefaultConfig、BpcCreate 初始化实例，BpcSubmit 同步复制参数。宿主按 requestId 匹配 BpcCompleted，回调内的字符串与像素仅在回调期间有效。BpcCancel 请求协作取消。先请求关闭，待在途工作和回调结束后，由宿主在退出阶段释放句柄。
+打印状态由一个 CTaskThreadManager 执行者串行维护，LockFreeMap 登记活动请求，共享所有权维持取消期间对象生命周期。关闭协调任务在工作退出后通知宿主。PDF 调用只经过仓库 PdfEngine，单次打开文档按页输出 BGRA；多个实例同时进入渲染时，后进入者得到 Busy，可在前一个请求完成后重试。
+Office 包先校验 ZIP 目录、长度和 CRC，使用 zlib 解压有界缓冲。DOC、XLS、OOXML 和文本转换成分页模型。Windows 使用 GDI 和打印后台处理程序；Linux 及 Linux ARM 使用 GdkPixbuf、Pango/Cairo、CUPS；macOS 使用 CoreGraphics、ImageIO 和 CUPS。移动端打印系统调用由独立应用对接。Core 不链接 Qt。
+预览先读取设备纸型，再排版并返回页面。在 Windows 使用设备物理像素和 DPI，在 CUPS 使用所选介质或队列默认介质，Linux 与 macOS 的打印 PDF 采用相同纸面。设备缺失时允许按 A4 手动预览。窗口标题显示文件名，工具栏下列出实际使用的设备、逐行方向与份数、单双面及颜色。
+打印进度首个事件携带等待清单，后续事件只携带变化的文件行，Completed 返回最终清单。宿主根据稳定文件 ID 更新行。日志包含打印参数、驱动返回的作业编号或失败详情。取消后，未提交的文件在最终清单中标为已停止。
+账号使用 BatchPrinterCoreAccountC.h，先配置设备标识，再启动、提交动作和读取展示快照。桌面 SDK 使用 NetSender 与本机客户端网关通信。在线部署时，BatchPrinter 和共享 NetClientManager 目录置于同一父目录。在 NetClientManager 中放置版本匹配的 NetClientManagerGuard1.2 和 NetClientManager1.2（Windows 含 .exe 后缀），配置其到服务网关的连接。本地打印可单独安装。原生网络宿主使用 NetWork 提供的同名 SDK 入口，先调用 batchPrinterAccountConfigureNetworkHost 提供字节传输和随机源。两种后端分别编译。共享产品枚举为 PROJECT_BATCH_PRINTER = 106。
+
+Office 文档排版由 Core 直接处理。复杂图形、图表和部分专有 WPS 版式仍有限制。
+GBK 文本由 CStringManager::GbkToUtf8 通过系统转换器解码。Core 负责识别文档编码和校验正文控制字符。Android 原生宿主若将 CStringManager 静态链接或作为其他库的依赖加载，需在宿主 JNI_OnLoad 中调用 CStringManager::SetAndroidJavaVM(vm)，再启动工作线程。通过 System.loadLibrary 直接加载 CStringManager 动态库时由库自身完成注册。
+
+构建和发布
+Windows x64 Release 使用 VS2013 v120 与同架构 Qt 5.5.1。仓库环境设置 XUEYELINGSHUANG、CLOUD_REBUILD 和 QTDIR 后，先用 Git Bash 执行 src/BatchPrinter/version_release.sh，再以 Release|x64 构建 BatchPrinter.sln 与 BatchPrinterTest.sln。服务端静态 SDK 和桌面动态 SDK 使用不同的库产物，切换后重新执行对应 version 脚本并重建目标配置。
+非 Windows 为每个 ABI 准备对应的 PdfEngine/PDFium、Account、线程池和网关 SDK。仓库自带 PDFium 二进制为 Windows 版，tools/pdfium 另有对应的源码归档。使用外部原生产物时，将 PDFium 的公开头文件按 include/pdfium 布局准备到目标 SDK，设置 PDFIUM_LIBRARY 为该 ABI 的库绝对路径。PdfEngine 的 CMake 入口位于 src/PdfEngine/scripts，可指定 SDK_ROOT 和 CMAKE_TOOLCHAIN_FILE。Core CMake 入口在 src/BatchPrinterCore/scripts，使用 SDK_ROOT、BIT、DLLLIB、DEBUGRELEASE 和该 SDK 的 LIBRARIESRELY。Linux 目标安装 zlib、CUPS 1.7 或以上、pangocairo、cairo-pdf、gdk-pixbuf-2.0、gio-2.0 开发包。Linux、Linux ARM 和 macOS 客户端共用 src/BatchPrinter/BatchPrinter/CMakeLists.txt。设置目标 Qt 的 CMAKE_PREFIX_PATH 和同架构的 SDK_ROOT，以 Release 构建。macOS 产物为 BatchPrinter.app。
+
+桌面客户端打包
+统一入口维护在 src/BatchPrinter/BatchPrinter/setup.sh。构建后，脚本与本机可执行文件或 BatchPrinter.app 同级。在该目录运行 sh setup.sh，安装包生成在脚本旁边。Windows 的 common/BatchPrinter 发布目录也可以直接运行相同命令。
+Windows x64 使用 Git Bash 执行脚本，脚本调用同目录的 BatchPrinter.iss，生成 BatchPrinter-1.1-Windows-x64-Setup.exe。打包机需要 Inno Setup 6.3 或以上、匹配的 QTDIR 和 VC 运行库。可用 INNO_COMPILER 指定 ISCC.exe，也可单独用 Inno Setup 打开该 ISS 编译。普通用户要直接在 EXE 旁生成日志及首次创建设备配置，所选安装目录须允许该用户创建文件。Program Files 的默认权限通常只允许读取和运行。
+本版与 1.0 共用 Inno Setup AppId {66D487BB-DA84-47AB-8971-6CBEC8AC4E93}，支持原位升级。安装包包含 Qt、VC 运行库及第三方许可。
+Linux 和 Linux ARM 在与二进制架构一致的 Debian 或 Ubuntu 上运行脚本。需要目标 Qt 的 qmake、linuxdeployqt、patchelf、dpkg-dev 和 dpkg-deb。脚本将 Qt、插件和项目动态库放入包内，并根据实际依赖生成系统软件包清单，输出 BatchPrinter-1.1-Linux-<Debian架构>.deb。
+macOS 使用目标 Qt 的 macdeployqt 部署应用，核对包内动态库和架构，再用系统 hdiutil 生成 BatchPrinter-1.1-macOS-<架构>.dmg。文件名中的架构取自主程序，Intel 为 x86_64，Apple Silicon 为 arm64，双架构产物为 universal2。
+macOS 完整 CMake 构建默认同时生成 BatchPrinterTest。测试目标构建完成时执行 BatchPrinterMacInstant，亦可在构建目录运行 ctest -C Release --output-on-failure -R BatchPrinterMacInstant。双架构 Release 使用 -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" 并准备相同架构的 Qt 与项目 SDK。打包只需要发布输入。MAC_CODESIGN_IDENTITY 启用应用签名，MAC_NOTARY_PROFILE 使用已配置的钥匙串配置提交 DMG 公证并装订回执。
+授权文件从仓库 tools 收集。移动发布目录后可设置 BATCHPRINTER_TOOLS_DIR 指向 tools。Linux 和 macOS 使用目标 Qt 的授权目录，可用 BATCHPRINTER_QT_LICENSE_DIR 显式指定。可分别用 LINUXDEPLOYQT、MACDEPLOYQT 和 QMAKE 指定匹配的部署工具。
+官网独立工程为 src/BatchPrinterWebsite。更新 site.json 的版本和安装包摘要后，执行 python build.py 和 python verify.py。托管配置从 cache/dist 发布，cache 可在提交前整目录删除。构建会清理已从清单撤下的安装包；校验覆盖中英文 8 页、404、站内链接、下载清单和 SHA-256。两个命令支持相同的 --site-url 参数。
+客户端测试说明及编号见 src/BatchPrinterTest/BatchPrinterTest/BatchPrinterTest.h。Windows 自动回归覆盖主窗口与 Core，其他目标未执行构建或运行验证。
+
+当前发布件（2026-12-08）
+Windows x64 安装包　BatchPrinter-1.1-Windows-x64-Setup.exe
+大小　18,775,428 字节
+SHA-256　24562d82cf1e98f5a906d4c137c122b92fc0cfc8b79373b277122c43b8353566
+
+Windows x64 Release 实测（2026-12-08）
+直接加载 common/BatchPrinter 的 1.1 发布 DLL 完成 55 项客户端用例。第 51 项比对主窗口和账号弹框的关闭按钮，并核对标题栏居中与命中、登录按钮顺序及间距、非模态复用、离线打印列表、密码掩码与清空、Esc 和主窗口关闭。第 55 项校验设备标识的并发持久化、默认静默及 debug 模式对应用、Qt 和弹框诊断的转发。实际发布程序在独立工作目录验证了普通启动、debug 启动及再次普通启动，已有归档在普通模式下保持原样。资源用例预热后连续创建和销毁 50 次，进程句柄 650 → 650，私有字节 48,066,560 → 48,123,904。另用一条独立设置为 Letter 的虚拟队列，核对 612 × 792 点的纵向和交换宽高的横向预览。
+从无账号实例的 Core 导入本地文本，向 Microsoft Print to PDF 提交，文件条目为已提交。虚拟设备生成 71,744 字节的完整 PDF。实体设备的送纸、双面翻页及色彩输出需在设备现场验收。
+符号包逐个比对 PE CodeView GUID、Age 和 PDB 信息流，包含客户端及项目依赖的 24 份匹配 PDB。上游 pdfium.dll 未随库提供对应 PDB，归档内 modules.txt 标记该项。
+使用 1.0 安装包在全新临时目录安装，再用正式 1.1 安装包升级。旧程序与旧开始菜单快捷方式清理成功，安装后程序在仅含 Windows 系统目录的 PATH 下打开主窗口并正常退出。另测卸载清理空 qt.conf，保留用户文档及有自定义条目的 qt.conf。

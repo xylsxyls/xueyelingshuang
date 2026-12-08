@@ -397,7 +397,7 @@ CMake 同样调用 PdfReaderIcon.sh icon；Windows 分支使用系统 PowerShell
 
 DialogManager不再写自己的11_controls.log或依赖LogManager；PdfReader main在初始化LogManager后注册DialogManager::setLogCallback，将级别映射到LOGINFO/LOGWARNING/LOGERROR并转发完整消息。PdfReaderDialogRuntime销毁、任务收尾后先清除回调，再卸载LogManager，保证回调目标存活。PdfReaderTest采用相同宿主接入，并由ID19验证回调的级别和完整消息。
 
-日志默认策略：main 在窗口和 DialogManager 创建前初始化 LogManager，不依赖 Debug 构建或命令行参数；业务对象和 QApplication 销毁后写退出结果并 uninit。g_config.m_log保存与 LumaPlayer 一致的配置：默认 EXE 目录、文件 ID 0、20 MB/文件、保留 8 个滚动文件、每条检查大小、关闭控制台输出、启动归档旧日志。历史启动日志由 LogManager 归档到 EXE 旁 PdfReader1.0_log 子目录，8 个文件是单次会话的滚动保留数，不代表历史归档总数。
+日志默认关闭。双击程序或用它打开 PDF 时不创建文件日志。需要诊断时运行 PdfReader1.1.exe debug，也可同时传入 PDF 路径；debug 忽略大小写，-- 后的参数按文件名处理。仅在显式启用日志时注册弹窗日志回调，退出时写入结果并关闭日志。g_config.m_log保存与 LumaPlayer 一致的配置：默认 EXE 目录、文件 ID 0、20 MB/文件、保留 8 个滚动文件、每条检查大小、关闭控制台输出、正常退出时归档本次会话。调试启动的日志由 LogManager 归档到 EXE 旁以进程名命名的 _log 子目录，8 个文件是单次会话的滚动保留数，不代表历史归档总数。
 PdfReaderCoreBridge 直接使用 LOGINFO/LOGERROR 记录 Core 初始化、文档打开/插入、页移动、保存和导出的结果；失败记录错误码和 Core 错误说明，不记录密码或文档正文，不逐帧记录正常渲染。Core 的 C API 和五端业务实现不变。Windows main 最早阶段注册 CDump，注册结果写启动日志。
 桌面 version 脚本增加 CDump same 依赖；现有 LogManager only 继续复用前面准备的 CSystem、ReadWriteMutex、IntDateTime。CMake App 增加 LogManager/CDump，Test 因复用 Config 和 Bridge 增加 LogManager。交付时还需携带这些实际依赖 DLL 及匹配符号，遵循原有符号归档规则。
 
