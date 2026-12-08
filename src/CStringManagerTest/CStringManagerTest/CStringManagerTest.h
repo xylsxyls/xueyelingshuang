@@ -29,7 +29,8 @@ enum CStringManagerCaseId
     kCaseBenchmarkInputs = 11
 };
 
-/** 验证 6 条编码路径、内嵌零和缓冲边界，4 种 Format 重载的别名、长字符串、多字节宽字符。Windows Debug 逐分配位置注入失败，核对异常、回收和结果完整性。
+/** 验证编码、内嵌零、缓冲边界、4 种 Format 重载及 Windows Debug 逐分配故障。
+桌面用例 3 额外验证系统 GBK 转换的中欧字符、双字节尾部 0x80、输入输出别名、截断、造字区与失败后输出保留。
 @return 所有适用的回归断言通过时为 true
 */
 bool RunCStringManagerRegressionTests();

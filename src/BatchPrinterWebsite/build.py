@@ -309,6 +309,10 @@ def main():
         (OUT / 'sitemap.xml').unlink()
     (OUT / 'robots.txt').write_text(robots, encoding='utf-8')
     (OUT / '404.html').write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>页面未找到 - BatchPrinter</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css"><body class="not-found"><h1>404 · 页面未找到 / Page not found</h1><p>这个地址可能已经变更。</p><a href="/">返回 BatchPrinter 首页 / Back to homepage →</a></body></html>', encoding='utf-8')
+    current_files = {item['file'] for items in data.values() for item in items if not item.get('url')}
+    for previous in (OUT / 'releases').glob('*'):
+        if previous.is_file() and previous.name not in current_files:
+            previous.unlink()
     print('Built {} static pages in {}'.format(len(pages), OUT))
     print('Available installers: ' + ', '.join('{}: {}'.format(k, len(v)) for k, v in data.items()))
 

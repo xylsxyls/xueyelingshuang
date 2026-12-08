@@ -132,6 +132,10 @@ SplitViewerTest 1.1 测试说明
     SplitViewerTest1.1.exe --verify-gateway <候选程序目录> <新输出目录> [模式]
 --autotest 验证 7 项核心逻辑。--ui-audit 按编号执行，预期、超时和选择条件见 SplitViewerTestCaseHelper。
 --verify-gateway 的模式与隔离环境见文末。服务端独立的 1 至 10 项见 SplitViewerServerTest.h。
+桌面日志回归（2026-12-08，Windows x64 Release）
+在全新目录启动实际产品，等主窗口出现后正常关闭，检查进程目录的 *.log 和 *_log，并读取启动及退出记录。
+无参数、仅传文件名含 debug 的图片：均无日志；独立传 debug、图片前传 DEBUG、图片后传 debug：均有启动及退出日志。
+三种带图片的组合均在画布取样确认图片已显示。Qt offscreen、账号离线；旧版无参启动能复现创建日志。
 测试程序保留在构建目录，报告写入独立测试目录。以下原始记录中的发布路径、文件名及统计均对应记录时的版本。
 
 SplitViewerTest测试文档

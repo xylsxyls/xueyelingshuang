@@ -73,7 +73,7 @@ int32_t LumaPlayerCoreBridge::init(bool debugEnabled)
     callbacks.m_userData = this;
     lumaPlayerCoreSetRenderCallbacks(m_handle, &callbacks);
 
-    lumaPlayerCoreSetLogEnabled(m_handle, 1);
+    lumaPlayerCoreSetLogEnabled(m_handle, debugEnabled ? 1 : 0);
 
     int32_t result = lumaPlayerCoreInitWithConfig(m_handle, &g_config.m_coreConfig);
     m_initialized = result == LumaPlayerCoreCResultSuccess;

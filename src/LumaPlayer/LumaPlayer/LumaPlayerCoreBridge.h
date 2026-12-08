@@ -59,8 +59,8 @@ public:
     */
     ~LumaPlayerCoreBridge();
 
-    /** 注册渲染回调、开启业务日志并注入配置初始化Core
-    @param [in] debugEnabled 保留的debug诊断标记，不控制基础日志开关
+    /** 注册渲染回调，设置业务日志开关并注入配置初始化Core
+    @param [in] debugEnabled 是否启用Core业务日志
     @return 返回LumaPlayerCoreCResult数值
     */
     int32_t init(bool debugEnabled);

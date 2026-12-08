@@ -32,10 +32,15 @@ if [[ $4 != only ]]; then
 fi
 librariesrely+=($'project\tCSystem\t'"$CSystem_dlllib")
 
-thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
-records=$(bash "$thirdparty" --print-rely pdfium "$1" dll "$3" "$4") || exit 1
-while IFS= read -r record; do
-    if [[ -n $record ]]; then librariesrely+=("$record"); fi
-done <<< "$records"
+if [[ -n ${PDFIUM_LIBRARY:-} && ( "${OS:-}" != Windows_NT || "$1" != 32 && "$1" != 64 ) ]]; then
+    [[ -f "$PDFIUM_LIBRARY" ]] || { echo "Missing prepared PDFIUM_LIBRARY" >&2; exit 1; }
+    # Native CMake links this explicit file. Public PDFium headers must already be in the target SDK.
+else
+    thirdparty="${XUEYELINGSHUANG}tools/thirdparty.sh"
+    records=$(bash "$thirdparty" --print-rely pdfium "$1" dll "$3" "$4") || exit 1
+    while IFS= read -r record; do
+        if [[ -n $record ]]; then librariesrely+=("$record"); fi
+    done <<< "$records"
+fi
 
 printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return

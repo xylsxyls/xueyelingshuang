@@ -45,6 +45,14 @@ void PdfReaderAccountTests::coreConfiguration()
     valid = valid && pdfReaderAccountSnapshot(nullptr, &state) != 0 && !state.m_authenticated && !state.m_vipLevel &&
             !state.m_login[0];
     PdfReaderTestHelper::require(valid, "invalid configuration or null handle must not grant identity");
+    QStringList args = QStringList() << "debug" << "debug.pdf" << "--" << "debug";
+    const QStringList normalArgs = args;
+    PdfReaderTestHelper::require(!PdfReaderAccountPlatformHelper::takeDebugArgument(args) && args == normalArgs,
+                                 "program name, PDF path and literal operands must not enable logging");
+    args = QStringList() << "PdfReader" << "DEBUG" << "--account-offline" << "sample.pdf" << "debug";
+    PdfReaderTestHelper::require(PdfReaderAccountPlatformHelper::takeDebugArgument(args) &&
+                                 args == (QStringList() << "PdfReader" << "--account-offline" << "sample.pdf"),
+                                 "debug flags may surround the PDF path without changing startup operands");
     bool startAccount = true;
     const QString path = PdfReaderAccountPlatformHelper::startup(
         QStringList() << "PdfReader" << "--account-offline" << "sample.pdf", startAccount);

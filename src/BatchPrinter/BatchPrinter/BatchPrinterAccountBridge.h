@@ -3,11 +3,12 @@
 #define BATCHPRINTERCORE_USE_C_API
 #endif
 #include "BatchPrinterCore/BatchPrinterCoreAPI.h"
+#include <QObject>
 #include <QString>
 
 /** GUI账号门面，只通过Core唯一API头的C接口提交和读快照
 */
-class BatchPrinterAccountBridge
+class BatchPrinterAccountBridge : public QObject
 {
 public:
     /** main启动正常阶段构造；start=false供未联网的界面/配置验证

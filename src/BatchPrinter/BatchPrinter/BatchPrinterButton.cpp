@@ -34,11 +34,7 @@ QSize BatchPrinterButton::sizeHint() const
 #if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
     const int textWidth = metrics.horizontalAdvance(text());
 #else
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
-    const int textWidth = metrics.horizontalAdvance(text());
-#else
     const int textWidth = metrics.width(text());
-#endif
 #endif
     return QSize(qMax(48, textWidth + 28), qMax(32, metrics.height() + 8));
 }

@@ -48,7 +48,12 @@ m_navigationEnabled(true)
     toolbar->addStretch();
     toolbar->addWidget(m_page);
     layout->addLayout(toolbar);
+    m_settings = new QLabel(this);
+    m_settings->setTextFormat(Qt::PlainText);
+    m_settings->setWordWrap(true);
+    layout->addWidget(m_settings);
     m_detail = new QLabel(this);
+    m_detail->setTextFormat(Qt::PlainText);
     m_detail->setWordWrap(true);
     layout->addWidget(m_detail);
     m_progress = new QProgressBar(this);
@@ -82,6 +87,9 @@ void BatchPrinterPreviewDialog::updatePreview(const BatchPrinterPreviewParam& pa
 {
     m_param = param;
     if (m_param.closeNow) { finishAndClose(); return; }
+    setWindowTitle(m_param.fileName.isEmpty() ? QStringLiteral("打印预览") :
+        QStringLiteral("打印预览 · %1").arg(m_param.fileName));
+    m_settings->setText(m_param.settings);
     m_detail->setText(m_param.detail);
     m_progress->setVisible(m_param.loading);
     m_close->setText(m_param.loading ? QStringLiteral("取消预览") : QStringLiteral("关闭"));

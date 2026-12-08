@@ -1,13 +1,10 @@
 #include "BatchPrinterLinux.h"
 #if defined(__linux__) && !defined(__ANDROID__)
+#include "BatchPrinterPrintSpool.h"
 #include <pango/pangocairo.h>
-#include <cstring>
 #include <cairo-pdf.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <cups/cups.h>
-#include <unistd.h>
-#include <cerrno>
-#include <cstdlib>
 #include <algorithm>
 #include <memory>
 
@@ -39,30 +36,10 @@ namespace
         cairo_set_source_rgb(context, ((rgb >> 16) & 255) / 255., ((rgb >> 8) & 255) / 255., (rgb & 255) / 255.);
     }
 
-    struct PrintFile
+    cairo_status_t appendPdf(void* data, const unsigned char* bytes, unsigned int size)
     {
-        char path[32];
-        int fd;
-        PrintFile() : fd(-1)
-        {
-            std::strcpy(path, "/tmp/BatchPrinter-XXXXXX");
-            fd = mkstemp(path);
-        }
-        ~PrintFile() { if (fd >= 0) { close(fd); unlink(path); } }
-        static cairo_status_t append(void* data, const unsigned char* bytes, unsigned int size)
-        {
-            const int output = static_cast<PrintFile*>(data)->fd;
-            while (size)
-            {
-                const ssize_t count = write(output, bytes, size);
-                if (count < 0 && errno == EINTR) continue;
-                if (count <= 0) return CAIRO_STATUS_WRITE_ERROR;
-                size -= static_cast<unsigned int>(count);
-                bytes += count;
-            }
-            return CAIRO_STATUS_SUCCESS;
-        }
-    };
+        return static_cast<BatchPrinterPrintSpool*>(data)->append(bytes, size) ? CAIRO_STATUS_SUCCESS : CAIRO_STATUS_WRITE_ERROR;
+    }
 }
 
 BatchPrinterResult BatchPrinterLinux::measure(const std::string& text, const BatchPrinterTextStyle& style, double* width)
@@ -156,19 +133,20 @@ BatchPrinterResult BatchPrinterLinux::loadImage(const std::string& path, uint64_
 BatchPrinterResult BatchPrinterLinux::print(const BatchPrinterFileEntry& file, const BatchPrinterPrintSettings& settings,
     const BatchPrinterCoreConfig& config, const std::atomic<bool>& cancel, std::string* detail)
 {
-    PrintFile output;
-    if (output.fd < 0) return BatchPrinterPrintFailed;
-    const bool landscape = file.m_options.m_orientation == BatchPrinterLandscape;
-    const double w = (landscape ? 297 : 210) * 72.0 / 25.4;
-    const double h = (landscape ? 210 : 297) * 72.0 / 25.4;
-    Surface pdf(cairo_pdf_surface_create_for_stream(&PrintFile::append, &output, w, h), cairo_surface_destroy);
+    BatchPrinterPrintSpool output(config.m_maxPageCacheBytes);
+    std::string media;
+    const BatchPrinterPageSpec paper = BatchPrinterBackend::paperForPrinter(settings.m_printerId,
+        file.m_options.m_orientation, &media);
+    const double w = paper.m_widthUm * 72.0 / 25400.0;
+    const double h = paper.m_heightUm * 72.0 / 25400.0;
+    Surface pdf(cairo_pdf_surface_create_for_stream(&appendPdf, &output, w, h), cairo_surface_destroy);
     Context context(cairo_create(pdf.get()), cairo_destroy);
     uint32_t count = 1;
     for (uint32_t i = 0; i < count; ++i)
     {
         if (cancel.load()) return BatchPrinterCanceled;
         BatchPrinterRenderedPage page;
-        BatchPrinterResult result = BatchPrinterBackend::render(file, i, 200, settings.m_color, config, cancel, &page, detail);
+        BatchPrinterResult result = BatchPrinterBackend::render(file, i, 200, settings.m_color, paper, config, cancel, &page, detail);
         if (result != BatchPrinterSuccess) return result;
         if (!i) count = page.m_pageCount;
         if (!count || count > 10000 || page.m_pageCount != count) return BatchPrinterRenderFailed;
@@ -184,7 +162,12 @@ BatchPrinterResult BatchPrinterLinux::print(const BatchPrinterFileEntry& file, c
         if (cairo_status(context.get()) != CAIRO_STATUS_SUCCESS) return BatchPrinterPrintFailed;
     }
     cairo_surface_finish(pdf.get());
-    if (cairo_surface_status(pdf.get()) != CAIRO_STATUS_SUCCESS) return BatchPrinterPrintFailed;
+    if (cairo_surface_status(pdf.get()) != CAIRO_STATUS_SUCCESS)
+    {
+        *detail = cairo_surface_status(pdf.get()) == CAIRO_STATUS_WRITE_ERROR ? output.error() :
+            cairo_status_to_string(cairo_surface_status(pdf.get()));
+        return BatchPrinterPrintFailed;
+    }
     if (cancel.load()) return BatchPrinterCanceled;
     cups_option_t* options = nullptr;
     int optionCount = 0;
@@ -193,15 +176,14 @@ BatchPrinterResult BatchPrinterLinux::print(const BatchPrinterFileEntry& file, c
     const char* sides = settings.m_duplex == BatchPrinterSimplex ? "one-sided" :
         (settings.m_duplex == BatchPrinterDuplexLongEdge ? "two-sided-long-edge" : "two-sided-short-edge");
     optionCount = cupsAddOption("sides", sides, optionCount, &options);
-    optionCount = cupsAddOption("media", "iso_a4_210x297mm", optionCount, &options);
+    if (!media.empty()) optionCount = cupsAddOption("media", media.c_str(), optionCount, &options);
     optionCount = cupsAddOption("print-color-mode", settings.m_color ? "color" : "monochrome",
         optionCount, &options);
-    const int job = cupsPrintFile(settings.m_printerId.c_str(), output.path,
-        file.m_info.m_name.c_str(), optionCount, options);
+    const int job = output.submit(settings.m_printerId.c_str(), file.m_info.m_name.c_str(), optionCount, options);
     cupsFreeOptions(optionCount, options);
     if (job <= 0)
     {
-        *detail = cupsLastErrorString();
+        *detail = output.error();
         return BatchPrinterPrintFailed;
     }
     *detail = "Submitted job=" + std::to_string(job);

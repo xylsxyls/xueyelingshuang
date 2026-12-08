@@ -16,6 +16,11 @@
 #include <windows.h>
 #else
 #include <codecvt>
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#elif !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#include <iconv.h>
+#endif
 #endif
 #include <iterator>
 
@@ -841,6 +846,241 @@ std::wstring CStringManager::Utf8ToUnicode(const std::string& strSrc)
     return L"";
 #endif
 }
+
+#if !defined(__EMSCRIPTEN__)
+#ifdef __ANDROID__
+std::atomic<JavaVM*> CStringManager::m_gbkJavaVM(nullptr);
+
+void CStringManager::SetAndroidJavaVM(JavaVM* vm)
+{
+    m_gbkJavaVM.store(vm);
+}
+
+#ifndef STATIC_LIB
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)
+{
+    CStringManager::SetAndroidJavaVM(vm);
+    return JNI_VERSION_1_6;
+}
+#endif
+
+bool CStringManager::decodeAndroidGbk(JNIEnv* env, const std::string& bytes, std::wstring& wide)
+{
+    const jsize length = static_cast<jsize>(bytes.size());
+    jclass charsets = env->FindClass("java/nio/charset/Charset");
+    if (!charsets)
+    {
+        return false;
+    }
+    jmethodID lookup = env->GetStaticMethodID(charsets, "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;");
+    if (!lookup)
+    {
+        return false;
+    }
+    jstring name = env->NewStringUTF("GBK");
+    if (!name)
+    {
+        return false;
+    }
+    jobject charset = env->CallStaticObjectMethod(charsets, lookup, name);
+    if (env->ExceptionCheck() || !charset)
+    {
+        return false;
+    }
+    jbyteArray data = env->NewByteArray(length);
+    if (!data)
+    {
+        return false;
+    }
+    env->SetByteArrayRegion(data, 0, length, reinterpret_cast<const jbyte*>(bytes.data()));
+    if (env->ExceptionCheck())
+    {
+        return false;
+    }
+    jclass strings = env->FindClass("java/lang/String");
+    if (!strings)
+    {
+        return false;
+    }
+    jmethodID decode = env->GetMethodID(strings, "<init>", "([BLjava/nio/charset/Charset;)V");
+    if (!decode)
+    {
+        return false;
+    }
+    jstring value = static_cast<jstring>(env->NewObject(strings, decode, data, charset));
+    if (env->ExceptionCheck() || !value || static_cast<size_t>(env->GetStringLength(value)) != wide.size())
+    {
+        return false;
+    }
+    const jchar* chars = env->GetStringChars(value, nullptr);
+    if (!chars)
+    {
+        return false;
+    }
+    std::copy(chars, chars + wide.size(), wide.begin());
+    env->ReleaseStringChars(value, chars);
+    return true;
+}
+#endif
+
+bool CStringManager::decodeSystemGbk(const std::string& bytes, std::wstring& wide)
+{
+#if defined(_WIN32)
+    return MultiByteToWideChar(936, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()),
+        &wide[0], static_cast<int>(wide.size())) == static_cast<int>(wide.size());
+#elif defined(__ANDROID__)
+    JavaVM* vm = m_gbkJavaVM.load();
+    if (!vm)
+    {
+        return false;
+    }
+    JNIEnv* env = nullptr;
+    const jint state = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    const bool attach = state == JNI_EDETACHED;
+    if (attach && vm->AttachCurrentThread(&env, nullptr) != JNI_OK)
+    {
+        return false;
+    }
+    if (!attach && state != JNI_OK)
+    {
+        return false;
+    }
+    bool ok = false;
+    if (!env->ExceptionCheck())
+    {
+        if (env->PushLocalFrame(8) == JNI_OK)
+        {
+            ok = decodeAndroidGbk(env, bytes, wide);
+            if (env->ExceptionCheck())
+            {
+                env->ExceptionClear();
+            }
+            env->PopLocalFrame(nullptr);
+        }
+        else if (env->ExceptionCheck())
+        {
+            env->ExceptionClear();
+        }
+    }
+    if (attach)
+    {
+        vm->DetachCurrentThread();
+    }
+    return ok;
+#elif defined(__APPLE__)
+    CFStringRef value = CFStringCreateWithBytes(kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(bytes.data()), static_cast<CFIndex>(bytes.size()),
+        kCFStringEncodingDOSChineseSimplif, false);
+    if (!value)
+    {
+        return false;
+    }
+    const CFIndex count = CFStringGetLength(value);
+    const bool ok = static_cast<size_t>(count) == wide.size();
+    if (ok)
+    {
+        UniChar chunk[256];
+        for (CFIndex offset = 0; offset < count; )
+        {
+            const CFIndex length = (std::min)(count - offset, static_cast<CFIndex>(256));
+            CFStringGetCharacters(value, CFRangeMake(offset, length), chunk);
+            std::copy(chunk, chunk + length, wide.begin() + offset);
+            offset += length;
+        }
+    }
+    CFRelease(value);
+    return ok;
+#else
+    iconv_t converter = iconv_open("WCHAR_T", "GBK");
+    if (converter == (iconv_t)-1)
+    {
+        return false;
+    }
+    char* input = const_cast<char*>(bytes.data());
+    char* output = reinterpret_cast<char*>(&wide[0]);
+    size_t remaining = bytes.size();
+    size_t capacity = wide.size() * sizeof(wchar_t);
+    const size_t substitutions = iconv(converter, &input, &remaining, &output, &capacity);
+    iconv_close(converter);
+    return substitutions == 0 && remaining == 0 && capacity == 0;
+#endif
+}
+
+bool CStringManager::GbkToUtf8(const std::string& source, std::string& output)
+{
+    if (source.empty())
+    {
+        output.clear();
+        return true;
+    }
+    if (source.size() > static_cast<size_t>((std::numeric_limits<int>::max)()))
+    {
+        return false;
+    }
+    size_t count = 0;
+    std::string normalized;
+    for (size_t pos = 0; pos < source.size(); ++pos, ++count)
+    {
+        const unsigned char lead = static_cast<unsigned char>(source[pos]);
+        if (lead < 0x80)
+        {
+            continue;
+        }
+        if (lead == 0x80)
+        {
+            // 单字节欧元属于 CP936 扩展；屏蔽系统 GBK 别名之间的差异。
+            if (normalized.empty())
+            {
+                normalized = source;
+            }
+            normalized[pos] = ' ';
+            continue;
+        }
+        if (lead == 0xff || ++pos == source.size())
+        {
+            return false;
+        }
+        const unsigned char trail = static_cast<unsigned char>(source[pos]);
+        if (trail < 0x40 || trail == 0x7f || trail == 0xff)
+        {
+            return false;
+        }
+    }
+    std::wstring wide(count, L'\0');
+    if (!decodeSystemGbk(normalized.empty() ? source : normalized, wide))
+    {
+        return false;
+    }
+    if (!normalized.empty())
+    {
+        size_t index = 0;
+        for (size_t pos = 0; pos < source.size(); ++index)
+        {
+            const unsigned char lead = static_cast<unsigned char>(source[pos]);
+            if (lead == 0x80)
+            {
+                wide[index] = 0x20ac;
+            }
+            pos += lead > 0x80 ? 2 : 1;
+        }
+    }
+    for (size_t i = 0; i < wide.size(); ++i)
+    {
+        // 未分配字节对在部分系统上会转换为造字区或替代字符。
+        if ((wide[i] >= 0xe000 && wide[i] <= 0xf8ff) || wide[i] == 0xfffd)
+        {
+            return false;
+        }
+    }
+    std::string result = UnicodeToUtf8(wide);
+    if (result.empty())
+    {
+        return false;
+    }
+    output.swap(result);
+    return true;
+}
+#endif
 
 template<bool preservePath>
 std::string CStringManager::encodeUrlBytes(const std::string& sIn)

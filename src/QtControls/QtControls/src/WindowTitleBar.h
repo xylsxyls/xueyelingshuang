@@ -22,6 +22,8 @@ public:
     @param [in] action 不可空，不在控件库解释其业务
     */
     void addActionWidget(QWidget* action);
+    /** 将本标题栏的关闭图标、尺寸和交互样式应用到已有按钮，点击操作由所属窗口接管。 */
+    void configureCloseButton(PushButton& button) const;
 protected:
     /** 非Windows后备标题拖动接纳。
     @param [in] event 鼠标按下事件
@@ -50,6 +52,7 @@ private:
     @return 由本标题栏持有的按钮
     */
     PushButton* makeButton(int kind);
+    void configureButton(PushButton& button, int kind) const;
     // 父窗口持有本标题，指针仅借用且自动置空。
     QPointer<FramelessMainWindow> m_host;
     // 样式快照，不能引用应用全局Config。

@@ -51,6 +51,8 @@ static void ForwardDialogLog(DialogLogLevel level, const char* message)
 
 int main(int argc, char* argv[])
 {
+    // 未初始化的日志通道会在首次写入时自动创建文件，先关闭进程级输出。
+    LogManager::instance().set(false, false);
     const uint32_t karaokeRuntimeError = LumaPlayerHelper::prepareKaraokeRuntime();
     // 在Qt和工作线程启动前注册崩溃转储，默认写入EXE目录
     const bool dumpEnabled = CDump::declareDumpFile();
@@ -62,19 +64,23 @@ int main(int argc, char* argv[])
         QApplication application(argc, argv);
         application.setApplicationVersion(QStringLiteral("1.1"));
         g_config.init(application.arguments());
-        LogManagerConfig logConfig;
-        logConfig.m_fileId = 0;
-        logConfig.m_maxFileBytes = g_config.m_logMaxFileBytes;
-        logConfig.m_maxFileCount = g_config.m_logMaxFileCount;
-        logConfig.m_checkFileSizeInterval = 1;
-        logConfig.m_outputConsole = false;
-        logConfig.m_archiveOldLog = true;
-        LogManager::instance().init(logConfig);
-        DialogManager::setLogCallback(ForwardDialogLog);
-        g_config.m_logInitialized.store(true);
-        LOGINFO("LumaPlayer startup, debug=%d build=%s %s", g_config.m_debugEnabled ? 1 : 0, __DATE__, __TIME__);
-        LOGINFO("CDump registration result=%d", dumpEnabled ? 1 : 0);
-        LOGINFO("Karaoke CRT bootstrap Win32=%u", karaokeRuntimeError);
+        if (g_config.m_debugEnabled)
+        {
+            LogManager::instance().set(true, true);
+            LogManagerConfig logConfig;
+            logConfig.m_fileId = 0;
+            logConfig.m_maxFileBytes = g_config.m_logMaxFileBytes;
+            logConfig.m_maxFileCount = g_config.m_logMaxFileCount;
+            logConfig.m_checkFileSizeInterval = 1;
+            logConfig.m_outputConsole = false;
+            logConfig.m_archiveOldLog = true;
+            LogManager::instance().init(logConfig);
+            DialogManager::setLogCallback(ForwardDialogLog);
+            g_config.m_logInitialized.store(true);
+            LOGINFO("LumaPlayer startup, debug=%d build=%s %s", g_config.m_debugEnabled ? 1 : 0, __DATE__, __TIME__);
+            LOGINFO("CDump registration result=%d", dumpEnabled ? 1 : 0);
+            LOGINFO("Karaoke CRT bootstrap Win32=%u", karaokeRuntimeError);
+        }
         application.setFont(QFont(g_config.m_fontFamily, g_config.m_fontSize));
         LumaPlayerDialogSession dialogSession;
         const bool debugEnabled = g_config.m_debugEnabled;

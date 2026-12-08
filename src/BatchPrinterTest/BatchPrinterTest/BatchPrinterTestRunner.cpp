@@ -1,5 +1,8 @@
 ﻿#include "BatchPrinterTestRunner.h"
 #include "../../BatchPrinter/BatchPrinter/BatchPrinterAccountBridge.h"
+#include "../../BatchPrinter/BatchPrinter/Config.h"
+#include <QDirIterator>
+#include <QProcess>
 #include <atomic>
 #include "BatchPrinterCore/BatchPrinterCoreAPI.h"
 #include "../../BatchPrinter/BatchPrinter/BatchPrinterUiEvent.h"
@@ -18,11 +21,14 @@
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QStyleOptionButton>
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QSpinBox>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QWindow>
 #include <QtGui/QPdfWriter>
 #include <QtGui/QPainter>
 #include <algorithm>
@@ -39,6 +45,11 @@
 #include <windows.h>
 #include <psapi.h>
 #pragma comment(lib,"psapi.lib")
+#pragma comment(lib,"gdi32.lib")
+#endif
+
+#if defined(_MSC_VER) && _MSC_VER <= 1800
+#pragma execution_character_set("utf-8")
 #endif
 
 namespace
@@ -77,12 +88,14 @@ struct Reply
     int32_t maxInkY;
     size_t inkBands;
     uint32_t printerCount;
+    std::vector<std::string> printers;
+    std::vector<int> printStates;
 };
 
 class Probe
 {
 public:
-    Probe() : m_handle(nullptr), m_shutdown(false)
+    Probe() : m_handle(nullptr), m_shutdown(false), m_cancelAfterFirst(false)
     {
 
     }
@@ -101,6 +114,12 @@ public:
         }
         config.maxPagePixels = 16000000;
         return BpcCreate(&config, &Probe::callback, this, &m_handle) == 0 && m_handle != nullptr;
+    }
+
+    void cancelAfterFirstPrint()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_cancelAfterFirst = true;
     }
 
     bool submit(const BpcCommand& command, Reply* reply)
@@ -169,9 +188,20 @@ private:
         }
         if (event->type != BpcCompleted)
         {
+            if (event->command == BpcPrint && event->type == BpcProgress)
+            {
+                for (uint32_t i = 0; i < event->fileCount; ++i)
+                    probe->m_printStates.push_back(event->files[i].status);
+                if (probe->m_cancelAfterFirst && event->completed == 1)
+                {
+                    probe->m_cancelAfterFirst = false;
+                    BpcCancel(probe->m_handle, event->requestId);
+                }
+            }
             return;
         }
         Reply reply;
+        if (event->command == BpcPrint) reply.printStates.swap(probe->m_printStates);
         reply.result = event->result;
         reply.requestId = event->requestId;
         reply.message = event->message == nullptr ? "" : event->message;
@@ -179,6 +209,7 @@ private:
         reply.height = event->height;
         reply.pages = event->pageCount;
         reply.printerCount = event->printerCount;
+        for (uint32_t i = 0; i < event->printerCount; ++i) reply.printers.push_back(event->printers[i].id);
         for (uint32_t index = 0; index < event->fileCount; ++index)
         {
             FileState file;
@@ -233,7 +264,9 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_changed;
     std::map<uint64_t, Reply> m_replies;
+    std::vector<int> m_printStates;
     bool m_shutdown;
+    bool m_cancelAfterFirst;
 };
 
 void append16(QByteArray* bytes, uint32_t value)
@@ -849,10 +882,16 @@ CaseResult RunTableUpdatesOnGuiThread(const QString& folder)
         if (result.passed)
         {
             const QList<QDialog*> dialogs = window.findChildren<QDialog*>();
+            bool showsSettings = false;
             for (int index = 0; index < dialogs.size(); ++index)
             {
+                if (dialogs[index]->windowTitle().contains(table->item(0, 2)->text()))
+                    for (auto label : dialogs[index]->findChildren<QLabel*>())
+                        if (label->text().contains(QStringLiteral("1 份")) && label->text().contains(QStringLiteral("纵向")))
+                            showsSettings = true;
                 dialogs[index]->close();
             }
+            if (!showsSettings) { result.passed = false; result.detail = "Missing preview file or settings"; return result; }
             completed = 0;
             QLineEdit* editor = copies->findChild<QLineEdit*>();
             copies->setFocus();
@@ -997,6 +1036,22 @@ static CaseResult RunPreviewStateOnGuiThread(const QString& folder, bool cancelF
     return result;
 }
 
+// 用相同底色比较两个实际控件的图标、透明边缘和状态色，排除父窗口背景差异。
+QImage renderTitleButton(QPushButton* button, QStyle::State state)
+{
+    QStyleOptionButton option;
+    option.initFrom(button);
+    option.state = QStyle::State_Enabled | state;
+    option.text = button->text();
+    option.icon = button->icon();
+    option.iconSize = button->iconSize();
+    QImage image(button->size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    button->style()->drawControl(QStyle::CE_PushButton, &option, &painter, button);
+    return image;
+}
+
 CaseResult runCase(int id, const QString& root)
 {
     CaseResult result;
@@ -1012,19 +1067,112 @@ CaseResult runCase(int id, const QString& root)
             BatchPrinterAccountBridge account(config, false);
             BatchPrinter window(nullptr, &account);
             window.show();
-            QPushButton* entry = nullptr;
-            for (auto button : window.findChildren<QPushButton*>())
-                if (button->text() == QStringLiteral("账号")) entry = button;
-            if (entry) entry->click();
-            bool passwordHidden = false;
-            for (auto field : window.findChildren<QLineEdit*>())
-                if (field->isVisible() && field->echoMode() == QLineEdit::Password) passwordHidden = true;
-            const bool usable = WaitForUi([&]() { return window.findChild<QTableWidget*>()->isEnabled(); });
-            window.close();
+            QWidget* bar = window.menuWidget();
+            QPushButton* entry = window.findChild<QPushButton*>("accountEntry");
+            QPushButton* minimize = window.findChild<QPushButton*>("windowMinimize");
+            QTableWidget* list = window.findChild<QTableWidget*>();
+            const auto popup = []() -> QWidget*
+            {
+                for (QWidget* widget : QApplication::topLevelWidgets())
+                    if (widget->isVisible() && widget->findChild<QWidget*>("batchPrinterAccountView")) return widget;
+                return nullptr;
+            };
             CaseResult checked;
-            checked.passed = entry && passwordHidden && usable && !account.snapshot().m_authenticated &&
-                WaitForUi([&]() { return !window.isVisible(); });
-            checked.detail = "Offline account panel opens, masks input, keeps the print list available and closes";
+            checked.detail = "Account button in the right title bar, before minimize";
+            checked.passed = bar && entry && minimize && list && bar->isAncestorOf(entry) &&
+                WaitForUi([&]() { return entry->isVisible() && list->isEnabled(); }) &&
+                entry->mapTo(bar, QPoint()).x() >= bar->width() / 2 &&
+                entry->mapTo(bar, QPoint(entry->width(), 0)).x() <= minimize->mapTo(bar, QPoint()).x();
+            const QRect listRect = list ? list->geometry() : QRect();
+            if (checked.passed)
+            {
+                checked.detail = "Opens one owned modeless account window; guest print list stays available";
+                entry->click();
+                checked.passed = WaitForUi([&]() { return popup() != nullptr; }) &&
+                    popup()->windowModality() == Qt::NonModal && popup()->windowHandle() &&
+                    popup()->windowHandle()->transientParent() == window.windowHandle() &&
+                    list->isEnabled() && list->geometry() == listRect && !account.snapshot().m_authenticated;
+            }
+            if (checked.passed)
+            {
+                QWidget* dialog = popup();
+                QLineEdit* login = dialog->findChild<QLineEdit*>("accountLogin");
+                QLineEdit* password = dialog->findChild<QLineEdit*>("accountPassword");
+                QPushButton* close = dialog->findChild<QPushButton*>("accountClose");
+                QPushButton* mainClose = bar->findChild<QPushButton*>("windowClose");
+                QLabel* title = dialog->findChild<QLabel*>("dialogTitle");
+                QPushButton* registerButton = dialog->findChild<QPushButton*>("accountRegister");
+                QPushButton* signIn = dialog->findChild<QPushButton*>("accountSignIn");
+                checked.detail = "Visible login, masked password, title close and form actions";
+                checked.passed = login && login->isVisible() && password && password->isVisible() &&
+                    password->echoMode() == QLineEdit::Password && close && close->isVisible() && mainClose && title &&
+                    registerButton && registerButton->isVisible() && signIn && signIn->isVisible();
+                if (checked.passed)
+                {
+                    checked.detail = "Dialog close matches the main window in normal, hover and pressed states";
+                    checked.passed = close->size() == mainClose->size() && close->iconSize() == mainClose->iconSize() &&
+                        !close->icon().isNull() && close->text().isEmpty();
+                    for (QStyle::State state : {QStyle::State(QStyle::State_Raised), QStyle::State_MouseOver | QStyle::State_Raised,
+                        QStyle::State_MouseOver | QStyle::State_Sunken})
+                    {
+                        checked.passed = checked.passed && renderTitleButton(mainClose, state) == renderTitleButton(close, state);
+                    }
+                }
+                if (checked.passed)
+                {
+                    const QPoint closeCenter = close->mapTo(dialog, close->rect().center());
+                    const QPoint left = registerButton->mapTo(dialog, QPoint());
+                    const QPoint right = signIn->mapTo(dialog, QPoint());
+                    const int fieldBottom = password->mapTo(dialog, QPoint(0, password->height())).y();
+                    const int bottomSpace = dialog->height() - right.y() - signIn->height();
+                    checked.detail = "Title close click target, register left, login right, input gap and compact footer";
+                    const int above = close->geometry().top() - title->geometry().top();
+                    const int below = title->geometry().bottom() - close->geometry().bottom();
+                    checked.passed = above >= 0 && qAbs(above - below) <= 1 && closeCenter.x() > dialog->width() - 48 &&
+                        closeCenter.y() < login->mapTo(dialog, QPoint()).y() && dialog->childAt(closeCenter) == close &&
+                        left.y() == right.y() && left.x() + registerButton->width() < right.x() &&
+                        right.y() - fieldBottom >= 16 && bottomSpace >= 12 && bottomSpace <= 32;
+                }
+                if (checked.passed)
+                {
+                    checked.passed = password->toolTip().isEmpty();
+                    checked.detail = "Repeated title click preserves draft; closing discards credentials";
+                    login->setText("guest");
+                    password->setText("draft");
+                    entry->click();
+                    checked.passed = checked.passed && popup() == dialog && password->text() == "draft" &&
+                        password->toolTip().isEmpty() && login->text() == "guest";
+                    close->click();
+                    checked.passed = checked.passed && WaitForUi([&]() { return !popup(); });
+                }
+            }
+            if (checked.passed)
+            {
+                checked.detail = "Reopen with empty fields and dismiss with Escape";
+                entry->click();
+                checked.passed = WaitForUi([&]() { return popup() != nullptr; });
+                QLineEdit* password = checked.passed ? popup()->findChild<QLineEdit*>("accountPassword") : nullptr;
+                QLineEdit* login = checked.passed ? popup()->findChild<QLineEdit*>("accountLogin") : nullptr;
+                checked.passed = login && login->text().isEmpty() && password && password->text().isEmpty();
+                if (checked.passed)
+                {
+                    popup()->activateWindow();
+                    login->setFocus();
+                    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QApplication::sendEvent(login, &escape);
+                    checked.passed = WaitForUi([&]() { return !popup(); });
+                }
+            }
+            if (checked.passed)
+            {
+                checked.detail = "Closing the owner dismisses its open dialog";
+                entry->click();
+                checked.passed = WaitForUi([&]() { return popup() != nullptr; });
+            }
+            window.close();
+            const bool closed = WaitForUi([&]() { return !window.isVisible() && !popup(); });
+            checked.passed = checked.passed && closed;
+            if (checked.passed) checked.detail = "Title entry, corner close, compact form geometry, guest printing, modeless reuse, masked credentials, Escape and owner cleanup";
             return checked;
         });
     }
@@ -1090,6 +1238,55 @@ CaseResult runCase(int id, const QString& root)
     if (!QDir().mkpath(folder))
     {
         result.detail = "无法创建用例目录";
+        return result;
+    }
+    if (id == BatchPrinterTestLocalRuntime)
+    {
+        const QString runtime = QDir(folder).filePath(QStringLiteral("程序目录"));
+        const QString cwd = QDir(folder).filePath(QStringLiteral("other-working-directory"));
+        result.detail = "Cannot create storage fixtures";
+        if (!QDir().mkpath(runtime) || !QDir().mkpath(cwd)) return result;
+        QUuid first, second;
+        std::thread peer([&]() { first = Config::loadDeviceId(runtime); });
+        second = Config::loadDeviceId(runtime);
+        peer.join();
+        result.detail = "Device identity must be local, complete and stable after concurrent startup";
+        if (first.isNull() || first != second || Config::loadDeviceId(runtime) != first ||
+            !QFileInfo::exists(QDir(runtime).filePath("BatchPrinter.ini"))) return result;
+        const QString badDir = QDir(folder).filePath("invalid-config");
+        if (!QDir().mkpath(badDir)) return result;
+        QFile invalid(QDir(badDir).filePath("BatchPrinter.ini"));
+        if (!invalid.open(QIODevice::WriteOnly) || invalid.write("[account]\ndevice=invalid\n") < 0) return result;
+        invalid.close();
+        if (!Config::loadDeviceId(badDir).isNull() || !Config::loadDeviceId(QStringLiteral(".")).isNull()) return result;
+        QProcess child;
+        child.setWorkingDirectory(cwd);
+        const QString quietDir = QDir(folder).filePath(QStringLiteral("quiet"));
+        if (!QDir().mkpath(quietDir)) return result;
+        result.detail = "Only an independent debug argument after the executable name enables logging";
+        if (Config::debugLoggingEnabled(QStringList() << "debug" << "nodebug" << "debug.txt") ||
+            !Config::debugLoggingEnabled(QStringList() << "BatchPrinter" << "DeBuG")) return result;
+        child.start(QCoreApplication::applicationFilePath(), QStringList() << "--probe-local-diagnostics" << quietDir);
+        result.detail = "Default startup must leave the runtime directory empty even when a component logs";
+        if (!child.waitForStarted(10000) || !child.waitForFinished(15000) ||
+            child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0 ||
+            !QDir(quietDir).entryList(QDir::NoDotAndDotDot | QDir::AllEntries | QDir::Hidden).isEmpty()) return result;
+        child.start(QCoreApplication::applicationFilePath(), QStringList() << "--probe-local-diagnostics" << runtime << "DeBuG");
+        result.detail = "Diagnostic subprocess must exit normally";
+        if (!child.waitForStarted(10000) || !child.waitForFinished(15000) ||
+            child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) return result;
+        QDirIterator logs(runtime, QStringList() << "*.0.log", QDir::Files, QDirIterator::Subdirectories);
+        QByteArray content;
+        while (logs.hasNext())
+        {
+            QFile file(logs.next());
+            if (file.open(QIODevice::ReadOnly)) content += file.readAll();
+        }
+        result.detail = "Local startup/shutdown, Qt warning and DialogManager diagnostics; unrelated working directory stays empty";
+        result.passed = content.contains("BatchPrinter 1.1 started") && content.contains("BatchPrinter 1.1 stopped") &&
+            content.contains("BatchPrinter application diagnostic probe") &&
+            content.contains("BatchPrinter Qt diagnostic probe") && content.contains("DialogManager:") &&
+            content.contains("28955") && QDir(cwd).entryList(QDir::NoDotAndDotDot | QDir::AllEntries | QDir::Hidden).isEmpty();
         return result;
     }
     const QString aPath = QDir(folder).absoluteFilePath("a.bmp");
@@ -1172,8 +1369,24 @@ CaseResult runCase(int id, const QString& root)
         batch.printer = "BatchPrinter test missing device 0bb2a4e3-7288-4ca4-86af-45e9c53bb390";
         result.passed = addOne(&probe, a, &reply) && reply.files.size() == 1 &&
             probe.submit(batch, &reply) && reply.result == 12 && reply.files.size() == 1 &&
-            reply.files[0].result == 12;
+            reply.files[0].result == 12 && reply.printStates == std::vector<int>({1, 2, 4});
         result.detail = "Without any account instance a batch reaches the printer backend and records the device error";
+        break;
+    }
+    case BatchPrinterTestCancelBetweenFiles:
+    {
+        BpcCommand batch = command(BpcPrint);
+        batch.printer = "BatchPrinter missing 0bb2a4e3-7288-4ca4-86af-45e9c53bb390";
+        batch.intervalMs = 120000;
+        const std::vector<std::string> paths = {a, z};
+        result.passed = importPaths(&probe, paths, &reply);
+        probe.cancelAfterFirstPrint();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        result.passed = result.passed && probe.submit(batch, &reply) && reply.result == 9 &&
+            reply.files.size() == 2 && reply.files[0].status == 4 && reply.files[1].status == 5 &&
+            reply.printStates == std::vector<int>({1, 1, 2, 4}) && elapsed.elapsed() < 10000;
+        result.detail = "Cancellation during a 120-second interval preserves the first failure and stops the queued file";
         break;
     }
     case BatchPrinterTestShutdownRace:
@@ -2174,7 +2387,7 @@ CaseResult runCase(int id, const QString& root)
         for (size_t sample = 0; sample < count && result.passed; ++sample)
         {
             result.detail = "Pixel comparison sample=" + std::to_string(sample + 1) +
-                "; expected=" + samples[sample].expected.toLocal8Bit().constData();
+                "; expected=" + samples[sample].expected.toUtf8().constData();
             const QString actual = QDir(folder).absoluteFilePath(QString::fromStdString("format-" + std::to_string(sample) + ".xlsx"));
             const QString reference = QDir(folder).absoluteFilePath(QString::fromStdString("reference-" + std::to_string(sample) + ".xlsx"));
             std::vector<std::string> paths;
@@ -2309,6 +2522,51 @@ CaseResult runCase(int id, const QString& root)
         result.detail = "设备数=" + std::to_string(reply.printerCount);
         break;
     }
+    case BatchPrinterTestPreviewPaper:
+    {
+        result.passed = addOne(&probe, a, &reply);
+        if (!result.passed) break;
+        const uint64_t fileId = reply.files[0].id;
+        auto checkPaper = [&](const std::string& printer, int width, int height) -> bool
+        {
+            for (int landscape = 0; landscape <= 1; ++landscape)
+            {
+                BpcCommand options = command(BpcApplyOptions);
+                options.fileIds = &fileId;
+                options.fileIdCount = 1;
+                options.orientation = landscape;
+                if (!probe.submit(options, &reply) || reply.result != 0) return false;
+                BpcCommand preview = command(BpcPreview);
+                preview.fileId = fileId;
+                preview.printer = printer.c_str();
+                preview.dpi = 72;
+                if (!probe.submit(preview, &reply) || reply.result != 0 ||
+                    qAbs(reply.width - (landscape ? height : width)) > 1 ||
+                    qAbs(reply.height - (landscape ? width : height)) > 1) return false;
+            }
+            return true;
+        };
+        result.passed = checkPaper("", 596, 842) && checkPaper("BatchPrinter missing 98ac2d91", 596, 842);
+        result.detail = "Offline A4 portrait and landscape";
+#if defined(_WIN32)
+        result.passed = result.passed && probe.submit(command(BpcRefreshPrinters), &reply) && reply.result == 0;
+        const std::vector<std::string> printers = reply.printers;
+        for (const std::string& printer : printers)
+        {
+            const std::wstring name = QString::fromUtf8(printer.c_str()).toStdWString();
+            HDC dc = CreateDCW(L"WINSPOOL", name.c_str(), nullptr, nullptr);
+            if (dc == nullptr) continue;
+            const int dpiX = GetDeviceCaps(dc, LOGPIXELSX), dpiY = GetDeviceCaps(dc, LOGPIXELSY);
+            const int w = dpiX > 0 ? MulDiv(GetDeviceCaps(dc, PHYSICALWIDTH), 72, dpiX) : 0;
+            const int h = dpiY > 0 ? MulDiv(GetDeviceCaps(dc, PHYSICALHEIGHT), 72, dpiY) : 0;
+            DeleteDC(dc);
+            if (w <= 0 || h <= 0) continue;
+            result.detail += "; " + printer + " " + std::to_string(w) + "x" + std::to_string(h) + " pt";
+            result.passed = result.passed && checkPaper(printer, qMin(w,h), qMax(w,h));
+        }
+#endif
+        break;
+    }
     case BatchPrinterTestMalformed:
     {
         BpcCommand value;
@@ -2361,6 +2619,7 @@ const std::vector<TestCaseInfo>& BatchPrinterTestRunner::cases()
         { BatchPrinterTestSort, "清单排序", "瞬时" },
         { BatchPrinterTestScanDedup, "扫描追加去重", "瞬时" },
         { BatchPrinterTestPreview, "图片页面预览", "瞬时" },
+        { BatchPrinterTestPreviewPaper, "按设备纸型及文件方向预览", "瞬时" },
         { BatchPrinterTestInvalidPreview, "无效页码返回错误", "瞬时" },
         { BatchPrinterTestOpenInvalid, "无效编辑路径返回错误", "瞬时" },
         { BatchPrinterTestPrinters, "打印机枚举", "瞬时" },
@@ -2401,9 +2660,11 @@ const std::vector<TestCaseInfo>& BatchPrinterTestRunner::cases()
         { BatchPrinterTestOfficeZipComment, "Office ZIP 备注与目录定位", "瞬时" },
         { BatchPrinterTestWordHeadersFooters, "DOCX 多节页眉页脚与页码", "瞬时" },
         { BatchPrinterTestOfflineBatch, "未登录提交批次", "瞬时" },
+        { BatchPrinterTestCancelBetweenFiles, "两文件之间取消批次", "瞬时" },
         { BatchPrinterTestShutdownRace, "并发提交和退出", "压力" },
         { BatchPrinterTestLifetime, "重复生命周期资源趋势", "压力" },
-        { BatchPrinterTestAccountPanel, "离线账号界面", "瞬时" }
+        { BatchPrinterTestAccountPanel, "标题栏账号入口与弹框", "瞬时" },
+        { BatchPrinterTestLocalRuntime, "本地配置与界面诊断回调", "瞬时" }
     };
     static const std::vector<TestCaseInfo> listed(entries, entries + sizeof(entries) / sizeof(entries[0]));
     return listed;
@@ -2476,7 +2737,11 @@ TestSummary BatchPrinterTestRunner::run(const std::string& mode, const std::stri
     const QString coreName = QStringLiteral("BatchPrinterCore.dll");
 #elif defined(__APPLE__)
     const QString productName = QStringLiteral("BatchPrinter.app/Contents/MacOS/BatchPrinter");
+#ifdef BATCHPRINTER_TEST_CORE_NAME
+    const QString coreName = QString::fromUtf8(BATCHPRINTER_TEST_CORE_NAME);
+#else
     const QString coreName = QStringLiteral("libBatchPrinterCore.dylib");
+#endif
 #else
     const QString productName = QStringLiteral("BatchPrinter");
     const QString coreName = QStringLiteral("libBatchPrinterCore.so");
@@ -2522,11 +2787,7 @@ TestSummary BatchPrinterTestRunner::run(const std::string& mode, const std::stri
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     output.setEncoding(QStringConverter::Utf8);
 #else
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    output.setEncoding(QStringConverter::Utf8);
-#else
     output.setCodec("UTF-8");
-#endif
 #endif
     output << "mode\t" << QString::fromUtf8(mode.c_str()) << "\n";
     output << "release\t" << release << "\n";
@@ -2578,11 +2839,11 @@ TestSummary BatchPrinterTestRunner::run(const std::string& mode, const std::stri
         {
             ++summary.failed;
         }
-        const QString name = info == nullptr ? QString() : QString::fromLocal8Bit(info->name);
-        const QString kind = info == nullptr ? QString() : QString::fromLocal8Bit(info->kind);
+        const QString name = info == nullptr ? QString() : QString::fromUtf8(info->name);
+        const QString kind = info == nullptr ? QString() : QString::fromUtf8(info->kind);
         output << id << '\t' << kind << '\t' << name << '\t' <<
             (result.passed ? "PASS" : "FAIL") << '\t' << elapsed << "ms\t" <<
-            QString::fromLocal8Bit(result.detail.c_str()).replace('\n', ' ') << "\n";
+            QString::fromUtf8(result.detail.c_str()).replace('\n', ' ') << "\n";
         output.flush();
         if (m_progress)
         {

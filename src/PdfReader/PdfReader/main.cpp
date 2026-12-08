@@ -14,6 +14,7 @@
 
 int main(int argc, char* argv[])
 {
+    LogManager::instance().set(false, false);
     const bool dumpEnabled = CDump::declareDumpFile();
     bool logInitialized = false;
     int result = -1;
@@ -23,13 +24,18 @@ int main(int argc, char* argv[])
         QApplication app(argc, argv);
 
         Config::instance();
+        QStringList arguments = app.arguments();
+        if (PdfReaderAccountPlatformHelper::takeDebugArgument(arguments))
+        {
+            LogManager::instance().set(true, true);
+            LogManager::instance().init(g_config.m_log);
+            logInitialized = true;
+            DialogManager::setLogCallback(PdfReaderLogHelper::forward);
+            LOGINFO("PdfReader startup, build=%s %s", __DATE__, __TIME__);
+            LOGINFO("CDump registration result=%d", dumpEnabled ? 1 : 0);
+        }
         bool startAccount = true;
-        const QString startupPath = PdfReaderAccountPlatformHelper::startup(app.arguments(), startAccount);
-        LogManager::instance().init(g_config.m_log);
-        DialogManager::setLogCallback(PdfReaderLogHelper::forward);
-        logInitialized = true;
-        LOGINFO("PdfReader startup, build=%s %s", __DATE__, __TIME__);
-        LOGINFO("CDump registration result=%d", dumpEnabled ? 1 : 0);
+        const QString startupPath = PdfReaderAccountPlatformHelper::startup(arguments, startAccount);
         if (PdfReaderTaskManager::instance().init())
         {
             PdfReaderDialogRuntime dialogs;
@@ -60,6 +66,7 @@ int main(int argc, char* argv[])
     {
         LOGINFO("PdfReader log closing, exitCode=%d", result);
         LogManager::instance().uninit(0);
+        LogManager::instance().set(false, false);
     }
     return result;
 }

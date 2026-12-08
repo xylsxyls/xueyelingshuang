@@ -519,7 +519,7 @@ public:
     int64_t m_millisecond100ns;
     // 音频排队上限，单位100纳秒
     int64_t m_audioMaxQueue100ns;
-    // 命令行是否包含debug诊断标记，基础日志始终开启
+    // 命令行是否含有启用应用和Core日志的独立debug参数
     bool m_debugEnabled;
     // 启动时加载的首个视频路径，空字符串表示显示空窗口
     QString m_startupMediaPath;

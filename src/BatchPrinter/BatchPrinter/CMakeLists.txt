@@ -24,7 +24,7 @@ add_executable(BatchPrinter MACOSX_BUNDLE ${sources})
 target_include_directories(BatchPrinter PRIVATE "${SDK_ROOT}/include")
 target_link_directories(BatchPrinter PRIVATE "${SDK_ROOT}/lib")
 target_link_libraries(BatchPrinter PRIVATE Qt${QT_VERSION_MAJOR}::Widgets BatchPrinterCore${suffix}
-    QtControls${suffix} CDump${suffix} LogManager${suffix} CStringManager${suffix} CSystem${suffix})
+    QtControls${suffix} DialogManager${suffix} CDump${suffix} LogManager${suffix} CStringManager${suffix} CSystem${suffix})
 foreach(dep IN LISTS LIBRARIESRELY)
     if(IS_ABSOLUTE "${dep}")
         target_link_libraries(BatchPrinter PRIVATE "${dep}")
@@ -33,7 +33,8 @@ foreach(dep IN LISTS LIBRARIESRELY)
     endif()
 endforeach()
 set_target_properties(BatchPrinter PROPERTIES BUILD_RPATH "${SDK_ROOT}/lib")
-set_target_properties(BatchPrinter PROPERTIES MACOSX_BUNDLE_SHORT_VERSION_STRING "1.1" MACOSX_BUNDLE_BUNDLE_VERSION "1.1")
+set_target_properties(BatchPrinter PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "com.batchprinter.desktop"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}" MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
 
 set(package_dir "$<TARGET_FILE_DIR:BatchPrinter>")
 if(APPLE)
@@ -62,3 +63,15 @@ add_custom_command(TARGET BatchPrinter POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${package_inputs} "${package_dir}"
     COMMENT "Copying BatchPrinter packaging inputs to the output directory"
     VERBATIM)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    option(BATCHPRINTER_BUILD_TESTS "Build the desktop regression tests alongside the app" ON)
+    if(BATCHPRINTER_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory("${repository}/src/BatchPrinterTest/BatchPrinterTest" tests)
+        set_target_properties(BatchPrinterTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_dependencies(BatchPrinterTest BatchPrinter)
+        add_test(NAME BatchPrinterMacInstant COMMAND BatchPrinterTest --mode instant
+            --release-dir "${package_dir}" --report-root "${CMAKE_CURRENT_BINARY_DIR}/test-reports")
+    endif()
+endif()

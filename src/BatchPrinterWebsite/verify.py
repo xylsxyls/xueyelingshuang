@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Verify generated navigation, SEO metadata and actual installer integrity."""
+import argparse
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -53,13 +54,17 @@ class Document(HTMLParser):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--site-url', help='Public HTTPS origin passed to build.py')
+    args = parser.parse_args()
     config = json.loads((ROOT / 'site.json').read_text(encoding='utf-8'))
-    origin = config.get('site_url', '').rstrip('/')
+    origin = (args.site_url or config.get('site_url', '')).rstrip('/')
     docs = {}
     for path in OUT.rglob('*.html'):
         parser = Document()
         parser.feed(path.read_text(encoding='utf-8'))
         docs[path.resolve()] = parser
+    assert len(docs) == 9 and (OUT / '404.html').resolve() in docs, 'Expected eight pages and a 404 page'
     count = 0
     for path, doc in docs.items():
         if path.name == '404.html':
@@ -97,6 +102,8 @@ def main():
             assert path.stat().st_size == item['size_bytes'], 'Installer size mismatch'
             assert hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256'], 'Installer checksum mismatch'
             installers += 1
+    expected = {item['file'] for items in manifest['platforms'].values() for item in items if not item.get('url')}
+    assert {item.name for item in (OUT / 'releases').glob('*') if item.is_file()} == expected, 'Unexpected release file'
     if origin:
         tree = ET.parse(str(OUT / 'sitemap.xml'))
         urls = tree.findall('{http://www.sitemaps.org/schemas/sitemap/0.9}url')

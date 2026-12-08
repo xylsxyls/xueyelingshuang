@@ -328,17 +328,27 @@ void BatchPrinterRuntime::execute(const std::shared_ptr<BatchPrinterWork>& work)
     }
     else if (type == BpcScanDirectory)
     {
+        LOGINFO("BatchPrinter scan request=%llu directory=%s recursive=%d", work->m_id,
+            work->m_directory.c_str(), work->m_command.flag != 0);
         work->m_result = BatchPrinterFileSystem::scanDirectory(work->m_directory,
             work->m_command.flag != 0, m_config, work->m_exit, &work->m_scan);
     }
     else if (type == BpcRefreshPrinters)
     {
         work->m_result = BatchPrinterBackend::printers(&work->m_devices, &work->m_detail);
+        for (const BatchPrinterDevice& device : work->m_devices)
+            LOGINFO("BatchPrinter printer=%s default=%d", device.m_id.c_str(), device.m_default);
     }
     else if (type == BpcPreview)
     {
+        const BatchPrinterPageSpec paper = BatchPrinterBackend::paperForPrinter(work->m_printer,
+            work->m_file.m_options.m_orientation, nullptr);
+        LOGINFO("BatchPrinter preview request=%llu file=%s printer=%s page=%u dpi=%u paper_um=%lldx%lld",
+            work->m_id, work->m_file.m_info.m_path.c_str(), work->m_printer.c_str(), work->m_command.pageIndex + 1,
+            work->m_command.dpi, paper.m_widthUm, paper.m_heightUm);
+        notify(work, BpcProgress, false, 1, 2);
         work->m_result = BatchPrinterBackend::render(work->m_file, work->m_command.pageIndex,
-            work->m_command.dpi, work->m_command.color != 0, m_config, work->m_exit, &work->m_page, &work->m_detail);
+            work->m_command.dpi, work->m_command.color != 0, paper, m_config, work->m_exit, &work->m_page, &work->m_detail);
         if (work->m_exit.load())
         {
             work->m_page.m_pixels.clear();
@@ -351,32 +361,47 @@ void BatchPrinterRuntime::execute(const std::shared_ptr<BatchPrinterWork>& work)
     }
     else if (type == BpcPrint)
     {
-        work->m_printResults.reserve(work->m_batch.m_files.size());
+        const uint32_t total = static_cast<uint32_t>(work->m_batch.m_files.size());
+        notify(work, BpcProgress, true, 0, total);
         for (size_t index = 0; index < work->m_batch.m_files.size(); ++index)
         {
             if (work->m_exit.load())
             {
                 work->m_result = BatchPrinterCanceled;
+                work->m_detail = GetBatchPrinterResultText(BatchPrinterCanceled);
                 break;
             }
-            BatchPrinterPrintOutcome outcome;
-            outcome.m_fileId = work->m_batch.m_files[index].m_fileId;
-            outcome.m_result = BatchPrinterBackend::print(work->m_batch.m_files[index], work->m_batch.m_settings,
-                m_config, work->m_exit, &outcome.m_detail);
-            work->m_printResults.push_back(outcome);
-            if (outcome.m_result != BatchPrinterSuccess)
+            BatchPrinterFileEntry& file = work->m_batch.m_files[index];
+            file.m_status = BatchPrinterFileProcessing;
+            file.m_result = BatchPrinterSuccess;
+            work->m_detail = file.m_info.m_name;
+            notify(work, BpcProgress, false, static_cast<uint32_t>(index), total, &file);
+            LOGINFO("BatchPrinter print request=%llu file=%s printer=%s copies=%u orientation=%d duplex=%d color=%d",
+                work->m_id, file.m_info.m_path.c_str(), work->m_printer.c_str(), file.m_options.m_copies,
+                file.m_options.m_orientation, work->m_batch.m_settings.m_duplex, work->m_batch.m_settings.m_color);
+            std::string detail;
+            const BatchPrinterResult result = BatchPrinterBackend::print(file, work->m_batch.m_settings,
+                m_config, work->m_exit, &detail);
+            file.m_result = result;
+            file.m_status = result == BatchPrinterSuccess ? BatchPrinterFileSubmitted :
+                result == BatchPrinterCanceled ? BatchPrinterFileCanceled :
+                result == BatchPrinterSubmissionUnknown ? BatchPrinterFileSubmissionUnknown : BatchPrinterFileFailed;
+            m_catalog.updateBatchFile(work->m_batch.m_batchId, file.m_fileId, file.m_status,
+                file.m_result, detail);
+            if (result != BatchPrinterSuccess)
             {
-                if (outcome.m_result == BatchPrinterCanceled ||
-                    outcome.m_result == BatchPrinterSubmissionUnknown ||
+                if (result == BatchPrinterCanceled ||
+                    result == BatchPrinterSubmissionUnknown ||
                     work->m_result == BatchPrinterSuccess)
                 {
-                    work->m_result = outcome.m_result;
+                    work->m_result = result;
                 }
             }
-            work->m_detail = work->m_batch.m_files[index].m_info.m_name + ": " +
-                GetBatchPrinterResultText(outcome.m_result);
-            notify(work, BpcProgress, false, static_cast<uint32_t>(index + 1),
-                static_cast<uint32_t>(work->m_batch.m_files.size()));
+            work->m_detail = file.m_info.m_name + ": " + GetBatchPrinterResultText(result);
+            if (!detail.empty()) work->m_detail += " (" + detail + ")";
+            LOGINFO("BatchPrinter job request=%llu fileId=%llu result=%d detail=%s",
+                work->m_id, file.m_fileId, result, detail.c_str());
+            notify(work, BpcProgress, false, static_cast<uint32_t>(index + 1), total, &file);
             if (index + 1 < work->m_batch.m_files.size())
             {
                 // 有界小段等待，不创建新线程，取消最多等待一个50ms间隔
@@ -442,33 +467,15 @@ void BatchPrinterRuntime::complete(const std::shared_ptr<BatchPrinterWork>& work
     }
     if (type == BpcPrint && work->m_batch.m_batchId != 0)
     {
-        for (size_t index = 0; index < work->m_printResults.size(); ++index)
-        {
-            const BatchPrinterPrintOutcome& outcome = work->m_printResults[index];
-            BatchPrinterFileStatus status = BatchPrinterFileFailed;
-            if (outcome.m_result == BatchPrinterSuccess)
-            {
-                status = BatchPrinterFileSubmitted;
-            }
-            else if (outcome.m_result == BatchPrinterCanceled)
-            {
-                status = BatchPrinterFileCanceled;
-            }
-            else if (outcome.m_result == BatchPrinterSubmissionUnknown)
-            {
-                status = BatchPrinterFileSubmissionUnknown;
-            }
-            m_catalog.updateBatchFile(work->m_batch.m_batchId, outcome.m_fileId, status,
-                outcome.m_result, outcome.m_detail);
-        }
         m_catalog.finishBatch(work->m_batch.m_batchId);
     }
-    LOGINFO("BatchPrinter completed request=%llu command=%d result=%d", work->m_id, type, work->m_result);
+    LOGINFO("BatchPrinter completed request=%llu command=%d result=%d detail=%s",
+        work->m_id, type, work->m_result, work->m_detail.c_str());
     notify(work, BpcCompleted, true, 0, 0);
 }
 
 void BatchPrinterRuntime::notify(const std::shared_ptr<BatchPrinterWork>& work, int32_t type,
-    bool includeSnapshot, uint32_t completed, uint32_t total)
+    bool includeSnapshot, uint32_t completed, uint32_t total, const BatchPrinterFileEntry* changed)
 {
     BpcEvent event;
     memset(&event, 0, sizeof(event));
@@ -481,6 +488,13 @@ void BatchPrinterRuntime::notify(const std::shared_ptr<BatchPrinterWork>& work, 
     if (includeSnapshot)
     {
         m_catalog.snapshot(&snapshot, &event.revision);
+    }
+    else if (changed != nullptr)
+    {
+        snapshot.push_back(*changed);
+    }
+    if (!snapshot.empty())
+    {
         files.resize(snapshot.size());
         for (size_t index = 0; index < snapshot.size(); ++index)
         {

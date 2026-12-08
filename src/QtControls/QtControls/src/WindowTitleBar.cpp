@@ -106,17 +106,29 @@ PushButton* WindowTitleBar::makeButton(int kind)
     PushButton* button = new PushButton(this);
     button->setObjectName(kind == 0 ? QStringLiteral("windowMinimize") :
         kind == 1 ? QStringLiteral("windowMaximize") : QStringLiteral("windowClose"));
-    button->setFocusPolicy(Qt::NoFocus);
-    button->setClickBreathTime(0);
-    button->setFixedSize(m_config.m_buttonSize, m_config.m_buttonSize);
-    button->setIcon(icon(kind));
-    button->setIconSize(QSize(m_config.m_controlIconSize, m_config.m_controlIconSize));
-    const QColor hover = kind == 2 ? m_config.m_closeHover : m_config.m_hover;
-    button->setBkgColor(Qt::transparent, hover, hover.darker(105), Qt::transparent);
-    button->setBorderColor(Qt::transparent, Qt::transparent, Qt::transparent, Qt::transparent);
-    button->setBorderWidth(0);
-    button->setBorderRadius(static_cast<quint32>(m_config.m_controlRadius));
+    configureButton(*button, kind);
     return button;
+}
+
+void WindowTitleBar::configureCloseButton(PushButton& button) const
+{
+    configureButton(button, 2);
+}
+
+void WindowTitleBar::configureButton(PushButton& button, int kind) const
+{
+    button.setText(QString());
+    button.setAutoDefault(false);
+    button.setFocusPolicy(Qt::NoFocus);
+    button.setClickBreathTime(0);
+    button.setFixedSize(m_config.m_buttonSize, m_config.m_buttonSize);
+    button.setIcon(icon(kind));
+    button.setIconSize(QSize(m_config.m_controlIconSize, m_config.m_controlIconSize));
+    const QColor hover = kind == 2 ? m_config.m_closeHover : m_config.m_hover;
+    button.setBkgColor(Qt::transparent, hover, hover.darker(105), Qt::transparent);
+    button.setBorderColor(Qt::transparent, Qt::transparent, Qt::transparent, Qt::transparent);
+    button.setBorderWidth(0);
+    button.setBorderRadius(static_cast<quint32>(m_config.m_controlRadius));
 }
 
 void WindowTitleBar::mousePressEvent(QMouseEvent* event)

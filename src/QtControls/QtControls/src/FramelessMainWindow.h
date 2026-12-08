@@ -20,13 +20,18 @@ public:
     */
     void setTitleBar(Widget* titleBar, int resizeBorder);
 protected:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    typedef qintptr NativeEventResult;
+#else
+    typedef long NativeEventResult;
+#endif
     /** Windows原生移动/缩放与工作区最大化。
     @param [in] eventType Qt平台事件类型
     @param [in] message 原生消息，按平台宏解释
     @param [out] result 原生返回值
     @return 是否已处理
     */
-    bool nativeEvent(const QByteArray& eventType, void* message, long* result) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, NativeEventResult* result) override;
     /** 显示时保留Windows系统缩放/窗口操作能力。
     @param [in] event 显示事件
     */

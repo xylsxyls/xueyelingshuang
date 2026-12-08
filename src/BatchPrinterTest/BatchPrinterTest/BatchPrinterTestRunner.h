@@ -72,7 +72,10 @@ enum BatchPrinterTestId
     BatchPrinterTestShutdownRace = 49,
     BatchPrinterTestLifetime = 50,
     BatchPrinterTestAccountPanel = 51,
-    BatchPrinterTestDeflate = 52
+    BatchPrinterTestDeflate = 52,
+    BatchPrinterTestPreviewPaper = 53,
+    BatchPrinterTestCancelBetweenFiles = 54,
+    BatchPrinterTestLocalRuntime = 55
 };
 
 /** 数字格式渲染与独立文本参照的输入数据 */

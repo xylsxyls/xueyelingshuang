@@ -21,6 +21,8 @@
 */
 int main(int argc, char* argv[])
 {
+    // 默认日志宏可以延迟创建文件，在初始化其他组件前关闭。
+    LogManager::instance().set(false, false);
 #ifdef Q_OS_WIN
     const bool dumpReady = CDump::declareDumpFile();
 #else
@@ -29,22 +31,27 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     app.setApplicationVersion(QStringLiteral("1.1"));
     Config::instance();
+    if (g_config.m_logEnabled)
+    {
+        LogManagerConfig config;
+        config.m_outputConsole = g_config.m_logConsoleEnabled;
+        config.m_maxFileBytes = g_config.m_logMaximumBytes;
+        config.m_maxFileCount = g_config.m_logMaximumCount;
+        LogManager::instance().set(true, false);
+        LogManager::instance().init(config);
+    }
     if (!g_config.m_coreConfig.isValid() || !SplitViewerTaskLifecycleManager::instance().init())
     {
         return 1;
     }
     app.setWindowIcon(QIcon(g_config.m_iconPath));
-    LogManagerConfig config;
-    config.m_outputConsole = g_config.m_logConsoleEnabled;
-    config.m_maxFileBytes = g_config.m_logMaximumBytes;
-    config.m_maxFileCount = g_config.m_logMaximumCount;
-    LogManager::instance().set(g_config.m_logEnabled, false);
-    LogManager::instance().init(config);
-    DialogManager::setLogCallback(SplitViewerDialogHelper::forwardLog);
+    if (g_config.m_logEnabled)
+    {
+        DialogManager::setLogCallback(SplitViewerDialogHelper::forwardLog);
+    }
     const QStringList arguments = app.arguments();
-    const bool debug = arguments.contains(g_config.m_debugArgument, Qt::CaseInsensitive);
-    app.setProperty("debug", debug);
-    LOGINFO("SplitViewer 1.1 started; debug=%d dump=%d", debug, dumpReady);
+    app.setProperty("debug", g_config.m_logEnabled);
+    LOGINFO("SplitViewer 1.1 started; debug=%d dump=%d", g_config.m_logEnabled, dumpReady);
     const bool association = SplitViewerRegisterSvFileAssociation(app.applicationFilePath());
     LOGINFO("File association registration=%d", association);
     int result = 0;

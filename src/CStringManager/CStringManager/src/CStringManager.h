@@ -4,6 +4,10 @@
 #include <stdint.h>
 #include <cstdarg>
 #include "CStringManagerMacro.h"
+#ifdef __ANDROID__
+#include <jni.h>
+#include <atomic>
+#endif
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -389,6 +393,21 @@ public:
     */
     static std::wstring Utf8ToUnicode(const std::string& strSrc);
 
+#if !defined(__EMSCRIPTEN__)
+    /** 按 GBK（CP936，含单字节欧元符号）转 UTF-8，独立于当前系统代码页。
+    @param [in] source 输入字节，允许内嵌零
+    @param [out] output 成功时替换，可与 source 为同一字符串
+    @return 转换完整时为 true；非法字节、未定义或造字区字符返回 false 并保留输出
+    */
+    static bool GbkToUtf8(const std::string& source, std::string& output);
+#endif
+#ifdef __ANDROID__
+    /** Android 宿主在 JNI_OnLoad 或 NativeActivity 初始化时传入进程 JavaVM，供后台线程使用系统字符集。
+    @param [in] vm 宿主虚拟机，在所有转换结束前保持有效
+    */
+    static void SetAndroidJavaVM(JavaVM* vm);
+#endif
+
     /** 严格解析十进制32位整数，允许首尾空白，不接受尾随垃圾或溢出
     @param [in] text 待解析宽字符串
     @param [in] defaultValue 解析失败返回的值
@@ -467,6 +486,25 @@ public:
     static void formatV(std::wstring& output, const wchar_t* format, std::va_list arguments);
 
 private:
+#if !defined(__EMSCRIPTEN__)
+    /** 用系统的 CP936 转换器解码为宽字符，不查询用户当前的区域设置。
+    @param [in] bytes 已校验单双字节边界的非空输入
+    @param [out] wide 已按预期字符数分配的缓冲区
+    @return 完整填充缓冲区返回 true
+    */
+    static bool decodeSystemGbk(const std::string& bytes, std::wstring& wide);
+#endif
+
+#ifdef __ANDROID__
+    /** 用 Android 系统 Charset 解码；调用者管理局部引用帧和附着线程的生命周期。
+    @param [in] env 当前线程的 JNI 环境
+    @param [in] bytes 原始字节
+    @param [out] wide 已按预期字符数分配的 UTF-32 字符串
+    @return 输出完整时返回 true，替代字符由调用方统一校验
+    */
+    static bool decodeAndroidGbk(JNIEnv* env, const std::string& bytes, std::wstring& wide);
+#endif
+
     /** 用完整分隔符拆分文本，保存相邻分隔符和尾部产生的空字段
     @param [in] text 输入文本，允许含零值字符
     @param [in] separator 字符或同类型字符串分隔符
@@ -528,5 +566,10 @@ private:
     @return 拥有zh_CN.GBK转换facet的locale；环境不支持时抛出，由公开转换函数捕获
     */
     static std::locale createAnsiLocale();
+#endif
+
+#ifdef __ANDROID__
+private:
+    static std::atomic<JavaVM*> m_gbkJavaVM;
 #endif
 };

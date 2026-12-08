@@ -1,36 +1,17 @@
 ﻿#include "BatchPrinterMac.h"
 #if defined(__APPLE__) && !defined(BATCHPRINTER_IOS)
+#include "BatchPrinterPrintSpool.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <cups/cups.h>
-#include <algorithm>
-#include <limits.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
 
-/** 临时 PDF 在提交结束或任意失败路径均删除。 */
-class BatchPrinterMacTempFile
+namespace
 {
-public:
-    BatchPrinterMacTempFile() : m_valid(false)
-    {
-        snprintf(m_path, sizeof(m_path), "/tmp/BatchPrinter-XXXXXX");
-        const int descriptor = mkstemp(m_path);
-        if (descriptor >= 0)
-        {
-            close(descriptor);
-            m_valid = true;
-        }
-    }
-    ~BatchPrinterMacTempFile() { if (m_valid) unlink(m_path); }
-    bool valid() const { return m_valid; }
-    const char* path() const { return m_path; }
-private:
-    char m_path[64];
-    bool m_valid;
-};
+size_t appendPdf(void* context, const void* bytes, size_t size)
+{
+    return static_cast<BatchPrinterPrintSpool*>(context)->append(bytes, size) ? size : 0;
+}
+}
 
 BatchPrinterResult BatchPrinterMac::print(const BatchPrinterFileEntry& file,
     const BatchPrinterPrintSettings& settings, const BatchPrinterCoreConfig& config,
@@ -44,18 +25,17 @@ BatchPrinterResult BatchPrinterMac::print(const BatchPrinterFileEntry& file,
     if (printer == nullptr) { *detail = "Printer ID is not valid UTF-8"; return BatchPrinterInvalidArgument; }
     CFRelease(printer);
     if (exitFlag.load()) return BatchPrinterCanceled;
-    BatchPrinterMacTempFile temporary;
-    if (!temporary.valid()) { *detail = "Cannot create temporary PDF"; return BatchPrinterPrintFailed; }
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,
-        reinterpret_cast<const UInt8*>(temporary.path()), strlen(temporary.path()), false);
-    if (url == nullptr) { *detail = "Cannot create PDF URL"; return BatchPrinterPrintFailed; }
-    BatchPrinterPageSpec paper;
-    if (file.m_options.m_orientation == BatchPrinterLandscape)
-        std::swap(paper.m_widthUm, paper.m_heightUm);
+    BatchPrinterPrintSpool output(config.m_maxPageCacheBytes);
+    std::string media;
+    const BatchPrinterPageSpec paper = BatchPrinterBackend::paperForPrinter(settings.m_printerId,
+        file.m_options.m_orientation, &media);
+    const CGDataConsumerCallbacks callbacks = { &appendPdf, nullptr };
+    CGDataConsumerRef target = CGDataConsumerCreate(&output, &callbacks);
+    if (target == nullptr) { *detail = "Cannot create PDF output"; return BatchPrinterPrintFailed; }
     const CGRect pageRect = CGRectMake(0, 0, paper.m_widthUm * 72.0 / 25400.0,
         paper.m_heightUm * 72.0 / 25400.0);
-    CGContextRef pdf = CGPDFContextCreateWithURL(url, &pageRect, nullptr);
-    CFRelease(url);
+    CGContextRef pdf = CGPDFContextCreate(target, &pageRect, nullptr);
+    CGDataConsumerRelease(target);
     if (pdf == nullptr) { *detail = "Cannot create PDF print document"; return BatchPrinterPrintFailed; }
     BatchPrinterResult result = BatchPrinterSuccess;
     uint32_t count = 0;
@@ -65,7 +45,7 @@ BatchPrinterResult BatchPrinterMac::print(const BatchPrinterFileEntry& file,
         {
             if (exitFlag.load()) { result = BatchPrinterCanceled; break; }
             BatchPrinterRenderedPage page;
-            result = BatchPrinterBackend::render(file, index, 200, settings.m_color, config,
+            result = BatchPrinterBackend::render(file, index, 200, settings.m_color, paper, config,
                 exitFlag, &page, detail);
             if (result != BatchPrinterSuccess) break;
             if (index == 0) count = page.m_pageCount;
@@ -111,15 +91,14 @@ BatchPrinterResult BatchPrinterMac::print(const BatchPrinterFileEntry& file,
     const char* sides = settings.m_duplex == BatchPrinterSimplex ? "one-sided" :
         (settings.m_duplex == BatchPrinterDuplexLongEdge ? "two-sided-long-edge" : "two-sided-short-edge");
     optionCount = cupsAddOption("sides", sides, optionCount, &options);
-    optionCount = cupsAddOption("media", "iso_a4_210x297mm", optionCount, &options);
+    if (!media.empty()) optionCount = cupsAddOption("media", media.c_str(), optionCount, &options);
     optionCount = cupsAddOption("print-color-mode", settings.m_color ? "color" : "monochrome",
         optionCount, &options);
-    const int job = cupsPrintFile(settings.m_printerId.c_str(), temporary.path(),
-        file.m_info.m_name.c_str(), optionCount, options);
+    const int job = output.submit(settings.m_printerId.c_str(), file.m_info.m_name.c_str(), optionCount, options);
     cupsFreeOptions(optionCount, options);
     if (job <= 0)
     {
-        *detail = cupsLastErrorString();
+        *detail = output.error();
         return BatchPrinterPrintFailed;
     }
     *detail = "Submitted job=" + std::to_string(job);

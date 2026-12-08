@@ -182,7 +182,7 @@ public:
     int32_t m_logMaximumCount;
     // 是否向控制台输出日志
     bool m_logConsoleEnabled;
-    // 基础日志开关
+    // 启动参数包含独立的 debug 标记时启用本进程日志
     bool m_logEnabled;
     // 问号图标设计画布边长
     int32_t m_aboutGlyphCanvas;

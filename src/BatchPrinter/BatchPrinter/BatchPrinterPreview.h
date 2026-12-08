@@ -14,6 +14,8 @@ struct BatchPrinterPreviewParam
 {
     BatchPrinterPreviewParam();
     QImage image;
+    QString fileName;
+    QString settings;
     QString detail;
     bool loading;
     bool closeNow;
@@ -44,6 +46,7 @@ private:
     BatchPrinterPreviewParam m_param;
     QLabel* m_image;
     QLabel* m_detail;
+    QLabel* m_settings;
     QProgressBar* m_progress;
     QScrollArea* m_scroll;
     QSpinBox* m_page;

@@ -312,7 +312,9 @@ if errorlevel 1 exit /b 1</Command>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="BatchPrinterAccountBridge.cpp" />
+    <ClCompile Include="BatchPrinterDiagnostics.cpp" />
     <ClInclude Include="BatchPrinterAccountBridge.h" />
+    <ClInclude Include="BatchPrinterDiagnostics.h" />
     <ClCompile Include="BatchPrinterAccountPanel.cpp" />
     <ClInclude Include="BatchPrinterAccountPanel.h" />
   </ItemGroup>

@@ -114,6 +114,19 @@ static bool CStringConversionAudit()
     CONVERSION_CHECK(CStringManager::UnicodeToUtf8(L"").empty());
     CONVERSION_CHECK(CStringManager::Utf8ToUnicode(zeroBytes) == zeroWide);
     CONVERSION_CHECK(CStringManager::UnicodeToUtf8(zeroWide) == zeroBytes);
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+    // Android 的独立 adb 测试进程没有 JavaVM；应用宿主通过 JNI 提供系统 Charset。
+    std::string gbk("\xd6\xd0\0\x80\xce\xc4", 6);
+    CONVERSION_CHECK(CStringManager::GbkToUtf8(gbk, gbk));
+    CONVERSION_CHECK(gbk == std::string("\xe4\xb8\xad\0\xe2\x82\xac\xe6\x96\x87", 10));
+    const std::string saved = gbk;
+    CONVERSION_CHECK(!CStringManager::GbkToUtf8("A\x81", gbk) && gbk == saved);
+    CONVERSION_CHECK(!CStringManager::GbkToUtf8("\x81\x7f", gbk) && gbk == saved);
+    CONVERSION_CHECK(!CStringManager::GbkToUtf8("\xaa\xa1", gbk) && gbk == saved);
+    CONVERSION_CHECK(!CStringManager::GbkToUtf8("\xff", gbk) && gbk == saved);
+    CONVERSION_CHECK(CStringManager::GbkToUtf8("\x81\x80", gbk) && gbk == "\xe4\xba\x90");
+    CONVERSION_CHECK(CStringManager::GbkToUtf8("", gbk) && gbk.empty());
+#endif
 #if CSTRING_MANAGER_HAS_ANSI
     bool ansiAvailable = true;
 #ifndef _WIN32

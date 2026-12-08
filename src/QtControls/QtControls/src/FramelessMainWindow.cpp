@@ -40,7 +40,7 @@ int FramelessMainWindow::edges(const QPoint& point) const
         (point.x() >= width() - m_resizeBorder ? 4 : 0) | (point.y() >= height() - m_resizeBorder ? 8 : 0);
 }
 
-bool FramelessMainWindow::nativeEvent(const QByteArray& eventType, void* message, long* result)
+bool FramelessMainWindow::nativeEvent(const QByteArray& eventType, void* message, NativeEventResult* result)
 {
 #ifdef Q_OS_WIN
     MSG* native = static_cast<MSG*>(message);

@@ -96,7 +96,7 @@ m_profileMaximumBytes(64LL * 1024 * 1024),
 m_logMaximumBytes(20LL * 1024 * 1024),
 m_logMaximumCount(5),
 m_logConsoleEnabled(false),
-m_logEnabled(true),
+m_logEnabled(false),
 m_aboutGlyphCanvas(32),
 m_aboutGlyphStroke(2.6),
 m_applicationTitle(QStringLiteral("分屏看图")),
@@ -287,6 +287,8 @@ m_accountResultTexts()
 
 void Config::init()
 {
+    const QStringList userArguments = QCoreApplication::arguments().mid(1);
+    m_logEnabled = userArguments.contains(m_debugArgument, Qt::CaseInsensitive);
     m_nativeDragDistance = QApplication::startDragDistance();
     // 仅显式的本轮离线试运行/诊断关闭账户网络，不伪造账户验证成功
     if (qgetenv("SPLITVIEWER_ACCOUNT_ENABLED") == "0")

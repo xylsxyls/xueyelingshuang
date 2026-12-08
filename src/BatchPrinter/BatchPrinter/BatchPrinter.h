@@ -1,7 +1,8 @@
 ﻿#pragma once
 #include "BatchPrinterUiEvent.h"
 #include "BatchPrinterPreview.h"
-#include <QMainWindow>
+#include "QtControls/FramelessMainWindow.h"
+#include <QHash>
 #include <QPointer>
 class BatchPrinterAccountBridge;
 class QLineEdit;
@@ -16,7 +17,7 @@ class QLabel;
 class QPushButton;
 
 /** 批量打印桌面视图；文件和打印业务通过Core接口执行 */
-class BatchPrinter : public QMainWindow
+class BatchPrinter : public FramelessMainWindow
 {
     Q_OBJECT
 public:
@@ -26,6 +27,8 @@ public:
     explicit BatchPrinter(QWidget* parent = nullptr, BatchPrinterAccountBridge* account = nullptr);
     /** 在退出回调后释放Core */
     ~BatchPrinter();
+    /** 将操作结果或启动诊断显示在主窗口日志区。 */
+    void appendLog(const QString& message);
 Q_SIGNALS:
     /** 将已复制的Core事件排队到GUI
     @param [in] event 自有展示数据
@@ -83,13 +86,10 @@ private:
     void cancelPreview();
     /** 应用预览参数到托管窗口 */
     void updatePreview();
-    /** 追加用户可见日志
-    @param [in] message 日志内容
-    */
-    void appendLog(const QString& message);
     /** 提交目录追加扫描 */
     void scan();
     BatchPrinterAccountBridge* m_account;
+    quint64 m_accountDialogId;
     BpcHandle m_core;
     quint64 m_request;
     int m_command;
@@ -102,6 +102,7 @@ private:
     quint64 m_filesRevision;
     // 上一次 Core 快照，用于拒绝提交后恢复界面数值
     QVector<BatchPrinterUiFile> m_fileSnapshot;
+    QHash<quint64, int> m_fileRows;
     quint64 m_previewFile;
     BatchPrinterPreviewParam m_preview;
     QPointer<BatchPrinterPreviewDialog> m_previewDialog;

@@ -97,7 +97,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\BatchPrinter\BatchPrinter\BatchPrinterAccountBridge.cpp" />
+    <ClCompile Include="..\..\BatchPrinter\BatchPrinter\BatchPrinterDiagnostics.cpp" />
     <ClInclude Include="..\..\BatchPrinter\BatchPrinter\BatchPrinterAccountBridge.h" />
+    <ClInclude Include="..\..\BatchPrinter\BatchPrinter\BatchPrinterDiagnostics.h" />
     <ClCompile Include="..\..\BatchPrinter\BatchPrinter\BatchPrinterAccountPanel.cpp" />
     <ClInclude Include="..\..\BatchPrinter\BatchPrinter\BatchPrinterAccountPanel.h" />
   </ItemGroup>

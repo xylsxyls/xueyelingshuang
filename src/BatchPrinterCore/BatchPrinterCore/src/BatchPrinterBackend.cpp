@@ -43,13 +43,6 @@ m_pageCount(0)
 
 }
 
-BatchPrinterPrintOutcome::BatchPrinterPrintOutcome() :
-m_fileId(0),
-m_result(BatchPrinterSuccess)
-{
-
-}
-
 BatchPrinterResult BatchPrinterBackend::printers(std::vector<BatchPrinterDevice>* devices, std::string* detail)
 {
     if (devices == nullptr || detail == nullptr)
@@ -300,8 +293,61 @@ static BatchPrinterResult RenderOnPaper(const BatchPrinterFileEntry& file, uint3
     return BatchPrinterSuccess;
 }
 
+BatchPrinterPageSpec BatchPrinterBackend::paperForPrinter(const std::string& printer,
+    BatchPrinterOrientation orientation, std::string* media)
+{
+    BatchPrinterPageSpec paper;
+    if (media != nullptr) media->clear();
+    if (!printer.empty())
+    {
+#if defined(_WIN32)
+        const std::wstring name = CStringManager::Utf8ToUnicode(printer);
+        HDC dc = CreateICW(L"WINSPOOL", name.c_str(), nullptr, nullptr);
+        if (dc != nullptr)
+        {
+            const int dpiX = GetDeviceCaps(dc, LOGPIXELSX);
+            const int dpiY = GetDeviceCaps(dc, LOGPIXELSY);
+            if (dpiX > 0 && dpiY > 0)
+            {
+                paper.m_widthUm = static_cast<int64_t>(GetDeviceCaps(dc, PHYSICALWIDTH)) * 25400 / dpiX;
+                paper.m_heightUm = static_cast<int64_t>(GetDeviceCaps(dc, PHYSICALHEIGHT)) * 25400 / dpiY;
+            }
+            DeleteDC(dc);
+        }
+#elif !defined(__ANDROID__) && !defined(BATCHPRINTER_IOS)
+        cups_dest_t* dest = cupsGetNamedDest(CUPS_HTTP_DEFAULT, printer.c_str(), nullptr);
+        if (dest != nullptr)
+        {
+            cups_size_t size = {};
+            bool found = false;
+            cups_dinfo_t* info = cupsCopyDestInfo(CUPS_HTTP_DEFAULT, dest);
+            if (info != nullptr)
+            {
+                const char* selected = cupsGetOption("media", dest->num_options, dest->options);
+                if (selected == nullptr) selected = cupsGetOption("PageSize", dest->num_options, dest->options);
+                if ((selected != nullptr && cupsGetDestMediaByName(CUPS_HTTP_DEFAULT, dest, info,
+                    selected, CUPS_MEDIA_FLAGS_DEFAULT, &size)) ||
+                    cupsGetDestMediaDefault(CUPS_HTTP_DEFAULT, dest, info, CUPS_MEDIA_FLAGS_DEFAULT, &size))
+                {
+                    paper.m_widthUm = static_cast<int64_t>(size.width) * 10;
+                    paper.m_heightUm = static_cast<int64_t>(size.length) * 10;
+                    found = size.width > 0 && size.length > 0;
+                }
+                cupsFreeDestInfo(info);
+            }
+            cupsFreeDests(1, dest);
+            if (media != nullptr && found) *media = size.media;
+        }
+#endif
+    }
+    if (paper.m_widthUm <= 0 || paper.m_heightUm <= 0) paper = BatchPrinterPageSpec();
+    if ((orientation == BatchPrinterLandscape) != (paper.m_widthUm > paper.m_heightUm))
+        std::swap(paper.m_widthUm, paper.m_heightUm);
+    return paper;
+}
+
 BatchPrinterResult BatchPrinterBackend::render(const BatchPrinterFileEntry& file, uint32_t pageIndex,
-    uint32_t dpi, bool color, const BatchPrinterCoreConfig& config, const std::atomic<bool>& exitFlag,
+    uint32_t dpi, bool color, const BatchPrinterPageSpec& paper, const BatchPrinterCoreConfig& config, const std::atomic<bool>& exitFlag,
     BatchPrinterRenderedPage* page, std::string* detail)
 {
     if (page == nullptr || detail == nullptr)
@@ -313,11 +359,6 @@ BatchPrinterResult BatchPrinterBackend::render(const BatchPrinterFileEntry& file
     if (exists != BatchPrinterSuccess)
     {
         return exists;
-    }
-    BatchPrinterPageSpec paper;
-    if (file.m_options.m_orientation == BatchPrinterLandscape)
-    {
-        std::swap(paper.m_widthUm, paper.m_heightUm);
     }
     return RenderOnPaper(file, pageIndex, dpi, color, paper, config, exitFlag, page, detail);
 }

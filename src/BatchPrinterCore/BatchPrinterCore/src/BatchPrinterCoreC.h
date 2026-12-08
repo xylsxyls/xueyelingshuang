@@ -137,7 +137,7 @@ typedef struct BpcEvent
     int32_t result;
     // UTF-8说明
     const char* message;
-    // 文件列表
+    // Completed 提供当前清单。打印 Progress 首次提供等待清单，逐项回调仅提供有变化的行。
     const BpcFile* files;
     // 文件数
     uint32_t fileCount;

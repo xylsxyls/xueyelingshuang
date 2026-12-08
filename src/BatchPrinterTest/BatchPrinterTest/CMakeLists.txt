@@ -20,15 +20,28 @@ if(QT_VERSION_MAJOR EQUAL 6)
 endif()
 file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 set(app "${CMAKE_CURRENT_SOURCE_DIR}/../../BatchPrinter/BatchPrinter")
-foreach(unit BatchPrinter BatchPrinterAccountBridge BatchPrinterAccountPanel BatchPrinterButton BatchPrinterPreview BatchPrinterUiEvent Config)
+foreach(unit BatchPrinter BatchPrinterAccountBridge BatchPrinterAccountPanel BatchPrinterButton BatchPrinterDiagnostics BatchPrinterPreview BatchPrinterUiEvent Config)
     list(APPEND sources "${app}/${unit}.cpp")
 endforeach()
 add_compile_definitions(BATCHPRINTERCORE_USE_C_API)
 add_executable(BatchPrinterTest ${sources})
+set(test_core BatchPrinterCore${suffix})
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_library(BATCHPRINTER_TEST_CORE NAMES ${test_core} PATHS "${SDK_ROOT}/lib" NO_DEFAULT_PATH)
+    if(NOT BATCHPRINTER_TEST_CORE)
+        message(FATAL_ERROR "Missing BatchPrinterCore in the target SDK")
+    endif()
+    set(test_core "${BATCHPRINTER_TEST_CORE}")
+    get_filename_component(test_core_name "${test_core}" NAME)
+    target_compile_definitions(BatchPrinterTest PRIVATE BATCHPRINTER_TEST_CORE_NAME="${test_core_name}")
+    add_custom_command(TARGET BatchPrinterTest POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${test_core}" "$<TARGET_FILE_DIR:BatchPrinterTest>"
+        VERBATIM)
+endif()
 target_include_directories(BatchPrinterTest PRIVATE "${SDK_ROOT}/include")
 target_link_directories(BatchPrinterTest PRIVATE "${SDK_ROOT}/lib")
-target_link_libraries(BatchPrinterTest PRIVATE Qt${QT_VERSION_MAJOR}::Widgets BatchPrinterCore${suffix}
-    QtControls${suffix} CDump${suffix} LogManager${suffix} CStringManager${suffix} CSystem${suffix})
+target_link_libraries(BatchPrinterTest PRIVATE Qt${QT_VERSION_MAJOR}::Widgets ${test_core}
+    QtControls${suffix} DialogManager${suffix} CDump${suffix} LogManager${suffix} CStringManager${suffix} CSystem${suffix})
 foreach(dep IN LISTS LIBRARIESRELY)
     if(IS_ABSOLUTE "${dep}")
         target_link_libraries(BatchPrinterTest PRIVATE "${dep}")
@@ -37,3 +50,15 @@ foreach(dep IN LISTS LIBRARIESRELY)
     endif()
 endforeach()
 set_target_properties(BatchPrinterTest PROPERTIES BUILD_RPATH "${SDK_ROOT}/lib")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET BatchPrinter)
+    get_target_property(client_build BatchPrinter BINARY_DIR)
+    if(CMAKE_OSX_ARCHITECTURES)
+        add_custom_command(TARGET BatchPrinterTest POST_BUILD
+            COMMAND lipo -verify_arch ${CMAKE_OSX_ARCHITECTURES} "$<TARGET_FILE:BatchPrinterTest>"
+            COMMAND lipo -verify_arch ${CMAKE_OSX_ARCHITECTURES} "${test_core}"
+            VERBATIM)
+    endif()
+    add_custom_command(TARGET BatchPrinterTest POST_BUILD
+        COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure -R "^BatchPrinterMacInstant$"
+        WORKING_DIRECTORY "${client_build}" VERBATIM)
+endif()

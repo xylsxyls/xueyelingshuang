@@ -189,12 +189,22 @@ pack_macos()
         'x86_64 arm64'|'arm64 x86_64') arch=universal2 ;;
         *) fail "Unsupported Mach-O architectures: $slices" ;;
     esac
+    if [ -n "${MAC_NOTARY_PROFILE:-}" ]; then
+        [ -n "${MAC_CODESIGN_IDENTITY:-}" ] || fail 'MAC_NOTARY_PROFILE requires MAC_CODESIGN_IDENTITY'
+        require_tool xcrun
+    fi
     image="$stage/image"
     app="$image/BatchPrinter.app"
     mkdir -p "$image"
     ditto "$bundle" "$app"
     copy_notices "$app/Contents/Resources/licenses"
-    "$deploy" "$app" "-libpath=$base" -no-strip -always-overwrite
+    set -- "$app" "-libpath=$base" -no-strip -always-overwrite
+    if [ -n "${MAC_CODESIGN_IDENTITY:-}" ]; then
+        require_tool codesign
+        set -- "$@" "-sign-for-notarization=$MAC_CODESIGN_IDENTITY"
+    fi
+    "$deploy" "$@"
+    if [ -n "${MAC_CODESIGN_IDENTITY:-}" ]; then codesign --verify --deep --strict "$app"; fi
     require_file "$app/Contents/PlugIns/platforms/libqcocoa.dylib"
     # Verify each bundled Mach-O, including Qt frameworks, plugins and private SDK dylibs.
     find "$app/Contents" -type f > "$stage/files"
@@ -218,6 +228,12 @@ pack_macos()
     done < "$stage/files"
     filename="BatchPrinter-$version-macOS-$arch.dmg"
     hdiutil create -quiet -fs HFS+ -format UDZO -volname BatchPrinter -srcfolder "$image" "$stage/$filename"
+    if [ -n "${MAC_NOTARY_PROFILE:-}" ]; then
+        xcrun notarytool submit "$stage/$filename" --keychain-profile "$MAC_NOTARY_PROFILE" --wait --output-format plist > "$stage/notary.plist"
+        [ "$(/usr/libexec/PlistBuddy -c 'Print :status' "$stage/notary.plist")" = Accepted ] || fail 'Apple did not accept the disk image'
+        xcrun stapler staple "$stage/$filename"
+        xcrun stapler validate "$stage/$filename"
+    fi
     hdiutil verify "$stage/$filename"
 }
 
@@ -225,6 +241,7 @@ case "$#:${1:-}" in
     1:--help) printf '%s\n' 'Run sh setup.sh beside the built BatchPrinter client.' \
         'Windows x64: Inno Setup (INNO_COMPILER). Linux x86/ARM: linuxdeployqt, patchelf, dpkg-dev and dpkg-deb.' \
         'macOS Intel/Apple Silicon: macdeployqt + hdiutil. Outputs are written beside setup.sh.' \
+        'MAC_CODESIGN_IDENTITY enables signing. MAC_NOTARY_PROFILE enables notarization and stapling.' \
         'BATCHPRINTER_TOOLS_DIR selects repository licenses. BATCHPRINTER_QT_LICENSE_DIR selects matching Qt notices.' \
         'LINUXDEPLOYQT, MACDEPLOYQT and QMAKE select the tools from the target Qt installation.'; exit 0 ;;
     0:) ;;

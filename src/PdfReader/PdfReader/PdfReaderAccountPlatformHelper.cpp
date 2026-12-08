@@ -7,6 +7,21 @@
 #include <stdexcept>
 #include <climits>
 
+bool PdfReaderAccountPlatformHelper::takeDebugArgument(QStringList& arguments)
+{
+    const int separator = arguments.indexOf(QStringLiteral("--"), 1);
+    bool enabled = false;
+    for (int index = (separator < 0 ? arguments.size() : separator) - 1; index > 0; --index)
+    {
+        if (arguments.at(index).compare(QStringLiteral("debug"), Qt::CaseInsensitive) == 0)
+        {
+            arguments.removeAt(index);
+            enabled = true;
+        }
+    }
+    return enabled;
+}
+
 QString PdfReaderAccountPlatformHelper::startup(const QStringList& arguments, bool& startAccount)
 {
     bool online = true;

@@ -43,8 +43,6 @@ public:
     BatchPrinterRenderedPage m_page;
     // 打印机枚举结果
     std::vector<BatchPrinterDevice> m_devices;
-    // 逐文件实际提交结果
-    std::vector<BatchPrinterPrintOutcome> m_printResults;
 };
 
 #endif

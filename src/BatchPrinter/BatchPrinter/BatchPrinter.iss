@@ -55,6 +55,7 @@
 AppId={{66D487BB-DA84-47AB-8971-6CBEC8AC4E93}
 AppName=批量打印
 AppVersion=1.1
+AppPublisher=BatchPrinter
 DefaultDirName={autopf}\BatchPrinter
 DefaultGroupName=批量打印
 DisableProgramGroupPage=yes
@@ -68,11 +69,10 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 LZMADictionarySize=65536
 LZMANumFastBytes=273
-LZMAUseSeparateProcess=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\BatchPrinter1.1.exe
 CloseApplications=yes
-CloseApplicationsFilter=BatchPrinter1.1.exe,*.dll
+CloseApplicationsFilter=BatchPrinter1.0.exe,BatchPrinter1.1.exe,*.dll
 RestartApplications=no
 
 [Languages]
@@ -85,11 +85,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
 
+[InstallDelete]
+; Version 1.0 used a versioned executable and a Start Menu group shortcut.
+Type: files; Name: "{app}\BatchPrinter1.0.exe"
+Type: files; Name: "{group}\批量打印.lnk"
+Type: dirifempty; Name: "{group}"
+
 [Files]
 Source: "{#ProductDir}\Account.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\BatchPrinter1.1.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\BatchPrinterCore.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CDump.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ProductDir}\DialogManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CEncodeDecode.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CStringManager.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\CSystem.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -122,6 +129,7 @@ Source: "{#ToolsDir}\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignor
 Source: "{#QtDir}\bin\Qt5Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#QtDir}\bin\Qt5Gui.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#QtDir}\bin\Qt5Widgets.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#QtDir}\bin\d3dcompiler_47.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#QtDir}\bin\libEGL.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#QtDir}\bin\libGLESv2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#QtDir}\bin\opengl32sw.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -144,3 +152,20 @@ Name: "{autodesktop}\批量打印"; Filename: "{app}\BatchPrinter1.1.exe"; Worki
 
 [Run]
 Filename: "{app}\BatchPrinter1.1.exe"; WorkingDir: "{app}"; Description: "启动批量打印"; Flags: nowait postinstall skipifsilent unchecked
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  QtConfig: String;
+  Contents: AnsiString;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    QtConfig := ExpandConstant('{app}\qt.conf');
+    if LoadStringFromFile(QtConfig, Contents) and (Length(Contents) = 0) then
+    begin
+      DeleteFile(QtConfig);
+      RemoveDir(ExpandConstant('{app}'));
+    end;
+  end;
+end;

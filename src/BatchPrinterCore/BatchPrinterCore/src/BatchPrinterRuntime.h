@@ -103,10 +103,11 @@ private:
     @param [in] includeSnapshot true仅允许逻辑线程或工作全部结束后调用
     @param [in] completed 完成数量
     @param [in] total 总数量
+    @param [in] changed 打印进度中变动的一行，空表示无增量
     @return 无
     */
     void notify(const std::shared_ptr<BatchPrinterWork>& work, int32_t type,
-        bool includeSnapshot, uint32_t completed, uint32_t total);
+        bool includeSnapshot, uint32_t completed, uint32_t total, const BatchPrinterFileEntry* changed = nullptr);
 
 private:
     // 初始化成功

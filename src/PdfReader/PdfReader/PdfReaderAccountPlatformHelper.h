@@ -6,6 +6,11 @@
 class PdfReaderAccountPlatformHelper
 {
 public:
+    /** 取出命令行中独立的 debug 开关，保留程序名及 -- 之后的文件名
+    @param [in,out] arguments QApplication 返回的完整参数列表
+    @return 是否显式请求输出文件日志
+    */
+    static bool takeDebugArgument(QStringList& arguments);
     /** 解析启动参数，在初始化账号之前应用独占网关或离线选项；返回待打开的PDF路径
     */
     static QString startup(const QStringList& arguments, bool& startAccount);

@@ -50,24 +50,6 @@ public:
     std::vector<unsigned char> m_pixels;
 };
 
-/** 单文件提交的真实结果，不表示物理打印结束 */
-class BatchPrinterPrintOutcome
-{
-public:
-    /** 初始化未提交结果
-    @return 无
-    */
-    BatchPrinterPrintOutcome();
-
-public:
-    // 文件稳定身份
-    uint64_t m_fileId;
-    // 提交结果
-    BatchPrinterResult m_result;
-    // 动态详情
-    std::string m_detail;
-};
-
 /** 无Qt平台适配层；只由Core的IO执行线程调用，输出内存归Core */
 class BatchPrinterBackend
 {
@@ -79,11 +61,21 @@ public:
     */
     static BatchPrinterResult printers(std::vector<BatchPrinterDevice>* devices, std::string* detail);
 
+    /** 读取所选设备默认纸型并应用文件方向。设备不可用时预览使用 A4。
+    @param [in] printer UTF-8 打印机名称，空表示离线预览
+    @param [in] orientation 文件方向
+    @param [out] media 可空，CUPS 提交所用的纸型名称
+    @return 已确定方向的物理纸面
+    */
+    static BatchPrinterPageSpec paperForPrinter(const std::string& printer,
+        BatchPrinterOrientation orientation, std::string* media);
+
     /** 读取源文件并生成指定预览页，不修改源文件
     @param [in] file 当前文件及选项
     @param [in] pageIndex 从0开始的页号
     @param [in] dpi 输出分辨率
     @param [in] color 是否保留颜色
+    @param [in] paper 当前设备与方向对应的纸面
     @param [in] config 不可变运行预算
     @param [in] exitFlag 取消标记，借用到返回
     @param [out] page 非空，成功时替换
@@ -91,7 +83,7 @@ public:
     @return 页面实际生成结果
     */
     static BatchPrinterResult render(const BatchPrinterFileEntry& file, uint32_t pageIndex,
-        uint32_t dpi, bool color, const BatchPrinterCoreConfig& config,
+        uint32_t dpi, bool color, const BatchPrinterPageSpec& paper, const BatchPrinterCoreConfig& config,
         const std::atomic<bool>& exitFlag, BatchPrinterRenderedPage* page, std::string* detail);
 
     /** 向系统提交一个文件，使用与预览相同的页面内容

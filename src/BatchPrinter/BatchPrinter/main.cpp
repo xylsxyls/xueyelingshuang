@@ -1,12 +1,14 @@
 ﻿#include "BatchPrinter.h"
 #include "BatchPrinterAccountBridge.h"
-#include <QSettings>
+#include "BatchPrinterAccountPanel.h"
+#include "BatchPrinterDiagnostics.h"
 #include <QUuid>
 #include <cstring>
 #include "Config.h"
 #include "CDump/CDumpAPI.h"
 #include "LogManager/LogManagerAPI.h"
 #include <QApplication>
+#include <QDir>
 #include <QFont>
 
 /** 桌面启动入口
@@ -16,6 +18,8 @@
 */
 int main(int argc, char* argv[])
 {
+    // Qt 和业务库启动期间也可能调用日志宏，先关闭自动建档。
+    LogManager::instance().set(false, false);
     Config::instance();
     QApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("BatchPrinter"));
@@ -26,34 +30,32 @@ int main(int argc, char* argv[])
     app.setFont(QFont(QStringLiteral("Microsoft YaHei"), 10));
 #endif
     app.setApplicationVersion(QStringLiteral("1.1"));
-    g_config.init();
-    CDump::declareDumpFile(g_config.logPath().toLocal8Bit().constData());
-    LogManager::instance();
-    LogManagerConfig log;
-    log.m_path = g_config.logPath().toUtf8().constData();
-    log.m_maxFileBytes = 10 * 1024 * 1024;
-    log.m_maxFileCount = 5;
-    LogManager::instance().init(log);
+    const QString directory = g_config.runtimeDirectory();
+    const bool debugLogging = Config::debugLoggingEnabled(app.arguments());
+    BatchPrinterDiagnostics diagnostics(directory, debugLogging);
+#ifdef Q_OS_WIN
+    // Windows 后端的空参数直接解析当前 EXE，支持系统 ANSI 代码页以外的安装路径。
+    CDump::declareDumpFile();
+#else
+    if (QDir::isAbsolutePath(directory))
+        CDump::declareDumpFile(directory.toUtf8().constData());
+#endif
     int result = 0;
     {
+        BatchPrinterAccountDialogs accountDialogs;
         BatchPrinterCoreAccountConfig config;
-        QSettings settings;
-        const QString key = QStringLiteral("account/device");
-        QUuid device(settings.value(key).toString());
-        if (device.isNull())
-        {
-            device = QUuid::createUuid();
-            settings.setValue(key, device.toString());
-            settings.sync();
-        }
+        const QUuid device = Config::loadDeviceId(directory);
         const QByteArray bytes = device.toRfc4122();
         std::memcpy(config.m_device, bytes.constData(), sizeof(config.m_device));
-        BatchPrinterAccountBridge account(config, settings.status() == QSettings::NoError);
+        BatchPrinterAccountBridge account(config, !device.isNull());
         BatchPrinter window(nullptr, &account);
+        if (debugLogging && !diagnostics.ready())
+            window.appendLog(QStringLiteral("无法在程序目录创建日志，请检查目录写权限：%1").arg(directory));
+        if (device.isNull())
+            window.appendLog(QStringLiteral("无法读取或保存程序目录中的设备标识，账号服务不可用，本地打印仍可使用。"));
         window.show();
         result = app.exec();
         account.stop();
     }
-    LogManager::instance().uninit(0);
     return result;
 }

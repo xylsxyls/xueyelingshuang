@@ -1,6 +1,8 @@
 ﻿#include "BatchPrinter.h"
 #include "BatchPrinterAccountPanel.h"
 #include "BatchPrinterButton.h"
+#include "QtControls/WindowTitleBar.h"
+#include "BatchPrinterAccountBridge.h"
 #include "LogManager/LogManagerAPI.h"
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -24,9 +26,18 @@
 #include <QScrollBar>
 #include <vector>
 
+static QString FileStatusText(int status)
+{
+    static const QStringList labels = QStringList() << QStringLiteral("就绪") << QStringLiteral("等待打印")
+        << QStringLiteral("正在打印") << QStringLiteral("已提交") << QStringLiteral("失败")
+        << QStringLiteral("已停止") << QStringLiteral("提交结果待核对");
+    return labels.value(status, QStringLiteral("未知状态"));
+}
+
 BatchPrinter::BatchPrinter(QWidget* parent, BatchPrinterAccountBridge* account) :
-QMainWindow(parent),
+FramelessMainWindow(parent),
 m_account(account),
+m_accountDialogId(0),
 m_core(nullptr),
 m_request(0),
 m_command(0),
@@ -56,6 +67,7 @@ m_previewFile(0)
 
 BatchPrinter::~BatchPrinter()
 {
+    BatchPrinterAccountDialogs::close(m_accountDialogId);
     BpcDestroy(m_core);
     m_core = nullptr;
 }
@@ -71,6 +83,35 @@ void BatchPrinter::buildUi()
     style.replace(QStringLiteral("Microsoft YaHei"), QStringLiteral("PingFang SC"));
 #endif
     setStyleSheet(style);
+    WindowTitleBarConfig titleStyle;
+    titleStyle.m_background = QColor("#ffffff");
+    titleStyle.m_foreground = QColor("#283347");
+    titleStyle.m_hover = QColor("#eaf2ff");
+    WindowTitleBar* titleBar = new WindowTitleBar(this, titleStyle);
+    if (m_account)
+    {
+        BatchPrinterButton* entry = new BatchPrinterButton(titleBar);
+        entry->setObjectName(QStringLiteral("accountEntry"));
+        auto updateEntry = [this, entry]()
+        {
+            const BatchPrinterCoreAccountSnapshot state = m_account->snapshot();
+            const QString name = state.m_authenticated ? QString::fromUtf8(state.m_login) : QStringLiteral("登录 / 注册");
+            entry->setText(entry->fontMetrics().elidedText(name, Qt::ElideRight, 145));
+            entry->setAccessibleName(state.m_authenticated ? QStringLiteral("账号：%1").arg(name) : name);
+            entry->setToolTip(entry->accessibleName());
+        };
+        updateEntry();
+        QTimer* timer = new QTimer(entry);
+        connect(timer, &QTimer::timeout, entry, updateEntry);
+        timer->start(500);
+        titleBar->addActionWidget(entry);
+        connect(entry, &QPushButton::clicked, this, [this, titleBar]()
+        {
+            if (m_closing) return;
+            m_accountDialogId = BatchPrinterAccountDialogs::open(*titleBar, *m_account);
+            if (!m_accountDialogId) appendLog(QStringLiteral("无法打开账号窗口"));
+        });
+    }
     QWidget* panel = new QWidget(this);
     panel->setObjectName(QStringLiteral("mainPanel"));
     setCentralWidget(panel);
@@ -148,17 +189,6 @@ void BatchPrinter::buildUi()
     fileTitle->addStretch();
 
     root->addLayout(fileTitle);
-    if (m_account)
-    {
-        QPushButton* toggle = new BatchPrinterButton(panel);
-        toggle->setText(QStringLiteral("账号"));
-        toggle->setCheckable(true);
-        fileTitle->addWidget(toggle);
-        BatchPrinterAccountPanel* accounts = new BatchPrinterAccountPanel(*m_account, panel);
-        root->addWidget(accounts);
-        accounts->hide();
-        connect(toggle, &QPushButton::toggled, accounts, &QWidget::setVisible);
-    }
     QLabel* dropHint = new QLabel(QStringLiteral("  将文件拖到此处，追加到打印列表  ·  支持来自不同文件夹的文件，同路径同名自动去重"));
     dropHint->setStyleSheet(QStringLiteral("background:#eaf2ff;color:#4878b4;border:1px dashed #a7c4ed;padding:12px;border-radius:5px;"));
     root->addWidget(dropHint);
@@ -325,10 +355,26 @@ void BatchPrinter::applyEvent(const BatchPrinterUiEventPtr& event)
     if (event->requestId != m_request) return;
     if (event->type == BpcProgress)
     {
+        if (event->command == BpcPreview)
+        {
+            if (!m_cancelPreview && !m_closing)
+            {
+                m_preview.detail = QStringLiteral("正在排版并生成第 %1 页…").arg(m_preview.pageIndex + 1);
+                updatePreview();
+            }
+            return;
+        }
+        for (const BatchPrinterUiFile& file : event->files)
+        {
+            const int row = m_fileRows.value(file.value.id, -1);
+            if (row < 0) continue;
+            m_files->item(row, 7)->setText(FileStatusText(file.value.status));
+            m_files->item(row, 7)->setToolTip(QString::fromUtf8(BpcResultText(file.value.result)));
+        }
         m_progress->setRange(0, static_cast<int>(event->total));
         m_progress->setValue(static_cast<int>(event->completed));
         m_status->setText(QStringLiteral("%1 / %2").arg(event->completed).arg(event->total));
-        appendLog(event->message);
+        if (event->revision == 0) appendLog(event->message);
         return;
     }
     if (event->revision != m_filesRevision || event->result != 0)
@@ -383,16 +429,17 @@ void BatchPrinter::displayFiles(const QVector<BatchPrinterUiFile>& files)
     m_files->setUpdatesEnabled(false);
     if (!sameRows)
     {
+        m_fileRows.clear();
         m_files->clearContents();
         m_files->setRowCount(files.size());
     }
-    const QStringList states = QStringList() << QStringLiteral("就绪") << QStringLiteral("等待打印") << QStringLiteral("正在打印") << QStringLiteral("已提交") << QStringLiteral("失败") << QStringLiteral("已停止") << QStringLiteral("提交结果待核对");
     for (int row = 0; row < files.size(); ++row)
     {
         const BatchPrinterUiFile& file = files[row];
         const uint64_t id = file.value.id;
         if (!sameRows)
         {
+            m_fileRows.insert(id, row);
             QTableWidgetItem* checked = new QTableWidgetItem;
             checked->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
             checked->setCheckState(file.value.checked ? Qt::Checked : Qt::Unchecked);
@@ -440,7 +487,7 @@ void BatchPrinter::displayFiles(const QVector<BatchPrinterUiFile>& files)
                 submit(value);
             });
             m_files->setItem(row, 6, new QTableWidgetItem(QStringLiteral("%1 KB").arg(file.value.sizeBytes / 1024.0, 0, 'f', 1)));
-            m_files->setItem(row, 7, new QTableWidgetItem(states.value(file.value.status, QStringLiteral("未知状态"))));
+            m_files->setItem(row, 7, new QTableWidgetItem(FileStatusText(file.value.status)));
             m_files->item(row, 7)->setToolTip(QString::fromUtf8(BpcResultText(file.value.result)));
             m_files->setItem(row, 8, new QTableWidgetItem(file.path));
             m_files->item(row, 8)->setToolTip(file.path);
@@ -462,7 +509,7 @@ void BatchPrinter::displayFiles(const QVector<BatchPrinterUiFile>& files)
             orientation->setCurrentIndex(file.value.orientation);
             copies->blockSignals(copiesBlocked);
             orientation->blockSignals(orientationBlocked);
-            m_files->item(row, 7)->setText(states.value(file.value.status, QStringLiteral("未知状态")));
+            m_files->item(row, 7)->setText(FileStatusText(file.value.status));
             m_files->item(row, 7)->setToolTip(QString::fromUtf8(BpcResultText(file.value.result)));
             m_files->item(row, 8)->setText(file.path);
             m_files->item(row, 8)->setToolTip(file.path);
@@ -484,7 +531,8 @@ void BatchPrinter::scan()
 
 void BatchPrinter::preview(quint64 fileId, uint pageIndex)
 {
-    if (m_busy || m_closing) return;
+    const int row = m_fileRows.value(fileId, -1);
+    if (m_busy || m_closing || row < 0) return;
     BpcCommand value = command(BpcPreview);
     value.fileId = fileId;
     value.pageIndex = pageIndex;
@@ -499,7 +547,13 @@ void BatchPrinter::preview(quint64 fileId, uint pageIndex)
     m_preview.closeNow = false;
     m_preview.pageIndex = pageIndex;
     m_preview.image = QImage();
-    m_preview.detail = QStringLiteral("正在生成打印预览，请稍候…");
+    const BatchPrinterUiFile& file = m_fileSnapshot[row];
+    m_preview.fileName = file.name;
+    m_preview.settings = QStringLiteral("%1 · %2 · %3 份 · %4 · %5")
+        .arg(m_printers->currentText().isEmpty() ? QStringLiteral("离线预览（A4）") : m_printers->currentText())
+        .arg(file.value.orientation ? QStringLiteral("横向") : QStringLiteral("纵向")).arg(file.value.copies)
+        .arg(m_duplex->currentText()).arg(m_color->currentText());
+    m_preview.detail = QStringLiteral("正在读取预览纸张尺寸…");
     m_preview.cancel = [this]() { cancelPreview(); };
     m_preview.changePage = [this](uint page) { preview(m_previewFile, page); };
     updatePreview();
@@ -565,7 +619,12 @@ void BatchPrinter::dropEvent(QDropEvent* event)
 
 void BatchPrinter::closeEvent(QCloseEvent* event)
 {
-    if (m_shutdownDone || m_core == nullptr) { event->accept(); return; }
+    if (m_shutdownDone || m_core == nullptr)
+    {
+        BatchPrinterAccountDialogs::close(m_accountDialogId);
+        event->accept();
+        return;
+    }
     event->ignore();
     if (m_closing) return;
     const bool wasBusy = m_busy;
