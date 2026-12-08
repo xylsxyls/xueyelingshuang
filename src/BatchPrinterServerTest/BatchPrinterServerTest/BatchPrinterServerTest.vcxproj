@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="12.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -68,18 +68,20 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <TargetName>$(ProjectName)1.1</TargetName>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+    <TargetName>$(ProjectName)d1.1</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <TargetName>$(ProjectName)1.1</TargetName>
     <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
     <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -165,7 +167,86 @@
   <ItemGroup>
     <ClCompile Include="BatchPrinterServerTest.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerSignal.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerSignal.h" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="BatchPrinterServerTestClient.cpp" />
+    <ClInclude Include="BatchPrinterServerTestClient.h" />
+    <ClCompile Include="BatchPrinterServerTestGateTask.cpp" />
+    <ClInclude Include="BatchPrinterServerTestGateTask.h" />
+    <ClCompile Include="BatchPrinterServerTests.cpp" />
+    <ClInclude Include="BatchPrinterServerTests.h" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServer.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerConfig.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerConfig.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerDispatcher.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerDispatcher.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerHelper.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerHelper.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerNetworkTask.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerNetworkTask.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerPacket.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerPacket.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerCompletionSlot.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerCompletionSlot.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerState.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerState.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerWorkTask.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerWorkTask.h" />
+  </ItemGroup>
+<PropertyGroup><StandaloneScope>network</StandaloneScope></PropertyGroup>
+  <PropertyGroup>
+    <PreparedSdkRoot>$(ProjectDir)..\..\..\</PreparedSdkRoot>
+    <StandaloneLibraryDir>$(PreparedSdkRoot)lib\</StandaloneLibraryDir>
+    <StandaloneHeaderDir>$(PreparedSdkRoot)include\</StandaloneHeaderDir>
+    <StandaloneSuffix Condition="'$(Configuration)'=='Debug'">d</StandaloneSuffix>
+    <StandaloneSuffix Condition="'$(Configuration)'!='Debug'" />
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">STATIC_LIB;MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(NetGatewayTestInstance)'=='true'">NET_GATEWAY_TEST_INSTANCE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)libuv;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(StandaloneLibraryDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>Account$(StandaloneSuffix).lib;CStringManager$(StandaloneSuffix).lib;CSystem$(StandaloneSuffix).lib;Semaphore$(StandaloneSuffix).lib;SharedMemory$(StandaloneSuffix).lib;CTaskThreadManager$(StandaloneSuffix).lib;Compress$(StandaloneSuffix).lib;CorrespondParam$(StandaloneSuffix).lib;ProcessWork$(StandaloneSuffix).lib;CDump$(StandaloneSuffix).lib;NetChannel$(StandaloneSuffix).lib;NetInterface$(StandaloneSuffix).lib;Variant$(StandaloneSuffix).lib;ProtoMessageManager$(StandaloneSuffix).lib;CEncodeDecode$(StandaloneSuffix).lib;LockFreeQueue$(StandaloneSuffix).lib;LockFreeHashMap$(StandaloneSuffix).lib;LockFreeMap$(StandaloneSuffix).lib;NetSender$(StandaloneSuffix).lib;ws2_32.lib;userenv.lib;iphlpapi.lib;psapi.lib;advapi32.lib;bcrypt.lib;dbghelp.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckPreparedGatewaySdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h') or !Exists('$(StandaloneLibraryDir)NetInterface$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)NetSender$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)Account$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)BatchPrinterCore$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)LogManager$(StandaloneSuffix).lib') or !Exists('$(StandaloneLibraryDir)IntDateTime$(StandaloneSuffix).lib')" Text="请先运行现有version脚本准备对应位数／配置的网关、Account及Core静态SDK。VS只编译当前工程，不自动编译依赖，也不回退共享旧库。" />
+  </Target>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\NetServerManager\NetServerManager\;$(StandaloneHeaderDir)mbedtls;$(StandaloneHeaderDir)protobuf;$(StandaloneHeaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.cpp" />
+    <ClInclude Include="..\..\NetServerManager\NetServerManager\NetServerEnrollment.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="BatchPrinterGatewayTests.h" />
+    <ClCompile Include="BatchPrinterGatewayTests.cpp" />
+    <ClInclude Include="BatchPrinterGatewayProducerTask.h" />
+    <ClInclude Include="BatchPrinterAccountLifecycleTestTask.h" />
+    <ClCompile Include="BatchPrinterGatewayProducerTask.cpp" />
+    <ClCompile Include="BatchPrinterAccountLifecycleTestTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="BatchPrinterRequestMetrics.h" />
+    <ClCompile Include="BatchPrinterRequestMetrics.cpp" />
+    <ClInclude Include="BatchPrinterAccountSenderTest.h" />
+    <ClCompile Include="BatchPrinterAccountSenderTest.cpp" />
+  </ItemGroup>
 </Project>

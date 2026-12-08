@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="源文件">
@@ -23,5 +23,48 @@
     <ClCompile Include="BatchPrinterServerTest.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BatchPrinterServerTestClient.cpp" />
+    <ClInclude Include="BatchPrinterServerTestClient.h" />
+    <ClCompile Include="BatchPrinterServerTestGateTask.cpp" />
+    <ClInclude Include="BatchPrinterServerTestGateTask.h" />
+    <ClCompile Include="BatchPrinterServerTests.cpp" />
+    <ClInclude Include="BatchPrinterServerTests.h" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServer.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerConfig.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerConfig.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerDispatcher.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerDispatcher.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerHelper.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerHelper.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerNetworkTask.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerNetworkTask.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerPacket.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerPacket.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerCompletionSlot.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerCompletionSlot.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerState.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerState.h" />
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerWorkTask.cpp" />
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerWorkTask.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="BatchPrinterGatewayTests.h" />
+    <ClCompile Include="BatchPrinterGatewayTests.cpp" />
+    <ClInclude Include="BatchPrinterGatewayProducerTask.h" />
+    <ClInclude Include="BatchPrinterAccountLifecycleTestTask.h" />
+    <ClCompile Include="BatchPrinterGatewayProducerTask.cpp" />
+    <ClCompile Include="BatchPrinterAccountLifecycleTestTask.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="BatchPrinterRequestMetrics.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="BatchPrinterRequestMetrics.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="BatchPrinterAccountSenderTest.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="BatchPrinterAccountSenderTest.cpp"><Filter>源文件</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerSignal.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\BatchPrinterServer\BatchPrinterServer\BatchPrinterServerSignal.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>
