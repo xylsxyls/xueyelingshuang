@@ -1,6 +1,8 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <ClCompile Include="..\src\BatchPrinterBiff.cpp" />
+    <ClInclude Include="..\src\BatchPrinterBiff.h" />
     <Filter Include="源文件">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
@@ -29,5 +31,100 @@
     <ClCompile Include="..\src\BatchPrinterCore.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\BatchPrinterResult.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\BatchPrinterCoreConfig.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="..\src\BatchPrinterCoreConfig.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClInclude Include="..\src\BatchPrinterModels.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="..\src\BatchPrinterModels.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClInclude Include="..\src\BatchPrinterCatalog.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="..\src\BatchPrinterCatalog.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClInclude Include="..\src\BatchPrinterFileSystem.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="..\src\BatchPrinterFileSystem.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\BatchPrinterPageLayout.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="..\src\BatchPrinterPageLayout.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\BatchPrinterResult.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\BatchPrinterAccount.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccount.h" />
+    <ClCompile Include="..\src\BatchPrinterAccountCommand.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountCommand.h" />
+    <ClCompile Include="..\src\BatchPrinterAccountEvent.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountEvent.h" />
+    <ClCompile Include="..\src\BatchPrinterAccountEventQueue.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountEventQueue.h" />
+    <ClCompile Include="..\src\BatchPrinterAccountNetworkHelper.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountNetworkHelper.h" />
+    <ClInclude Include="..\src\BatchPrinterAccountNetworkHelper.inl" />
+    <ClCompile Include="..\src\BatchPrinterAccountRuntime.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountRuntime.h" />
+    <ClCompile Include="..\src\BatchPrinterAccountTask.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountTask.h" />
+    <ClCompile Include="..\src\BatchPrinterAccountWire.cpp" />
+    <ClInclude Include="..\src\BatchPrinterAccountWire.h" />
+    <ClCompile Include="..\src\BatchPrinterBackend.cpp" />
+    <ClInclude Include="..\src\BatchPrinterBackend.h" />
+    <ClCompile Include="..\src\BatchPrinterCompoundFile.cpp" />
+    <ClInclude Include="..\src\BatchPrinterCompoundFile.h" />
+    <ClCompile Include="..\src\BatchPrinterCoreAccountC.cpp" />
+    <ClInclude Include="..\src\BatchPrinterCoreAccountC.h" />
+    <ClCompile Include="..\src\BatchPrinterCoreAccountConfig.cpp" />
+    <ClInclude Include="..\src\BatchPrinterCoreAccountTypes.h" />
+    <ClCompile Include="..\src\BatchPrinterCoreC.cpp" />
+    <ClInclude Include="..\src\BatchPrinterCoreC.h" />
+    <ClInclude Include="..\src\BatchPrinterCoreCContext.h" />
+    <ClInclude Include="..\src\BatchPrinterCoreMacroDll.h" />
+    <ClInclude Include="..\src\BatchPrinterCoreMacroLib.h" />
+    <ClCompile Include="..\src\BatchPrinterMac.cpp" />
+    <ClInclude Include="..\src\BatchPrinterMac.h" />
+    <ClCompile Include="..\src\BatchPrinterNativeImage.cpp" />
+    <ClInclude Include="..\src\BatchPrinterNativeImage.h" />
+    <ClInclude Include="..\src\BatchPrinterNetworkProvider.h" />
+    <ClCompile Include="..\src\BatchPrinterNumberFormat.cpp" />
+    <ClInclude Include="..\src\BatchPrinterNumberFormat.h" />
+    <ClCompile Include="..\src\BatchPrinterOffice.cpp" />
+    <ClInclude Include="..\src\BatchPrinterOffice.h" />
+    <ClCompile Include="..\src\BatchPrinterOfficeModel.cpp" />
+    <ClInclude Include="..\src\BatchPrinterOfficeModel.h" />
+    <ClCompile Include="..\src\BatchPrinterPackage.cpp" />
+    <ClInclude Include="..\src\BatchPrinterPackage.h" />
+    <ClCompile Include="..\src\BatchPrinterRuntime.cpp" />
+    <ClInclude Include="..\src\BatchPrinterRuntime.h" />
+    <ClCompile Include="..\src\BatchPrinterTask.cpp" />
+    <ClInclude Include="..\src\BatchPrinterTask.h" />
+    <ClCompile Include="..\src\BatchPrinterWork.cpp" />
+    <ClInclude Include="..\src\BatchPrinterWork.h" />
+    <ClCompile Include="..\src\BatchPrinterXml.cpp" />
+    <ClInclude Include="..\src\BatchPrinterXml.h" />
   </ItemGroup>
 </Project>
