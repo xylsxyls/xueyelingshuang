@@ -4,12 +4,7 @@
 
 ScreenAudio::ScreenAudio() :
 m_context(),
-m_loopback(),
-m_microphone(),
-m_contextReady(false),
-m_loopbackReady(false),
-m_microphoneReady(false),
-m_useMicrophone(false)
+m_contextReady(false)
 {
 
 }
@@ -25,15 +20,13 @@ ScreenAudio::~ScreenAudio()
 
 void ScreenAudio::stop()
 {
-    if (m_microphoneReady)
+    for (int i = 0; i < 4; ++i)
     {
-        ma_device_uninit(&m_microphone);
-        m_microphoneReady = false;
-    }
-    if (m_loopbackReady)
-    {
-        ma_device_uninit(&m_loopback);
-        m_loopbackReady = false;
+        if (m_tracks[i] && m_tracks[i]->m_ready)
+        {
+            ma_device_uninit(&m_tracks[i]->m_device);
+            m_tracks[i]->m_ready = false;
+        }
     }
 }
 
@@ -134,8 +127,17 @@ void ScreenAudio::capture(ma_device* device, void*, const void* input, ma_uint32
     static_cast<ScreenAudioBuffer*>(device->pUserData)->push(static_cast<const int16_t*>(input), frames);
 }
 
-bool ScreenAudio::open(const char* outputToken, const char* inputToken, std::string& error)
+bool ScreenAudio::open(const char* const (&devices)[4], std::string& error)
 {
+    bool any = false;
+    for (int i = 0; i < 4; ++i)
+    {
+        any = any || (devices[i] && *devices[i]);
+    }
+    if (!any)
+    {
+        return true;
+    }
 #if defined(_WIN32)
     const ma_backend backend = ma_backend_wasapi;
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -160,88 +162,92 @@ bool ScreenAudio::open(const char* outputToken, const char* inputToken, std::str
         error = "Cannot enumerate recording devices";
         return false;
     }
+    for (int i = 0; i < 4; ++i)
+    {
+        if (!devices[i] || !*devices[i])
+        {
+            continue;
+        }
+        ma_device_type type = ma_device_type_capture;
+        const ma_device_id* id = nullptr;
 #if defined(__linux__) && !defined(__ANDROID__)
-    const ma_device_id* output = find(inputs, inputCount, outputToken);
-    const std::string selectedOutput = outputToken ? outputToken : "";
-    if (selectedOutput.size() < 8 || selectedOutput.compare(selectedOutput.size() - 8, 8, ".monitor") != 0)
-    {
-        error = "Playback capture must select a PulseAudio monitor source";
-        return false;
-    }
+        const std::string name(devices[i]);
+        const bool monitor = name.size() >= 8 && name.compare(name.size() - 8, 8, ".monitor") == 0;
+        if (monitor == (i == 0))
+        {
+            id = find(inputs, inputCount, devices[i]);
+        }
 #else
-    const ma_device_id* output = find(outputs, outputCount, outputToken);
+        type = i == 0 ? ma_device_type_loopback : ma_device_type_capture;
+        id = i == 0 ? find(outputs, outputCount, devices[i]) : find(inputs, inputCount, devices[i]);
 #endif
-    const ma_device_id* input = find(inputs, inputCount, inputToken);
-    m_useMicrophone = inputToken && *inputToken;
-    if (!output || (m_useMicrophone && !input))
-    {
-        error = "Selected audio device was removed; select devices again";
-        return false;
-    }
-#if defined(__linux__) && !defined(__ANDROID__)
-    ma_device_config config = ma_device_config_init(ma_device_type_capture);
-#else
-    ma_device_config config = ma_device_config_init(ma_device_type_loopback);
-#endif
-    config.capture.pDeviceID = output;
-    config.capture.format = ma_format_s16;
-    config.capture.channels = 2;
-    config.sampleRate = 48000;
-    config.periodSizeInMilliseconds = 10;
-    config.dataCallback = &ScreenAudio::capture;
-    config.pUserData = &m_system;
-    if (ma_device_init(&m_context, &config, &m_loopback) != MA_SUCCESS)
-    {
-        error = "Selected backend/device does not support playback loopback capture";
-        return false;
-    }
-    m_loopbackReady = true;
-    if (m_useMicrophone)
-    {
-        config = ma_device_config_init(ma_device_type_capture);
-        config.capture.pDeviceID = input;
+        if (!id)
+        {
+            error = "Selected recording device is unavailable";
+            return false;
+        }
+        m_tracks[i].reset(new Track());
+        Track& track = *m_tracks[i];
+        ma_device_config config = ma_device_config_init(type);
+        config.capture.pDeviceID = id;
         config.capture.format = ma_format_s16;
         config.capture.channels = 2;
         config.sampleRate = 48000;
         config.periodSizeInMilliseconds = 10;
         config.dataCallback = &ScreenAudio::capture;
-        config.pUserData = &m_voice;
-        if (ma_device_init(&m_context, &config, &m_microphone) != MA_SUCCESS)
+        config.pUserData = &track.m_buffer;
+        if (ma_device_init(&m_context, &config, &track.m_device) != MA_SUCCESS)
         {
-            error = "Cannot open selected microphone";
+            error = i == 0 ? "Cannot open selected playback loopback" : "Cannot open selected microphone";
             return false;
         }
-        m_microphoneReady = true;
+        track.m_ready = true;
     }
-    if (ma_device_start(&m_loopback) != MA_SUCCESS ||
-        (m_useMicrophone && ma_device_start(&m_microphone) != MA_SUCCESS))
+    for (int i = 0; i < 4; ++i)
     {
-        error = "Cannot start recording audio devices";
-        return false;
+        if (m_tracks[i] && ma_device_start(&m_tracks[i]->m_device) != MA_SUCCESS)
+        {
+            error = "Cannot start selected recording device";
+            return false;
+        }
     }
-    // 第二台设备启动期间已到达的PCM属于录制时钟启动之前，不能带入成品。
-    m_system.discardPending();
-    m_voice.discardPending();
+    for (int i = 0; i < 4; ++i)
+    {
+        if (m_tracks[i])
+        {
+            m_tracks[i]->m_buffer.discardPending();
+        }
+    }
     return true;
 }
 
 bool ScreenAudio::read(int16_t* output, size_t frames)
 {
-    if (!output || frames > 4800 || m_system.overflowed() || m_voice.overflowed() ||
-        (m_loopbackReady && !ma_device_is_started(&m_loopback)) ||
-        (m_microphoneReady && !ma_device_is_started(&m_microphone)))
+    if (!output || frames > 4800)
     {
         return false;
     }
-    m_system.read(output, frames);
-    if (m_useMicrophone)
+    int32_t mix[9600] = {};
+    for (int i = 0; i < 4; ++i)
     {
-        m_voice.read(m_scratch, frames);
-        for (size_t index = 0; index < frames * 2; ++index)
+        if (!m_tracks[i])
         {
-            const int value = output[index] + static_cast<int>(m_scratch[index]);
-            output[index] = static_cast<int16_t>((std::max)(-32768, (std::min)(32767, value)));
+            continue;
         }
+        Track& track = *m_tracks[i];
+        if (track.m_buffer.overflowed() || (track.m_ready && !ma_device_is_started(&track.m_device)))
+        {
+            return false;
+        }
+        track.m_buffer.read(output, frames);
+        for (size_t s = 0; s < frames * 2; ++s)
+        {
+            mix[s] += output[s];
+        }
+    }
+    for (size_t s = 0; s < frames * 2; ++s)
+    {
+        output[s] = static_cast<int16_t>((std::max)(-32768, (std::min)(32767, mix[s])));
     }
     return true;
 }

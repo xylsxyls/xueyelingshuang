@@ -1021,6 +1021,19 @@ typedef enum LumaPlayerCoreCOperation
         const LumaPlayerCoreCScreenOptions* options, LumaPlayerCoreCaptureProgress keepRecording,
         void* userData, char* error, size_t errorCapacity);
 
+    /** 录制可选系统声音及最多三路麦克风，所有输入混入同一 MP4 音轨
+    @param [in] output 输出文件路径
+    @param [in] options 录制区域和各路设备的稳定标识
+    @param [in] keepRecording 继续录制回调
+    @param [in] userData 回调上下文
+    @param [out] error 错误描述
+    @param [in] errorCapacity 错误缓冲区字节数
+    @return Core 结果码
+    */
+    LumaPlayerCoreAPI int32_t lumaPlayerCoreRecordScreenEx(const char* output,
+        const LumaPlayerCoreCScreenOptionsEx* options, LumaPlayerCoreCaptureProgress keepRecording,
+        void* userData, char* error, size_t errorCapacity);
+
 #ifdef __cplusplus
 }
 #endif

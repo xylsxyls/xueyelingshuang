@@ -17,5 +17,6 @@ public:
     @return Core结果码；停止按钮正常结束返回成功
     */
     static int32_t record(const char* output, const LumaPlayerCoreCScreenOptions& options,
-        LumaPlayerCoreCaptureProgress keepRecording, void* user, std::string& error);
+        LumaPlayerCoreCaptureProgress keepRecording, void* user, std::string& error,
+        const LumaPlayerCoreCScreenOptionsEx* multi = nullptr);
 };

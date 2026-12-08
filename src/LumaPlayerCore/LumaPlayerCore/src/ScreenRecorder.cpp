@@ -5,18 +5,34 @@
 #include "CSystem/CSystemAPI.h"
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <vector>
 
 int32_t ScreenRecorder::record(const char* output, const LumaPlayerCoreCScreenOptions& options,
-    LumaPlayerCoreCaptureProgress keepRecording, void* user, std::string& error)
+    LumaPlayerCoreCaptureProgress keepRecording, void* user, std::string& error,
+        const LumaPlayerCoreCScreenOptionsEx* multi)
 {
-    if (!output || !*output || !keepRecording || options.m_width < 2 || options.m_height < 2 ||
+    if (!output || !*output || !keepRecording ||
+        (!multi && !options.m_source && (!options.m_outputDevice || !*options.m_outputDevice)) || options.m_width < 2 || options.m_height < 2 ||
         options.m_width > 16384 || options.m_height > 16384 || options.m_width % 2 || options.m_height % 2 ||
         static_cast<uint64_t>(options.m_width) * options.m_height > 67108864 ||
         options.m_framesPerSecond < 1 || options.m_framesPerSecond > 60)
     {
         error = "Invalid recording region, output or frame rate";
         return LumaPlayerCoreResultInvalidParam;
+    }
+    const char* inputs[] = { options.m_outputDevice, options.m_microphoneDevice,
+        multi ? multi->m_extraMicrophones[0] : nullptr, multi ? multi->m_extraMicrophones[1] : nullptr };
+    for (int i = 1; i < 4; ++i)
+    {
+        for (int j = 1; j < i; ++j)
+        {
+            if (inputs[i] && *inputs[i] && inputs[j] && std::strcmp(inputs[i], inputs[j]) == 0)
+            {
+                error = "A microphone cannot be recorded twice";
+                return LumaPlayerCoreResultInvalidParam;
+            }
+        }
     }
     FFmpegCppMediaWriter writer;
     if (!writer.open(output, true, options.m_width, options.m_height))
@@ -26,7 +42,7 @@ int32_t ScreenRecorder::record(const char* output, const LumaPlayerCoreCScreenOp
     }
     // 编码器预热完成后再启动采集，避免将初始化期间的声音写到时间轴零点。
     ScreenCaptureSource surface;
-    if (!surface.open(options, error))
+    if (!surface.open(options, multi, error))
     {
         return LumaPlayerCoreResultOpenFailed;
     }
@@ -43,7 +59,7 @@ int32_t ScreenRecorder::record(const char* output, const LumaPlayerCoreCScreenOp
     {
         if (ok)
         {
-            ok = options.m_source || audio.open(options.m_outputDevice, options.m_microphoneDevice, error);
+            ok = options.m_source || audio.open(inputs, error);
         }
         const auto start = std::chrono::steady_clock::now();
         while (ok)

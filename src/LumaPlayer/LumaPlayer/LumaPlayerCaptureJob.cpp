@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include "LumaPlayerCaptureJob.h"
+#include "CSystem/CSystemAPI.h"
 #include <QFile>
 #include <QDir>
 #include <QTemporaryFile>
@@ -13,6 +14,7 @@
 
 LumaPlayerCaptureJob::LumaPlayerCaptureJob() :
 m_mode(0),
+m_replaceExisting(false),
 m_crop(),
 m_fps(30),
 m_done(false),
@@ -67,7 +69,8 @@ void LumaPlayerCaptureJob::doTask()
                 m_error = g_config.m_captureEnumerationFailed;
             }
         }
-        else if (m_mode != 3 && (m_path.isEmpty() || QFileInfo::exists(m_path)))
+        else if (m_mode != 3 && (m_path.isEmpty() ||
+            (QFileInfo::exists(m_path) && (m_mode != 4 || !m_replaceExisting || QFileInfo(m_path) == QFileInfo(m_source)))))
         {
             m_error = g_config.m_captureExists;
         }
@@ -136,15 +139,23 @@ void LumaPlayerCaptureJob::doTask()
                 }
                 else if (m_mode == 3)
                 {
-                    LumaPlayerCoreCScreenOptions options = {};
+                    LumaPlayerCoreCScreenOptionsEx extended = {};
+                    LumaPlayerCoreCScreenOptions& options = extended.m_base;
                     options.m_x = m_screen.x();
                     options.m_y = m_screen.y();
                     options.m_width = m_screen.width();
                     options.m_height = m_screen.height();
                     options.m_framesPerSecond = m_fps;
                     options.m_outputDevice = m_outputToken.constData();
-                    options.m_microphoneDevice = m_inputToken.constData();
-                    result = lumaPlayerCoreRecordScreen(temporary.toUtf8().constData(), &options,
+                    if (!m_microphones.isEmpty())
+                    {
+                        options.m_microphoneDevice = m_microphones.first().constData();
+                    }
+                    for (int index = 1; index < m_microphones.size() && index < 3; ++index)
+                    {
+                        extended.m_extraMicrophones[index - 1] = m_microphones.at(index).constData();
+                    }
+                    result = lumaPlayerCoreRecordScreenEx(temporary.toUtf8().constData(), &extended,
                         &LumaPlayerCaptureJob::progress, this, error, sizeof(error));
                 }
                 m_success = result == LumaPlayerCoreCResultSuccess;
@@ -164,18 +175,30 @@ void LumaPlayerCaptureJob::doTask()
                 m_path = temporary;
                 temporary.clear();
             }
+            else if (m_success && m_mode == 4)
+            {
+                // 在同一目录提交完整文件，未确认覆盖时也能拒绝复制期间出现的同名文件。
+                const std::wstring stagedPath = temporary.toStdWString();
+                const std::wstring targetPath = m_path.toStdWString();
+                m_success = m_replaceExisting ? CSystem::replaceFile(stagedPath, targetPath) :
+                    CSystem::installFileIfAbsent(stagedPath, targetPath);
+                if (!m_success)
+                {
+                    m_error = g_config.m_captureFailure;
+                }
+                else if (!QFile::remove(m_source))
+                {
+                    m_error = QString::fromStdWString(CStringManager::Format(g_config.m_captureRemoveFormat.toStdWString().c_str(), m_source.toStdWString().c_str()));
+                }
+            }
             else if (m_success)
             {
-                // 同目录提交；QFile::rename不覆盖同名文件，竞争产生目标时保留临时成品。
+                // 截帧和裁剪不覆盖同名文件，竞争产生目标时保留临时成品。
                 if (!QFile::rename(temporary, m_path))
                 {
                     m_success = false;
                     m_error = QString::fromStdWString(CStringManager::Format(g_config.m_captureCommitFormat.toStdWString().c_str(), temporary.toStdWString().c_str()));
                     temporary.clear();
-                }
-                else if (m_mode == 4 && !QFile::remove(m_source))
-                {
-                    m_error = QString::fromStdWString(CStringManager::Format(g_config.m_captureRemoveFormat.toStdWString().c_str(), m_source.toStdWString().c_str()));
                 }
             }
 

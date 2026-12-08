@@ -21,7 +21,7 @@ public:
     @param [out] error 失败说明
     @return 是否就绪
     */
-    bool open(const LumaPlayerCoreCScreenOptions& options, std::string& error);
+    bool open(const LumaPlayerCoreCScreenOptions& options, const LumaPlayerCoreCScreenOptionsEx* multi, std::string& error);
 
     /** 获取完整帧，像素借用至下一次read或销毁
     @param [out] pixels 紧密BGRA指针
@@ -41,6 +41,8 @@ public:
 private:
     // 冻结配置，字符串及回调借用至同步recordScreen返回
     LumaPlayerCoreCScreenOptions m_options;
+    // 回环及三路麦克风的宿主读取开关
+    bool m_channels[4];
     // 宿主open已经尝试，析构必须调用一次close
     bool m_hostOpened;
     // X11根窗口ID，由录制线程独占

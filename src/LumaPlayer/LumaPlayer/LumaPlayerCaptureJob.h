@@ -30,8 +30,10 @@ public:
 public:
     // 0枚举、1截帧、2源文件裁剪、3录屏、4保存录屏，投递前冻结
     int m_mode;
-    // 输出路径；录屏结束时返回临时成品位置，不覆盖已有文件
+    // 输出路径；采集结束时返回临时成品位置
     QString m_path;
+    // 仅保存录屏时有效，用户已确认覆盖当前输出路径
+    bool m_replaceExisting;
     // 原视频路径；模式4为已完成录屏的临时路径，任务成功才移除
     QString m_source;
     // 截帧使用的不可变原始图像
@@ -45,7 +47,9 @@ public:
     // 选择的播放设备稳定标识
     QByteArray m_outputToken;
     // 可选麦克风稳定标识
-    QByteArray m_inputToken;
+    QList<QByteArray> m_microphones;
+    // 倒计时显示于所选桌面逻辑区域
+    QRect m_countdownArea;
     // 已完成，release/acquire发布其余结果
     std::atomic<bool> m_done;
     // 裁剪百分比或录屏秒数

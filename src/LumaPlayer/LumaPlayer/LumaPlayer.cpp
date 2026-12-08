@@ -149,6 +149,7 @@ m_accountRevision(0)
 
 LumaPlayer::~LumaPlayer()
 {
+    closeCapturePanel();
     if (m_captureTask)
     {
         m_captureTask->stopTask();
@@ -379,7 +380,7 @@ void LumaPlayer::mouseMoveEvent(QMouseEvent* event)
     }
     else if (m_hoverArea == HitCaptureButton)
     {
-        tooltip = g_config.m_captureTitle;
+        tooltip = g_config.m_captureTitle + QStringLiteral("（右键截帧或裁剪视频）");
     }
     else if (m_hoverArea == HitHelpButton)
     {
@@ -481,6 +482,31 @@ void LumaPlayer::mousePressEvent(QMouseEvent* event)
     m_pressGlobalPos = event->globalPos();
     m_pressWindowGeometry = geometry();
     m_pressPanOffset = m_panOffset;
+    if (event->button() == Qt::RightButton && m_pressArea == HitCaptureButton && !m_capturePending)
+    {
+        Menu menu(this);
+        if (m_captureTask)
+        {
+            const std::shared_ptr<LumaPlayerCaptureJob> exporting = m_captureTask;
+            if (exporting->m_mode == 2 || exporting->m_mode == 4)
+            {
+                QAction* cancel = menu.addAction(QStringLiteral("取消导出"));
+                if (menu.exec(event->globalPos()) == cancel && exporting == m_captureTask)
+                {
+                    exporting->stopTask();
+                }
+            }
+            return;
+        }
+        QAction* frame = menu.addAction(g_config.m_captureFrame);
+        QAction* crop = menu.addAction(g_config.m_captureCrop);
+        QAction* chosen = menu.exec(event->globalPos());
+        if (chosen == frame || chosen == crop)
+        {
+            openCapture(chosen == frame ? 2 : 3);
+        }
+        return;
+    }
     if (event->button() == Qt::RightButton && m_hasMedia && m_bottomVisibleHeight > 0 && progressTrackRect().adjusted(0, -g_config.m_trackHitExtra, 0, g_config.m_trackHitExtra).contains(event->pos()))
     {
         showProgressMenu(event->pos());
@@ -1959,6 +1985,10 @@ bool LumaPlayer::eventFilter(QObject* watched, QEvent* event)
         }
         return Widget::eventFilter(watched, event);
     }
+    if (!m_capturePanel.isNull() && event->type() == QEvent::WindowStateChange)
+    {
+        setCaptureOwner(isMinimized() ? nullptr : windowHandle());
+    }
     if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide)
     {
         hideVolumePopup();
@@ -2583,10 +2613,6 @@ void LumaPlayer::paintTitleButton(QPainter& painter, const QRect& rect, HitArea 
     const bool blue = hitArea == HitHelpButton || (hitArea == HitPinButton && m_pinned);
     QPen pen(!enabled ? g_config.m_disabledColor : blue ? g_config.m_themeColor
                                                         : g_config.m_iconColor);
-    if (hitArea == HitCaptureButton && (m_capturePending || m_captureTask))
-    {
-        pen.setColor(g_config.m_captureActiveColor);
-    }
     pen.setWidthF(g_config.m_iconStroke);
     pen.setCapStyle(Qt::RoundCap);
     pen.setJoinStyle(Qt::RoundJoin);
@@ -2713,11 +2739,22 @@ void LumaPlayer::postAction(LumaPlayerActionType type, int64_t value, int32_t po
     }
     if (type == LumaActionShutdown)
     {
-        m_capturePending.reset();
-        if (m_captureTask || m_captureDevices || m_captureSelectingPath)
+        if (m_captureSelectingPath)
         {
             m_captureClosePending = true;
-            if (m_captureTask)
+            return;
+        }
+        m_capturePending.reset();
+        updateCaptureCountdown();
+        if (!m_captureTask || (m_captureTask->m_mode != 3 && m_captureTask->m_mode != 4))
+        {
+            closeCapturePanel();
+        }
+        if (m_captureTask || m_captureDevices)
+        {
+            m_captureClosePending = true;
+            // 用户已选定目标的录屏保存任务须提交完毕，再退出播放器。
+            if (m_captureTask && m_captureTask->m_mode != 4)
             {
                 m_captureTask->stopTask();
             }
@@ -3657,6 +3694,7 @@ void LumaPlayer::onLogicResult(const LumaPlayerLogicResult& result)
     if (result.m_type == LumaActionMinimize)
     {
         ++m_windowStateSerial;
+        setCaptureOwner(nullptr);
         showMinimized();
         acknowledgeWindow(LumaActionMinimize, isMinimized());
         return;

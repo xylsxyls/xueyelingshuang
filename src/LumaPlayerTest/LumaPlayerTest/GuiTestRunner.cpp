@@ -9,6 +9,9 @@
 #include "LumaPlayerLogicController.h"
 #include "LumaPlayerKaraokeProgressView.h"
 #include "Config.h"
+#include "LumaPlayerCaptureView.h"
+#include "DialogManager/CustomDialog.h"
+#include "QtControls/ComboBox.h"
 #include "LogManager/LogManagerAPI.h"
 #include "FFmpegCpp/FFmpegCppAPI.h"
 #include "QtControls/DialogBase.h"
@@ -182,7 +185,462 @@ m_originalHelpWidth(g_config.m_helpWidth)
 {
     QObject::connect(&m_timer, &QTimer::timeout, this, &GuiTestRunner::tick);
     const int32_t id = mode.toInt();
-    if (id == CaseEmptyUi)
+    if (id == CaseCapturePanel)
+    {
+        add(id, "capture settings reflect available devices", [this]()
+            {
+                for (int count = 1; count <= 3; count += 2)
+                {
+                    std::shared_ptr<LumaPlayerCaptureJob> devices(new LumaPlayerCaptureJob());
+                    std::shared_ptr<LumaPlayerCaptureJob> job(new LumaPlayerCaptureJob());
+                    for (int i = 0; i < count; ++i)
+                    {
+                        devices->m_inputs << QString::number(i);
+                        devices->m_inputTokens << QByteArray::number(i);
+                    }
+                    devices->m_outputs << QStringLiteral("speaker");
+                    devices->m_outputTokens << QByteArray("speaker");
+                    devices->m_success = true;
+                    devices->m_done.store(true);
+                    LumaPlayerCaptureParam param(devices, job);
+                    int startCount = 0;
+                    std::shared_ptr<LumaPlayerCaptureJob> submitted;
+                    param.m_startRecording = [&startCount, &submitted](LumaPlayerCaptureView*, const std::shared_ptr<LumaPlayerCaptureJob>& current)
+                    {
+                        ++startCount;
+                        submitted = current;
+                        return true;
+                    };
+                    CustomDialog shell;
+                    LumaPlayerCaptureView* view = new LumaPlayerCaptureView();
+                    shell.setView(view);
+                    const bool ready = shell.initDialog(param);
+                    const QList<ComboBox*> choices = view->findChildren<ComboBox*>();
+                    const QList<QPushButton*> buttons = view->findChildren<QPushButton*>();
+                    QList<QPushButton*> plus;
+                    QList<QPushButton*> minus;
+                    QPushButton* primary = nullptr;
+                    for (int i = 0; i < buttons.size(); ++i)
+                    {
+                        if (buttons[i]->text() == QStringLiteral("+"))
+                        {
+                            plus << buttons[i];
+                        }
+                        else if (buttons[i]->accessibleName() == QStringLiteral("移除麦克风"))
+                        {
+                            minus << buttons[i];
+                        }
+                        else if (buttons[i]->text() == g_config.m_captureStart)
+                        {
+                            primary = buttons[i];
+                        }
+                    }
+                    if (!ready || choices.size() != 5 || plus.size() != 3 || minus.size() != 3 || !primary)
+                    {
+                        m_results.check(CaseCapturePanel, false, QStringLiteral("录屏设置控件创建失败"));
+                        return;
+                    }
+                    const int height = shell.height();
+                    m_results.check(CaseCapturePanel, shell.minimumSize() == shell.maximumSize() &&
+                        plus[0]->isHidden() && choices[2]->currentIndex() == 0 &&
+                        choices[1]->currentData().toByteArray() == "speaker", QStringLiteral("固定尺寸、默认系统声音和麦克风关闭"));
+                    choices[2]->setCurrentIndex(1);
+                    m_results.check(CaseCapturePanel, plus[0]->isHidden() == (count == 1), QStringLiteral("仍有未使用设备时才可增加"));
+                    if (count == 3)
+                    {
+                        plus[0]->click();
+                        choices[3]->setCurrentIndex(1);
+                        m_results.check(CaseCapturePanel, minus[0]->isHidden() && !minus[1]->isHidden() &&
+                            !plus[1]->isHidden() && minus[1]->size() == plus[0]->size() &&
+                            plus[1]->size() == plus[0]->size(), QStringLiteral("首行只有加号、第二行加减号等大"));
+                        plus[1]->click();
+                        choices[4]->setCurrentIndex(1);
+                        m_results.check(CaseCapturePanel, shell.height() > height &&
+                            choices[2]->currentData() != choices[3]->currentData() &&
+                            choices[4]->count() == 2 && choices[4]->currentData() == QByteArray("2") &&
+                            plus[2]->isHidden(), QStringLiteral("三个独立输入、禁止重复且不能再增加"));
+                        m_results.check(CaseCapturePanel, !minus[2]->isHidden() && minus[2]->size() == plus[0]->size(),
+                            QStringLiteral("第三行只有减号"));
+                        minus[1]->click();
+                        m_results.check(CaseCapturePanel, choices[3]->currentData() == QByteArray("2") &&
+                            choices[3]->findData(QByteArray("1")) >= 0 && choices[4]->currentIndex() == 0,
+                            QStringLiteral("删除中间行：第三支前移、释放被删设备"));
+                        minus[1]->click();
+                        m_results.check(CaseCapturePanel, shell.height() == height && choices[2]->currentData() == QByteArray("0") &&
+                            !plus[0]->isHidden(), QStringLiteral("回到单麦布局并保留第一支"));
+                        primary->click();
+                        m_results.check(CaseCapturePanel, startCount == 1 && primary->text() == QStringLiteral("停止录制") &&
+                            primary->property("stoppingRecording").toBool() && !choices[1]->isEnabled(),
+                            QStringLiteral("开始后同一按钮变红，设置冻结"));
+                        primary->click();
+                        m_results.check(CaseCapturePanel, job->m_stop.load() && !primary->isEnabled() && startCount == 1,
+                            QStringLiteral("点停止仅提交一次，等待封装"));
+                        view->prepareNextRecording();
+                        m_results.check(CaseCapturePanel, primary->isEnabled() && primary->text() == g_config.m_captureStart &&
+                            !primary->property("stoppingRecording").toBool() && choices[1]->isEnabled() &&
+                            choices[2]->currentData() == QByteArray("0"), QStringLiteral("取消保存后原按钮和设备选择恢复"));
+                        primary->click();
+                        m_results.check(CaseCapturePanel, startCount == 2 && submitted && submitted != job &&
+                            !submitted->m_stop.load() && !submitted->m_done.load() && submitted->m_microphones == job->m_microphones,
+                            QStringLiteral("同一面板可用原麦克风启动全新的录屏任务"));
+                    }
+                }
+            }, []() { return true; });
+        add(id, "reveal camera", [this]()
+            {
+                activateForInput(m_player);
+                move(QPoint(m_player->captureButtonRect().center().x(), 1));
+            }, [this]() { return m_player->m_topVisibleHeight == m_player->topOverlayHeight(); });
+        add(id, "camera opens a modeless recorder", [this]()
+            {
+                // 模态回归时释放嵌套事件循环，让用例能报告失败。
+                QTimer::singleShot(300, m_player, [this]()
+                {
+                    if (m_player->m_capturePanel && QApplication::activeModalWidget() == m_player->m_capturePanel->window())
+                    {
+                        m_player->closeCapturePanel();
+                    }
+                });
+                click(m_player->captureButtonRect().center());
+            }, [this]()
+            {
+                return m_player->m_capturePanel && m_player->m_capturePanel->window()->isVisible() &&
+                    !m_player->m_capturePanel->window()->isModal() && !m_player->modalBlocksInput();
+            });
+        add(id, "player controls remain interactive", [this]()
+            {
+                activateForInput(m_player);
+                click(m_player->pinButtonRect().center());
+            }, [this]() { return m_player->m_pinned && m_player->m_capturePanel; });
+        add(id, "camera restores the same recorder", [this]()
+            {
+                LumaPlayerCaptureView* panel = m_player->m_capturePanel.data();
+                if (!panel)
+                {
+                    return;
+                }
+                CustomDialog* shell = dynamic_cast<CustomDialog*>(panel->window());
+                if (!shell)
+                {
+                    return;
+                }
+                const QPoint position = shell->pos() + QPoint(8, -8);
+                shell->move(position);
+                shell->showMinimized();
+                click(m_player->captureButtonRect().center());
+                click(m_player->captureButtonRect().center());
+                DialogCountOperateParam count;
+                count.m_vecOperateType.push_back(LumaPlayerCaptureParam::typeForMode(0));
+                DialogManager::instance().operateDialog(count);
+                m_results.check(CaseCapturePanel, m_player->m_capturePanel == panel && count.m_count == 1 &&
+                    !shell->isMinimized() && shell->pos() == position, QStringLiteral("重复打开还原同一窗口并保留位置"));
+                QWidget* shadow = shell->findChild<QWidget*>(QStringLiteral("qtControlsDialogShadow"));
+                const QImage image = panel->grab().toImage();
+                const int right = image.width() - 1;
+                const int bottom = image.height() - 1;
+                m_results.check(CaseCapturePanel, !image.isNull() && image.pixel(0, 0) == image.pixel(16, 0) &&
+                    image.pixel(right, 0) == image.pixel(16, 0) && image.pixel(0, bottom) == image.pixel(16, bottom) &&
+                    image.pixel(right, bottom) == image.pixel(16, bottom) && image.pixel(0, bottom) == g_config.m_helpBackground.rgb() &&
+                    !shell->windowBorderEnabled() && shell->windowShadowSize() == 2 && shadow && shadow->isVisible(),
+                    QStringLiteral("标题和内容四角铺满，外层使用帮助框阴影"));
+            }, [this]() { return m_player->m_capturePanel && m_player->m_capturePanel->window()->isActiveWindow(); });
+#ifdef Q_OS_WIN
+        add(id, "hover over exposed black video without clicking", [this]()
+            {
+                if (!m_player->m_capturePanel)
+                {
+                    return;
+                }
+                QWidget* panel = m_player->m_capturePanel->window();
+                // 控制窗的上半部与黑色视频相交，鼠标从控制窗移到露出的视频区域。
+                panel->move(m_player->mapToGlobal(QPoint(80, m_player->height() - panel->height() / 2)));
+                QCursor::setPos(panel->mapToGlobal(QPoint(30, 22)));
+                QTimer::singleShot(100, m_player, [this]()
+                {
+                    QCursor::setPos(m_player->mapToGlobal(QPoint(28, m_player->height() / 2)));
+                });
+            }, [this]()
+            {
+                if (!m_player->m_capturePanel)
+                {
+                    return false;
+                }
+                QWidget* shell = m_player->m_capturePanel->window();
+                const HWND recorder = reinterpret_cast<HWND>(shell->winId());
+                const HWND player = reinterpret_cast<HWND>(m_player->winId());
+                const QPoint hover = m_player->mapToGlobal(QPoint(28, m_player->height() / 2));
+                const QPoint overlap = shell->mapToGlobal(QPoint(30, 22));
+                POINT hit = { overlap.x(), overlap.y() };
+                return QCursor::pos() == hover && m_player->rect().contains(m_player->mapFromGlobal(overlap)) &&
+                    GetWindow(recorder, GW_OWNER) == player && GetAncestor(WindowFromPoint(hit), GA_ROOT) == recorder;
+            });
+#endif
+        add(id, "recorder stays above the active player", [this]() { activateForInput(m_player); }, [this]()
+            {
+                if (!m_player->m_capturePanel || QApplication::focusWindow() != m_player->windowHandle())
+                {
+                    return false;
+                }
+#ifdef Q_OS_WIN
+                const HWND shell = reinterpret_cast<HWND>(m_player->m_capturePanel->window()->winId());
+                HWND above = GetWindow(reinterpret_cast<HWND>(m_player->winId()), GW_HWNDPREV);
+                while (above && above != shell)
+                {
+                    above = GetWindow(above, GW_HWNDPREV);
+                }
+                return above == shell;
+#else
+                return m_player->m_capturePanel->window()->isVisible();
+#endif
+            });
+#ifdef Q_OS_WIN
+        add(id, "overlap remains visible after native player raise", [this]()
+            {
+                // 模拟系统提升视频窗口但焦点不变的路径，不给控件发送激活或点击事件。
+                SetWindowPos(reinterpret_cast<HWND>(m_player->winId()), HWND_TOP, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }, [this]()
+            {
+                if (!m_player->m_capturePanel)
+                {
+                    return false;
+                }
+                QWidget* shell = m_player->m_capturePanel->window();
+                const QPoint local(30, 22);
+                const QPoint global = shell->mapToGlobal(local);
+                POINT point = { global.x(), global.y() };
+                HDC desktop = GetDC(nullptr);
+                if (!desktop)
+                {
+                    return false;
+                }
+                const COLORREF pixel = GetPixel(desktop, point.x, point.y);
+                ReleaseDC(nullptr, desktop);
+                const QImage expected = m_player->m_capturePanel->grab(QRect(local, QSize(1, 1))).toImage();
+                return !expected.isNull() && pixel != CLR_INVALID && pixel == RGB(qRed(expected.pixel(0, 0)),
+                    qGreen(expected.pixel(0, 0)), qBlue(expected.pixel(0, 0))) &&
+                    GetAncestor(WindowFromPoint(point), GA_ROOT) == reinterpret_cast<HWND>(shell->winId());
+            });
+#endif
+        add(id, "minimize player with recorder open", [this]()
+            {
+#ifdef Q_OS_WIN
+                SendMessageW(reinterpret_cast<HWND>(m_player->winId()), WM_SYSCOMMAND, SC_MINIMIZE, 0);
+#else
+                m_player->showMinimized();
+#endif
+            }, [this]() { return m_player->isMinimized(); });
+#ifdef Q_OS_WIN
+        add(id, "taskbar minimize leaves recorder visible", []() {}, [this]()
+            {
+                if (!m_player->m_capturePanel || !m_player->isMinimized())
+                {
+                    return false;
+                }
+                const HWND panel = reinterpret_cast<HWND>(m_player->m_capturePanel->window()->winId());
+                return !GetWindow(panel, GW_OWNER) && IsWindowVisible(panel) && !IsIconic(panel);
+            });
+        add(id, "restore owner and hit the same overlapping recorder", [this]()
+            {
+                SendMessageW(reinterpret_cast<HWND>(m_player->winId()), WM_SYSCOMMAND, SC_RESTORE, 0);
+            }, [this]()
+            {
+                if (!m_player->m_capturePanel || m_player->isMinimized())
+                {
+                    return false;
+                }
+                QWidget* panel = m_player->m_capturePanel->window();
+                const HWND recorder = reinterpret_cast<HWND>(panel->winId());
+                const QPoint global = panel->mapToGlobal(QPoint(30, 22));
+                POINT point = { global.x(), global.y() };
+                return GetWindow(recorder, GW_OWNER) == reinterpret_cast<HWND>(m_player->winId()) &&
+                    GetAncestor(WindowFromPoint(point), GA_ROOT) == recorder;
+            });
+        add(id, "minimize restored player for recording", [this]() { m_player->showMinimized(); },
+            [this]() { return m_player->isMinimized(); });
+#endif
+        add(id, "operate recorder while player is minimized", [this]()
+            {
+                LumaPlayerCaptureView* panel = m_player->m_capturePanel.data();
+                if (!panel)
+                {
+                    return;
+                }
+                QWidget* shell = panel->window();
+                bool visible = shell->isVisible() && !shell->isMinimized() &&
+                    shell->windowHandle()->transientParent() != m_player->windowHandle();
+#ifdef Q_OS_WIN
+                // Qt 的可见属性不会反映 Windows 随所有者隐藏窗口的情况。
+                const HWND handle = reinterpret_cast<HWND>(shell->winId());
+                visible = visible && IsWindowVisible(handle) && !IsIconic(handle) && !GetWindow(handle, GW_OWNER);
+#endif
+                m_results.check(CaseCapturePanel, visible && m_player->isMinimized(),
+                    QStringLiteral("播放器最小化后录制窗仍独立显示"));
+                const QList<QPushButton*> buttons = panel->findChildren<QPushButton*>();
+                for (QPushButton* button : buttons)
+                {
+                    if (button->text() == g_config.m_captureStart)
+                    {
+                        button->click();
+                        bool countdown = m_player->m_captureCountdown && m_player->m_captureCountdown->isVisible() &&
+                            m_player->m_captureCountdown->parentWidget()->window() == shell;
+#ifdef Q_OS_WIN
+                        countdown = countdown && IsWindowVisible(reinterpret_cast<HWND>(m_player->m_captureCountdown->winId()));
+#endif
+                        m_results.check(CaseCapturePanel, countdown && m_player->m_capturePending && m_player->isMinimized(),
+                            QStringLiteral("主窗最小化时可以开始倒计时且倒计时可见"));
+                        if (countdown)
+                        {
+                            const QImage image = m_player->m_captureCountdown->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+                            const QRgb plate = image.isNull() ? 0 : image.pixel(image.width() / 8, image.height() / 2);
+                            int lightBluePixels = 0;
+                            for (int y = 0; y < image.height(); ++y)
+                            {
+                                const QRgb* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+                                for (int x = 0; x < image.width(); ++x)
+                                {
+                                    const QRgb pixel = row[x];
+                                    if (qAlpha(pixel) > 240 && qGreen(pixel) > 180 && qBlue(pixel) - qRed(pixel) > 60)
+                                    {
+                                        ++lightBluePixels;
+                                    }
+                                }
+                            }
+                            m_results.check(CaseCapturePanel, lightBluePixels > 50 && qGray(plate) < 55 &&
+                                qAlpha(plate) >= 180 && qAlpha(plate) < 255,
+                                QStringLiteral("倒计时显示后实际绘出浅蓝色字形和深色半透明底板"));
+                        }
+                        button->click();
+                        break;
+                    }
+                }
+            }, [this]() { return m_player->isMinimized() && !m_player->m_capturePending && !m_player->m_capturePanel; });
+        add(id, "restore player and reopen recorder", [this]()
+            {
+                m_player->showNormal();
+                activateForInput(m_player);
+                move(QPoint(m_player->captureButtonRect().center().x(), 1));
+            }, [this]() { return !m_player->isMinimized() && m_player->m_topVisibleHeight == m_player->topOverlayHeight(); });
+        add(id, "open recorder again after stop", [this]() { click(m_player->captureButtonRect().center()); },
+            [this]() { return m_player->m_capturePanel && m_player->m_capturePanel->window()->isVisible() &&
+                (!m_player->m_captureDevices || m_player->m_captureDevices->m_done.load(std::memory_order_acquire)); });
+        add(id, "close countdown and reopen recorder", [this]()
+            {
+                LumaPlayerCaptureView* panel = m_player->m_capturePanel.data();
+                if (!panel)
+                {
+                    return;
+                }
+                const QList<QPushButton*> buttons = panel->findChildren<QPushButton*>();
+                for (int i = 0; i < buttons.size(); ++i)
+                {
+                    if (buttons[i]->text() == g_config.m_captureStart)
+                    {
+                        buttons[i]->click();
+                        break;
+                    }
+                }
+                const std::shared_ptr<LumaPlayerCaptureJob> pending = m_player->m_capturePending;
+                click(m_player->captureButtonRect().center());
+                m_results.check(CaseCapturePanel, pending && m_player->m_capturePending == pending &&
+                    m_player->m_capturePanel == panel && !pending->m_stop.load(), QStringLiteral("倒计时期间唤回不重启或取消录制"));
+                panel->window()->close();
+            }, [this]() { return !m_player->m_capturePanel && !m_player->m_capturePending; });
+        add(id, "reopen after closing countdown", [this]()
+            {
+                click(m_player->captureButtonRect().center());
+                m_results.check(CaseCapturePanel, m_player->m_capturePanel && m_player->m_capturePanel->window()->isVisible(),
+                    QStringLiteral("关闭后可以重新打开"));
+                m_player->closeCapturePanel();
+            }, [this]() { return !m_player->m_capturePanel && !m_player->m_captureTask; });
+        add(id, "cancel save discards only this recording", [this]()
+            {
+                QTemporaryDir directory;
+                QFile recording(directory.path() + QStringLiteral("/recording.mp4"));
+                QFile other(directory.path() + QStringLiteral("/other.mp4"));
+                const bool prepared = directory.isValid() && recording.open(QIODevice::WriteOnly) &&
+                    recording.write("recording") == 9 && other.open(QIODevice::WriteOnly) && other.write("other") == 5;
+                recording.close();
+                other.close();
+                if (prepared)
+                {
+                    m_player->completeRecordingSave(recording.fileName(), QString());
+                }
+                m_results.check(CaseCapturePanel, prepared && !recording.exists() && other.exists() &&
+                    !m_player->m_captureTask && m_player->m_captureNotice == g_config.m_captureCanceled,
+                    QStringLiteral("取消保存删除本次录像，其他文件保留且不会提交导出任务"));
+            }, []() { return true; });
+        add(id, "overwrite requires consent and preserves both files on failure", [this]()
+            {
+                QTemporaryDir directory;
+                QFile source(QDir(directory.path()).filePath(QStringLiteral("recording.mp4")));
+                QFile target(QDir(directory.path()).filePath(QStringLiteral("existing.mp4")));
+                const bool prepared = directory.isValid() && source.open(QIODevice::WriteOnly) &&
+                    source.write("new recording") == 13 && target.open(QIODevice::WriteOnly) && target.write("old") == 3;
+                source.close();
+                target.close();
+                if (!prepared)
+                {
+                    m_results.check(CaseCapturePanel, false, QStringLiteral("创建覆盖测试文件失败"));
+                    return;
+                }
+                LumaPlayerCaptureJob unconfirmed;
+                unconfirmed.m_mode = 4;
+                unconfirmed.m_source = source.fileName();
+                unconfirmed.m_path = target.fileName();
+                unconfirmed.doTask();
+                m_results.check(CaseCapturePanel, !unconfirmed.m_success && target.open(QIODevice::ReadOnly) &&
+                    target.readAll() == "old" && source.exists(), QStringLiteral("未确认覆盖时保留目标和原始录屏"));
+                target.close();
+                LumaPlayerCaptureJob sameFile;
+                sameFile.m_mode = 4;
+                sameFile.m_source = sameFile.m_path = source.fileName();
+                sameFile.m_replaceExisting = true;
+                sameFile.doTask();
+                m_results.check(CaseCapturePanel, !sameFile.m_success && source.open(QIODevice::ReadOnly) &&
+                    source.readAll() == "new recording", QStringLiteral("选择录屏暂存文件自身不会将其删除"));
+                source.close();
+#ifdef Q_OS_WIN
+                HANDLE occupied = CreateFileW(reinterpret_cast<const wchar_t*>(target.fileName().utf16()), GENERIC_READ,
+                    FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (occupied == INVALID_HANDLE_VALUE)
+                {
+                    m_results.check(CaseCapturePanel, false, QStringLiteral("无法建立目标文件占用条件"));
+                    return;
+                }
+                LumaPlayerCaptureJob locked;
+                locked.m_mode = 4;
+                locked.m_source = source.fileName();
+                locked.m_path = target.fileName();
+                locked.m_replaceExisting = true;
+                locked.doTask();
+                CloseHandle(occupied);
+                m_results.check(CaseCapturePanel, !locked.m_success && locked.m_error.contains(source.fileName()) &&
+                    source.exists() && target.open(QIODevice::ReadOnly) && target.readAll() == "old",
+                    QStringLiteral("目标被占用时保留原内容并提供本次录屏的找回路径"));
+#endif
+            }, []() { return true; });
+        const QString recordingBase = QDir(directory).filePath(QUuid::createUuid().toString());
+        const QString temporaryRecording = recordingBase + QStringLiteral(".tmp");
+        const QString savedRecording = recordingBase + QStringLiteral(".") + QFileInfo(media).suffix();
+        add(id, "committed recording opens in the same player", [this, media, temporaryRecording, savedRecording]()
+            {
+                m_player->showMinimized();
+                QFile previous(savedRecording);
+                const bool prepared = previous.open(QIODevice::WriteOnly) && previous.write("old") == 3;
+                previous.close();
+                if (prepared && QFile::copy(media, temporaryRecording))
+                {
+                    m_player->completeRecordingSave(temporaryRecording, savedRecording, true);
+                }
+            }, [this, temporaryRecording, savedRecording]()
+            {
+                return !m_player->isMinimized() && m_player->m_hasMedia && !m_player->m_pendingMediaLoad &&
+                    m_player->m_captureSource == savedRecording && QFileInfo::exists(savedRecording) &&
+                    !QFileInfo::exists(temporaryRecording);
+            });
+    }
+    else if (id == CaseEmptyUi)
     {
         add(4, "empty window top reveal and bottom absent", [this]()
             {

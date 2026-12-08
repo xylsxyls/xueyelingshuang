@@ -11,15 +11,20 @@
 
 LumaPlayerDialogSession::LumaPlayerDialogSession()
 {
-    std::unique_ptr<LumaPlayerCaptureFactory> capture(new LumaPlayerCaptureFactory());
-    if (DialogManager::instance().registerCustomViewFactory(static_cast<DialogType>(CUSTOM_DIALOG_TYPE_BEGIN + 6),
-        capture.get(), POP_DIALOG_SHOW_MODE, &LumaPlayerCaptureFactory::destroy))
+    // 录屏允许继续操作播放器，截帧和裁剪继续等待文件选择结果。
+    const int captureModes[] = { 0, 2 };
+    for (int index = 0; index < 2; ++index)
     {
-        capture.release();
-    }
-    else
-    {
-        LOGERROR("Capture dialog factory registration failed");
+        std::unique_ptr<LumaPlayerCaptureFactory> capture(new LumaPlayerCaptureFactory());
+        if (DialogManager::instance().registerCustomViewFactory(LumaPlayerCaptureParam::typeForMode(captureModes[index]),
+            capture.get(), index == 0 ? MODELESS_DIALOG_SHOW_MODE : POP_DIALOG_SHOW_MODE, &LumaPlayerCaptureFactory::destroy))
+        {
+            capture.release();
+        }
+        else
+        {
+            LOGERROR("Capture dialog factory registration failed, mode=%d", captureModes[index]);
+        }
     }
     std::unique_ptr<LumaPlayerAccountFactory> account(new LumaPlayerAccountFactory());
     if (DialogManager::instance().registerCustomViewFactory(static_cast<DialogType>(CUSTOM_DIALOG_TYPE_BEGIN + 4),

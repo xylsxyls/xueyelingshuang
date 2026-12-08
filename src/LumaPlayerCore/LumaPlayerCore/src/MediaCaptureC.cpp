@@ -1,5 +1,6 @@
 ﻿#include "LumaPlayerCoreC.h"
 #include "LumaPlayerCore.h"
+#include "ScreenRecorder.h"
 #include <algorithm>
 #include <cstring>
 
@@ -66,6 +67,28 @@ int32_t lumaPlayerCoreRecordScreen(const char* output, const LumaPlayerCoreCScre
     {
         std::string detail;
         const int32_t result = LumaPlayerCore::recordScreen(output, *options, keepRecording, userData, detail);
+        MediaCaptureError(detail.c_str(), error, errorCapacity);
+        return result;
+    }
+    catch (...)
+    {
+        MediaCaptureError("Screen recording allocation failed", error, errorCapacity);
+        return LumaPlayerCoreCResultInternalError;
+    }
+}
+int32_t lumaPlayerCoreRecordScreenEx(const char* output, const LumaPlayerCoreCScreenOptionsEx* options,
+    LumaPlayerCoreCaptureProgress keepRecording, void* userData, char* error, size_t errorCapacity)
+{
+    MediaCaptureError("", error, errorCapacity);
+    if (!options)
+    {
+        MediaCaptureError("Missing screen recording options", error, errorCapacity);
+        return LumaPlayerCoreCResultInvalidParam;
+    }
+    try
+    {
+        std::string detail;
+        const int32_t result = ScreenRecorder::record(output, options->m_base, keepRecording, userData, detail, options);
         MediaCaptureError(detail.c_str(), error, errorCapacity);
         return result;
     }

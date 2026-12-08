@@ -146,7 +146,9 @@ enum TestCaseId
     // 1440p视频和音频共同播放，观察实际送显帧和主线程响应。
     CasePlayback1440 = 68,
     // 2160p视频和音频共同播放，观察实际送显帧和主线程响应。
-    CasePlayback2160 = 69
+    CasePlayback2160 = 69,
+    // 录屏控制窗按实际设备数量展开并排除重复麦克风
+    CaseCapturePanel = 70
 };
 
 /** 测试分类与ID独立

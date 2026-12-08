@@ -45,6 +45,16 @@ typedef struct LumaPlayerCoreCScreenOptions
     const struct LumaPlayerCoreCScreenSource* m_source;
 } LumaPlayerCoreCScreenOptions;
 
+/** 多输入录屏配置，base 为首成员，设备标识在录制期间保持有效
+*/
+typedef struct LumaPlayerCoreCScreenOptionsEx
+{
+    // 原始画面配置；空播放设备表示关闭系统声音，第一路麦克风在此设置
+    LumaPlayerCoreCScreenOptions m_base;
+    // 第二、第三路麦克风，空表示关闭对应输入
+    const char* m_extraMicrophones[2];
+} LumaPlayerCoreCScreenOptionsEx;
+
 /** 接收枚举设备，不持有回调提供的字符串
 @param [in] input 0播放设备，1麦克风
 @param [in] token 稳定标识，复制后用于打开
@@ -69,7 +79,7 @@ typedef struct LumaPlayerCoreCScreenSource
 {
     // 结构大小，必须为sizeof(LumaPlayerCoreCScreenSource)
     uint32_t m_size;
-    // 当前固定为1
+    // 1 为原接口；2 支持多路录制，open 的 options 可转换为 LumaPlayerCoreCScreenOptionsEx
     uint32_t m_version;
     // 宿主持有的会话，存活至recordScreen返回
     void* m_context;
@@ -95,7 +105,7 @@ typedef struct LumaPlayerCoreCScreenSource
 
     /** 消费轨道PCM，不得阻塞等待设备，短缺由Core补零
     @param [in] context 会话上下文
-    @param [in] microphone 0为所选播放设备内录，1为所选麦克风
+    @param [in] microphone 0为所选播放设备内录，1至3对应配置中的麦克风槽位
     @param [out] samples 48kHz双声道S16，容量为frames乘2样本
     @param [in] frames 请求采样帧数，最多4800
     @param [out] error UTF-8错误缓冲

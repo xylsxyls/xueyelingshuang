@@ -22,6 +22,8 @@
 #include <stdint.h>
 
 class QPainter;
+class LumaPlayerCaptureView;
+class QLabel;
 class LumaPlayerAccountSession;
 
 /** 窗口命中区域，用于自绘按钮、拖动、缩放和进度条交互
@@ -144,7 +146,32 @@ public:
 private:
     /** 打开DialogManager设置面板；已有任务时请求结束
     */
-    void openCapture();
+    void openCapture(int initialMode = 0);
+
+    /** 更新桌面上的录屏倒计时，在采集第一帧之前隐藏。 */
+    void updateCaptureCountdown();
+
+    /** 用录制窗承载保存对话框；取消时删除本次临时录像。
+    @param [in] temporary 本次采集已封装的临时MP4路径
+    @param [in] selection 初次打开时为空，重选时为上次选中的路径
+    @param [in] error 重选前向用户显示的错误原因，初次打开时为空
+    */
+    void chooseRecordingPath(const QString& temporary, QString selection = QString(), QString error = QString());
+
+    /** 处理系统文件框结果，提交或丢弃本次已经封装的录像。
+    @param [in] temporary 本次临时录像
+    @param [in] path 用户选定的输出路径，空值表示放弃
+    @param [in] replaceExisting 用户是否已确认覆盖此路径的已有文件
+    */
+    void completeRecordingSave(const QString& temporary, const QString& path, bool replaceExisting = false);
+
+    /** 关联录屏窗的窗口层级；播放器最小化时解除归属以便继续录制。
+    @param [in] owner 播放器顶层窗口，空值表示录屏窗独立显示
+    */
+    void setCaptureOwner(QWindow* owner);
+
+    /** 完成路径选择或取消倒计时后收起本轮录屏窗。 */
+    void closeCapturePanel();
 
     /** 主线程定时查询已发布结果，倒计时结束后投递录制
     */
@@ -180,6 +207,10 @@ private:
     std::shared_ptr<LumaPlayerCaptureJob> m_captureDevices;
     // 倒计时中的录屏任务，尚未提交
     std::shared_ptr<LumaPlayerCaptureJob> m_capturePending;
+    // 归录屏控制窗管理、无输入焦点的桌面倒计时
+    QPointer<QLabel> m_captureCountdown;
+    // 当前播放器唯一的非模态录屏面板，窗口关闭即解除关联
+    QPointer<LumaPlayerCaptureView> m_capturePanel;
     // 媒体任务线程ID
     uint32_t m_captureThread;
     // 枚举任务线程ID

@@ -133,6 +133,8 @@ public:
     int32_t m_captureDevicePollMs;
     // 倒计时字号，像素
     int32_t m_captureCountdownFontPixels;
+    // 录屏倒计时的浅蓝色数字，配合深色提示底板使用
+    QColor m_captureCountdownTextColor;
     // 捕获面板建议尺寸
     QSize m_capturePanelSize;
     // 选区预览最小尺寸

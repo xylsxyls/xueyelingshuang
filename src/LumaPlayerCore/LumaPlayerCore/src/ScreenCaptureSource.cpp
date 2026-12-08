@@ -60,13 +60,20 @@ ScreenCaptureSource::~ScreenCaptureSource()
 #endif
 }
 
-bool ScreenCaptureSource::open(const LumaPlayerCoreCScreenOptions& options, std::string& error)
+bool ScreenCaptureSource::open(const LumaPlayerCoreCScreenOptions& options, const LumaPlayerCoreCScreenOptionsEx* multi, std::string& error)
 {
     m_options = options;
+    m_channels[0] = !multi || (options.m_outputDevice && *options.m_outputDevice);
+    m_channels[1] = options.m_microphoneDevice && *options.m_microphoneDevice;
+    for (int i = 0; i < 2; ++i)
+    {
+        m_channels[i + 2] = multi && multi->m_extraMicrophones[i] && *multi->m_extraMicrophones[i];
+    }
     if (options.m_source)
     {
         const LumaPlayerCoreCScreenSource& source = *options.m_source;
-        if (source.m_size != sizeof(source) || source.m_version != 1 || !source.m_open ||
+        if (source.m_size != sizeof(source) || (source.m_version != 1 && !(source.m_version == 2 && multi)) ||
+            (source.m_version == 1 && (m_channels[2] || m_channels[3])) || !source.m_open ||
             !source.m_video || !source.m_audio || !source.m_close)
         {
             error = "Invalid authorized capture source";
@@ -264,31 +271,30 @@ bool ScreenCaptureSource::audio(int16_t* output, size_t frames, std::string& err
         error = "Invalid capture audio request";
         return false;
     }
-    std::fill(output, output + frames * 2, 0);
-    char detail[1024] = {};
+    int32_t mix[9600] = {};
     const LumaPlayerCoreCScreenSource& source = *m_options.m_source;
-    const int count = source.m_audio(source.m_context, 0, output, static_cast<uint32_t>(frames), detail, sizeof(detail));
-    detail[sizeof(detail) - 1] = 0;
-    if (count < 0 || static_cast<size_t>(count) > frames)
+    for (int i = 0; i < 4; ++i)
     {
-        error = *detail ? detail : "Playback capture source stopped";
-        return false;
-    }
-    if (m_options.m_microphoneDevice && *m_options.m_microphoneDevice)
-    {
-        std::fill(m_voice, m_voice + frames * 2, 0);
-        const int voice = source.m_audio(source.m_context, 1, m_voice, static_cast<uint32_t>(frames), detail, sizeof(detail));
-        detail[sizeof(detail) - 1] = 0;
-        if (voice < 0 || static_cast<size_t>(voice) > frames)
+        if (!m_channels[i])
         {
-            error = *detail ? detail : "Microphone capture source stopped";
+            continue;
+        }
+        char detail[1024] = {};
+        const int count = source.m_audio(source.m_context, i, m_voice, static_cast<uint32_t>(frames), detail, sizeof(detail));
+        detail[sizeof(detail) - 1] = 0;
+        if (count < 0 || static_cast<size_t>(count) > frames)
+        {
+            error = *detail ? detail : "Selected recording source stopped";
             return false;
         }
-        for (size_t index = 0; index < frames * 2; ++index)
+        for (int s = 0; s < count * 2; ++s)
         {
-            const int sample = static_cast<int>(output[index]) + m_voice[index];
-            output[index] = static_cast<int16_t>((std::max)(-32768, (std::min)(32767, sample)));
+            mix[s] += m_voice[s];
         }
+    }
+    for (size_t s = 0; s < frames * 2; ++s)
+    {
+        output[s] = static_cast<int16_t>((std::max)(-32768, (std::min)(32767, mix[s])));
     }
     return true;
 }

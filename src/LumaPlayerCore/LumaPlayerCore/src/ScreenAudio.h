@@ -4,6 +4,7 @@
 #include "LumaPlayerCoreTypes.h"
 #include "miniaudio/miniaudio.h"
 #include <string>
+#include <memory>
 
 /** 工作线程拥有的录屏音频设备；输出回环与麦克风分别采集、在编码线程混音
 */
@@ -26,12 +27,11 @@ public:
     static int32_t enumerate(LumaPlayerCoreCCaptureDeviceCallback callback, void* user);
 
     /** 打开指定播放设备回环以及可选麦克风
-    @param [in] outputToken 枚举返回的输出设备标识
-    @param [in] inputToken 麦克风标识，为空不录麦克风
+    @param [in] devices 回环及三路麦克风标识，空表示关闭
     @param [out] error 失败说明
     @return 是否打开并启动全部指定设备
     */
-    bool open(const char* outputToken, const char* inputToken, std::string& error);
+    bool open(const char* const (&devices)[4], std::string& error);
 
     /** 停止设备，已有缓冲仍可取出；重复调用安全
     */
@@ -70,22 +70,17 @@ private:
 private:
     // 设备枚举上下文
     ma_context m_context;
-    // 播放设备回环采集
-    ma_device m_loopback;
-    // 可选麦克风采集
-    ma_device m_microphone;
-    // 枚举上下文已初始化
+    // 已初始化的枚举上下文由析构释放
     bool m_contextReady;
-    // 回环设备已初始化
-    bool m_loopbackReady;
-    // 麦克风设备已初始化
-    bool m_microphoneReady;
-    // 麦克风是否参与混音
-    bool m_useMicrophone;
-    // 回环PCM环
-    ScreenAudioBuffer m_system;
-    // 麦克风PCM环
-    ScreenAudioBuffer m_voice;
-    // 编码线程复用的麦克风混音块
-    int16_t m_scratch[4800 * 2];
+    struct Track
+    {
+        // 设备回调独占写入的环形队列
+        ScreenAudioBuffer m_buffer;
+        // 录制期间使用的原生设备
+        ma_device m_device;
+        // 初始化成功后由 stop 回收，缓冲保留到尾音写完
+        bool m_ready;
+    };
+    // 0 为系统回环，其余为麦克风；仅为选中设备分配内存
+    std::unique_ptr<Track> m_tracks[4];
 };
