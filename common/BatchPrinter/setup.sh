@@ -91,7 +91,7 @@ pack_windows()
         compiler=$(command -v ISCC.exe || :)
     fi
     if [ -z "$compiler" ]; then
-        for dir in "${ProgramW6432:-C:/Program Files}" "${SystemDrive:-C:}/Program Files (x86)" "${LOCALAPPDATA:-}/Programs"; do
+        for dir in "${LOCALAPPDATA:-}/Programs" "${ProgramW6432:-C:/Program Files}" "${SystemDrive:-C:}/Program Files (x86)"; do
             for release in 7 6; do
                 candidate="$(cygpath -u "$dir")/Inno Setup $release/ISCC.exe"
                 if [ -f "$candidate" ]; then compiler=$candidate; break 2; fi
@@ -110,7 +110,8 @@ pack_windows()
         iside.exe) set -- /cc "$script" ;;
         *) fail 'INNO_COMPILER must select ISCC.exe or ISIDE.exe' ;;
     esac
-    MSYS2_ARG_CONV_EXCL='*' "$compiler" "$@" || fail 'Inno Setup could not compile BatchPrinter.iss'
+    printf 'Compiling with %s\n' "$compiler"
+    MSYS2_ARG_CONV_EXCL='*' "$compiler" "$@" || fail "Inno Setup failed: $compiler (see compiler output above)"
     filename="BatchPrinter-$version-Windows-x64-Setup.exe"
 }
 
@@ -246,6 +247,14 @@ case "$#:${1:-}" in
         'LINUXDEPLOYQT, MACDEPLOYQT and QMAKE select the tools from the target Qt installation.'; exit 0 ;;
     0:) ;;
     *) fail 'Usage: sh setup.sh [--help]' ;;
+esac
+case "$host" in
+    MINGW*|MSYS*|CYGWIN*)
+        if [ -f "$base/BatchPrinter.vcxproj" ] && [ ! -f "$base/BatchPrinter1.1.exe" ]; then
+            publish="$base/../../../common/BatchPrinter"
+            require_file "$publish/BatchPrinter1.1.exe"
+            base=$(CDPATH= cd -- "$publish" && pwd -P)
+        fi ;;
 esac
 find_tools
 stage=$(mktemp -d "$base/.batchprinter-setup.XXXXXX")

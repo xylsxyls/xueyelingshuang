@@ -21,7 +21,8 @@ Windows x64 Release 使用 VS2013 v120 与同架构 Qt 5.5.1。仓库环境设�
 
 桌面客户端打包
 统一入口维护在 src/BatchPrinter/BatchPrinter/setup.sh。构建后，脚本与本机可执行文件或 BatchPrinter.app 同级。在该目录运行 sh setup.sh，安装包生成在脚本旁边。Windows 的 common/BatchPrinter 发布目录也可以直接运行相同命令。
-Windows x64 使用 Git Bash 执行脚本，脚本调用同目录的 BatchPrinter.iss，生成 BatchPrinter-1.1-Windows-x64-Setup.exe。打包机需要 Inno Setup 6.3 或以上、匹配的 QTDIR 和 VC 运行库。可用 INNO_COMPILER 指定 ISCC.exe，也可单独用 Inno Setup 打开该 ISS 编译。普通用户要直接在 EXE 旁生成日志及首次创建设备配置，所选安装目录须允许该用户创建文件。Program Files 的默认权限通常只允许读取和运行。
+Windows x64 的 .sh 文件关联到 Git Bash 后，可直接双击 common/BatchPrinter/setup.sh。也可以双击源码目录的 setup.sh，它在源码旁没有客户端 EXE 时使用 common/BatchPrinter 的发布文件。脚本调用发布文件旁的 BatchPrinter.iss，成功后在同目录生成 BatchPrinter-1.1-Windows-x64-Setup.exe。
+打包机需要 Inno Setup 6.3 或以上、匹配的 QTDIR 和 VC 运行库。可用 INNO_COMPILER 指定编译器。默认先查 PATH 中的 ISCC.exe，再查当前用户及系统的 Inno Setup 安装目录。终端会显示实际使用的编译器路径。普通用户要直接在 EXE 旁生成日志及首次创建设备配置，所选安装目录须允许该用户创建文件。Program Files 的默认权限通常只允许读取和运行。
 本版与 1.0 共用 Inno Setup AppId {66D487BB-DA84-47AB-8971-6CBEC8AC4E93}，支持原位升级。安装包包含 Qt、VC 运行库及第三方许可。
 Linux 和 Linux ARM 在与二进制架构一致的 Debian 或 Ubuntu 上运行脚本。需要目标 Qt 的 qmake、linuxdeployqt、patchelf、dpkg-dev 和 dpkg-deb。脚本将 Qt、插件和项目动态库放入包内，并根据实际依赖生成系统软件包清单，输出 BatchPrinter-1.1-Linux-<Debian架构>.deb。
 macOS 使用目标 Qt 的 macdeployqt 部署应用，核对包内动态库和架构，再用系统 hdiutil 生成 BatchPrinter-1.1-macOS-<架构>.dmg。文件名中的架构取自主程序，Intel 为 x86_64，Apple Silicon 为 arm64，双架构产物为 universal2。
