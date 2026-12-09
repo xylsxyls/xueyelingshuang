@@ -19,7 +19,7 @@ public:
     /** 正常退出及启动失败均可重复调用 */
     void stop();
     /** 检查拥有的进程是否仍存活 */
-    bool alive() const;
+    bool alive(std::string* exitReason = nullptr) const;
     /** 在数据库授权通过后创建视频能力地址，路径不能超出资源根
     @param [in] path 已核验的完整UTF8文件路径
     @param [in] version 不可变内容版本

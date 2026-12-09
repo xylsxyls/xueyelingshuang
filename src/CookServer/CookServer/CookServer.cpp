@@ -8,6 +8,7 @@
 #include "CookVoiceProcessManager.h"
 #include "CookGatewayHost.h"
 #include "CookVideoHttp.h"
+#include "CookProcessMemory.h"
 #include "CookVideoOptimization.h"
 #include "CookServerHelper.h"
 #include "Config.h"
@@ -112,6 +113,13 @@ int32_t main(int32_t argc, char** argv)
 	logConfig.m_outputConsole = g_config.m_logOutputConsole;
 	logConfig.m_archiveOldLog = g_config.m_logArchiveOldLog;
 	LogManager::instance().init(logConfig);
+    std::string memoryError;
+    if (!CookProcessMemory::configure(memoryError))
+    {
+        std::cerr << "COOK_START_FAILED memory: " << memoryError << std::endl;
+        LOGERROR("Cook startup: %s", memoryError.c_str());
+        return 1;
+    }
 
 	LOGINFO("CookServer startup begin pid=%d exePath=%s dumpDeclared=%d",
 	        static_cast<int32_t>(CSystem::currentProcessPid()),
@@ -166,6 +174,7 @@ int32_t main(int32_t argc, char** argv)
     std::string resourceMessage;
     if (!CookResourcePaths::prepare(resourceMessage))
     {
+        std::cerr << "COOK_START_FAILED resources: " << resourceMessage << std::endl;
         LOGERROR("CookServer resource initialization failed reason=%s", resourceMessage.c_str());
         LogManager::instance().uninitAll();
         Config::instance().uninit();
@@ -182,6 +191,7 @@ int32_t main(int32_t argc, char** argv)
 
 	if (!CookCatalog::init())
 	{
+		std::cerr << "COOK_START_FAILED recipe catalog: " << CookResourcePaths::path(g_config.m_recipeResourceDirectoryName) << std::endl;
 		LOGFATAL("CookServer recipe catalog init failed.");
 		LogManager::instance().uninitAll();
 		Config::instance().uninit();
@@ -190,6 +200,7 @@ int32_t main(int32_t argc, char** argv)
 	LOGINFO("CookServer recipe catalog ready recipeCount=%d", static_cast<int32_t>(CookCatalog::recipeCatalog().size()));
 	if (!CookStorageService::instance().init())
 	{
+		std::cerr << "COOK_START_FAILED storage initialization. Check the CookServer log for the MySQL or Redis error." << std::endl;
 		LOGFATAL("CookServer storage init failed.");
 		CookCatalog::uninit();
 		LogManager::instance().uninitAll();
@@ -202,6 +213,7 @@ int32_t main(int32_t argc, char** argv)
     s_shutdownFinished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (s_shutdownFinished == nullptr || !SetConsoleCtrlHandler(OnConsoleControl, TRUE))
     {
+        std::cerr << "COOK_START_FAILED console control handler" << std::endl;
         LOGERROR("CookServer cannot install Windows shutdown control handler");
         LogManager::instance().uninitAll();
         return 1;
@@ -224,6 +236,7 @@ int32_t main(int32_t argc, char** argv)
 	std::string identityMessage;
 	if (!apiService.initialize(identityMessage))
 	{
+		std::cerr << "COOK_START_FAILED identity: " << identityMessage << std::endl;
 		LOGERROR("CookServer identity initialization failed reason=%s", identityMessage.c_str());
 		CookStorageService::instance().shutdown();
 		CookCatalog::uninit();
@@ -257,6 +270,7 @@ int32_t main(int32_t argc, char** argv)
     std::string videoHttpMessage;
     if (!videoHttp.start(videoHttpMessage))
     {
+        std::cerr << "COOK_START_FAILED media HTTP: " << videoHttpMessage << std::endl;
         LOGERROR("CookServer video HTTP startup failed reason=%s", videoHttpMessage.c_str());
         CookStorageService::instance().shutdown();
         CookCatalog::uninit();
@@ -265,6 +279,7 @@ int32_t main(int32_t argc, char** argv)
     CookGatewayHost gateway(gatewayConfiguration, apiService);
     if (!CookVideoOptimization::instance().start(&apiService))
     {
+        std::cerr << "COOK_START_FAILED video optimization" << std::endl;
         LOGERROR("CookServer video optimization startup failed");
         videoHttp.stop();
         CookStorageService::instance().shutdown();
@@ -273,16 +288,20 @@ int32_t main(int32_t argc, char** argv)
 	CookBusinessHttpServer httpServer(&apiService);
     const bool httpEnabled = !gatewayConfiguration.m_enabled || gatewayConfiguration.m_legacyHttp;
 	const bool ownsVoiceReceive = !gatewayConfiguration.m_enabled && CookVoiceProcessManager::instance().remote();
-	if (ownsVoiceReceive && !CookVoiceProcessManager::instance().startReceive())
+	if (ownsVoiceReceive && !CookProcessMemory::startReceiver(memoryError))
     {
+        std::cerr << "COOK_START_FAILED voice receiver: " << memoryError << std::endl;
         CookVideoOptimization::instance().stop();
         videoHttp.stop();
         CookStorageService::instance().shutdown();
         return 1;
     }
-	if ((gatewayConfiguration.m_enabled && !gateway.start()) || (httpEnabled && !httpServer.start()))
+	const bool gatewayStarted = !gatewayConfiguration.m_enabled || gateway.start();
+	if (!gatewayStarted || (httpEnabled && !httpServer.start()))
 	{
-		LOGFATAL("CookServer http server start failed.");
+		const char* component = gatewayStarted ? "business HTTP listener" : "gateway executor";
+		std::cerr << "COOK_START_FAILED " << component << std::endl;
+		LOGFATAL("CookServer %s start failed.", component);
         gateway.stop();
 		CookVideoOptimization::instance().stop();
 		CookStorageService::instance().shutdown();
@@ -317,6 +336,8 @@ int32_t main(int32_t argc, char** argv)
 	LOGINFO("CookServer stop requested.");
 	httpServer.stop();
     const bool gatewayFailed = (gatewayConfiguration.m_enabled && gateway.failed()) || !videoHttp.alive();
+    if (gatewayFailed)
+        std::cerr << "COOK_SERVER_FAILED " << (videoHttp.alive() ? "gateway executor stopped" : "media HTTP process exited") << std::endl;
     gateway.stop();
     CookVideoOptimization::instance().stop();
     if (ownsVoiceReceive) CookVoiceProcessManager::instance().shutdown(true);

@@ -1,3 +1,8 @@
+2026-12-08　2 GB 主机的 PdfReaderServer 1.1 默认配置
+服务端以 16 个 16452 字节的 IPC 块启动，满载时每批增加 16 块，最多 128 块。扩容块连续空闲 60 秒后可回收。块正文和协议头大小沿用 NetSender。接收队列、接收批次存储和 Post 队列各限 4 MiB，收发映射至少为系统保留 128 MiB 或物理内存的 10%，取较大值。
+业务使用 2 个工作线程，最多同时保留 64 个任务，累计复制的业务正文上限 512 KiB。Ready/Closed 另保留两个任务槽。入站客户端槽由 4 个起步，按需增长到原有 128 个通道，每通道 RPC 协商值仍为 32。以上额度按模块分别计量。
+本机 Windows x64 对照：同一回环网关、服务登记后空闲，旧版和新版的私有字节采样中位数分别约 14.1 和 10.2 MiB，工作集分别约 19.8 和 17.8 MiB。新版在 32 MiB 进程提交限额下完成登记和有序退出。采样未覆盖线上高峰并发。
+
 2026-12-07　Windows x64 Release 1.1 已发布到 common/PdfReaderServer。version_release.sh 准备 64 位静态依赖，VS2013 的 Release|x64 重建服务端与测试程序。通过发布目录中的 11 项本地回归。NetSender 的 Windows 网关控制快照更新已随静态依赖重编。服务端和测试程序的符号存放在 symbols-PdfReaderServer-1.1-win-x64-release.7z。
 测试 EXE 仅在构建输出目录使用。发布目录保留本版本的 .7z 符号包，含产品及测试程序的 PDB。测试说明、用例与验证记录见 src/PdfReaderServerTest/PdfReaderServerTest/PdfReaderServerTest.h。
 服务端构建及 common 发布目录均不复制第三方许可。网络依赖的原始许可保存在 tools/protobuf-3.3.0、tools/mbedtls 和 tools/zstandard。

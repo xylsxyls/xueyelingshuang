@@ -83,6 +83,10 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="CookServerTestVideoCodecProbe.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\CookServer\CookServer\CookVideoPosterCache.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="..\..\CookServer\CookServer\CookProcessMemory.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="CookServerTestIpcMemory.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="CookServerTestIpcMemory.h" />
     <ClInclude Include="CookServerTestVideoCodecProbe.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
@@ -93,6 +97,7 @@
   <ItemGroup>
     <None Include="gateway_business_test.js"><Filter>联调测试</Filter></None>
     <None Include="redis_recovery_test.js"><Filter>联调测试</Filter></None>
+    <None Include="startup_dependency_test.js"><Filter>联调测试</Filter></None>
     <None Include="legacy_regression_test.js"><Filter>联调测试</Filter></None>
     <None Include="cooking_drafts_test.js"><Filter>联调测试</Filter></None>
     <None Include="gateway_account_test.js"><Filter>联调测试</Filter></None>

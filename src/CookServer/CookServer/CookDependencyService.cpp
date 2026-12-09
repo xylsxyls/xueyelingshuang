@@ -5,6 +5,9 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include "LogManager/LogManagerAPI.h"
 
+#include <algorithm>
+#include <chrono>
+#include <iostream>
 #include <vector>
 
 #ifdef _WIN32
@@ -68,6 +71,10 @@ bool CookDependencyService::ensureServiceAvailable(const ServiceConfig& config)
 		return waitServiceReady(config, false);
 	}
 
+#ifdef _WIN32
+	// A Windows service or a differently named process may already own this endpoint.
+	if (isTcpConnectable(config.m_host, config.m_port, g_config.m_dependencyPollIntervalMilliseconds)) return true;
+#endif
 	if (!config.m_autoStart)
 	{
 		LOGWARNING("CookDependencyService auto start disabled for service=%s host=%s port=%d",
@@ -79,6 +86,8 @@ bool CookDependencyService::ensureServiceAvailable(const ServiceConfig& config)
 
 	if (!startProcess(config))
 	{
+		std::cerr << "COOK_START_FAILED dependency=" << config.m_name << " endpoint=" << config.m_host << ":" << config.m_port
+		          << " could not start configured command. Check Home, WorkingDirectory and StartCommand in CookServer.ini." << std::endl;
 		return false;
 	}
 	return waitServiceReady(config, true);
@@ -86,14 +95,21 @@ bool CookDependencyService::ensureServiceAvailable(const ServiceConfig& config)
 
 bool CookDependencyService::waitServiceReady(const ServiceConfig& config, bool shouldSettleAfterConnect)
 {
-	int32_t elapsedMilliseconds = 0;
+	typedef std::chrono::steady_clock Clock;
+	const auto began = Clock::now();
+	const auto deadline = began + std::chrono::milliseconds(g_config.m_dependencyWaitTimeoutMilliseconds);
 	bool sawProcess = false;
-	while (elapsedMilliseconds <= g_config.m_dependencyWaitTimeoutMilliseconds)
+	bool announced = false;
+	while (Clock::now() < deadline)
 	{
+		const auto pollStart = Clock::now();
+		const int32_t remaining = static_cast<int32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - pollStart).count());
+		const int32_t pollMs = (std::min)(g_config.m_dependencyPollIntervalMilliseconds, (std::max)(remaining, 0));
+		const int32_t elapsedMilliseconds = static_cast<int32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(pollStart - began).count());
 		if (isProcessRunning(config.m_processName))
 		{
 			sawProcess = true;
-			if (isTcpConnectable(config.m_host, config.m_port, g_config.m_dependencyPollIntervalMilliseconds))
+			if (isTcpConnectable(config.m_host, config.m_port, pollMs))
 			{
 				if (shouldSettleAfterConnect && g_config.m_dependencyStartupSettleMilliseconds > 0)
 				{
@@ -101,6 +117,7 @@ bool CookDependencyService::waitServiceReady(const ServiceConfig& config, bool s
 				}
 				if (!isProcessRunning(config.m_processName))
 				{
+					std::cerr << "COOK_START_FAILED dependency=" << config.m_name << " exited during startup" << std::endl;
 					LOGERROR("CookDependencyService service exited after port became connectable service=%s process=%s elapsedMs=%d",
 					         config.m_name.c_str(),
 					         config.m_processName.c_str(),
@@ -119,6 +136,7 @@ bool CookDependencyService::waitServiceReady(const ServiceConfig& config, bool s
 		}
 		else if (sawProcess)
 		{
+			std::cerr << "COOK_START_FAILED dependency=" << config.m_name << " exited before the endpoint was ready" << std::endl;
 			LOGERROR("CookDependencyService service process exited before ready service=%s process=%s host=%s port=%d elapsedMs=%d",
 			         config.m_name.c_str(),
 			         config.m_processName.c_str(),
@@ -127,9 +145,18 @@ bool CookDependencyService::waitServiceReady(const ServiceConfig& config, bool s
 			         elapsedMilliseconds);
 			return false;
 		}
-		CSystem::Sleep(g_config.m_dependencyPollIntervalMilliseconds);
-		elapsedMilliseconds += g_config.m_dependencyPollIntervalMilliseconds;
+		if (!announced)
+		{
+			std::cerr << "CookServer waiting for " << config.m_name << " at " << config.m_host << ":" << config.m_port << std::endl;
+			announced = true;
+		}
+		const int64_t pause = std::chrono::duration_cast<std::chrono::milliseconds>(
+		    pollStart + std::chrono::milliseconds(pollMs) - Clock::now()).count();
+		if (pause > 0) CSystem::Sleep(static_cast<int32_t>(pause));
 	}
+	std::cerr << "COOK_START_FAILED dependency=" << config.m_name << " endpoint=" << config.m_host << ":" << config.m_port
+	          << " timeoutMs=" << g_config.m_dependencyWaitTimeoutMilliseconds << ". Check Host and Port in ["
+	          << config.m_name << "] in CookServer.ini against the actual listener." << std::endl;
 	LOGERROR("CookDependencyService wait service ready timeout service=%s process=%s host=%s port=%d timeoutMs=%d",
 	         config.m_name.c_str(),
 	         config.m_processName.c_str(),
@@ -285,8 +312,9 @@ bool CookDependencyService::isTcpConnectable(const std::string& host, int32_t po
 			timeval timeout;
 			timeout.tv_sec = timeoutMilliseconds / 1000;
 			timeout.tv_usec = (timeoutMilliseconds % 1000) * 1000;
-			ret = ::select(0, nullptr, &writeSet, nullptr, &timeout);
-			if (ret > 0 && FD_ISSET(socketHandle, &writeSet))
+			fd_set errorSet = writeSet;
+			ret = ::select(0, nullptr, &writeSet, &errorSet, &timeout);
+			if (ret > 0 && FD_ISSET(socketHandle, &writeSet) && !FD_ISSET(socketHandle, &errorSet))
 			{
 				int32_t socketError = 0;
 				int32_t socketErrorSize = sizeof(socketError);

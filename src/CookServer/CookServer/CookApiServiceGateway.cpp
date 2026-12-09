@@ -9,9 +9,7 @@ m_state(new CookApiSharedState()),
 m_gatewayActive(false),
 m_gatewayFileOnly(false),
 m_accountStore(m_state->m_accountStore),
-m_videoUploadService(m_state->m_videoUploadService),
-m_videoPosterCache(m_state->m_videoPosterCache),
-m_videoPosterCacheOrder(m_state->m_videoPosterCacheOrder)
+m_videoUploadService(m_state->m_videoUploadService)
 {
 }
 
@@ -20,9 +18,7 @@ m_state(state),
 m_gatewayActive(false),
 m_gatewayFileOnly(false),
 m_accountStore(state->m_accountStore),
-m_videoUploadService(state->m_videoUploadService),
-m_videoPosterCache(state->m_videoPosterCache),
-m_videoPosterCacheOrder(state->m_videoPosterCacheOrder)
+m_videoUploadService(state->m_videoUploadService)
 {
 }
 

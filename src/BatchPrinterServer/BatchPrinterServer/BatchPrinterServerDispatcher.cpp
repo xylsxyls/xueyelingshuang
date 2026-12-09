@@ -16,9 +16,11 @@ bool BatchPrinterServerDispatcher::init()
     }
     m_workers.reserve(m_config.m_workerCount);
     m_executors.reserve(m_config.m_workerCount);
+    CTaskThreadConfig worker;
+    worker.m_taskBuckets = BatchPrinterServerConfig::taskBuckets;
     for (uint32_t i = 0; i < m_config.m_workerCount; ++i)
     {
-        const uint32_t id = CTaskThreadManager::instance().init();
+        const uint32_t id = CTaskThreadManager::instance().init(worker);
         if (id == 0)
         {
             return false;

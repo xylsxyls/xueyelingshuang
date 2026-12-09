@@ -68,7 +68,7 @@ void CookVideoHttpNetworkTask::doTask()
     try
     {
         CookVideoHttpServer server(m_runtime.m_authority);
-        if (!server.start(m_directory))
+        if (!server.start(m_directory, m_runtime.m_startError))
         {
             m_runtime.m_failed.store(true);
         }
@@ -89,6 +89,7 @@ void CookVideoHttpNetworkTask::doTask()
     catch (...)
     {
         LOGERROR("Cook media HTTP network Task failed");
+        if (!m_runtime.m_port.load()) m_runtime.m_startError = "network task initialization threw an exception";
         m_runtime.m_failed.store(true);
     }
     m_runtime.m_done.store(true);

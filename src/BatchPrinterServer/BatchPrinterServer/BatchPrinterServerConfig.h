@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <stdint.h>
 #include <string>
+struct NetBufferPoolConfig;
 
 /** 服务宿主启动配置，构造仅初始化值，不创建线程/网关/信号处理器
 */
@@ -9,11 +10,18 @@ struct BatchPrinterServerConfig
     /** 设置有限容量和时序默认值，不在构造时创建线程
     */
     BatchPrinterServerConfig();
+    /** 配置本服务的正文池。常规帧按槽数限流，大帧仅保留少量按需分配的位置。 */
+    static void limitBodyPools(NetBufferPoolConfig& pools, uint32_t slots);
+    // 任务按请求数限流，执行者索引只需少量桶。
+    static const uint32_t taskBuckets = 64;
+    static const int32_t initialIpcBlocks = 16;
+    static const int32_t growIpcBlocks = 16;
+    static const int32_t maxIpcGrowths = 3;
     // 有限业务worker数量，1..16；一个慢Task不占住其他worker
     uint32_t m_workerCount;
     // 所有排队、执行、结果及发送背压合计的任务上限，1..4096
     uint32_t m_maxPending;
-    // 在途正文总字节上限，不含有界元信息，默认2MiB
+    // 在途正文总字节上限，不含有界元信息，默认256 KiB
     uint32_t m_maxPendingBytes;
     // 单帧可复制正文上限，默认8192字节Account正文加16字节RPC头
     uint32_t m_maxFrameBytes;

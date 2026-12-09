@@ -66,11 +66,11 @@ const std::set<std::pair<std::string, uint32_t>>& NetGatewaySeeds::endpoints() c
 
 NetGatewayReceiveConfig::NetGatewayReceiveConfig() :
 m_blockBytes(16452),
-m_blocks(64),
+m_blocks(16),
 m_expandThreshold(0),
-m_expandCount(64),
-m_idleSeconds(600),
-m_maxExpansions(-1)
+m_expandCount(16),
+m_idleSeconds(60),
+m_maxExpansions(31)
 {
 
 }
@@ -158,12 +158,12 @@ bool NetServerResourceConfig::valid() const
 }
 
 /** 依据控制记录实际槽大小设置默认存储，允许初始化前覆盖
-@return 初始128槽，最大约8MiB实际记录存储
+@return 初始32槽，最大约8MiB实际记录存储
 */
 static LockFreeHashMapPoolConfig GatewayControlRecords()
 {
     LockFreeHashMapPoolConfig config;
-    config.initialCapacity = 128;
+    config.initialCapacity = 32;
     config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetGatewayNodeControl>>);
     config.directoryCapacity = 128;
     config.lookupCacheCapacity = 0;
@@ -171,12 +171,12 @@ static LockFreeHashMapPoolConfig GatewayControlRecords()
 }
 
 /** 默认路由对象池，内含两方向队列状态，记录数量不再作为第二层接纳门槛
-@return 预热128槽、最大约8MiB的物理池配置
+@return 预热32槽、最大约8MiB的物理池配置
 */
 static LockFreeHashMapPoolConfig GatewayRouteRecords()
 {
     LockFreeHashMapPoolConfig config;
-    config.initialCapacity = 128;
+    config.initialCapacity = 32;
     config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetGatewayNodeRoute>>);
     config.directoryCapacity = 128;
     config.lookupCacheCapacity = 0;

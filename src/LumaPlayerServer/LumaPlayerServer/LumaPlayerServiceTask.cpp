@@ -183,8 +183,9 @@ int32_t LumaPlayerServiceTask::configureExecution()
     return LumaServerExecution::configure();
 }
 
-LumaPlayerServiceTask::LumaPlayerServiceTask(int32_t pid) :
+LumaPlayerServiceTask::LumaPlayerServiceTask(int32_t pid, bool lowMemory) :
 m_gatewayPid(pid),
+m_lowMemory(lowMemory),
 m_stop(false),
 m_done(false),
 m_error(NI_OK),
@@ -267,12 +268,46 @@ void LumaPlayerServiceTask::doTask()
     try
     {
         // 生命周期由本Task独占；登记失败不能关闭其他模块已有的接收器。
-        callbackRegistered = ProcessWork::instance().canStartExclusiveReceive() &&
-            ProcessWork::instance().addProcessReceiveCallback(&m_inbox);
-        receiving = callbackRegistered && ProcessWork::instance().initReceive(16452, 64);
+        ProcessWork& work = ProcessWork::instance();
+        ProcessWorkConfig ipc;
+        bool prepared = work.canStartExclusiveReceive();
+        const char* phase = "ipc_owner";
+        if (prepared && m_lowMemory)
+        {
+            phase = "ipc_config";
+            // 保留库的物理内存比例保护，收包、发送映射使用相同的最低余量。
+            ipc.m_receiveMemory.m_reserveBytes = 128ULL * 1024 * 1024;
+            ipc.m_postMemory.m_reserveBytes = ipc.m_receiveMemory.m_reserveBytes;
+            prepared = ipc.m_receiveMemory.setLocalQueueLimitMB(4) &&
+                ipc.m_receiveMemory.setReceiveBatchPool(ipc.m_receiveMemory.m_receiveBatchBytes, 4 * 1024 * 1024, 2) &&
+                ipc.setSendMappingReserve(ipc.m_receiveMemory.m_reserveBytes, ipc.m_receiveMemory.m_reservePercent) &&
+                work.configure(ipc);
+        }
+        if (prepared)
+        {
+            phase = "ipc_register";
+            callbackRegistered = work.addProcessReceiveCallback(&m_inbox);
+        }
+        if (callbackRegistered)
+        {
+            phase = "ipc_init_receive";
+            // 16452含IPC头，缩小块数时仍须容纳完整网关帧。
+            receiving = m_lowMemory ? work.initReceive(16452, 16, 0, 16, 60, 7) : work.initReceive(16452, 64);
+        }
         if (!receiving)
         {
+            uint64_t physical = 0, available = 0, addressSpace = 0;
+            const bool measured = CSystem::queryMemoryAvailability(physical, available, addressSpace);
+            std::fprintf(stderr, "LUMA_SERVICE_INIT_FAILED phase=%s low_memory=%u memory_known=%u physical_bytes=%llu available_bytes=%llu\n",
+                phase, m_lowMemory ? 1u : 0u, measured ? 1u : 0u,
+                static_cast<unsigned long long>(physical), static_cast<unsigned long long>(available));
             m_error.store(NI_INVALID_STATE);
+        }
+        else
+        {
+            std::printf("LUMA_SERVICE_IPC low_memory=%u initial_blocks=%d payload_limit=%d\n",
+                m_lowMemory ? 1u : 0u, work.receiveBufferCount(), work.receivePayloadLimit());
+            std::fflush(stdout);
         }
         auto retryAt = std::chrono::steady_clock::now();
         while (receiving && !m_stop.load())

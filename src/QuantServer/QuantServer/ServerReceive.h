@@ -17,8 +17,8 @@ public:
 private:
     NetSenderService& m_service;
     ClientLineManager m_clients;
-    std::vector<uint64_t> m_targets;
-    size_t m_next;
+    // Registrations wait for the active request, so this cursor survives backpressure.
+    ClientLineManager::Clients::const_iterator m_next;
     uint64_t m_request;
     uint64_t m_sender;
     uint32_t m_type;

@@ -1,11 +1,32 @@
 ﻿#include "ServerReceive.h"
 #include "NetServerEnrollment.h"
 #include "CorrespondParam/CorrespondParamAPI.h"
+#include "CSystem/CSystemAPI.h"
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <thread>
 
 static volatile std::sig_atomic_t g_stop = 0;
+static const int32_t kInitialBlocks = 16;
+static const int32_t kGrowthBlocks = 8;
+static const int32_t kGrowthRounds = 6;
+static const int32_t kIdleSeconds = 60;
+static const int64_t kQueueLimitMiB = 4;
+static const uint64_t kReserveFloor = 128ULL * 1024 * 1024;
+
+static bool configureIpc(ProcessWork& work)
+{
+    ProcessWorkConfig ipc;
+    ProcessWorkMemoryConfig& receive = ipc.m_receiveMemory;
+    // Preserve the physical-memory percentage check when opening or growing mappings.
+    receive.m_reserveBytes = kReserveFloor;
+    ipc.m_postMemory.m_reserveBytes = kReserveFloor;
+    receive.m_localQueueInitialCapacity = kInitialBlocks;
+    return receive.setLocalQueueLimitMB(kQueueLimitMiB) &&
+        receive.setReceiveBatchPool(receive.m_receiveBatchBytes, kQueueLimitMiB * 1024 * 1024, 2) &&
+        ipc.setSendMappingReserve(kReserveFloor, receive.m_reservePercent) && work.configure(ipc);
+}
 
 /** Publish shutdown intent. IPC cleanup runs on the main executor. */
 static void requestStop(int)
@@ -21,11 +42,25 @@ int main()
     NetSenderExecutionScope scope(execution);
     NetSenderLocalInbox inbox;
     ProcessWork& work = ProcessWork::instance();
-    if (execution.status() != NI_OK || !work.canStartExclusiveReceive() || !work.addProcessReceiveCallback(&inbox))
+    if (execution.status() != NI_OK || !work.canStartExclusiveReceive() || !configureIpc(work) ||
+        !work.addProcessReceiveCallback(&inbox))
     {
+        std::fputs("DtwsServer: IPC setup failed\n", stderr);
         return 1;
     }
-    const bool receiving = work.initReceive(kNetSenderLocalReceiveBytes, 64);
+    // One full gateway fragment per block, expanding only when the existing blocks are full.
+    const bool receiving = work.initReceive(kNetSenderLocalReceiveBytes, kInitialBlocks, 0,
+        kGrowthBlocks, kIdleSeconds, kGrowthRounds);
+    if (!receiving)
+    {
+        std::fputs("DtwsServer: IPC receiver startup failed\n", stderr);
+        uint64_t total = 0, available = 0, virtualBytes = 0;
+        if (CSystem::queryMemoryAvailability(total, available, virtualBytes))
+        {
+            std::fprintf(stderr, "physical_mib=%llu available_mib=%llu\n",
+                static_cast<unsigned long long>(total >> 20), static_cast<unsigned long long>(available >> 20));
+        }
+    }
     while (receiving && !g_stop)
     {
         int32_t pid = 0;

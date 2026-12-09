@@ -107,9 +107,9 @@ add_executable(CookHttpServer
     CookHttpServer.cpp CookVideoHttpServer.cpp CookVideoHttpProtocol.cpp
     CookVideoHttpNetworkTask.cpp CookVoiceService.cpp CookVoiceServiceState.cpp
     CookWindowsVoiceSelector.cpp CookVoiceApi.cpp CookMediaTickets.cpp CookMediaLease.cpp CookMediaDiagnostics.cpp
-    CookVoiceProcessManager.cpp CookVoiceProcessTask.cpp Config.cpp CookHelper.cpp
+    CookVoiceProcessManager.cpp CookVoiceProcessTask.cpp CookProcessMemory.cpp Config.cpp CookHelper.cpp
     CookResourcePaths.cpp CookServerText.cpp)
-target_include_directories(CookHttpServer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
+target_include_directories(CookHttpServer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../include" "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/libuv/include")
 target_compile_definitions(CookHttpServer PRIVATE STATIC_LIB WIN32_LEAN_AND_MEAN NOMINMAX)
 set_target_properties(CookHttpServer PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../../lib")

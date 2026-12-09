@@ -33,7 +33,25 @@ void BatchPrinterServerTests::parameters()
             "invalid CLI rejected");
     BatchPrinterServerConfig config;
     require(!BatchPrinterServerHelper::arguments(std::vector<std::string>(1, "--unknown=1"), config), "unknown option");
-    require(config.m_workerCount == 4 && PROJECT_BATCH_PRINTER == 106, "server defaults");
+    require(config.m_workerCount == 2 && config.m_requestLimit == 8 && config.m_maxPending == 32 &&
+        config.m_maxPendingBytes == 256 * 1024 && config.m_maxFrameBytes == 8208 &&
+        config.m_channels == 128 && PROJECT_BATCH_PRINTER == 106, "small host defaults and wire limits");
+    require(config.initialIpcBlocks == 16 && config.initialIpcBlocks + config.growIpcBlocks * config.maxIpcGrowths == 64 &&
+        kNetSenderLocalReceiveBytes - 12 == 16440, "bounded IPC growth preserves a full gateway frame");
+    NetBufferPoolConfig bodies;
+    config.limitBodyPools(bodies, config.m_maxPending);
+    require(bodies.validPools() && bodies.m_classes[2].maximumCapacity == 32 &&
+        bodies.m_classes[3].maximumCapacity == 2 && bodies.m_classes[4].maximumCapacity == 1 &&
+        bodies.m_classes[4].initialCapacity == 0, "account frames fit and large buffers grow on demand");
+    BatchPrinterServerState state(config);
+    BatchPrinterServerPacket packet;
+    packet.m_bytes.resize(config.m_maxFrameBytes);
+    require(state.reserve(packet), "full account frame admitted");
+    const uint32_t remaining = config.m_maxPendingBytes - config.m_maxFrameBytes;
+    require(state.canReserve(packet.m_disposition, remaining) && !state.canReserve(packet.m_disposition, remaining + 1),
+        "byte budget rejects one byte over the limit");
+    state.release(packet);
+    require(state.canReserve(packet.m_disposition, config.m_maxPendingBytes), "byte budget returned");
 }
 
 void BatchPrinterServerTests::dispatch()

@@ -1,6 +1,6 @@
 网关体系接入规范
 版本：5.3
-更新日期：2026-12-06
+更新日期：2026-12-09
 职责：说明当前网关的模块边界、接入流程、线程与所有权、消息和文件语义、部署安全及性能使用方法。业务授权规则由对应业务服务负责。
 阅读入口：仓库使用说明.txt。代码组织遵循工程开发规范.txt、代码开发规范.txt；基础库接口以同批源码为准，common/AI文档/使用说明中的说明用于配合理解。
 验证入口：src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h中的测试文档。当前使用说明不保存性能历史或测试批次结果；未在目标环境实际执行的项目不能写成已经通过。
@@ -211,6 +211,7 @@ NetServerManager 默认在可执行文件所在目录的 gateway 子目录读取
 九、进程部署、构建和测试
 
 1. 管理进程。
+Windows 桌面网关的最低目标为 Windows 7（_WIN32_WINNT=0x0601）。发布时核对三个 EXE 的系统 DLL 导入与 Windows 7 SDK，并在目标系统验证启动及回环收发。
 四种桌面目标将同版NetClientManager1.2与NetClientManagerGuard1.2同目录部署，Windows带.exe后缀；客户端无控制台，Windows用mainCRTStartup进入共同main。NetServerManager1.2 为前台服务进程。需要手工启动客户端时，双击 NetClientManagerGuard1.2.exe。Windows 下手工和业务冷启动都优先请求让后台 Guard 脱离调用方的作业。系统拒绝该创建请求（ERROR_ACCESS_DENIED）时，按普通方式重试一次。Guard 即使仍处在桌面或宿主的作业中，也继续启动 Manager。宿主强制终止整个作业时，Windows 可以一起结束其中的网关进程。
 桌面业务通过 NetSender 启动客户端网关。默认部署时，业务程序目录和 NetClientManager 目录并列放在同一个父目录下。NetSender 从业务可执行文件所在目录出发，优先到 ../NetClientManager/ 查找 Guard；只有该位置找不到 Guard 时，才查找业务可执行文件所在目录。Guard 启动与自身同目录的同版 Manager。
 以 Windows 上的 LumaPlayer 为例：业务程序位于 common/LumaPlayer/LumaPlayer1.0.exe，Guard 位于 common/NetClientManager/NetClientManagerGuard1.2.exe，Manager 位于 common/NetClientManager/NetClientManager1.2.exe。从其他工作目录启动 LumaPlayer，查找顺序也相同。

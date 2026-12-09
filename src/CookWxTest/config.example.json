@@ -6,7 +6,7 @@
   "mysqlPort": 13316,
   "redisPort": 16389,
   "mysqlHome": "C:/mysql-8.4.13-winx64",
-  "redisHome": "C:/redis_cook7.4.2",
+  "redisHome": "C:/redis-8.10.3",
   "voiceProvider": "windows_sapi",
   "serverExecutable": "",
   "serverTestExecutable": "",

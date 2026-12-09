@@ -4,7 +4,7 @@
 LockFreeHashMapPoolConfig NetGatewayNodeRecordPool::defaultRecords()
 {
     LockFreeHashMapPoolConfig config;
-    config.initialCapacity = 128;
+    config.initialCapacity = 32;
     config.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetGatewayNodeRecord>>);
     config.directoryCapacity = 128;
     config.lookupCacheCapacity = 0;

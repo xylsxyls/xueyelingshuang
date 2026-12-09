@@ -1,8 +1,11 @@
 ﻿AccountServer开发文档
 
 当前构建与测试入口：依赖由本工程version脚本通过CloudRebuild准备，Windows应用由VS/MSBuild编译，其他原生平台使用本工程CMakeLists。网关测试入口及参数见src/NetGatewayTest/NetGatewayTest/NetGatewayTest.h。以下带日期的旧记录中出现的build_standalone_gateway.py、build_gateway_test_hosts.py及publish_gateway.py属于当时的工具记录，目前已删除，不能再作为执行命令；没有同名的新位置。部署仍须核对同批SDK、运行依赖、符号与摘要，并保留配置、身份和用户数据。
-版本：3.37
-更新日期：2026-12-07
+版本：3.38
+更新日期：2026-12-08
+2026-12-08 修复小内存服务器启动时的 ACCOUNT_ERROR code=-7。现场进程通信接收通道申请 5,624,128 字节，当时可用 257,671,168 字节，低于 ProcessWork 默认的 256 MiB 系统保留量。AccountNetworkTask 在登记接收回调前调用 ProcessWork::configure，对接收、本地发送队列和发送端预映射使用 128 MiB 的保留量下限，沿用 SDK 的 10% 物理内存保护。两者取大，在该主机约为 205 MiB。消息块大小、初始块数和扩容规则沿用原配置。首次失败输出 ACCOUNT_FAILURE 的阶段；接收初始化失败另输出当时的内存读数及保留参数。
+Windows x64 Release 配合独立 MySQL 8.4.13 和本机 NetServerManager 1.2 验证，1 个及 4 个数据库工作线程均注册成功并正常退出。测试专用构建向 ProcessWork 回放现场两次内存读数，均取得 ACCOUNT_READY；将可用量设为保留量加初始申请量再少 1 字节，按预期在 ipc_init_receive 拒绝启动。正式 EXE 使用系统实测读数。发布目录的程序另通过 --initialize-only（schema 6）和无网关限时退出检查。
+本次发布 AccountServer1.1.exe 的 SHA-256 为 808c60b12a86b6ebb058bd2d9346f2ba42da86f2e1042b48991f95795648aa48。符号包 symbols-AccountServer-1.1-x64-20261208.7z 内的 PDB 与 EXE 匹配，GUID 406e499d-f287-4209-9a61-393b0c70cfa2，Age 1。
 2026-12-07 11:33（北京时间）重新发布 AccountServer 1.1 Windows x64 Release。新版 NetSender 在 Windows 上先刷新网关快照正文，再发布并刷新索引；索引刷新失败时保留旧正文，候选文件重名时重新分配序号。AccountServer 通过 NetSenderService 发现网关并注册，Account 通过上层连接收发，账号调用接口沿用原签名。
 按 version_release.sh 从当前源码构建 NetSender、CDump、Cini、MysqlCpp 及其依赖，重新链接 AccountServer1.1.exe。SHA-256 为 db8eb767cfb4f56fbb24be251a74e774f55b7dae6f33f6af94ca9b9bf67b3260。符号包 symbols-AccountServer-1.1-x64-20261207.7z 与 EXE 的 GUID 155c98b2-3378-462e-af29-b88ea07c372e、Age 1 匹配。
 从 common 发布目录连独立 MySQL 8.4.13 校验 schema 6 和 11 张 InnoDB 表，四个数据库工作线程就绪，向本机 NetServerManager1.2 注册取得 ACCOUNT_READY 后正常退出。网关快照恢复用例 NetClientManagerTest 110 通过。

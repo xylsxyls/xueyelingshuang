@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <cstring>
 
-LogTestServerReceive::LogTestServerReceive(NetSenderServiceGateway& service) :
-    m_service(service), m_iniPath(CSystem::GetCurrentExePath() + "LogTestServerConfig.ini"),
+LogTestServerReceive::LogTestServerReceive(NetSenderServiceGateway& service, bool lowMemory) :
+    m_service(service), m_lowMemory(lowMemory), m_iniPath(CSystem::GetCurrentExePath() + "LogTestServerConfig.ini"),
     m_next(0), m_request(0), m_source(0), m_deadline(0), m_type(0), m_status(0), m_closed(false)
 {
 }
@@ -28,7 +28,7 @@ bool LogTestServerReceive::onGatewayClientFrame(uint64_t channel, uint32_t role,
     {
         if (m_source == channel && frame.m_requestId == m_request)
         {
-            m_request = 0;
+            finishRequest();
         }
         return true;
     }
@@ -63,7 +63,10 @@ bool LogTestServerReceive::onGatewayClientFrame(uint64_t channel, uint32_t role,
         {
             Cini config(m_iniPath);
             m_targets = m_clients.collectors(config.readIni("CollectComputerName"));
-            m_payload.assign(reinterpret_cast<const char*>(body.m_data), body.m_size);
+            if (!m_targets.empty())
+            {
+                m_payload.assign(reinterpret_cast<const char*>(body.m_data), body.m_size);
+            }
             m_status = NI_RPC_SUCCESS;
         }
     }
@@ -77,9 +80,10 @@ bool LogTestServerReceive::onGatewayClientFrame(uint64_t channel, uint32_t role,
 
 void LogTestServerReceive::advance()
 {
-    if (!m_request || NetInterface::monotonicMilliseconds() >= m_deadline)
+    if (!m_request) { return; }
+    if (NetInterface::monotonicMilliseconds() >= m_deadline)
     {
-        m_request = 0;
+        finishRequest();
         return;
     }
     NetInterfaceFrame frame = {};
@@ -111,12 +115,12 @@ void LogTestServerReceive::advance()
             frame.m_payloadSize) != NI_OK)
         {
             m_service.close(m_source, NI_PROTOCOL_ERROR);
-            m_request = 0;
+            finishRequest();
             return;
         }
         if (m_service.send(m_source, frame) != NI_LIMIT_EXCEEDED)
         {
-            m_request = 0;
+            finishRequest();
         }
     }
 }
@@ -126,14 +130,24 @@ void LogTestServerReceive::onGatewayClientClosed(uint64_t channel, int32_t)
     m_clients.remove(channel);
     if (m_source == channel)
     {
-        m_request = 0;
+        finishRequest();
     }
 }
 
 void LogTestServerReceive::onGatewayServiceClosed(int32_t)
 {
     m_closed = true;
+    finishRequest();
+}
+
+void LogTestServerReceive::finishRequest()
+{
     m_request = 0;
+    // 转发及回执需要重试时继续持有正文，结算或取消后才归还大块缓冲。
+    if (m_lowMemory && m_payload.capacity() > 64 * 1024)
+    {
+        std::string().swap(m_payload);
+    }
 }
 
 bool LogTestServerReceive::closed() const

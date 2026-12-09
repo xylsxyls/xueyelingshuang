@@ -15,7 +15,7 @@ public:
     std::function<int32_t(NetSenderLocalInbox&, NetSenderLocal&)> m_configure;
 
 public:
-    /** 初始化本位置的默认参数，依赖对象沿用各自默认构造
+    /** 初始化本机接收区和连接预留；接收区按需从 16 块增长至最多 512 块
     */
     NetClientLocalConfig();
 

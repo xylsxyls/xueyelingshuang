@@ -141,9 +141,12 @@ struct AccountServerState
     size_t pendingCount() const;
 
     /** 顺序故障保存首个结果，并通知所有执行者停止
+    @param [in] phase 失败操作的静态名称，可空
+    @param [in] detail 底层操作状态，无则为零
+    @param [in] nativeError 底层报告的系统错误码，无则为零
     @param [in] result 非零错误
     */
-    void fail(int32_t result);
+    void fail(int32_t result, const char* phase = nullptr, int32_t detail = 0, int32_t nativeError = 0);
 
     /** 主线程或管理器只置停止并唤醒，不跨线程销毁网络对象
     */

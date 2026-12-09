@@ -1,12 +1,14 @@
 ﻿#include "CookGatewayNetwork.h"
 #include "NetInterface/NetInterfaceAPI.h"
 #include "CookGatewayWire.h"
+#include "CookProcessMemory.h"
 #include "CookGatewayEventTask.h"
 #include "LogManager/LogManagerAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include "NetWork/NetWorkAPI.h"
 #include "NetServerEnrollment.h"
 #include <chrono>
+#include <iostream>
 #include <cstring>
 #include <limits.h>
 
@@ -540,7 +542,14 @@ void CookGatewayNetwork::advance()
         m_started = true;
         ProcessWork& work = ProcessWork::instance();
         m_receiving = work.addProcessReceiveCallback(&m_inbox);
-        if (!m_receiving || !work.initReceive(131084, 64)) m_queue.m_stop.store(true);
+        std::string error;
+        if (!m_receiving || !CookProcessMemory::startReceiver(error))
+        {
+            if (!m_receiving) error = "cannot register Cook gateway IPC callback";
+            LOGERROR("Cook gateway startup: %s", error.c_str());
+            std::cerr << "COOK_START_FAILED gateway IPC: " << error << std::endl;
+            m_queue.m_stop.store(true);
+        }
     }
     if (!m_queue.m_stop.load() && !m_exit.load())
     {

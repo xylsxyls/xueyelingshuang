@@ -33,7 +33,29 @@ void PdfReaderServerTests::parameters()
             "invalid CLI rejected");
     PdfReaderServerConfig config;
     require(!PdfReaderServerHelper::arguments(std::vector<std::string>(1, "--unknown=1"), config), "unknown option");
-    require(config.m_workerCount == 4 && PROJECT_PDF_READER == 103, "server defaults");
+    require(config.m_workerCount == 2 && config.m_channels == 128 && PROJECT_PDF_READER == 103, "server defaults");
+    ProcessWorkConfig ipc;
+    require(config.configureIpc(ipc) && config.m_ipcBlocks == 16 &&
+            config.m_ipcBlocks * (1 + config.m_ipcGrowthRounds) == 128 && config.m_ipcIdleSeconds == 60 &&
+            ipc.m_receiveMemory.receivePayloadLimit(kNetSenderLocalReceiveBytes) == kNetSenderLocalReceiveBytes - 12 &&
+            ipc.m_receiveMemory.m_localQueueBytes == 4 * 1024 * 1024 &&
+            ipc.m_receiveMemory.m_receiveBatchMaximumBytes == 4 * 1024 * 1024 &&
+            ipc.m_sendMappingReserveBytes == 128ULL * 1024 * 1024 && ipc.m_sendMappingReservePercent == 10,
+            "bounded IPC growth must retain full NetSender payload and system reserve");
+    PdfReaderServerState state(config);
+    std::vector<PdfReaderServerPacket> fullFrames(config.m_maxPending);
+    const uint32_t fit = config.m_maxPendingBytes / config.m_maxFrameBytes;
+    require(fit > 0 && fit < fullFrames.size(), "byte limit reachable before slot limit");
+    for (uint32_t i = 0; i < fit; ++i)
+    {
+        fullFrames[i].m_bytes.resize(config.m_maxFrameBytes);
+        require(state.reserve(fullFrames[i]), "maximum-size frames within byte limit");
+    }
+    fullFrames[fit].m_bytes.resize(config.m_maxFrameBytes);
+    require(!state.reserve(fullFrames[fit]), "excess frame applies backpressure");
+    state.release(fullFrames[0]);
+    require(state.reserve(fullFrames[fit]), "released bytes allow retry of a full-size frame");
+    for (uint32_t i = 1; i <= fit; ++i) { state.release(fullFrames[i]); }
 }
 
 void PdfReaderServerTests::dispatch()

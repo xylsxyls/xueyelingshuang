@@ -1,5 +1,11 @@
 ﻿CookServer、CookHttpServer 和 CookServerTest 在 Windows x64 与 Linux x86_64 共用 version_debug.sh、version_release.sh。在对应工程目录执行 sh -e version_release.sh 或 sh -e version_debug.sh。CloudRebuild 的 64 参数随宿主选择平台。MysqlCpp 与 HiRedis 自身构建为动态库，依赖按静态库准备，其余列出的业务依赖使用静态库。Windows 随后在 VS 选择同一配置的 x64。
 
+2026-12-08　Windows 服务启动配置
+2 GiB 主机发布配置：CookServer 和 CookHttpServer 的 ProcessWork 接收器均支持 128 KiB 正文，每进程初始 8 块，每次扩 8 块，最多 64 块；扩容部分连续空闲 60 秒后由维护任务回收。收、发本地积压各限 4 MiB。共享内存申请保护取 128 MiB 与物理内存 5% 中的较大值；不足时启动诊断包含当时可用内存、保护值和预计初始申请量。
+两个数据库连接池各 2 个连接。语音合成、语音控制和媒体读盘各 2 个工作线程。媒体 HTTP 保持 64 个并发连接，按 32 KiB 流式读取。兼容封面接口在内存最多保留 32 张、共 4 MiB JPEG 正文，超预算图片仍可交付；磁盘封面继续复用。替换旧 INI 时保留现场数据库凭据和资源路径。
+CookServer 等待媒体进程就绪的总期限为 30 秒。媒体初始化失败时，控制台和主进程日志会显示子进程回传的阶段，监听失败还包含地址、端口和 libuv 错误码。异常退出且未回传诊断时显示退出状态；超时可查看本次 CookHttpServer 日志的最后启动阶段。
+发布 INI 使用 MySQL 8.4.13（127.0.0.1:33841）和 Redis 8.10.3（127.0.0.1:6379）。MySQL 从 C:\mysql-8.4.13-winx64\my.ini 读取数据目录，Redis 在 C:\redis-8.10.3 中读取 redis.conf。升级已有部署时同步核对这两段配置并沿用现场凭据。如果 CookServer 启动时报告依赖连接超时，先对照控制台中的地址、端口与服务实际监听端点。
+
 2026-12-07　并发执行与分片播放
 CookServer 1.1 的网关执行者通过 NetExecution 接收 IPC、工作完成和退出通知。请求与回复有数量和字节预算。每一代连接独立管理账号证明、文件预留和回包；重连时撤销旧代。CookWx 结束旧会话时立即释放页面等待，由同批 NetPeer 和 Account SDK 继续收尾。
 账号、钱包和创作的关联修改由一个 CTask 执行者维护。Redis 和 MySQL 保留版本校验与持久化，异步写入和重试共享同一份不可变快照。语音合成、封面生成和视频切片按内容版本合并重复生产，文件读取在独立工作线程完成。

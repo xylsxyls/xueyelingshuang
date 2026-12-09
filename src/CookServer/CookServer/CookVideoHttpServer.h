@@ -64,7 +64,7 @@ public:
     /** 等待磁盘任务真实结束后释放队列 */
     ~CookVideoHttpServer();
     /** 启动监听及有界磁盘池 */
-    bool start(const std::string& directory);
+    bool start(const std::string& directory, std::string& error);
     /** 推进TCP及有界完成队列，回收超时连接 */
     void poll();
     /** 返回实际监听端口 */

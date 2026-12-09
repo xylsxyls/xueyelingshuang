@@ -5,6 +5,13 @@
 CookServerTest 测试文档
 当前 Windows x64 Release 测试程序由 CookServerTest.sln 生成至 lib/CookServerTest1.1.exe。以下按批次保留当时的测试记录和产物路径。
 
+2026-12-08　MySQL 8.4.13 与 Redis 8.10.3 启动回归
+2 GiB 配置回归：CookServerTest1.1.exe --verify-ipc-memory 使用正式 ProcessWork 配置，在真实本地通道校验 128 条 128 KiB 正文的顺序及字节，拒绝超长 1 字节，制造积压确认背压并恢复，峰值 64 块，空闲后回收至 8 块。--verify-poster-cache 校验图片替换、双限淘汰、超大图片及禁用。
+同机隔离测试在网关就绪后采样 Windows PrivateMemorySize64：CookServer 从 57131008 降至 53641216 字节，CookHttpServer 从 23187456 降至 18681856 字节。该采样未包含外部服务和实际视频转码峰值。video_http_test.js 的 17 项媒体测试包含 16 客户端并发 Range 校验。
+仓库根目录运行 node src/CookServerTest/CookServerTest/startup_dependency_test.js，可选参数为候选程序目录。
+媒体启动回归占用本地媒体端口，检查 CookServer 控制台转述监听地址和 EADDRINUSE、回收本次私有目录；释放端口后用同一配置重新启动并等待媒体和网关就绪。
+测试使用独占临时数据目录和空闲的本机 33841、6379 端口。已有 mysqld、Cook 配错端口时，验证标准错误包含 MySQL 地址和期限，返回 1；配置 2500 毫秒时本次实测 2585 毫秒。改回发布配置后验证媒体进程就绪、真实网关注册、CookServer 正常退出和测试 MySQL 关闭。
+
 2026-12-07　网关快照更新后重新发布 Windows x64 Release
 执行 src/CookServer/version_release.sh x64 编译仓库 lib 依赖后，以 VS2013 MSBuild 的 Release|x64 配置重建 CookServer.sln。CookServer 改用 MysqlCpp 和 HiRedis 连接池 init、acquire 的本次调用错误输出参数。编译器对 FFmpeg 的 rational.h 报代码页 936 的 C4819 警告。
 使用本批程序和运行库执行 CookServerTest，88 项功能全部通过，160 次压力请求全部成功。使用实际 NetServerManager、AccountServer 和 CookWx 包内 Wasm 的本机联调通过 27 项，覆盖登录、VIP、并发业务与媒体读取、HTTP 子进程随父进程退出。MySQL 8.4.13 正常关闭，系统复查无遗留 mysqld。

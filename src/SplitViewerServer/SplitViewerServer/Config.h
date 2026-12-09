@@ -4,6 +4,11 @@
 #include <string>
 #include <vector>
 
+struct ProcessWorkConfig;
+struct NetBufferPoolConfig;
+struct LockFreeHashMapPoolConfig;
+struct NetSenderLocalInboxPools;
+
 /** SplitViewer服务的容量、调度及启动参数；运行状态不放入配置。 */
 class Config
 {
@@ -15,6 +20,35 @@ public:
     @return 是否全部合法
     */
     bool load(const std::vector<std::string>& arguments);
+    /** 根据物理总内存选择容量；查询失败时传0，命令行可显式启用。
+    @param [in] physicalBytes 操作系统可见的物理总字节数
+    @param [in] forceLowMemory 是否指定了 --low-memory
+    */
+    void selectMemoryProfile(uint64_t physicalBytes, bool forceLowMemory);
+    /** 设置小内存模式下的收发队列、批次缓存与系统可用内存保护。
+    @param [in,out] ipc 本服务独占的进程间通信配置
+    @return 各队列及映射参数是否有效
+    */
+    bool setIpcBudgets(ProcessWorkConfig& ipc) const;
+    /** 设置托管转发队列及账号代理使用的记录池和正文池。
+    @param [out] bodies 分级正文池
+    @param [out] records 调用记录池
+    */
+    void setGatewayBudgets(NetBufferPoolConfig& bodies, LockFreeHashMapPoolConfig& records) const;
+    /** 设置独立的 IPC 数据、控制及握手池和接收路由池。
+    @param [in,out] inbox 注册前的收件箱配置
+    */
+    void setInboxBudgets(NetSenderLocalInboxPools& inbox) const;
+    // 小内存模式仅在启动时选择。
+    bool m_lowMemory;
+    // IPC 启动时预备的共享接收块数。
+    int32_t m_initialBlocks;
+    // 每次扩容的共享块数。
+    int32_t m_growthBlocks;
+    // 扩容块空闲多久后可回收，单位秒。
+    int32_t m_idleSeconds;
+    // 同时保留的扩容批次上限，-1 表示沿用常规模式的按需增长。
+    int32_t m_maxGrowthBatches;
     // 0自动发现；正PID只用于固定网关诊断。
     int32_t m_gatewayPid;
     // 0持续运行，否则到期正常停止，单位毫秒。

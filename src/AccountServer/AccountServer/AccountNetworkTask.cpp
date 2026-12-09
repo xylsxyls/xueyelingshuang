@@ -4,6 +4,7 @@
 
 #include "NetServerEnrollment.h"
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -35,7 +36,7 @@ void AccountNetworkTask::closeReceive()
     // 所属网络任务已停止所有发送；只撤销本代登记，不关闭其他拥有者的资源。
     while (!ProcessWork::instance().uninitReceiveCallback(&m_inbox))
     {
-        m_state.fail(NI_INVALID_STATE);
+        m_state.fail(NI_INVALID_STATE, "ipc_close");
         CSystem::sleepPrecise(1);
     }
     m_registered = false;
@@ -150,7 +151,7 @@ bool AccountNetworkTask::onServiceFrame(const NetInterfaceFrame& frame, const Ne
     ++m_pendingFrames;
     if (posted.m_status != CTaskThreadOk)
     {
-        m_state.fail(NI_INVALID_STATE);
+        m_state.fail(NI_INVALID_STATE, "ingress_post", posted.m_status);
     }
     return true;
 }
@@ -424,7 +425,7 @@ void AccountNetworkTask::doTask()
 {
     if (!m_state.m_execution)
     {
-        m_state.fail(NI_INVALID_STATE);
+        m_state.fail(NI_INVALID_STATE, "network_execution");
         m_state.m_networkDone.store(true);
         return;
     }
@@ -434,13 +435,34 @@ void AccountNetworkTask::doTask()
     try
     {
         ProcessWork& work = ProcessWork::instance();
-        if (work.canStartExclusiveReceive())
+        // 小内存主机按至少128 MiB和SDK的物理内存比例预留系统余量；收发使用同一标准。
+        ProcessWorkConfig ipc;
+        const uint64_t reserveFloor = 128ULL * 1024 * 1024;
+        ipc.m_receiveMemory.m_reserveBytes = reserveFloor;
+        ipc.m_postMemory.m_reserveBytes = reserveFloor;
+        if (!work.canStartExclusiveReceive())
         {
-            m_registered = work.addProcessReceiveCallback(&m_inbox);
+            m_state.fail(NI_INVALID_STATE, "ipc_owner");
         }
-        if (!m_registered || !work.initReceive(16452, 64))
+        else if (!ipc.setSendMappingReserve(reserveFloor, ipc.m_receiveMemory.m_reservePercent) || !work.configure(ipc))
         {
-            m_state.fail(NI_INVALID_STATE);
+            m_state.fail(NI_INVALID_STATE, "ipc_configure");
+        }
+        else if (!(m_registered = work.addProcessReceiveCallback(&m_inbox)))
+        {
+            m_state.fail(NI_INVALID_STATE, "ipc_register");
+        }
+        else if (!work.initReceive(16452, 64))
+        {
+            m_state.fail(NI_INVALID_STATE, "ipc_init_receive");
+            uint64_t total = 0, available = 0, virtualBytes = 0;
+            if (CSystem::queryMemoryAvailability(total, available, virtualBytes))
+            {
+                std::fprintf(stderr, "ACCOUNT_IPC_MEMORY physical_bytes=%llu available_bytes=%llu virtual_bytes=%llu reserve_floor_bytes=%llu reserve_percent=%u\n",
+                    static_cast<unsigned long long>(total), static_cast<unsigned long long>(available),
+                    static_cast<unsigned long long>(virtualBytes), static_cast<unsigned long long>(reserveFloor),
+                    static_cast<unsigned>(ipc.m_receiveMemory.m_reservePercent));
+            }
         }
         NetInterfaceTlsOptions tls = {};
         tls.authority = reinterpret_cast<const uint8_t*>(m_configuration.m_authority.c_str());
@@ -464,7 +486,7 @@ void AccountNetworkTask::doTask()
             {
                 if (!m_state.m_stop.load() && execution.wait(1000) != NI_OK)
                 {
-                    m_state.fail(NI_INVALID_STATE);
+                    m_state.fail(NI_INVALID_STATE, "network_wait_database");
                 }
                 continue;
             }
@@ -515,7 +537,7 @@ void AccountNetworkTask::doTask()
             // IPC、入口校验、数据库完成和停止均可唤醒；协议期限限制最长等待。
             if (!m_state.m_stop.load() && execution.wait(1000) != NI_OK)
             {
-                m_state.fail(NI_INVALID_STATE);
+                m_state.fail(NI_INVALID_STATE, "network_wait");
             }
         }
     }

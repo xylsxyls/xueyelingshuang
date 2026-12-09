@@ -203,7 +203,8 @@ int NetClientStopTest::child(bool opaque, bool unwind)
             options.device[0] = 1;
             started = session->init(ClientStopTls(true), options);
         }
-        if (started != NI_OK || ProcessWork::instance().receiveBufferCount() == 0 || !gate.start())
+        if (started != NI_OK || ProcessWork::instance().receiveBufferCount() != 16 ||
+            ProcessWork::instance().receivePayloadCapacity() != 16440 || !gate.start())
         {
             std::printf("STOP_GATE_START result=%d\n", started);
             return 1;

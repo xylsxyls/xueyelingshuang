@@ -219,6 +219,9 @@
     <ClInclude Include="CookVoiceProcessManager.h" />
     <ClInclude Include="CookVoiceProcessTask.h" />
     <ClCompile Include="CookVoiceProcessManager.cpp" />
+    <ClCompile Include="CookProcessMemory.cpp" />
+    <ClCompile Include="CookVideoPosterCache.cpp" />
+    <ClInclude Include="CookVideoPosterCache.h" />
     <ClCompile Include="CookVoiceProcessTask.cpp" />
     <ClInclude Include="CookGatewayDispatcher.h" />
     <ClInclude Include="CookGatewayEventTask.h" />
@@ -271,6 +274,7 @@
     <ClCompile Include="CookVoiceServiceState.cpp" />
     <ClInclude Include="CookVoiceServiceState.h" />
     <ClInclude Include="CookStateOwner.h" />
+    <ClInclude Include="CookProcessMemory.h" />
     <ClInclude Include="CookMediaJobs.h" />
   </ItemGroup>
   <ItemGroup>

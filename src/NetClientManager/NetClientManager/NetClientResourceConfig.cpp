@@ -209,6 +209,10 @@ NetClientRelayConfig::NetClientRelayConfig() :
 m_discoveryTlsMs(0),
 m_drainMs(5000)
 {
+    // 每条业务中继独立拨号，宿主连接槽及待写记录按需增长。
+    m_host.m_peers.initialCapacity = 2;
+    m_transport.m_controlRecords.initialCapacity = 16;
+    m_transport.m_dataRecords.initialCapacity = 16;
     m_peers.initialCapacity = 2;
     m_peers.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetClientOpaqueGatewayPeer>>);
 }
@@ -216,7 +220,10 @@ m_drainMs(5000)
 NetClientLocalConfig::NetClientLocalConfig() :
 m_reserve(32)
 {
-
+    m_receiver.m_initial = 16;
+    m_receiver.m_increment = 16;
+    m_receiver.m_idleSeconds = 60;
+    m_receiver.m_rounds = 31;
 }
 
 NetClientHostPoolOverride::NetClientHostPoolOverride() :

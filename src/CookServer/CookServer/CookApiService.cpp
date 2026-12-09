@@ -1102,47 +1102,21 @@ bool CookApiService::readVideoPosterCache(const std::string& videoId, std::strin
 		return false;
 	}
 	return m_state->m_posterOwner.run([&] {
-	std::map<std::string, CookVideoPosterCacheEntry>::const_iterator it = m_videoPosterCache.find(realVideoId);
-	if (it == m_videoPosterCache.end() || it->second.m_body.empty())
-	{
-		return false;
-	}
-	body = it->second.m_body;
-	contentType = it->second.m_contentType.empty() ? "image/jpeg" : it->second.m_contentType;
-	return true;
+        return m_state->m_videoPosterCache.get(realVideoId, body, contentType);
 	});
 }
 
 void CookApiService::writeVideoPosterCache(const std::string& videoId, const std::string& body, const std::string& contentType)
 {
 	std::string realVideoId = CookHelper::normalizeVideoId(videoId);
-	if (realVideoId.empty() || body.empty() || g_config.m_videoPosterMemoryCacheMaxItems <= 0)
+    const size_t maxBytes = static_cast<size_t>(g_config.m_videoPosterMemoryCacheMaxMiB) * 1024 * 1024;
+	if (realVideoId.empty() || body.empty() || body.size() > maxBytes || g_config.m_videoPosterMemoryCacheMaxItems <= 0)
 	{
 		return;
 	}
 
 	m_state->m_posterOwner.run([&] {
-	if (m_videoPosterCache.find(realVideoId) == m_videoPosterCache.end())
-	{
-		m_videoPosterCacheOrder.push_back(realVideoId);
-	}
-
-	CookVideoPosterCacheEntry entry;
-	entry.m_body = body;
-	entry.m_contentType = contentType.empty() ? "image/jpeg" : contentType;
-	m_videoPosterCache[realVideoId] = entry;
-
-	int32_t maxItems = g_config.m_videoPosterMemoryCacheMaxItems;
-	while (static_cast<int32_t>(m_videoPosterCacheOrder.size()) > maxItems)
-	{
-		std::string eraseId = m_videoPosterCacheOrder.front();
-		m_videoPosterCacheOrder.pop_front();
-		m_videoPosterCache.erase(eraseId);
-	}
-	while (static_cast<int32_t>(m_videoPosterCache.size()) > maxItems)
-	{
-		m_videoPosterCache.erase(m_videoPosterCache.begin());
-	}
+        m_state->m_videoPosterCache.put(realVideoId, body, contentType, g_config.m_videoPosterMemoryCacheMaxItems, maxBytes);
 	});
 }
 

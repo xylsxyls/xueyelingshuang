@@ -23,7 +23,7 @@ int SplitViewerServerRuntime::run(int argc, char** argv)
     }
     if (g_config.m_help)
     {
-        std::puts("SplitViewerServer product=102: --protocol=3 --gateway-pid=N --workers=2..8 --run-for-ms=N --stop-file=UTF8_PATH");
+        std::puts("SplitViewerServer product=102: --protocol=3 --gateway-pid=N --workers=2..8 --run-for-ms=N --stop-file=UTF8_PATH --low-memory (automatic up to 2 GiB physical RAM)");
         return 0;
     }
     if (!g_config.m_stopFile.empty() && CSystem::fileExists(CStringManager::Utf8ToUnicode(g_config.m_stopFile)))

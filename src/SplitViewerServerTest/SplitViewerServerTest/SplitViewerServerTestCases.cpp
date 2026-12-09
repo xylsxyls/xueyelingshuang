@@ -5,6 +5,8 @@
 #include "CorrespondParam/CorrespondParamAPI.h"
 #include "NetInterface/NetInterfaceRpc.h"
 #include "CSystem/CSystemAPI.h"
+#include "NetSender/NetSenderLocal.h"
+#include "NetSender/NetSenderLocalPacket.h"
 
 std::shared_ptr<SplitViewerServerRequest> SplitViewerServerTestCases::request(uint32_t type, uint64_t parent)
 {
@@ -78,6 +80,29 @@ bool SplitViewerServerTestCases::independent()
 
 bool SplitViewerServerTestCases::run(uint32_t id)
 {
+    if (id == 11)
+    {
+        const uint64_t twoGiB = 2ULL * 1024 * 1024 * 1024;
+        Config profile = g_config;
+        profile.selectMemoryProfile(twoGiB, false);
+        ProcessWorkConfig ipc;
+        NetSenderLocalInboxPools inbox;
+        profile.setInboxBudgets(inbox);
+        if (!profile.m_lowMemory || profile.m_initialBlocks != 16 ||
+            profile.m_initialBlocks + profile.m_growthBlocks * profile.m_maxGrowthBatches != 128 ||
+            profile.m_controlReserve == 0 || profile.m_maxPendingBytes != profile.m_maxPending * 8208 ||
+            !profile.setIpcBudgets(ipc) || ipc.m_receiveMemory.receivePayloadLimit(kNetSenderLocalReceiveBytes) != kNetSenderLocalReceiveBytes - 12 ||
+            inbox.m_data.m_classes[2].maximumCapacity < profile.m_maxPending ||
+            !inbox.m_data.validPools() || !inbox.m_control.validPools() || !inbox.m_open.validPools())
+        {
+            return false;
+        }
+        profile.selectMemoryProfile(0, false);
+        if (profile.m_lowMemory) { return false; }
+        profile.selectMemoryProfile(twoGiB + 1, false);
+        if (profile.m_lowMemory || profile.m_initialBlocks != 64 || profile.m_maxPending != 64) { return false; }
+        return profile.load(std::vector<std::string>(1, "--low-memory")) && profile.m_lowMemory;
+    }
     if (id == 9)
     {
         for (uint32_t operation = ACCOUNT_REGISTER_PASSWORD; operation <= ACCOUNT_RESET_PASSWORD; ++operation)

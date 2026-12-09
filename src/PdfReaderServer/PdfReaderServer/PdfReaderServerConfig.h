@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <string>
 
+struct ProcessWorkConfig;
+class NetEndpointRouter;
+class NetSenderServiceGateway;
+
 /** 服务宿主启动配置，构造仅初始化值，不创建线程/网关/信号处理器
 */
 struct PdfReaderServerConfig
@@ -9,11 +13,27 @@ struct PdfReaderServerConfig
     /** 设置有限容量和时序默认值，不在构造时创建线程
     */
     PdfReaderServerConfig();
+    /** 设置本服务接收、Post和发送映射的预算，在登记ProcessWork回调前调用。 */
+    bool configureIpc(ProcessWorkConfig& ipc) const;
+    /** 登记服务前调整入站连接实际池的预热量，context借用本代服务配置。 */
+    static int32_t configureGateway(void* context, NetEndpointRouter& router, NetSenderServiceGateway& gateway);
+    // 本机IPC初始块数，也作为一次扩容的块数；块大小由NetSender协议决定。
+    int32_t m_ipcBlocks;
+    // 最多同时保留的扩容批数，达到上限后使用传输层背压。
+    int32_t m_ipcGrowthRounds;
+    // 扩容块连续空闲多少秒后可回收。
+    int32_t m_ipcIdleSeconds;
+    // 本地收发队列和接收批次池分别可使用的 MiB 数。
+    uint32_t m_ipcQueueMiB;
+    // 创建接收区和主动映射前为整机保留的最低可用 MiB 数，与 SDK 比例保护取较大者。
+    uint32_t m_systemReserveMiB;
+    // 空闲入站服务预热的客户端槽数，繁忙时仍可增长到m_channels。
+    uint32_t m_warmClients;
     // 有限业务worker数量，1..16；一个慢Task不占住其他worker
     uint32_t m_workerCount;
     // 所有排队、执行、结果及发送背压合计的任务上限，1..4096
     uint32_t m_maxPending;
-    // 在途正文总字节上限，不含有界元信息，默认2MiB
+    // 在途正文总字节上限，不含有界元信息，默认512 KiB
     uint32_t m_maxPendingBytes;
     // 单帧可复制正文上限，默认8192字节Account正文加16字节RPC头
     uint32_t m_maxFrameBytes;

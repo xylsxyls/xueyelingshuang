@@ -55,14 +55,10 @@ public:
     /** 子进程启动控制Task组及独立接收器
     @param [in] parentPid 实际父进程
     @param [in] channel 本次启动标识
+    @param [out] error 可回传给父进程的启动失败原因
     @return 是否就绪
     */
-    bool startChild(int32_t parentPid, const std::string& channel);
-
-    /** 兼容HTTP宿主显式创建一次接收器，网关模式不得重复调用
-    @return 接收器是否成功创建
-    */
-    bool startReceive();
+    bool startChild(int32_t parentPid, const std::string& channel, std::string& error);
 
     /** 父进程是否应把语音任务交HTTP进程
     @return 已启用的父进程通道

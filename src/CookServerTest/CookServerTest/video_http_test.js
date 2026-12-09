@@ -83,6 +83,15 @@ async function main() {
         throw new Error('child startup failed: ' + (spawnError ? spawnError.message : child.exitCode) + ' ' + output)
       await new Promise(resolve => setTimeout(resolve, 20))
     }
+    await check('voice control startup failure is distinct from an HTTP listen failure', async () => {
+      const invalidChannel = path.join(resources, 'invalid-test-channel')
+      fs.mkdirSync(invalidChannel)
+      const result = require('node:child_process').spawnSync(path.join(bin, path.basename(binary)),
+        ['--video-http-child', invalidChannel, String(process.pid), resources], { windowsHide: true, timeout: 10000 })
+      assert.equal(result.status, 1, result.error)
+      assert.match(fs.readFileSync(path.join(invalidChannel, 'startup-error'), 'utf8'), /voice control/)
+      assert.equal(fs.existsSync(path.join(invalidChannel, 'ready')), false)
+    })
     await check('745 second media process fails cleanly when the listen port is occupied', async () => {
       const otherTickets = path.join(resources, crypto.randomBytes(32).toString('hex'))
       fs.mkdirSync(otherTickets)
@@ -95,6 +104,9 @@ async function main() {
         other.once('exit', code => { clearTimeout(timer); code === 1 ? resolve() : reject(new Error('Occupied-port exit ' + code)) })
       })
       assert.equal(fs.existsSync(path.join(otherTickets, 'ready')), false)
+      const reason = fs.readFileSync(path.join(otherTickets, 'startup-error'), 'utf8')
+      assert.ok(reason.includes('listen 127.0.0.1:' + port), reason)
+      assert.match(reason, /EADDRINUSE \(-?\d+\)/)
       const result = await request({ Range: 'bytes=0-31' })
       assert.equal(result.status, authorizationUnavailable ? 503 : 206)
       assert.deepEqual(result.bytes, authorizationUnavailable ? Buffer.alloc(0) : data.subarray(0, 32))

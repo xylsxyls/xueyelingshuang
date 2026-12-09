@@ -231,7 +231,9 @@ demo无参数演示host原始字节自连接，包括共同事件循环、通知
     官方原包已核验发布签名。仓内包换用 XZ 压缩，解压后的 tar 字节与官方原包一致。LICENSE、LICENSE-extra 和 LICENSE-docs 保留上游原件。
 
 构建与头文件
-    1.45.0 Windows 的上游静态目标为 uv_a。按 Win32 或 x64 生成工程，Release 取 /MT。Debug 按上游 CMakeLists.txt 的公共及 Windows 源列表（37 个 C 文件）使用 MSVC v120、/MDd、/Od、/Z7、_WIN32_WINNT=0x0602、WIN32_LEAN_AND_MEAN、_CRT_SECURE_NO_WARNINGS 和 _DEBUG，包含源码的 include 和 src，归档目标名设为 libuvd。调试符号在对象内。若编写直接调用 uv_* 的独立 MSVC 命令行程序，除所选归档外，还需链接上游要求的 psapi、user32、advapi32、iphlpapi、userenv、ws2_32、dbghelp、shell32、ole32 和 uuid 系统库。编译应用时保持架构、CRT 和导入库一致。
+    Windows 制库时，先解开 tools/libuv/libuv-1.45.0.tar.xz，在解出的 libuv-v1.45.0 根目录用 git apply 应用 tools/libuv/windows-realtime-win7.patch（传入补丁的实际路径）。四份 Windows 归档均包含该补丁。所有 Windows 版本的 uv_clock_gettime(UV_CLOCK_REALTIME) 直接调用 GetSystemTimeAsFileTime，UTC 时间分辨率取决于系统时钟。单调时钟继续使用性能计数器。
+    更新 Windows SDK 时先替换对应架构和配置的 libuv 归档，再重新构建 LibuvTcp 和静态链接它的应用（包括 NetClientManagerGuard）。LibuvTcp.lib 内含 libuv 对象，只替换 libuv.lib 会继续链接旧代码。用 dumpbin /imports 检查最终 EXE，KERNEL32.dll 的导入项中应无 GetSystemTimePreciseAsFileTime。
+    1.45.0 Windows 的上游静态目标为 uv_a。按 Win32 或 x64 生成工程，Release 取 /MT。Debug 按上游 CMakeLists.txt 的公共及 Windows 源列表（37 个 C 文件）使用 MSVC v120、/MDd、/Od、/Z7、_WIN32_WINNT=0x0601、WIN32_LEAN_AND_MEAN、_CRT_SECURE_NO_WARNINGS 和 _DEBUG，包含源码的 include 和 src，归档目标名设为 libuvd。调试符号在对象内。若编写直接调用 uv_* 的独立 MSVC 命令行程序，除所选归档外，还需链接上游要求的 psapi、user32、advapi32、iphlpapi、userenv、ws2_32、dbghelp、shell32、ole32 和 uuid 系统库。编译应用时保持架构、CRT 和导入库一致。
     Linux Intel 归档由 GCC 7.5.0 构建，上游 CMake 静态目标 uv_a，x86、x64 分别使用 -m32、-m64。完整的原始构建命令未留档。
     Linux ARM 归档使用仓内源码及上游 CMake 目标 uv_a，以 CMake 3.31.6、Ninja 和 Zig 0.13.0 构建。选择 Release，启用 CMAKE_POSITION_INDEPENDENT_CODE，关闭 LIBUV_BUILD_SHARED、BUILD_TESTING、LIBUV_BUILD_TESTS 和 LIBUV_BUILD_BENCH，并用 -ffile-prefix-map 将构建目录映射到 .。
     ARM32 选 Linux/armv7，编译参数 -target arm-linux-gnueabihf.2.17 -mcpu=cortex_a8-neon-vfp3-vfp4-vfp3sp-d32+vfp3d16。适用于小端 ARMv7-A、VFPv3-D16、硬浮点调用约定的 glibc 系统，无需 NEON。该包的 SHA-256 为 b5ec7151f8d06da662b21e1d7e77605cb030558bf14cb885dc47310ca6ec738c。

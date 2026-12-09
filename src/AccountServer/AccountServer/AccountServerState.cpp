@@ -1,6 +1,7 @@
 ﻿#include "AccountServerState.h"
 #include "AccountServerExecution.h"
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 
 AccountServerConfiguration::AccountServerConfiguration() :
@@ -74,10 +75,13 @@ m_results(false)
 {
 }
 
-void AccountServerState::fail(int32_t result)
+void AccountServerState::fail(int32_t result, const char* phase, int32_t detail, int32_t nativeError)
 {
     int32_t previous = 0;
-    m_error.compare_exchange_strong(previous, result);
+    if (m_error.compare_exchange_strong(previous, result) && phase != nullptr)
+    {
+        std::fprintf(stderr, "ACCOUNT_FAILURE phase=%s code=%d detail=%d native=%d\n", phase, result, detail, nativeError);
+    }
     stop();
 }
 
@@ -262,9 +266,10 @@ void AccountServerState::dispatch()
         --freeWorkers;
         NetExecution::progress();
         // committed为true时即使唤醒报错也不能重复signal；worker有限等待补查。
-        if (!m_mailboxes[selected]->m_ready.trySignal(true, false).committed)
+        const SemaphoreResult notified = m_mailboxes[selected]->m_ready.trySignal(true, false);
+        if (!notified.committed)
         {
-            fail(NI_INVALID_STATE);
+            fail(NI_INVALID_STATE, "mailbox_signal", notified.status, notified.nativeError);
             return;
         }
     }

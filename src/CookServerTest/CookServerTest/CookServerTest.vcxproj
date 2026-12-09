@@ -196,6 +196,10 @@
     <ClCompile Include="CookServerTestMediaCases.cpp" />
     <ClCompile Include="CookServerTestVideoHttpCases.cpp" />
     <ClCompile Include="CookServerTestVideoCodecProbe.cpp" />
+    <ClCompile Include="..\..\CookServer\CookServer\CookVideoPosterCache.cpp" />
+    <ClCompile Include="..\..\CookServer\CookServer\CookProcessMemory.cpp" />
+    <ClCompile Include="CookServerTestIpcMemory.cpp" />
+    <ClInclude Include="CookServerTestIpcMemory.h" />
     <ClCompile Include="CookServerTestFeedCases.cpp" />
     <ClCompile Include="CookServerTestCoverCases.cpp" />
     <ClCompile Include="CookServerTestIdentityCases.cpp" />
@@ -299,6 +303,7 @@
   <ItemGroup>
     <None Include="gateway_business_test.js" />
     <None Include="redis_recovery_test.js" />
+    <None Include="startup_dependency_test.js" />
     <None Include="legacy_regression_test.js" />
     <None Include="cooking_drafts_test.js" />
     <None Include="gateway_account_test.js" />

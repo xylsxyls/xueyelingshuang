@@ -1,5 +1,6 @@
 ﻿#include "CookVoiceProcessManager.h"
 #include "CookVoiceProcessTask.h"
+#include "CookProcessMemory.h"
 #include "CookVoiceApi.h"
 #include "CookMediaDiagnostics.h"
 #include "Config.h"
@@ -133,23 +134,19 @@ bool CookVoiceProcessManager::startParent(int32_t childPid, const std::string& c
     return start(true, childPid, channel);
 }
 
-bool CookVoiceProcessManager::startChild(int32_t parentPid, const std::string& channel)
+bool CookVoiceProcessManager::startChild(int32_t parentPid, const std::string& channel, std::string& error)
 {
     if (!start(false, parentPid, channel))
     {
+        error = "cannot initialize voice control tasks or register receive callback";
         return false;
     }
-    if (startReceive())
+    if (CookProcessMemory::startReceiver(error))
     {
         return true;
     }
     shutdown(true);
     return false;
-}
-
-bool CookVoiceProcessManager::startReceive()
-{
-    return ProcessWork::instance().initReceive(131084, 64);
 }
 
 bool CookVoiceProcessManager::remote() const

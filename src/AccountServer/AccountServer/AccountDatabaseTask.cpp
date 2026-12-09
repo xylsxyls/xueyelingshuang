@@ -97,9 +97,10 @@ void AccountDatabaseTask::doTask()
                 service = m_state.m_serviceRoot.get();
                 for (uint32_t index = 1; index < m_state.m_workers; ++index)
                 {
-                    if (!m_state.m_mailboxes[index]->m_started.trySignal(true, false).committed)
+                    const SemaphoreResult signalled = m_state.m_mailboxes[index]->m_started.trySignal(true, false);
+                    if (!signalled.committed)
                     {
-                        m_state.fail(NI_INVALID_STATE);
+                        m_state.fail(NI_INVALID_STATE, "worker_start_signal", signalled.status, signalled.nativeError);
                         break;
                     }
                 }
@@ -118,7 +119,7 @@ void AccountDatabaseTask::doTask()
                 }
                 if (ready.status != SEMAPHORE_TIMEOUT)
                 {
-                    m_state.fail(NI_INVALID_STATE);
+                    m_state.fail(NI_INVALID_STATE, "worker_start_wait", ready.status, ready.nativeError);
                     break;
                 }
             }
@@ -130,7 +131,7 @@ void AccountDatabaseTask::doTask()
         }
         if (opened != ACCOUNT_OK)
         {
-            m_state.fail(opened);
+            m_state.fail(opened, "database_open", static_cast<int32_t>(m_workerIndex));
         }
         else
         {
@@ -153,13 +154,13 @@ void AccountDatabaseTask::doTask()
             {
                 if (ready.status != SEMAPHORE_TIMEOUT)
                 {
-                    m_state.fail(NI_INVALID_STATE);
+                    m_state.fail(NI_INVALID_STATE, "mailbox_wait", ready.status, ready.nativeError);
                 }
                 continue;
             }
             if (!mailbox.m_requests.pop(&request))
             {
-                m_state.fail(NI_INVALID_STATE);
+                m_state.fail(NI_INVALID_STATE, "mailbox_pop");
                 break;
             }
             if (AccountServerRequest::cancelled(request.get()) != 0)

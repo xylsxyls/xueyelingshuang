@@ -5,7 +5,7 @@
 class LogTestServerReceive : public NetSenderServiceGatewayListener
 {
 public:
-    explicit LogTestServerReceive(NetSenderServiceGateway& service);
+    LogTestServerReceive(NetSenderServiceGateway& service, bool lowMemory);
     void advance();
     bool closed() const;
     void onGatewayServiceReady() override;
@@ -16,7 +16,9 @@ public:
     void onGatewayServiceClosed(int32_t reason) override;
 
 private:
+    void finishRequest();
     NetSenderServiceGateway& m_service;
+    const bool m_lowMemory;
     NetLineManager m_clients;
     std::string m_iniPath;
     std::vector<uint64_t> m_targets;

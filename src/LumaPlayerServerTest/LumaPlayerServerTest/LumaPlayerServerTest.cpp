@@ -35,6 +35,8 @@ void LumaGatewayRpcProbe::onSessionResult(uint64_t generation, uint64_t id, uint
     if (generation != m_generation || product != LUMA_PLAYER_PRODUCT || found == m_expected.end() ||
         found->second.first != type || found->second.second != status || size != 0)
     {
+        std::fprintf(stderr, "Unexpected gateway reply: product=%u type=%u status=%u bytes=%u\n",
+            product, type, status, size);
         m_failed = true;
         return;
     }

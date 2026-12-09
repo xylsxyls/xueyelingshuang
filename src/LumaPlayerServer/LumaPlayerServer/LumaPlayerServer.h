@@ -14,8 +14,9 @@ class LumaPlayerServiceTask : public CTask, private NetSenderServiceListener
 public:
     /** 记录网关选择，不执行发现或网络操作
     @param [in] gatewayPid 0自动发现，正数限定到指定PID
+    @param [in] lowMemory 是否使用小内存接收配置
     */
-    explicit LumaPlayerServiceTask(int32_t gatewayPid);
+    LumaPlayerServiceTask(int32_t gatewayPid, bool lowMemory);
 
     /** 注册无锁事件等待宿主，在启动服务线程前调用。
     @return NI_OK 表示成功
@@ -67,6 +68,8 @@ private:
 private:
     // 初始化时指定的本机网关PID，0自动发现
     int32_t m_gatewayPid;
+    // 本次启动选定的进程通信内存配置
+    bool m_lowMemory;
     // 外层合作停止意图
     std::atomic<bool> m_stop;
     // 收尾完成的发布标志

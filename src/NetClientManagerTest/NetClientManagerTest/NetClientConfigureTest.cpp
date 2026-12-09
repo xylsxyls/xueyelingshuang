@@ -36,8 +36,8 @@ std::shared_ptr<const NetClientResourceConfig> ClientTestConfiguredResources(con
 static bool ClientReceiverDefaults(const NetClientLocalConfig& local)
 {
     const NetSenderReceiverConfig& r = local.m_receiver;
-    return local.m_reserve == 32 && !local.m_configure && r.m_bytes == 16452 && r.m_initial == 64 &&
-        r.m_threshold == 0 && r.m_increment == 64 && r.m_idleSeconds == 600 && r.m_rounds == -1;
+    return local.m_reserve == 32 && !local.m_configure && r.m_bytes == 16452 && r.m_initial == 16 &&
+        r.m_threshold == 0 && r.m_increment == 16 && r.m_idleSeconds == 60 && r.m_rounds == 31;
 }
 
 int TestClientConfigure()
@@ -65,6 +65,8 @@ int TestClientConfigure()
         source.m_shutdownMs == 1 && !source.m_executor && ClientReceiverDefaults(s.m_local) && ClientReceiverDefaults(r.m_local));
     CHECK_CONFIG(!r.m_discoveryHostPools.m_enabled && !r.m_dialHostPools.m_enabled && !s.m_dialHostPools.m_enabled &&
         !r.m_configureDiscoveryHost && !r.m_configureDialHost && !s.m_configureDialHost && !s.m_configureSession);
+    CHECK_CONFIG(r.m_host.m_peers.initialCapacity == 2 && r.m_transport.m_controlRecords.initialCapacity == 16 &&
+        r.m_transport.m_dataRecords.initialCapacity == 16);
     CHECK_CONFIG(r.m_peers.initialCapacity == 2 && r.m_drainMs == 5000 && r.m_discoveryTlsMs == 0 &&
         s.m_localTlsMs == 10000 && s.m_remoteTlsMs == 10000 && s.m_localHandshakeMs == 5000 && s.m_remoteHandshakeMs == 5000 &&
         s.m_capabilities == 7 && s.m_requestsPerPeer == 32 && s.m_chunkBytes == 65536 && s.m_localCapabilities == 0 &&

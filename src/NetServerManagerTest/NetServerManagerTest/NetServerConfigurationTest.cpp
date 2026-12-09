@@ -333,9 +333,11 @@ int NetServerConfigurationTest::resourceBounds()
         }
         resources.m_legacy.m_localHandshakeMs = -1;
     }
-    if (!resources.valid() || resources.m_receive.m_blockBytes != 16452 || resources.m_receive.m_blocks != 64 ||
-        resources.m_receive.m_expandThreshold != 0 || resources.m_receive.m_expandCount != 64 ||
-        resources.m_receive.m_idleSeconds != 600 || resources.m_receive.m_maxExpansions != -1)
+    if (!resources.valid() || resources.m_node.m_routes.initialCapacity != 32 ||
+        resources.m_node.m_controls.initialCapacity != 32 || resources.m_node.m_records.initialCapacity != 32 ||
+        resources.m_receive.m_blockBytes != 16452 || resources.m_receive.m_blocks != 16 ||
+        resources.m_receive.m_expandThreshold != 0 || resources.m_receive.m_expandCount != 16 ||
+        resources.m_receive.m_idleSeconds != 60 || resources.m_receive.m_maxExpansions != 31)
     {
         std::fputs("Server receiver defaults differ\n", stderr);
         return 1;
@@ -423,8 +425,8 @@ int NetServerConfigurationTest::resourceBounds()
     if (!independent.valid() || independent.m_node.m_outbound.m_stepBudget != 64 ||
         independent.m_node.m_listener.m_stepBudget != 64 || independent.m_node.m_dialHandshakeMs != 5000 ||
         independent.m_legacy.m_serviceAuthMs != 5000 || independent.m_leaseWaitMs != 10000 ||
-        receive.m_blockBytes != 16452 || receive.m_blocks != 64 || receive.m_expandThreshold != 0 ||
-        receive.m_expandCount != 64 || receive.m_idleSeconds != 600 || receive.m_maxExpansions != -1)
+        receive.m_blockBytes != 16452 || receive.m_blocks != 16 || receive.m_expandThreshold != 0 ||
+        receive.m_expandCount != 16 || receive.m_idleSeconds != 60 || receive.m_maxExpansions != 31)
     {
         return 1;
     }
@@ -594,6 +596,13 @@ int NetServerConfigurationTest::receiver()
     const int32_t threads = CTaskThreadManager::instance().count();
     if (ipc.receiveBufferCount() != 0 ||
         !ipc.setReceiveName("NetServerConfigurationTest-" + std::to_string(CSystem::currentProcessPid())))
+    {
+        return 1;
+    }
+    const bool defaultShape = resources.m_receive.start() && ipc.receiveBufferCount() == 16 &&
+        ipc.receivePayloadCapacity() == 16440;
+    ipc.uninitReceive();
+    if (!defaultShape || ipc.receiveBufferCount() != 0 || CTaskThreadManager::instance().count() != threads)
     {
         return 1;
     }

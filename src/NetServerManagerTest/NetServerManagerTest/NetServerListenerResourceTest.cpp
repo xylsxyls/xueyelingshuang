@@ -288,7 +288,7 @@ static bool FixturePoolShapes(NetServerLifetimeLease& owner)
     {
         return false;
     }
-    // 路由池初始 128、硬上限 0 必被拒绝；零初始配零上限是可构建的空池，维护启动不能误拒。
+    // 路由池初始 32、硬上限 0 必被拒绝；零初始配零上限是可构建的空池，维护启动不能误拒。
     config.m_node.m_routes.maximumCapacity = 0;
     if (!check(node, 1) || !check(direct, 2))
     {
@@ -473,12 +473,12 @@ static bool FixtureStartupCapacity(NetServerLifetimeLease& owner, const std::vec
     {
         return false;
     }
-    // 默认 64 个块及元数据的启动预算小于 8 MiB，只按物理总量时仍可通过。无需实际申请。
+    // 默认 16 个块及元数据的启动预算小于 8 MiB，只按物理总量时仍可通过。无需实际申请。
     memory.m_reserveBytes = total - eightMiB;
     memory.m_reservePercent = 0;
     ProcessWork& process = NetSenderDesktopBackend::processWork();
     if (!process.configure(resources.m_process) ||
-        process.configuredReceivePayloadLimit(16452, 64) != 16440) { return false; }
+        process.configuredReceivePayloadLimit(resources.m_receive.m_blockBytes, resources.m_receive.m_blocks) != 16440) { return false; }
     // 共享区能容纳，128 个标准批次的队列启动预算独立超过 8 MiB。
     memory.m_receiveBatchReserve = 128;
     if (!rejected(local) || !rejected(node))

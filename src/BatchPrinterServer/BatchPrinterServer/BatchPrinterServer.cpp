@@ -36,7 +36,9 @@ int32_t main(int32_t argc, char** argv)
         if (dispatcher->init())
         {
             network.reset(new BatchPrinterServerNetworkTask(config, *dispatcher));
-            networkId = CTaskThreadManager::instance().init();
+            CTaskThreadConfig thread;
+            thread.m_taskBuckets = BatchPrinterServerConfig::taskBuckets;
+            networkId = CTaskThreadManager::instance().init(thread);
             std::shared_ptr<CTaskThread> executor = CTaskThreadManager::instance().getThreadInterface(networkId);
             networkAccepted = executor && executor->postTaskResult(network, 1).m_committed;
             executor.reset();

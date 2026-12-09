@@ -54,7 +54,8 @@ LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
 #获取代码，在项目中，将所有代码都放在src文件夹中
 AUX_SOURCE_DIRECTORY(${PROJECT_SOURCE_DIR}/ DIR_SRCS)
 #编译可执行程序
-ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS})
+ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} "${CMAKE_CURRENT_SOURCE_DIR}/../../CookServer/CookServer/CookVideoPosterCache.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../CookServer/CookServer/CookProcessMemory.cpp")
 #如果要生成静态链接库
 #ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS})
 #如果要生成动态链接库

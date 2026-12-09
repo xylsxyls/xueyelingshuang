@@ -277,10 +277,15 @@ void PdfReaderServerNetworkTask::doTask()
     try
     {
         ProcessWork& work = ProcessWork::instance();
-        registered = work.canStartExclusiveReceive() && work.addProcessReceiveCallback(&m_inbox);
-        const bool receiving = registered && work.initReceive(kNetSenderLocalReceiveBytes, 64);
+        ProcessWorkConfig ipc;
+        registered = work.canStartExclusiveReceive() && m_config.configureIpc(ipc) && work.configure(ipc) &&
+            work.addProcessReceiveCallback(&m_inbox);
+        const bool receiving = registered && work.initReceive(kNetSenderLocalReceiveBytes, m_config.m_ipcBlocks,
+            0, m_config.m_ipcBlocks, m_config.m_ipcIdleSeconds, m_config.m_ipcGrowthRounds);
         if (!receiving)
         {
+            std::fprintf(stderr, "PDF_IPC_START_FAILED phase=%s initial_blocks=%d block_bytes=%d\n",
+                         registered ? "init_receive" : "prepare_receiver", m_config.m_ipcBlocks, kNetSenderLocalReceiveBytes);
             m_error.store(NI_INVALID_STATE);
         }
         uint64_t retryAt = 0;
@@ -321,9 +326,14 @@ void PdfReaderServerNetworkTask::doTask()
                         sizeClass.initialCapacity = (std::min)(sizeClass.initialCapacity,
                             static_cast<size_t>(sizeClass.maximumCapacity));
                     }
-                    if (m_proxy->configurePools(bodies, records) != NI_OK ||
+                    NetSenderServiceConfig serviceConfig;
+                    serviceConfig.m_context = &m_config;
+                    serviceConfig.m_configureManaged = PdfReaderServerConfig::configureGateway;
+                    if (m_service->configure(serviceConfig) != NI_OK ||
+                        m_service->configureQueuePools(bodies, records) != NI_OK ||
+                        m_proxy->configurePools(bodies, records) != NI_OK ||
                         m_service->connectManaged(pid, PROJECT_PDF_READER, NetServerEnrollment::proof, nullptr, this,
-                                                  m_config.m_requestLimit, 1, m_config.m_channels) != NI_OK)
+                                                  m_config.m_requestLimit, 1, 0) != NI_OK)
                     {
                         reset();
                     }

@@ -8,6 +8,7 @@
 #include "LogManager/LogManagerAPI.h"
 #include <algorithm>
 #include <cctype>
+#include <iostream>
 #include <sstream>
 
 CookStorageService& CookStorageService::instance()
@@ -287,6 +288,7 @@ bool CookStorageService::initMysql()
 	std::string error;
 	if (!m_mysqlPool.init(config, static_cast<size_t>(g_config.m_mysqlPoolSize), error))
 	{
+		std::cerr << "MySQL pool: " << error << std::endl;
 		LOGERROR("CookStorageService mysql pool init failed error=%s", error.c_str());
 		return false;
 	}
@@ -299,6 +301,7 @@ bool CookStorageService::initRedis()
 	std::string error;
 	if (!m_redisPool.init(config, static_cast<size_t>(g_config.m_redisPoolSize), error))
 	{
+		std::cerr << "Redis pool: " << error << std::endl;
 		LOGERROR("CookStorageService redis pool init failed error=%s", error.c_str());
 		return false;
 	}
@@ -332,6 +335,7 @@ bool CookStorageService::createMysqlDatabase()
 	MysqlCppConfig config = mysqlConfig(false);
 	if (!mysql.connect(config))
 	{
+		std::cerr << "MySQL " << config.m_ip << ":" << config.m_port << ": " << mysql.lastError() << std::endl;
 		LOGERROR("CookStorageService mysql connect failed host=%s port=%d error=%s",
 		         g_config.m_mysqlHost.c_str(),
 		         g_config.m_mysqlPort,

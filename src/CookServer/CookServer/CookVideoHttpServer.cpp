@@ -4,6 +4,7 @@
 #include "CSystem/CSystemAPI.h"
 #include "LogManager/LogManagerAPI.h"
 #include <chrono>
+#include <uv.h>
 
 /** 连接超时使用单调毫秒
 @return 当前毫秒
@@ -91,7 +92,7 @@ CookVideoHttpServer::~CookVideoHttpServer()
 
 }
 
-bool CookVideoHttpServer::start(const std::string& directory)
+bool CookVideoHttpServer::start(const std::string& directory, std::string& error)
 {
     m_queue.m_directory = directory;
     m_queue.m_root = g_config.m_resourceRootPath;
@@ -103,19 +104,38 @@ bool CookVideoHttpServer::start(const std::string& directory)
             const uint32_t thread = CTaskThreadManager::instance().init();
             if (!thread)
             {
+                error = "cannot start disk worker " + std::to_string(index + 1);
                 return false;
             }
             m_threads.push_back(thread);
         }
+        int32_t code = m_channel.configureReadBuffer(static_cast<uint32_t>(g_config.m_videoHttpHeaderBytes));
+        if (code != 0)
+        {
+            error = std::string("configure HTTP header buffer: ") + uv_err_name(code);
+            return false;
+        }
         LibuvChannelWritePoolConfig writes;
         writes.m_maximumWriteBytes = static_cast<uint32_t>(g_config.m_videoHttpChunkBytes);
-        if (m_channel.configureWritePool(writes) != 0) return false;
-        return m_channel.listen(g_config.m_videoHttpListenHost.c_str(), g_config.m_videoHttpPort, this,
-            static_cast<uint32_t>(g_config.m_videoHttpMaxConnections)) == 0;
+        code = m_channel.configureWritePool(writes);
+        if (code != 0)
+        {
+            error = std::string("configure HTTP write pool: ") + uv_err_name(code) + " (" + std::to_string(code) + ")";
+            return false;
+        }
+        code = m_channel.listen(g_config.m_videoHttpListenHost.c_str(), g_config.m_videoHttpPort, this,
+            static_cast<uint32_t>(g_config.m_videoHttpMaxConnections));
+        if (code != 0)
+        {
+            error = "listen " + g_config.m_videoHttpListenHost + ":" + std::to_string(g_config.m_videoHttpPort) +
+                ": " + uv_err_name(code) + " (" + std::to_string(code) + ")";
+            return false;
+        }
+        return true;
     }
     catch (...)
     {
-        LOGERROR("Cook media HTTP startup failed");
+        error = "HTTP network initialization threw an exception";
         return false;
     }
 }

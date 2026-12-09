@@ -50,6 +50,12 @@ private:
     */
     static void wake(void* instance);
 
+    /** 记录首个本地通知故障，保留系统原码供启动排障
+    @param [in] phase 失败的通知操作
+    @param [in] result 当前操作返回的完整状态
+    */
+    void reportFailure(const char* phase, const SemaphoreResult& result);
+
     /** 全部借用者退出后释放上下文
     @param [in] instance 待释放上下文或空
     @return 0

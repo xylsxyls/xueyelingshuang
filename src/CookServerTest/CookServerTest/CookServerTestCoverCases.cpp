@@ -5,6 +5,31 @@
 #include "CStringManager/CStringManagerAPI.h"
 #include "RapidJsonCpp/RapidJsonCppAPI.h"
 #include <stdexcept>
+#include "../../CookServer/CookServer/CookVideoPosterCache.h"
+
+bool CookServerTestCoverCases::verifyPosterCache()
+{
+    CookVideoPosterCache cache;
+    std::string body, type;
+    cache.put("a", "111", "", 2, 8);
+    cache.put("b", "22", "", 2, 8);
+    cache.put("b", "22222", "", 2, 8);
+    if (!cache.get("a", body, type) || !cache.get("b", body, type) || body != "22222" || type != "image/jpeg") return false;
+    cache.put("c", "3", "", 3, 8);
+    if (cache.get("a", body, type) || !cache.get("b", body, type)) return false;
+    cache.put("b", "2", "", 3, 8);
+    cache.put("d", "444444", "", 3, 8);
+    if (!cache.get("b", body, type) || !cache.get("c", body, type) || !cache.get("d", body, type)) return false;
+    cache.put("oversized", "123456789", "", 3, 8);
+    cache.put("e", "5", "image/png", 3, 8);
+    if (cache.get("oversized", body, type) || cache.get("b", body, type) ||
+        !cache.get("e", body, type) || type != "image/png") return false;
+    cache.put("disabled", "1", "", 0, 8);
+    cache.put("zero-bytes", "2", "", 3, 0);
+    cache.put("f", "6", "", 2, 8);
+    return !cache.get("disabled", body, type) && !cache.get("zero-bytes", body, type) &&
+        !cache.get("c", body, type) && !cache.get("d", body, type) && cache.get("f", body, type) && body == "6";
+}
 
 void CookServerTestCoverCases::Run(CookServerTestHttpClient& client, const CookServerTestFeedCases::RegisterFunction& registerCase)
 {

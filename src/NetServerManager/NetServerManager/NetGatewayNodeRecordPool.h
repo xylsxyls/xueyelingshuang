@@ -29,7 +29,7 @@ public:
     int32_t copy(const uint8_t* data, uint32_t size, NetObjectReference<NetGatewayNodeRecord>& output);
 
     /** 取得默认记录池参数，调用者可在初始化前修改
-    @return 约8MiB实际记录槽预算，初始128槽
+    @return 约8MiB实际记录槽预算，初始32槽
     */
     static LockFreeHashMapPoolConfig defaultRecords();
 

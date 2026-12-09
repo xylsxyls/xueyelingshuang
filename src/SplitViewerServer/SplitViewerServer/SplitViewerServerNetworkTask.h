@@ -38,6 +38,16 @@ public:
     // 退出结果，0成功，负数为现有NetInterface错误。
     std::atomic<int32_t> m_error;
 private:
+    /** 独占接收器，在回调开始前应用本服务的内存策略并登记收件箱。
+    @param [out] registered 调用方退出时是否须注销回调
+    @return 共享内存接收器是否就绪
+    */
+    bool startReceive(bool& registered);
+    /** 为新代次的服务和代理应用容量后登记到本机网关。
+    @param [in] pid 已发现的网关进程号
+    @return 网关接口结果
+    */
+    int32_t connectService(int32_t pid);
     /** 回调外消费已完成业务，不等待任一未完成项。 */
     void consume();
     /** 回调外正常关闭当前服务，旧代完成不会发到新代。 */

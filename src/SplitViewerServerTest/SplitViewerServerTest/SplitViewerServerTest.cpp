@@ -19,7 +19,7 @@ int main(int argc, char** argv)
     std::set<uint32_t> selected;
     if (argc == 1 || (argc == 2 && (std::string(argv[1]) == "--instant" || std::string(argv[1]) == "--all")))
     {
-        for (uint32_t id = 1; id <= 10; ++id)
+        for (uint32_t id = 1; id <= 11; ++id)
         {
             selected.insert(id);
         }
@@ -35,7 +35,7 @@ int main(int argc, char** argv)
         for (const std::string& item : items)
         {
             const int32_t id = CStringManager::parseInt32(CStringManager::Utf8ToUnicode(item), -1);
-            if (id < 1 || id > 10 || item != std::to_string(id))
+            if (id < 1 || id > 11 || item != std::to_string(id))
             {
                 return 2;
             }
@@ -44,7 +44,7 @@ int main(int argc, char** argv)
     }
     if (selected.empty())
     {
-        std::fputs("Use --instant, --all, or --cases=1,2,3,4,5,6,7,8,9,10; no pressure cases are registered\n", stderr);
+        std::fputs("Use --instant, --all, or --cases=1,...,11; no pressure cases are registered\n", stderr);
         return 2;
     }
     uint32_t failures = 0;

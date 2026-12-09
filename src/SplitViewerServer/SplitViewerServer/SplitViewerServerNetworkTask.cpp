@@ -2,6 +2,7 @@
 #include "SplitViewerServerDispatchTask.h"
 #include "SplitViewerServerDispatchHelper.h"
 #include "NetServerEnrollment.h"
+#include "NetSender/NetSenderLocalPacket.h"
 #include "CorrespondParam/CorrespondParamAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include <cstdio>
@@ -215,6 +216,52 @@ void SplitViewerServerNetworkTask::disconnect()
     // 已投递项由原业务执行者完成；不在重连中释放它们，代次会拒绝迟到结果。
 }
 
+bool SplitViewerServerNetworkTask::startReceive(bool& registered)
+{
+    ProcessWork& work = ProcessWork::instance();
+    if (!work.canStartExclusiveReceive())
+    {
+        return false;
+    }
+    if (m_config.m_lowMemory)
+    {
+        ProcessWorkConfig ipc;
+        NetSenderLocalInboxPools pools;
+        m_config.setInboxBudgets(pools);
+        if (!m_config.setIpcBudgets(ipc) || !work.configure(ipc) || m_inbox.configurePools(pools) != NI_OK)
+        {
+            return false;
+        }
+    }
+    registered = work.addProcessReceiveCallback(&m_inbox);
+    return registered && work.initReceive(kNetSenderLocalReceiveBytes, m_config.m_initialBlocks, 0,
+        m_config.m_growthBlocks, m_config.m_idleSeconds, m_config.m_maxGrowthBatches);
+}
+
+int32_t SplitViewerServerNetworkTask::connectService(int32_t pid)
+{
+    m_service.reset(new NetSenderService(m_inbox));
+    m_proxy.reset(new NetSenderServiceProxy(*m_service));
+    if (m_config.m_lowMemory)
+    {
+        LockFreeHashMapPoolConfig records;
+        NetBufferPoolConfig bodies;
+        m_config.setGatewayBudgets(bodies, records);
+        const int32_t queued = m_service->configureQueuePools(bodies, records);
+        if (queued != NI_OK)
+        {
+            return queued;
+        }
+        const int32_t proxied = m_proxy->configurePools(bodies, records);
+        if (proxied != NI_OK)
+        {
+            return proxied;
+        }
+    }
+    return m_service->connectManaged(pid, PROJECT_SPLIT_VIEWER, NetServerEnrollment::proof,
+        nullptr, this, 32, 1, m_config.m_channels);
+}
+
 void SplitViewerServerNetworkTask::doTask()
 {
     bool receiving = false;
@@ -246,12 +293,12 @@ void SplitViewerServerNetworkTask::doTask()
             m_executors.push_back(executor);
         }
         m_loads.assign(m_workers.size(), 0);
-        registered = ProcessWork::instance().canStartExclusiveReceive() &&
-            ProcessWork::instance().addProcessReceiveCallback(&m_inbox);
-        receiving = registered && !m_exit.load() && ProcessWork::instance().initReceive(16452, 64);
-        if (!receiving)
+        receiving = !m_exit.load() && startReceive(registered);
+        if (!receiving && !m_exit.load())
         {
             m_error.store(NI_INVALID_STATE);
+            std::fprintf(stderr, "SPLITVIEWER_IPC_INIT_FAILED low_memory=%u initial_blocks=%d\n",
+                m_config.m_lowMemory ? 1u : 0u, m_config.m_initialBlocks);
         }
         uint64_t retryAt = 0;
         while (receiving && !m_exit.load())
@@ -268,10 +315,7 @@ void SplitViewerServerNetworkTask::doTask()
                         m_error.store(NI_LIMIT_EXCEEDED);
                         break;
                     }
-                    m_service.reset(new NetSenderService(m_inbox));
-                    m_proxy.reset(new NetSenderServiceProxy(*m_service));
-                    if (m_service->connectManaged(pid, PROJECT_SPLIT_VIEWER, NetServerEnrollment::proof,
-                        nullptr, this, 32, 1, m_config.m_channels) != NI_OK)
+                    if (connectService(pid) != NI_OK)
                     {
                         disconnect();
                     }
@@ -283,8 +327,9 @@ void SplitViewerServerNetworkTask::doTask()
                 const bool running = m_service->poll();
                 if (m_readyEndpoint != 0)
                 {
-                    std::printf("SPLITVIEWER_SERVICE_READY endpoint=%llu product=102 pid=%u\n",
-                        static_cast<unsigned long long>(m_readyEndpoint), CSystem::currentProcessPid());
+                    std::printf("SPLITVIEWER_SERVICE_READY endpoint=%llu product=102 pid=%u low_memory=%u initial_blocks=%d\n",
+                        static_cast<unsigned long long>(m_readyEndpoint), CSystem::currentProcessPid(),
+                        m_config.m_lowMemory ? 1u : 0u, m_config.m_initialBlocks);
                     std::fflush(stdout);
                     m_readyEndpoint = 0;
                 }

@@ -17,16 +17,9 @@ void ClientLineManager::registerClient(const std::string& name, uint64_t endpoin
     }
 }
 
-void ClientLineManager::remove(uint64_t endpoint)
+ClientLineManager::Clients::const_iterator ClientLineManager::remove(Clients::const_iterator client)
 {
-    for (auto it = m_clients.begin(); it != m_clients.end(); ++it)
-    {
-        if (it->second == endpoint)
-        {
-            m_clients.erase(it);
-            return;
-        }
-    }
+    return m_clients.erase(client);
 }
 
 bool ClientLineManager::contains(uint64_t endpoint) const
@@ -41,17 +34,9 @@ bool ClientLineManager::contains(uint64_t endpoint) const
     return false;
 }
 
-std::vector<uint64_t> ClientLineManager::others(uint64_t sender) const
+const ClientLineManager::Clients& ClientLineManager::clients() const
 {
-    std::vector<uint64_t> targets;
-    for (const auto& client : m_clients)
-    {
-        if (client.second != sender)
-        {
-            targets.push_back(client.second);
-        }
-    }
-    return targets;
+    return m_clients;
 }
 
 void ClientLineManager::clear()

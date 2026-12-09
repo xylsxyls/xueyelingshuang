@@ -5,7 +5,7 @@
 #include <new>
 
 ServerReceive::ServerReceive(NetSenderService& service) :
-m_service(service), m_next(0), m_request(0), m_sender(0), m_type(0),
+m_service(service), m_next(m_clients.clients().end()), m_request(0), m_sender(0), m_type(0),
 m_status(NI_RPC_SUCCESS), m_closed(false)
 {
 }
@@ -23,7 +23,6 @@ bool ServerReceive::onServiceFrame(const NetInterfaceFrame& frame, const NetInte
         if (frame.m_requestId == m_request && origin.m_endpoint == m_sender)
         {
             m_request = 0;
-            m_targets.clear();
         }
         return true;
     }
@@ -42,7 +41,7 @@ bool ServerReceive::onServiceFrame(const NetInterfaceFrame& frame, const NetInte
         return true;
     }
     uint32_t status = NI_RPC_FAILED;
-    m_targets.clear();
+    m_next = m_clients.clients().end();
     try
     {
         if (frame.m_productId == PROJECT_QUANT_GATEWAY && origin.m_endpoint != 0 && body.m_parent == 0)
@@ -58,7 +57,7 @@ bool ServerReceive::onServiceFrame(const NetInterfaceFrame& frame, const NetInte
                 status = NI_RPC_UNAUTHORIZED;
                 if (m_clients.contains(origin.m_endpoint))
                 {
-                    m_targets = m_clients.others(origin.m_endpoint);
+                    m_next = m_clients.clients().begin();
                     status = NI_RPC_SUCCESS;
                 }
             }
@@ -69,7 +68,6 @@ bool ServerReceive::onServiceFrame(const NetInterfaceFrame& frame, const NetInte
         return false;
     }
     m_type = frame.m_messageType;
-    m_next = 0;
     m_sender = origin.m_endpoint;
     m_request = frame.m_requestId;
     m_status = status;
@@ -86,12 +84,17 @@ void ServerReceive::advance()
     if (std::chrono::steady_clock::now() >= m_deadline)
     {
         m_request = 0;
-        m_targets.clear();
         return;
     }
-    for (size_t budget = 32; m_next < m_targets.size() && budget != 0; --budget)
+    const auto end = m_clients.clients().end();
+    for (size_t budget = 32; m_next != end && budget != 0; --budget)
     {
-        const uint64_t target = m_targets[m_next];
+        const uint64_t target = m_next->second;
+        if (target == m_sender)
+        {
+            ++m_next;
+            continue;
+        }
         const int32_t result = m_service.sendEvent(target, PROJECT_QUANT_GATEWAY, m_type, nullptr, 0);
         if (result == NI_LIMIT_EXCEEDED)
         {
@@ -99,7 +102,8 @@ void ServerReceive::advance()
         }
         if (result == NI_NOT_FOUND)
         {
-            m_clients.remove(target);
+            m_next = m_clients.remove(m_next);
+            continue;
         }
         else if (result != NI_OK)
         {
@@ -107,7 +111,7 @@ void ServerReceive::advance()
         }
         ++m_next;
     }
-    if (m_next == m_targets.size())
+    if (m_next == end)
     {
         uint8_t bytes[16];
         uint32_t size = 0;
@@ -142,5 +146,4 @@ void ServerReceive::onServiceClosed(int32_t)
     m_closed = true;
     m_request = 0;
     m_clients.clear();
-    m_targets.clear();
 }

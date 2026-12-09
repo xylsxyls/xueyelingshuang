@@ -1,5 +1,6 @@
 ﻿#include "AccountServerExecution.h"
 #include <new>
+#include <cstdio>
 
 // 宿主只在协议执行者线程切换；不拥有指向的对象。
 #ifdef _MSC_VER
@@ -50,6 +51,15 @@ void* AccountServerExecution::exchange(void* instance)
     return previous;
 }
 
+void AccountServerExecution::reportFailure(const char* phase, const SemaphoreResult& result)
+{
+    if (!m_failed.exchange(true))
+    {
+        std::fprintf(stderr, "ACCOUNT_NOTIFY phase=%s status=%d native=%d committed=%d\n",
+            phase, static_cast<int32_t>(result.status), result.nativeError, result.committed ? 1 : 0);
+    }
+}
+
 uint64_t AccountServerExecution::begin(void* instance)
 {
     AccountServerExecution& execution = *static_cast<AccountServerExecution*>(instance);
@@ -60,7 +70,7 @@ uint64_t AccountServerExecution::begin(void* instance)
     }
     else if (drained.status != SEMAPHORE_TIMEOUT)
     {
-        execution.m_failed.store(true);
+        execution.reportFailure("drain", drained);
     }
     return execution.m_generation.load();
 }
@@ -82,7 +92,12 @@ int32_t AccountServerExecution::wait(void* instance, uint64_t observed, uint32_t
         // 下一轮仍先begin再查队列；与清标记重叠的通知已由代次和队列状态保留。
         execution.m_notified.store(false);
     }
-    return result.status == SEMAPHORE_OK || result.status == SEMAPHORE_TIMEOUT ? NI_OK : NI_INVALID_STATE;
+    if (result.status == SEMAPHORE_OK || result.status == SEMAPHORE_TIMEOUT)
+    {
+        return NI_OK;
+    }
+    execution.reportFailure("wait", result);
+    return NI_INVALID_STATE;
 }
 
 void AccountServerExecution::wake(void* instance)
@@ -94,7 +109,7 @@ void AccountServerExecution::wake(void* instance)
         const SemaphoreResult result = execution.m_wake.trySignal(true, false);
         if (!result.committed || result.status != SEMAPHORE_OK)
         {
-            execution.m_failed.store(true);
+            execution.reportFailure("signal", result);
         }
     }
 }

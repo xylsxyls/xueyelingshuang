@@ -322,6 +322,8 @@ public:
 	int32_t m_videoPosterPrefetchCount;
 	// 视频第一帧内存缓存最大条数，0表示不缓存
 	int32_t m_videoPosterMemoryCacheMaxItems;
+    // 兼容封面接口最多保留的 JPEG 正文字节预算，单位 MiB，0 禁用内存缓存。
+    int32_t m_videoPosterMemoryCacheMaxMiB;
 	// 服务端语音合成提供方，windows_sapi表示使用Windows本机SAPI生成缓存音频
 	std::string m_voiceTtsProvider;
 	// 服务端语音缓存目录名，实际路径固定为exe同级目录下的相对目录

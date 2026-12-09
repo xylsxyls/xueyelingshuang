@@ -46,11 +46,11 @@ m_videoOptimizeThrottleMilliseconds(1),
 
 m_httpBacklog(0),
 m_httpWorkerThreads(0),
-m_gatewayBusinessThreads(4),
+m_gatewayBusinessThreads(2),
 m_gatewayVoiceThreads(2),
 m_gatewayMediaThreads(2),
-m_gatewayPlanThreads(2),
-m_voiceProcessControlThreads(4),
+m_gatewayPlanThreads(1),
+m_voiceProcessControlThreads(2),
 m_maxRequestBytes(0),
 m_enableCors(false),
 m_mysqlPort(0),
@@ -101,6 +101,9 @@ m_videoPosterMaxHeight(0),
 m_videoPosterJpegQuality(0),
 m_videoPosterTimeoutMilliseconds(0),
 m_videoPosterApplyRotation(false),
+m_videoPosterPrefetchCount(0),
+m_videoPosterMemoryCacheMaxItems(0),
+m_videoPosterMemoryCacheMaxMiB(0),
 m_voiceMaxTextBytes(0),
 m_voiceInlineAudioMaxBytes(0),
 m_voiceWorkerThreadCount(0),
@@ -153,7 +156,7 @@ void Config::setDefaults()
     m_videoHttpListenHost = "0.0.0.0";
     m_videoHttpPort = 5208;
     m_videoHttpPublicBaseUrl.clear();
-    m_videoHttpWorkers = 4;
+    m_videoHttpWorkers = 2;
     m_videoHttpMaxConnections = 64;
     m_videoHttpTicketSeconds = 7200;
     m_videoHttpClipTicketSeconds = 120;
@@ -178,12 +181,12 @@ void Config::setDefaults()
 
 	m_apiVersion = "cook-phase1-0.2.0";
 	m_httpBacklog = 128;
-	m_httpWorkerThreads = 16;
-    m_gatewayBusinessThreads = 4;
+	m_httpWorkerThreads = 4;
+    m_gatewayBusinessThreads = 2;
     m_gatewayVoiceThreads = 2;
     m_gatewayMediaThreads = 2;
-    m_gatewayPlanThreads = 2;
-    m_voiceProcessControlThreads = 4;
+    m_gatewayPlanThreads = 1;
+    m_voiceProcessControlThreads = 2;
 	m_maxRequestBytes = 1024LL * 1024LL;
 	m_enableCors = true;
 	m_corsAllowOrigin = "*";
@@ -199,11 +202,11 @@ void Config::setDefaults()
     m_reviewPageMaxItems = 60;
     m_submissionTimezoneMinutes = 480;
 	m_mysqlHost = "127.0.0.1";
-	m_mysqlPort = 3306;
+	m_mysqlPort = 33841;
 	m_mysqlUser = "root";
 	m_mysqlPassword = "";
 	m_mysqlDatabase = "cook_server";
-	m_mysqlPoolSize = 4;
+	m_mysqlPoolSize = 2;
 	m_mysqlAcquireTimeoutMilliseconds = 3000;
 	m_mysqlConnectTimeoutSeconds = 5;
 	m_mysqlReadTimeoutSeconds = 10;
@@ -212,7 +215,7 @@ void Config::setDefaults()
 	m_redisPort = 6379;
 	m_redisPassword = "";
 	m_redisDbIndex = 0;
-	m_redisPoolSize = 4;
+	m_redisPoolSize = 2;
 	m_redisKeyPrefix = "cook";
 	m_redisConnectTimeoutMilliseconds = 3000;
 	m_redisCommandTimeoutMilliseconds = 3000;
@@ -222,14 +225,14 @@ void Config::setDefaults()
 	m_dependencyPollIntervalMilliseconds = 500;
 	m_dependencyStartupSettleMilliseconds = 3000;
 	m_mysqlAutoStart = true;
-	m_mysqlHome = "C:\\mysql_cook-5.6.24-win32";
+	m_mysqlHome = "C:\\mysql-8.4.13-winx64";
 	m_mysqlProcessName = "mysqld.exe";
-	m_mysqlStartCommand = "\"{home}\\bin\\mysqld.exe\" --defaults-file=\"{home}\\my.ini\" --basedir=\"{home}\" --datadir=\"{home}\\data\" --console";
+	m_mysqlStartCommand = "\"{home}\\bin\\mysqld.exe\" --defaults-file=\"{home}\\my.ini\" --console";
 	m_mysqlWorkingDirectory = "{home}";
 	m_redisAutoStart = true;
-	m_redisHome = "C:\\redis_cook7.4.2";
+	m_redisHome = "C:\\redis-8.10.3";
 	m_redisProcessName = "redis-server.exe";
-	m_redisConfigFile = "{home}\\redis.conf";
+	m_redisConfigFile = "redis.conf";
 	m_redisStartCommand = "\"{home}\\redis-server.exe\" \"{config}\"";
 	m_redisWorkingDirectory = "{home}";
 	m_storageSyncThreadCount = 1;
@@ -261,13 +264,14 @@ void Config::setDefaults()
 	m_videoPosterTimeoutMilliseconds = 10000;
 	m_videoPosterApplyRotation = true;
 	m_videoPosterPrefetchCount = 5;
-	m_videoPosterMemoryCacheMaxItems = 100;
+	m_videoPosterMemoryCacheMaxItems = 32;
+    m_videoPosterMemoryCacheMaxMiB = 4;
 	m_voiceTtsProvider = "windows_sapi";
 	m_voiceCacheDirectoryName = "data/voice/cache";
 	m_voiceAudioApiPath = "/api/voice/audio";
 	m_voiceMaxTextBytes = 2048;
 	m_voiceInlineAudioMaxBytes = 256 * 1024;
-	m_voiceWorkerThreadCount = 8;
+	m_voiceWorkerThreadCount = 2;
 	m_voiceCommandTemplate = "";
 	m_voiceCommandAudioFormat = "mp3";
 	m_voiceCommandUseShell = false;
@@ -312,7 +316,7 @@ void Config::loadIniOverrides(const Cini& ini)
     if (videoPort > 0 && videoPort <= 65535) m_videoHttpPort = static_cast<uint16_t>(videoPort);
     m_videoHttpPublicBaseUrl = readIniString(ini, "VideoHttp", "PublicBaseUrl", m_videoHttpPublicBaseUrl);
     m_videoHttpWorkers = readIniInt32(ini, "VideoHttp", "DiskWorkers", m_videoHttpWorkers);
-    if (m_videoHttpWorkers < 1 || m_videoHttpWorkers > 16) m_videoHttpWorkers = 4;
+    if (m_videoHttpWorkers < 1 || m_videoHttpWorkers > 16) m_videoHttpWorkers = 2;
     m_videoHttpMaxConnections = readIniInt32(ini, "VideoHttp", "MaxConnections", m_videoHttpMaxConnections);
     if (m_videoHttpMaxConnections < 1 || m_videoHttpMaxConnections > 256) m_videoHttpMaxConnections = 64;
     m_videoHttpTicketSeconds = readIniInt32(ini, "VideoHttp", "TicketSeconds", m_videoHttpTicketSeconds);
@@ -373,13 +377,13 @@ void Config::loadIniOverrides(const Cini& ini)
     m_gatewayBusinessThreads = readIniInt32(ini, "Gateway", "BusinessThreads", m_gatewayBusinessThreads);
     m_gatewayVoiceThreads = readIniInt32(ini, "Gateway", "VoiceThreads", m_gatewayVoiceThreads);
     m_gatewayPlanThreads = readIniInt32(ini, "Gateway", "PlanThreads", m_gatewayPlanThreads);
-    if (m_gatewayPlanThreads < 1 || m_gatewayPlanThreads > 8) m_gatewayPlanThreads = 2;
+    if (m_gatewayPlanThreads < 1 || m_gatewayPlanThreads > 8) m_gatewayPlanThreads = 1;
     m_gatewayMediaThreads = readIniInt32(ini, "Gateway", "MediaThreads", m_gatewayMediaThreads);
-    if (m_gatewayBusinessThreads < 1 || m_gatewayBusinessThreads > 16) m_gatewayBusinessThreads = 4;
+    if (m_gatewayBusinessThreads < 1 || m_gatewayBusinessThreads > 16) m_gatewayBusinessThreads = 2;
     if (m_gatewayVoiceThreads < 1 || m_gatewayVoiceThreads > 8) m_gatewayVoiceThreads = 2;
     if (m_gatewayMediaThreads < 1 || m_gatewayMediaThreads > 8) m_gatewayMediaThreads = 2;
     m_voiceProcessControlThreads = readIniInt32(ini, "Voice", "ControlThreads", m_voiceProcessControlThreads);
-    if (m_voiceProcessControlThreads < 1 || m_voiceProcessControlThreads > 8) m_voiceProcessControlThreads = 4;
+    if (m_voiceProcessControlThreads < 1 || m_voiceProcessControlThreads > 8) m_voiceProcessControlThreads = 2;
 	m_maxRequestBytes = readIniInt64(ini, "Server", "MaxRequestBytes", m_maxRequestBytes);
 	m_enableCors = readIniBool(ini, "Server", "EnableCors", m_enableCors);
 	m_corsAllowOrigin = readIniString(ini, "Server", "CorsAllowOrigin", m_corsAllowOrigin);
@@ -419,7 +423,7 @@ void Config::loadIniOverrides(const Cini& ini)
 	m_mysqlPort = readIniInt32(ini, "MySQL", "Port", m_mysqlPort);
 	if (m_mysqlPort <= 0 || m_mysqlPort > 65535)
 	{
-		m_mysqlPort = 3306;
+		m_mysqlPort = 33841;
 	}
 	m_mysqlUser = readIniString(ini, "MySQL", "User", m_mysqlUser);
 	m_mysqlPassword = readIniString(ini, "MySQL", "Password", m_mysqlPassword);
@@ -581,6 +585,8 @@ void Config::loadIniOverrides(const Cini& ini)
 		m_videoPosterPrefetchCount = 20;
 	}
 	m_videoPosterMemoryCacheMaxItems = readIniInt32(ini, "Feed", "VideoPosterMemoryCacheMaxItems", m_videoPosterMemoryCacheMaxItems);
+    m_videoPosterMemoryCacheMaxMiB = readIniInt32(ini, "Feed", "VideoPosterMemoryCacheMaxMiB", m_videoPosterMemoryCacheMaxMiB);
+    if (m_videoPosterMemoryCacheMaxMiB < 0 || m_videoPosterMemoryCacheMaxMiB > 256) m_videoPosterMemoryCacheMaxMiB = 4;
 	if (m_videoPosterMemoryCacheMaxItems < 0)
 	{
 		m_videoPosterMemoryCacheMaxItems = 0;
@@ -814,6 +820,7 @@ void Config::uninit()
 	m_videoPosterApplyRotation = false;
 	m_videoPosterPrefetchCount = 0;
 	m_videoPosterMemoryCacheMaxItems = 0;
+    m_videoPosterMemoryCacheMaxMiB = 0;
 	m_voiceTtsProvider.clear();
 	m_voiceCacheDirectoryName.clear();
 	m_voiceAudioApiPath.clear();

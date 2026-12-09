@@ -491,7 +491,4 @@ private:
     CookVideoUploadService& m_videoUploadService;
     // 只取消本次等待或直接合成，不取消其他请求共享的预生成语音
     std::shared_ptr<std::atomic<bool>> m_requestCancelled;
-	// 视频第一帧图片内存缓存，避免重复解析同一个视频文件
-    std::map<std::string, CookVideoPosterCacheEntry>& m_videoPosterCache;
-    std::deque<std::string>& m_videoPosterCacheOrder;
 };

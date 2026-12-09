@@ -277,11 +277,38 @@ void BatchPrinterServerNetworkTask::doTask()
     try
     {
         ProcessWork& work = ProcessWork::instance();
-        registered = work.canStartExclusiveReceive() && work.addProcessReceiveCallback(&m_inbox);
-        const bool receiving = registered && work.initReceive(kNetSenderLocalReceiveBytes, 64);
+        NetSenderLocalInboxPools inbox;
+        m_config.limitBodyPools(inbox.m_data, 128);
+        m_config.limitBodyPools(inbox.m_control, 64);
+        m_config.limitBodyPools(inbox.m_open, 16);
+        inbox.m_queue.initialCapacity = 32;
+        inbox.m_queue.maximumCapacity = 512;
+        inbox.m_routes.initialCapacity = 8;
+        inbox.m_routes.maximumCapacity = 512;
+        ProcessWorkConfig ipc;
+        ipc.m_readThread.m_taskBuckets = ipc.m_receiveThread.m_taskBuckets = BatchPrinterServerConfig::taskBuckets;
+        ipc.m_receiveMemory.m_reserveBytes = ipc.m_postMemory.m_reserveBytes = 128ULL * 1024 * 1024;
+        const bool configured = work.canStartExclusiveReceive() && m_inbox.configurePools(inbox) == NI_OK &&
+            ipc.m_receiveMemory.setLocalQueueLimitMB(2) && ipc.m_postMemory.setLocalQueueLimitMB(2) &&
+            ipc.m_receiveMemory.setReceiveBatchPool(ipc.m_receiveMemory.m_receiveBatchBytes, 2 * 1024 * 1024, 2) &&
+            ipc.setSendMappingReserve(ipc.m_receiveMemory.m_reserveBytes, ipc.m_receiveMemory.m_reservePercent) &&
+            work.configure(ipc);
+        registered = configured && work.addProcessReceiveCallback(&m_inbox);
+        const bool receiving = registered && work.initReceive(kNetSenderLocalReceiveBytes, m_config.initialIpcBlocks,
+            0, m_config.growIpcBlocks, 60, m_config.maxIpcGrowths);
         if (!receiving)
         {
+            uint64_t physical = 0, available = 0, addressSpace = 0;
+            const bool measured = CSystem::queryMemoryAvailability(physical, available, addressSpace);
+            std::fprintf(stderr, "BATCHPRINTER_IPC_FAILED phase=%s memory_known=%u physical_bytes=%llu available_bytes=%llu\n",
+                !configured ? "configure" : !registered ? "register" : "receive", measured ? 1u : 0u,
+                static_cast<unsigned long long>(physical), static_cast<unsigned long long>(available));
             m_error.store(NI_INVALID_STATE);
+        }
+        else
+        {
+            std::printf("BATCHPRINTER_IPC_READY blocks=%d payload_limit=%d\n", work.receiveBufferCount(), work.receivePayloadLimit());
+            std::fflush(stdout);
         }
         uint64_t retryAt = 0;
         while (receiving && !m_exit.load())
@@ -314,14 +341,12 @@ void BatchPrinterServerNetworkTask::doTask()
                     records.maximumCapacity = m_config.m_maxPending;
                     records.lookupCacheCapacity = 0;
                     NetBufferPoolConfig bodies;
-                    for (auto& sizeClass : bodies.m_classes)
-                    {
-                        sizeClass.maximumCapacity = (std::min)(sizeClass.maximumCapacity,
-                            static_cast<int64_t>(m_config.m_maxPending));
-                        sizeClass.initialCapacity = (std::min)(sizeClass.initialCapacity,
-                            static_cast<size_t>(sizeClass.maximumCapacity));
-                    }
+                    m_config.limitBodyPools(bodies, m_config.m_maxPending);
+                    // 发送队列独立于代理，给响应和控制消息另留空间。
+                    LockFreeHashMapPoolConfig queueRecords = records;
+                    queueRecords.maximumCapacity = 2 * m_config.m_maxPending + 8;
                     if (m_proxy->configurePools(bodies, records) != NI_OK ||
+                        m_service->configureQueuePools(bodies, queueRecords) != NI_OK ||
                         m_service->connectManaged(pid, PROJECT_BATCH_PRINTER, NetServerEnrollment::proof, nullptr, this,
                                                   m_config.m_requestLimit, 1, m_config.m_channels) != NI_OK)
                     {

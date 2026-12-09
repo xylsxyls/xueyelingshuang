@@ -16,6 +16,8 @@ struct CookVideoHttpRuntime
     std::atomic<uint32_t> m_port;
     // 实际启动/运行失败
     std::atomic<bool> m_failed;
+    // Written by the network task before publishing m_done; read only after m_done.
+    std::string m_startError;
     // 只有主线程创建和回收
     uint32_t m_threadId;
     bool m_posted;

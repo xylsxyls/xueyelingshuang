@@ -11,6 +11,7 @@
 #include <map>
 #include <ctime>
 #include <cstdlib>
+#include <cerrno>
 #include <iostream>
 #ifdef _WIN32
 #include <windows.h>
@@ -74,13 +75,14 @@ bool CookVideoHttp::start(std::string& message)
     PROCESS_INFORMATION process = {};
     if (!CreateProcessW(CStringManager::Utf8ToUnicode(exe).c_str(), writable.data(), nullptr, nullptr, FALSE,
                         CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
-    { message = "Cannot launch video HTTP child"; stop(); return false; }
+    { message = "Cannot launch " + mediaName + ": Windows error " + std::to_string(GetLastError()); stop(); return false; }
     m_process = process.hProcess;
     if (!AssignProcessToJobObject(job, process.hProcess) || ResumeThread(process.hThread) == static_cast<DWORD>(-1))
     {
+        const DWORD code = GetLastError();
         TerminateProcess(process.hProcess, 1);
         CloseHandle(process.hThread);
-        message = "Cannot attach video HTTP child to owned job"; stop(); return false;
+        message = "Cannot attach or resume " + mediaName + ": Windows error " + std::to_string(code); stop(); return false;
     }
     CloseHandle(process.hThread);
 #else
@@ -94,10 +96,24 @@ bool CookVideoHttp::start(std::string& message)
     m_process = reinterpret_cast<void*>(static_cast<intptr_t>(child));
 #endif
     const std::wstring ready = CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "ready"));
-    for (int32_t attempt = 0; attempt < 250; ++attempt)
+    const std::wstring errorPath = CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "startup-error"));
+    const uint64_t startTime = CSystem::monotonicMilliseconds();
+    const uint32_t timeoutMs = 30000;
+    std::string exitReason;
+    for (;;)
     {
-        if (!alive()) break;
+        const bool running = alive(&exitReason);
         std::vector<uint8_t> data;
+        if (CSystem::readBinaryFile(errorPath, 1024, data) && !data.empty())
+        {
+            message.assign(data.begin(), data.end());
+            break;
+        }
+        if (!running)
+        {
+            message = mediaName + " exited before ready: " + exitReason + " (see CookHttpServer log)";
+            break;
+        }
         if (CSystem::readBinaryFile(ready, 128, data) && data.size() == 2 && data[0] == 1 && data[1] <= 1)
         {
             CookMediaTickets::init(m_directory, data[1] == 1);
@@ -119,21 +135,49 @@ bool CookVideoHttp::start(std::string& message)
             }
             return true;
         }
+        if (CSystem::monotonicMilliseconds() - startTime >= timeoutMs)
+        {
+            message = mediaName + " startup timed out after " + std::to_string(timeoutMs) + " ms at " +
+                g_config.m_videoHttpListenHost + ":" + std::to_string(g_config.m_videoHttpPort) + " (see CookHttpServer log for last stage)";
+            break;
+        }
         CSystem::Sleep(20);
     }
-    message = "Video HTTP child did not become ready (check port/listen address)";
     stop();
     return false;
 }
 
-bool CookVideoHttp::alive() const
+bool CookVideoHttp::alive(std::string* exitReason) const
 {
     if (!g_config.m_videoHttpEnabled) return true;
     if (!m_process) return false;
 #ifdef _WIN32
-    return WaitForSingleObject(static_cast<HANDLE>(m_process), 0) == WAIT_TIMEOUT;
+    const HANDLE child = static_cast<HANDLE>(m_process);
+    const DWORD wait = WaitForSingleObject(child, 0);
+    if (wait == WAIT_TIMEOUT) return true;
+    if (exitReason)
+    {
+        DWORD code = 0;
+        if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(child, &code))
+            *exitReason = "exitCode=" + std::to_string(code);
+        else
+            *exitReason = "Windows error " + std::to_string(GetLastError());
+    }
+    return false;
 #else
-    return kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(m_process)), 0) == 0;
+    siginfo_t status = {};
+    int result;
+    do
+    {
+        result = waitid(P_PID, static_cast<id_t>(reinterpret_cast<intptr_t>(m_process)), &status, WEXITED | WNOHANG | WNOWAIT);
+    } while (result < 0 && errno == EINTR);
+    if (result == 0 && status.si_pid == 0) return true;
+    if (exitReason)
+    {
+        if (result < 0) *exitReason = "waitid errno=" + std::to_string(errno);
+        else *exitReason = std::string(status.si_code == CLD_EXITED ? "exitCode=" : "signal=") + std::to_string(status.si_status);
+    }
+    return false;
 #endif
 }
 
@@ -166,6 +210,9 @@ void CookVideoHttp::stop()
     {
         CSystem::deleteFile(CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "stop")));
         CSystem::deleteFile(CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "ready")));
+        CSystem::deleteFile(CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "ready.part")));
+        CSystem::deleteFile(CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "startup-error")));
+        CSystem::deleteFile(CStringManager::Utf8ToUnicode(CSystem::joinPath(m_directory, "startup-error.part")));
 #ifdef _WIN32
         RemoveDirectoryW(CStringManager::Utf8ToUnicode(m_directory).c_str());
 #else
