@@ -1,3 +1,29 @@
+#!/usr/bin/env bash
+# 为《大唐无双》的 GacRunner.dll 设置 Windows 防火墙规则，阻止它通过 TCP 连接跨服加速节点 [2407:ad80:1013:e001::e001:3d8]:19037。
+# 用法：在 Windows 中以管理员身份打开 Git Bash，在本目录执行以下命令。
+#   bash dtws-ipv6-workaround.sh                              自动查找游戏并应用持久规则（默认）。
+#   bash dtws-ipv6-workaround.sh -Action Apply                创建或更新规则，立即生效情况见输出中的 Enforced。
+#   bash dtws-ipv6-workaround.sh -Action Status               查看规则是否存在、是否启用及是否生效。
+#   bash dtws-ipv6-workaround.sh -Action Remove               删除本脚本管理的规则。
+#   bash dtws-ipv6-workaround.sh -Action Apply -GamePath 'D:\Games\dtws'   手动指定游戏目录，也可填 GacRunner.dll 的完整路径。
+#   bash dtws-ipv6-workaround.sh -Action Apply -WhatIf        预览将要做的修改。Remove 也支持 -WhatIf。
+#   bash dtws-ipv6-workaround.sh --help                       显示以上用法。
+set -euo pipefail
+
+if [[ $# == 1 && ( $1 == --help || $1 == -h ) ]]; then
+  sed -n '2,/^set -/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+if ! command -v powershell.exe >/dev/null || ! command -v cygpath >/dev/null; then
+  echo '请在 Windows 的管理员 Git Bash 中运行此脚本。' >&2
+  exit 1
+fi
+
+# Windows PowerShell 通过本地脚本文件检查管理员权限并解析原生参数。
+work_dir=$(mktemp -d)
+trap 'rm -f -- "$work_dir/firewall.ps1"; rmdir -- "$work_dir"' EXIT
+cat > "$work_dir/firewall.ps1" <<'POWERSHELL'
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 
@@ -143,3 +169,5 @@ $port = $rule | Get-NetFirewallPortFilter
 if ($effective.EnforcementStatus -notcontains 'Enforced') {
     Write-Warning 'The rule is saved, but Windows does not report it as enforced. Check active firewall policies.'
 }
+POWERSHELL
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$(cygpath -aw "$work_dir/firewall.ps1")" "$@"

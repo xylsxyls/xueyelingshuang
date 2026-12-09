@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Print the Codex weekly rate-limit reset time in this computer's local timezone.
-#
-# Requirements:
-# - Codex CLI must be installed and logged in with ChatGPT.
-# - Windows: run from Git Bash, MSYS2, Cygwin, or another Bash environment.
-# - Linux: run from Bash. HTTPS_PROXY=http://127.0.0.1:7897 ./codex_weekly_reset_time.sh
+# 查询 Codex 每周额度的重置时间（北京时间），并显示已用和剩余百分比。
+# 需要已通过 ChatGPT 账号登录的 Codex CLI。在 Linux 的 Bash 或 Windows 的 Git Bash 等环境中运行。
+# 用法：bash codex_weekly_reset_time.sh [--json] [--timeout 秒数] [--codex-command 路径]
+# --json 输出 JSON，--timeout 设置等待秒数（默认 45），--codex-command 指定 Codex 可执行文件。
+# 需要代理时可在命令前设置 HTTPS_PROXY，例如：
+#   HTTPS_PROXY=http://127.0.0.1:7897 bash codex_weekly_reset_time.sh
 
 set -euo pipefail
 
@@ -15,16 +15,16 @@ json_output=0
 usage() {
   cat <<'EOF'
 Usage:
-  ./codex-weekly-reset.sh [--json] [--timeout SECONDS] [--codex-command PATH]
+  bash codex_weekly_reset_time.sh [--json] [--timeout SECONDS] [--codex-command PATH]
 
 Environment:
   CODEX_COMMAND     Optional Codex executable path or command name.
   TIMEOUT_SECONDS   Optional timeout in seconds. Default: 45.
 
 Examples:
-  ./codex-weekly-reset.sh
-  ./codex-weekly-reset.sh --json
-  ./codex-weekly-reset.sh --codex-command /path/to/codex
+  bash codex_weekly_reset_time.sh
+  bash codex_weekly_reset_time.sh --json
+  bash codex_weekly_reset_time.sh --codex-command /path/to/codex
 EOF
 }
 
@@ -170,12 +170,12 @@ json_get_string() {
   sed -n "s/.*\"$key\":\"\([^\"]*\)\".*/\1/p" <<<"$json_text" | head -n 1
 }
 
-format_epoch_local() {
-  local epoch_seconds="$1"
-  if date -d "@$epoch_seconds" '+%Y-%m-%d %H:%M:%S %z' >/dev/null 2>&1; then
-    date -d "@$epoch_seconds" '+%Y-%m-%d %H:%M:%S %z'
-  elif date -r "$epoch_seconds" '+%Y-%m-%d %H:%M:%S %z' >/dev/null 2>&1; then
-    date -r "$epoch_seconds" '+%Y-%m-%d %H:%M:%S %z'
+format_epoch() {
+  local epoch_seconds="$1" date_format="$2"
+  if date -d "@$epoch_seconds" "$date_format" 2>/dev/null; then
+    return
+  elif date -r "$epoch_seconds" "$date_format" 2>/dev/null; then
+    return
   else
     echo "Could not format Unix timestamp with local date command." >&2
     exit 1
@@ -328,18 +328,11 @@ if ((remaining_percent < 0)); then
   remaining_percent=0
 fi
 
-reset_local="$(format_epoch_local "$reset_epoch_seconds")"
-timezone_abbrev="$(date '+%Z' 2>/dev/null || true)"
-timezone_offset="$(date '+%z' 2>/dev/null || true)"
-timezone_abbrev="$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$timezone_abbrev")"
-timezone_offset="$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$timezone_offset")"
-if [[ -n "$timezone_abbrev" ]]; then
-  timezone_display="$timezone_abbrev $timezone_offset"
-else
-  timezone_display="$timezone_offset"
-fi
-
 if ((json_output)); then
+  reset_local="$(format_epoch "$reset_epoch_seconds" '+%Y-%m-%d %H:%M:%S %z')"
+  timezone_abbrev="$(date '+%Z' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  timezone_offset="$(date '+%z')"
+  timezone_display="${timezone_abbrev:+$timezone_abbrev }$timezone_offset"
   reset_local_json="$(escape_json_string "$reset_local")"
   timezone_display_json="$(escape_json_string "$timezone_display")"
   codex_path_json="$(escape_json_string "$codex_path")"
@@ -348,8 +341,8 @@ if ((json_output)); then
 {"weeklyResetLocal":"$reset_local_json","weeklyResetEpochSeconds":$reset_epoch_seconds,"timeZone":"$timezone_display_json","timeZoneOffset":"$timezone_offset","windowName":"$window_name","windowDurationMins":$window_duration_mins,"usedPercent":$used_percent,"remainingPercent":$remaining_percent,"planType":"$plan_type_json","codexExecutable":"$codex_path_json"}
 EOF
 else
-  echo "Codex weekly reset (local time): $reset_local"
-  echo "Local timezone: $timezone_display"
+  reset_beijing="$(TZ=CST-8 format_epoch "$reset_epoch_seconds" '+%Y-%m-%d %H:%M:%S')"
+  echo "Codex weekly reset (beijing): $reset_beijing"
   echo "Weekly usage: ${used_percent}% used, ${remaining_percent}% remaining"
   echo "Window duration: ${window_duration_mins} minutes"
   if [[ -n "$plan_type" ]]; then
