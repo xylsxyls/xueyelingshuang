@@ -11,5 +11,5 @@
     "list": "node index.js --list",
     "selfcheck": "node selfcheck/run.js"
   },
-  "dependencies": { "miniprogram-automator": "0.12.1", "ws": "6.2.6" }
+  "dependencies": { "miniprogram-automator": "0.12.1", "ws": "6.2.7" }
 }
