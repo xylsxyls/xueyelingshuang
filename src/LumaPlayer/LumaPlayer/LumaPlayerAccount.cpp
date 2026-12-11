@@ -72,9 +72,9 @@ m_request(0),
 m_operation(0),
 m_generation(0),
 m_requestGeneration(0),
-m_notificationOverflow(false),
 m_sampleEnd(0),
 m_sampleRead(0),
+m_notificationOverflow(false),
 m_gatewayPid(g_config.m_accountGatewayPid),
 m_hadIdentity(false),
 m_serverUtc(0),
@@ -626,7 +626,7 @@ void LumaPlayerAccountTask::doTask()
                 }
                 if (started == NI_OK)
                 {
-                    started = NetSender::instance().prepareGateway(m_network);
+                    started = NetSender::instance().prepareGatewayWithMemoryProfile(m_network);
                     if (started == NI_OK && m_gatewayPid != 0)
                     {
                         started = NetSender::backend().configureGateway(m_network, m_gatewayPid);

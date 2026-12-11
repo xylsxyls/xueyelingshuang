@@ -1,0 +1,29 @@
+PdfEngine 使用说明
+更新日期 2026-12-11
+
+调用入口
+C++ 调用方包含 PdfEngine/PdfEngineAPI.h。先调用 PdfEngine::init，再用 PdfDocument::open 打开文档。getPageSize 和 renderPageToBgra 使用从 0 开始的页索引；需要按选定顺序导出页面时使用 PdfEngine::savePages。先关闭文档再调用 uninit。布尔返回值表示操作是否成功，可通过 errorText 接收失败原因。
+
+准备目标 SDK
+Linux 原生构建由 CloudRebuild 执行 before、CMake 编译、发布 include/PdfEngine、选定 Macro.h 和 after。before_PdfEngine.sh 按目标 ABI 准备 Chromium 8035，第三方头文件位于 SDK 的 include/pdfium，库文件位于 lib。只有 PdfEngine 的 .cpp 包含这些头。外部 PDFium 可通过 PDFIUM_LIBRARY 和与之匹配的 PDFIUM_HEADERS 指定。调用方只包含 include/PdfEngine 的公开头。
+BatchPrinterCore 和 PdfReaderCore 均只包含 PdfEngine/PdfEngineAPI.h。Linux 动态发布时，应用链接自己的 Core，Core 链接 PdfEngine，PdfEngine 链接 PDFium。部署时随应用提供这条链上的动态库及许可。
+Apple 和 Android 的一键打包在独立 CMake 构建目录编译 PdfEngine，将消费端头文件和运行库安装到本次目标 SDK 后才编译上层。可在单独的临时目录用下列命令核对原始第三方制品。
+    CLOUD_REBUILD_SDK_ROOT=/tmp/pdfium-arm64-sdk bash tools/thirdparty.sh --print-rely pdfium arm64 dll release only
+Release 链接记录为 link 和 libpdfium.so，以 Tab 分隔。Linux 版本的动态库保留同一个上游文件名，目标目录决定位宽和 ABI。
+    tools/pdfium/lib/linux/dynamic/x64/libpdfium.so    Linux x86-64，amd64
+    tools/pdfium/lib/arm/dynamic/x86/libpdfium.so      Linux ARMv7 硬浮点，armhf
+    tools/pdfium/lib/arm/dynamic/x64/libpdfium.so      Linux AArch64，arm64
+Windows 的 DLL 和导入库位于现有 windows/<CRT>/dynamic/<位宽>。其他目标按《第三方库接入规范》准备同版本的对应制品。打包时从 tools/pdfium/LICENSE 和 licenses/binaries 复制发行许可，licenses 下的 LICENSE 和 third_party 保存源码及内含组件的上游声明。
+
+版本、来源与核对
+PDFium 版本为 Chromium 8035，发行包 VERSION 值为 154.0.8035.0。上游源码分支为 https://pdfium.googlesource.com/pdfium/+/refs/heads/chromium/8035 ，预编译发行版为 https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8035 。
+仓库已有的 pdfium-chromium-8035-source.tar.gz 的 SHA-256 为 e2a8ca5f747c88227c685e92645797c92ffa753465db24644d490e8a2ea877c4。转存的 tools/pdfium/pdfium-chromium-8035.tar.xz 的 SHA-256 为 1203fc5667e86dd9f269dfde77a34466d52ae0f6f3577def5522a387cbe4fd95。两份文件解压后的 tar 字节一致。
+三个 Linux 发行包均使用 target_os="linux"、is_debug=false、is_component_build=false、pdf_is_standalone=true、pdf_enable_v8=false、pdf_enable_xfa=false、pdf_use_partition_alloc=false、clang_use_chrome_plugins=false 和 treat_warnings_as_errors=false。target_cpu 分别为 x64、arm 和 arm64。仓内 .so 与上游归档成员字节一致。公共 C 头与三套发行头逐个核对，另保留了上游提供的两个 cpp 辅助头。
+原始发行归档 SHA-256
+    pdfium-linux-x64.tgz    2e6db042dd2cff2d5247023dbec6c7ebb800042ce83c835d6468d45229669bd4
+    pdfium-linux-arm.tgz    1828f1312960d8b90add38bc7eef9173cd6e4c170c8249873dcb9dab6eb75c97
+    pdfium-linux-arm64.tgz  10bb7728a5268593a31c2024e0e57ea26b73b7a54195054f43d2ad0869d55a48
+仓内 libpdfium.so 的 SHA-256
+    linux/dynamic/x64  3619765195cfc2d91b1fd51d7cce8817a6f5726031995f005deed563d9bc6d08
+    arm/dynamic/x86    e08c075de05badc310a7060d25567ba9e18de249c50b10a52a7636667d2e1557
+    arm/dynamic/x64    d4d7ac7e62e3ebd48371056c4ef5def16bbc32a6e5d6f517b3bbf652acbded80

@@ -7,6 +7,13 @@
 #include "Config.h"
 #include "CStringManager/CStringManagerAPI.h"
 #include <QCoreApplication>
+#ifdef Q_OS_ANDROID
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
+#endif
 #include <QPainter>
 #include <algorithm>
 #include <cctype>
@@ -39,7 +46,30 @@ QString LumaPlayerHelper::karaokeModelPath()
     {
         return path;
     }
+#ifdef Q_OS_ANDROID
+    // ORT opens the model with native file IO. Materialize the APK asset atomically.
+    const QString name = QStringLiteral("UVR-MDX-NET-Inst_HQ_5.onnx");
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        + QLatin1Char('/') + QCoreApplication::applicationVersion();
+    QFile asset(QStringLiteral("assets:/") + name);
+    if (!asset.open(QIODevice::ReadOnly) || !QDir().mkpath(cache))
+        return QString();
+    const QString filename = QDir(cache).filePath(name);
+    if (QFileInfo(filename).isFile() && QFileInfo(filename).size() == asset.size())
+        return filename;
+    QSaveFile output(filename);
+    if (!output.open(QIODevice::WriteOnly))
+        return QString();
+    while (!asset.atEnd())
+    {
+        const QByteArray block = asset.read(1024 * 1024);
+        if (block.isEmpty() || output.write(block) != block.size())
+            return QString();
+    }
+    return output.commit() ? filename : QString();
+#else
     return QCoreApplication::applicationDirPath() + QStringLiteral("/UVR-MDX-NET-Inst_HQ_5.onnx");
+#endif
 }
 
 uint32_t LumaPlayerHelper::prepareKaraokeRuntime()

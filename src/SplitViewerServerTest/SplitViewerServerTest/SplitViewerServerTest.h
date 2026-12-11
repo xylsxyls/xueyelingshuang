@@ -18,7 +18,7 @@ SplitViewerServerTest 1.1 测试说明
  8  合法的空载荷取消帧被转发。
  9  校验账号操作号的允许范围，拒绝会话撤销事件及越界编号。
 10  请求号相同时，更换来源端点、设备或代次均不再匹配原请求。
-11  验证 2 GiB 自动阈值、物理内存未知、显式小内存模式、共享内存块上限和完整网关帧预算。
+11  验证小于 8 GiB 的自动阈值、物理内存未知、显式小内存模式、共享内存块上限和完整网关帧预算。
 
 传输联测由 SplitViewerTest1.1.exe --verify-gateway 驱动，详细环境见 SplitViewerTest.h。
 驱动以 --transport-fixture --gateway-pid=<PID> --stop-file=<路径> 启动本程序，

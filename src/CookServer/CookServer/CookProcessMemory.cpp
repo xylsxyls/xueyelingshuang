@@ -1,5 +1,6 @@
 ﻿#include "CookProcessMemory.h"
 #include "ProcessWork/ProcessWorkAPI.h"
+#include "NetSender/NetSenderAPI.h"
 #include "CSystem/CSystemAPI.h"
 #include "LogManager/LogManagerAPI.h"
 #include <algorithm>
@@ -37,7 +38,16 @@ bool CookProcessMemory::configure(std::string& error)
     ipc.m_postMemory.m_postBufferMaximum = 64;
     if (!ipc.m_receiveMemory.setLocalQueueLimitMB(4) || !ipc.m_postMemory.setLocalQueueLimitMB(4) ||
         !ipc.m_receiveMemory.setReceiveBatchPool(65568, 4 * MiB, 2) ||
-        !ipc.setSendMappingReserve(ReserveBytes, ReservePercent) || !ProcessWork::instance().configure(ipc))
+        !ipc.setSendMappingReserve(ReserveBytes, ReservePercent))
+    {
+        error = "invalid Cook ProcessWork memory settings";
+        return false;
+    }
+    if (ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server))
+    {
+        ipc.useLowMemory();
+    }
+    if (!NetSenderDesktopBackend::processWork().configure(ipc))
     {
         error = "cannot configure Cook ProcessWork memory";
         return false;
@@ -47,20 +57,23 @@ bool CookProcessMemory::configure(std::string& error)
 
 bool CookProcessMemory::startReceiver(std::string& error)
 {
-    if (ProcessWork::instance().initReceive(BlockBytes, InitialBlocks, 1, GrowthBlocks, 60, GrowthRounds))
+    ProcessWork& work = NetSenderDesktopBackend::processWork();
+    const int32_t initial = work.lowMemoryMode() ? ProcessWorkMemory::LowMemoryBlocks : InitialBlocks;
+    const int32_t growth = work.lowMemoryMode() ? ProcessWorkMemory::LowMemoryBlocks : GrowthBlocks;
+    if (work.initReceive(BlockBytes, initial, 1, growth, 60, GrowthRounds))
     {
-        LOGINFO("Cook IPC ready: payloadBytes=%d initialBlocks=%d maxBlocks=%d backlogMiB=4 idleSeconds=60",
-            BlockBytes - 12, InitialBlocks, InitialBlocks + GrowthBlocks * GrowthRounds);
+        LOGINFO("Cook IPC ready: payloadBytes=%d initialBlocks=%d maxBlocks=%d backlogMiB=%d idleSeconds=60",
+            BlockBytes - 12, initial, initial + growth * GrowthRounds, work.lowMemoryMode() ? 2 : 4);
         return true;
     }
     error = "cannot initialize ProcessWork IPC receiver";
     uint64_t physical = 0, available = 0, virtualBytes = 0;
     if (CSystem::queryMemoryAvailability(physical, available, virtualBytes))
     {
-        const uint64_t initial = ProcessWorkMemory::initialReceiveBytes(BlockBytes, InitialBlocks);
-        const uint64_t reserve = (std::max)(ReserveBytes, physical / 100 * ReservePercent);
+        const uint64_t startupBytes = ProcessWorkMemory::initialReceiveBytes(BlockBytes, initial);
+        const uint64_t reserve = work.lowMemoryMode() ? ProcessWorkMemory::LowMemoryThreshold : (std::max)(ReserveBytes, physical / 100 * ReservePercent);
         error += " (availableMiB=" + std::to_string(available / MiB) + ", totalMiB=" + std::to_string(physical / MiB) +
-            ", reserveMiB=" + std::to_string(reserve / MiB) + ", startupBytes=" + std::to_string(initial) + ")";
+            ", reserveMiB=" + std::to_string(reserve / MiB) + ", startupBytes=" + std::to_string(startupBytes) + ")";
     }
     return false;
 }

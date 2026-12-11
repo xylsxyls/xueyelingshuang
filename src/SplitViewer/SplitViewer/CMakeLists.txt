@@ -1,4 +1,287 @@
-﻿#设置CMAKE最低版本
+﻿cmake_minimum_required(VERSION 3.15)
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QT_DEPLOY_PROJECT)
+    file(WRITE "${QT_DEPLOY_PROJECT}" [==[
+APP_SOURCE = $$(QT_APP_SOURCE)
+TEMPLATE = app
+TARGET = SplitViewer
+VERSION = 1.1
+QT += widgets xml
+CONFIG += release c++11
+CONFIG -= debug debug_and_release
+DEFINES += STATIC_LIB PROTO_MESSAGE_USE_RELEASE_PROTOBUF
+work = $$(SPLITVIEWER_BUILD)
+sdk = $$(SPLITVIEWER_VENDOR_SDK)
+isEmpty(work)|isEmpty(sdk): error(Run common/SplitViewer/setup.sh to prepare dependencies)
+INCLUDEPATH += "$$work/components/include" "$$sdk/include" "$$sdk/include/protobuf" "$$sdk/include/mbedtls"
+# Qt 5.5 generates the platform launcher, bundle and deployment metadata.
+SOURCES += "$$APP_SOURCE/main.cpp"
+archive = "$$work/kit-lib/libSplitViewerObjects.a"
+macx: LIBS += -Wl,-force_load,$$shell_quote($$archive)
+else: LIBS += -Wl,--whole-archive "$$archive" -Wl,--no-whole-archive
+include("$$work/components/dependencies.pri")
+LIBS += -L"$$sdk/lib" -lprotobuf-lite -lzstd -lmbedtls
+for(component, $$list(mbedx509 mbedcrypto everest p256m)) {
+    exists($$sdk/lib/lib$${component}.a): LIBS += -l$$component
+}
+unix:!macx {
+    for(module, $$list(Core Gui Widgets Xml)) {
+        QMAKE_CXXFLAGS += -isystem $$shell_quote($$[QT_INSTALL_HEADERS/get]/Qt$$module)
+    }
+    QMAKE_CXXFLAGS += -isystem $$shell_quote($$[QT_INSTALL_HEADERS/get])
+    LIBS += -ldl -latomic
+}
+linux:!android {
+    equals(QT_ARCH, i386) {
+        QMAKE_CXXFLAGS *= -m32
+        QMAKE_CFLAGS *= -m32
+        QMAKE_LFLAGS *= -m32
+    }
+    # The Qt 5.5 desktop kit also runs on installations with only the GL runtime.
+    QMAKE_LIBS_OPENGL ~= s/^-lGL$/-l:libGL.so.1/
+    LIBS += -lpthread -lrt -lxcb
+}
+macx:!ios {
+    ICON = $$work/SplitViewer.icns
+    LIBS += -lproc
+}
+macx {
+    QMAKE_INFO_PLIST = $$work/Info.plist.in
+    QMAKE_TARGET_BUNDLE_PREFIX = org.splitviewer
+    LIBS += -framework CoreFoundation -framework Security
+}
+android|ios {
+    DEFINES += SPLITVIEWER_MOBILE_ACCOUNT SPLITVIEWER_IN_PROCESS_GATEWAY
+}
+android {
+    ANDROID_PACKAGE_SOURCE_DIR = $$work/android-source
+    LIBS += -landroid -llog
+}
+ios {
+    payload.files = $$work/assets/res $$work/assets/licenses
+    payload.path = .
+    QMAKE_BUNDLE_DATA += payload
+}
+]==])
+    return()
+endif()
+
+# Compile the client with the target CMake toolchain. The Qt 5.5 deployment
+# generator links this archive and main.cpp to create the platform launcher.
+if(QT_KIT_OBJECTS)
+    project(SplitViewerKit LANGUAGES C CXX)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    find_package(Qt5 5.5.1 EXACT REQUIRED COMPONENTS Widgets Xml)
+    file(GLOB sources CONFIGURE_DEPENDS "*.cpp" "*.h" "*.ui")
+    list(REMOVE_ITEM sources "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+    add_library(SplitViewerObjects STATIC ${sources} SplitViewer.qrc)
+    set_target_properties(SplitViewerObjects PROPERTIES AUTOMOC ON AUTORCC ON AUTOUIC ON
+        ARCHIVE_OUTPUT_DIRECTORY "${WORK}/kit-lib")
+    target_include_directories(SplitViewerObjects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${WORK}/components/include" "${SDK}/include" "${SDK}/include/protobuf" "${SDK}/include/mbedtls")
+    target_compile_definitions(SplitViewerObjects PRIVATE STATIC_LIB PROTO_MESSAGE_USE_RELEASE_PROTOBUF)
+    target_link_libraries(SplitViewerObjects PRIVATE Qt5::Widgets Qt5::Xml)
+    if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        target_compile_definitions(SplitViewerObjects PRIVATE SPLITVIEWER_MOBILE_ACCOUNT SPLITVIEWER_IN_PROCESS_GATEWAY)
+    endif()
+    return()
+endif()
+
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED VENDOR_SOURCE)
+    set(patch_file "${VENDOR_SOURCE}/upstream.patch")
+    file(WRITE "${patch_file}" [==[
+--- a/zstandard/lib/legacy/zstd_v01.c
++++ b/zstandard/lib/legacy/zstd_v01.c
+@@ -1486,7 +1486,7 @@
+     const BYTE* ip = istart;
+     BYTE* const ostart = (BYTE* const)dst;
+     BYTE* const oend = ostart + maxDstSize;
+-    blockProperties_t litbp;
++    blockProperties_t litbp = {0};
+
+     size_t litcSize = ZSTDv01_getcBlockSize(src, srcSize, &litbp);
+     if (ZSTDv01_isError(litcSize)) return litcSize;
+@@ -1823,11 +1823,11 @@
+     BYTE* const ostart = (BYTE* const)dst;
+     BYTE* op = ostart;
+     BYTE* const oend = ostart + maxDstSize;
+-    size_t errorCode, dumpsLength;
++    size_t errorCode, dumpsLength = 0;
+     const BYTE* litPtr = litStart;
+     const BYTE* const litEnd = litStart + litSize;
+-    int nbSeq;
+-    const BYTE* dumps;
++    int nbSeq = 0;
++    const BYTE* dumps = NULL;
+     U32* DTableLL = dctx->LLTable;
+     U32* DTableML = dctx->MLTable;
+     U32* DTableOffb = dctx->OffTable;
+@@ -1915,7 +1915,7 @@
+     size_t remainingSize = srcSize;
+     U32 magicNumber;
+     size_t errorCode=0;
+-    blockProperties_t blockProperties;
++    blockProperties_t blockProperties = {0};
+
+     /* Frame Header */
+     if (srcSize < ZSTD_frameHeaderSize+ZSTD_blockHeaderSize) return ERROR(srcSize_wrong);
+@@ -1983,7 +1983,7 @@
+     size_t remainingSize = srcSize;
+     size_t nbBlocks = 0;
+     U32 magicNumber;
+-    blockProperties_t blockProperties;
++    blockProperties_t blockProperties = {0};
+
+     /* Frame Header */
+     if (srcSize < ZSTD_frameHeaderSize+ZSTD_blockHeaderSize) {
+--- a/protobuf-3.3.0/cmake/CMakeLists.txt
++++ b/protobuf-3.3.0/cmake/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ # Minimum CMake required
+-cmake_minimum_required(VERSION 2.8.12)
++cmake_minimum_required(VERSION 2.8.12...3.5)
+
+ if(protobuf_VERBOSE)
+   message(STATUS "Protocol Buffers Configuring...")
+]==])
+    execute_process(COMMAND patch -p1 --batch -i "${patch_file}"
+        WORKING_DIRECTORY "${VENDOR_SOURCE}" RESULT_VARIABLE status)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "Could not apply compatibility changes to the extracted vendor sources")
+    endif()
+    return()
+endif()
+if(SPLITVIEWER_VENDOR_SOURCES)
+    cmake_minimum_required(VERSION 3.15)
+    project(SplitViewerVendor LANGUAGES C CXX)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(BUILD_SHARED_LIBS OFF)
+    set(protobuf_BUILD_TESTS OFF CACHE BOOL "")
+    set(ZSTD_BUILD_TESTS OFF CACHE BOOL "")
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "")
+    set(ZSTD_BUILD_SHARED OFF CACHE BOOL "")
+    set(ENABLE_PROGRAMS OFF CACHE BOOL "")
+    set(ENABLE_TESTING OFF CACHE BOOL "")
+    add_subdirectory("${SPLITVIEWER_VENDOR_SOURCES}/protobuf-3.3.0/cmake" protobuf EXCLUDE_FROM_ALL)
+    add_subdirectory("${SPLITVIEWER_VENDOR_SOURCES}/zstandard/build/cmake" zstd EXCLUDE_FROM_ALL)
+    add_subdirectory("${SPLITVIEWER_VENDOR_SOURCES}/mbedtls" mbed EXCLUDE_FROM_ALL)
+    # Upstream controls where its libraries are produced. Export just the archives we link.
+    foreach(pair "libprotobuf-lite:protobuf-lite" "libzstd_static:zstd" "mbedtls:mbedtls"
+            "mbedx509:mbedx509" "mbedcrypto:mbedcrypto" "everest:everest" "p256m:p256m")
+        string(REPLACE ":" ";" pair "${pair}")
+        list(GET pair 0 component)
+        list(GET pair 1 archive)
+        if(TARGET ${component})
+            add_custom_target(export_${component} ALL
+                COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${component}>" "${SDK}/lib/lib${archive}.a"
+                DEPENDS ${component} VERBATIM)
+        endif()
+    endforeach()
+    return()
+endif()
+if(SPLITVIEWER_RELEASE_SDK)
+    cmake_minimum_required(VERSION 3.15)
+    project(SplitViewerRelease LANGUAGES C CXX)
+
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(DEBUGRELEASE release)
+    set(DLLLIB lib)
+    set(src "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    find_package(Qt5 5.5.1 EXACT REQUIRED COMPONENTS Widgets Xml)
+    add_compile_definitions(STATIC_LIB PROTO_MESSAGE_USE_RELEASE_PROTOBUF)
+    add_compile_options(-Wall -Wextra)
+    include_directories("${CMAKE_BINARY_DIR}/include" "${SDK_ROOT}/include"
+        "${SDK_ROOT}/include/protobuf" "${SDK_ROOT}/include/mbedtls")
+
+    # Each dependency keeps its own native CMake build and header publication rules.
+    function(component name)
+        set(entry "${src}/${name}/scripts")
+        set(headers "${src}/${name}/${name}/src")
+        if(name STREQUAL "ProtoMessageManager")
+            set(entry "${CMAKE_BINARY_DIR}/generated/ProtoMessageManager/scripts")
+            set(headers "${CMAKE_BINARY_DIR}/generated/ProtoMessageManager/ProtoMessageManager/src")
+        endif()
+        if(NOT IS_SYMLINK "${CMAKE_BINARY_DIR}/include/${name}")
+            file(CREATE_LINK "${headers}" "${CMAKE_BINARY_DIR}/include/${name}" SYMBOLIC)
+        endif()
+        # Older component entries use AUX_SOURCE_DIRECTORY and do not notice added or removed files.
+        if(name MATCHES "^(QtControls|DialogManager|QssString|EO_XmlSax2Parser|SplitViewerCore)$")
+            file(GLOB component_inputs CONFIGURE_DEPENDS "${headers}/*.cpp" "${headers}/*.h" "${headers}/*.ui")
+        endif()
+        add_subdirectory("${entry}" "components/${name}")
+        set_property(GLOBAL APPEND PROPERTY splitviewer_components ${name})
+        if(ARGN)
+            # Some legacy Qt projects use CMake's plain target_link_libraries signature.
+            set_property(TARGET ${name} APPEND PROPERTY INTERFACE_LINK_LIBRARIES "${ARGN}")
+            add_dependencies(${name} ${ARGN})
+        endif()
+    endfunction()
+    component(CStringManager)
+    component(CSystem)
+    component(CDump)
+    component(IntDateTime CStringManager)
+    component(LogManager CStringManager CSystem IntDateTime)
+    component(LockFreeHashMap)
+    component(LockFreeMap)
+    component(LockFreeQueue)
+    component(Semaphore)
+    component(CTaskThreadManager LockFreeHashMap LockFreeMap LockFreeQueue Semaphore)
+    component(Variant)
+    component(ProtoMessageManager Variant)
+    component(CEncodeDecode)
+    component(Compress)
+    component(CorrespondParam)
+    component(NetChannel)
+    component(NetInterface CEncodeDecode CStringManager Compress LockFreeHashMap LockFreeQueue NetChannel ProtoMessageManager)
+    if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        add_compile_definitions(SPLITVIEWER_MOBILE_ACCOUNT SPLITVIEWER_IN_PROCESS_GATEWAY)
+        # Both providers export a compatibility header. Select NetWork for this application.
+        set(CLOUD_REBUILD_DEFER_AFTER ON CACHE BOOL "Use this build's selected NetSender provider")
+        configure_file("${src}/NetWork/NetWork/src/NetSenderAPI.h" "${CMAKE_BINARY_DIR}/include/NetSender/NetSenderAPI.h" COPYONLY)
+        component(NetPeer NetInterface CStringManager CSystem LockFreeHashMap LockFreeQueue Semaphore)
+        component(NetWork NetPeer NetInterface CTaskThreadManager)
+        set(SPLITVIEWER_GATEWAY_TARGET NetWork)
+    else()
+        component(SharedMemory)
+        component(ProcessWork CStringManager CSystem CTaskThreadManager CorrespondParam LockFreeMap LockFreeQueue Semaphore SharedMemory)
+        component(NetSender CEncodeDecode CStringManager CSystem CorrespondParam LockFreeHashMap LockFreeQueue NetInterface ProcessWork ProtoMessageManager Semaphore)
+        set(SPLITVIEWER_GATEWAY_TARGET NetSender)
+    endif()
+    component(Account CorrespondParam NetInterface)
+    component(EO_XmlSax2Parser)
+    component(QssString CStringManager)
+    component(QtControls CStringManager CSystem EO_XmlSax2Parser QssString)
+    component(ManagerBase)
+    component(DialogManager CSystem ManagerBase QtControls)
+    component(SplitViewerCore Account CStringManager CSystem CorrespondParam LockFreeQueue LogManager NetInterface ${SPLITVIEWER_GATEWAY_TARGET})
+
+    # Qt 5.5's Android deployment JSON and Apple bundles are generated by qmake.
+    # Give that final application link the archives produced by the component projects.
+    if(APPLE OR ANDROID)
+        get_property(components GLOBAL PROPERTY splitviewer_components)
+        list(REVERSE components)
+        foreach(name IN LISTS components)
+            string(APPEND pri "LIBS += \"$<TARGET_FILE:${name}>\"\n")
+        endforeach()
+        file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/dependencies.pri" CONTENT "${pri}")
+        return()
+    endif()
+
+    set(app "${CMAKE_CURRENT_SOURCE_DIR}")
+    file(GLOB sources CONFIGURE_DEPENDS "${app}/*.cpp" "${app}/*.h")
+    add_executable(SplitViewer ${sources} "${app}/SplitViewer.qrc")
+    set_target_properties(SplitViewer PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
+    target_link_libraries(SplitViewer PRIVATE SplitViewerCore DialogManager QtControls CDump
+        CTaskThreadManager Qt5::Widgets Qt5::Xml xcb)
+
+    set_property(TARGET SplitViewer APPEND PROPERTY LINK_DEPENDS "${app}/setup.sh")
+    add_custom_command(TARGET SplitViewer POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${app}/setup.sh" "$<TARGET_FILE_DIR:SplitViewer>/setup.sh" VERBATIM)
+    return()
+endif()
+#设置CMAKE最低版本
 CMAKE_MINIMUM_REQUIRED(VERSION 3.10.1)
 SET(CMAKE_CXX_STANDARD 11)
 
@@ -225,3 +508,6 @@ IF(UNIX AND NOT APPLE)
             "${SPLITVIEWER_NATIVE_ICON}" "${SPLITVIEWER_PACKAGE_DIR}/SplitViewer.png"
         VERBATIM)
 ENDIF()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(${PROJECT_NAME} xcb)
+endif()

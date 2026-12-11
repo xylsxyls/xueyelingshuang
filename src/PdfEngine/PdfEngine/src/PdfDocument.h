@@ -21,12 +21,12 @@ public:
     ~PdfDocument();
 
 private:
-    /** 禁止拷贝构造，避免多个文档对象关闭同一个PDFium文档句柄
+    /** 禁止拷贝构造，避免多个文档对象关闭同一个文档句柄
     @param [in] other 另一个PDF文档对象
     */
     PdfDocument(const PdfDocument& other);
 
-    /** 禁止赋值，避免PDFium文档句柄生命周期被错误复制
+    /** 禁止赋值，避免文档句柄生命周期被错误复制
     @param [in] other 另一个PDF文档对象
     @return 返回当前对象引用
     */
@@ -93,13 +93,15 @@ public:
                           PdfEngineBitmap* bitmap,
                           std::string* errorText = nullptr) const;
 
+private:
+    friend class PdfEngine;
+
     /** 获取供PdfEngine内部保存页面使用的底层文档指针
     @return 返回底层文档指针，未打开文件时返回nullptr
     */
     void* nativeDocumentForPdfEngine() const;
 
-private:
-    /** 获取底层PDFium文档指针，仅供PdfEngine保存页面时使用
+    /** 获取底层文档指针，仅供PdfEngine保存页面时使用
     @return 返回底层文档指针，未打开文件时返回nullptr
     */
     void* nativeDocument() const;
@@ -114,7 +116,7 @@ private:
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    // 底层PDFium文档句柄
+    // 底层文档句柄
     void* m_document;
     // 当前PDF文档总页数
     int32_t m_pageCount;

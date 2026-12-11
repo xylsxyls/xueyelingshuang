@@ -110,9 +110,9 @@ bool PdfReaderAccountView::initView(const DialogParam& param)
         m_password->setPlaceholderText(g_config.m_accountPasswordHint);
         m_password->setObjectName(QStringLiteral("account.password"));
         layout->addWidget(m_password);
-        connect(m_password, &QLineEdit::returnPressed, this, [this]() { command(PdfReaderAccountLogin); });
         QHBoxLayout* sign = new QHBoxLayout;
         m_signIn = button(g_config.m_accountLoginText, "account.signIn", PdfReaderAccountLogin);
+        connect(m_password, &QLineEdit::returnPressed, m_signIn, &QPushButton::click);
         m_register = button(g_config.m_accountRegisterText, "account.register", PdfReaderAccountRegister);
         sign->addWidget(m_signIn);
         sign->addWidget(m_register);
@@ -212,8 +212,6 @@ void PdfReaderAccountView::refresh()
         m_password->setVisible(!state.m_authenticated);
         m_signIn->setVisible(!state.m_authenticated);
         m_register->setVisible(!state.m_authenticated);
-        m_login->setEnabled(online);
-        m_password->setEnabled(online);
         m_signIn->setEnabled(online);
         m_register->setEnabled(online);
         m_refresh->setEnabled(online && state.m_authenticated);

@@ -160,7 +160,7 @@ int32_t SplitViewerCoreGatewayRuntime::poll()
                 return created;
             }
         }
-        const int32_t prepared = sender.prepareGateway(m_handle);
+        const int32_t prepared = sender.prepareGatewayWithMemoryProfile(m_handle);
         if (prepared != NI_OK)
         {
             m_error.store(prepared);

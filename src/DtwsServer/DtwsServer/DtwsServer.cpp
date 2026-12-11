@@ -15,9 +15,14 @@ static const int32_t kIdleSeconds = 60;
 static const int64_t kQueueLimitMiB = 4;
 static const uint64_t kReserveFloor = 128ULL * 1024 * 1024;
 
-static bool configureIpc(ProcessWork& work)
+static bool configureIpc(ProcessWork& work, bool lowMemory)
 {
     ProcessWorkConfig ipc;
+    if (lowMemory)
+    {
+        ipc.useLowMemory();
+        return work.configure(ipc);
+    }
     ProcessWorkMemoryConfig& receive = ipc.m_receiveMemory;
     // Preserve the physical-memory percentage check when opening or growing mappings.
     receive.m_reserveBytes = kReserveFloor;
@@ -41,15 +46,16 @@ int main()
     NetExecution execution;
     NetSenderExecutionScope scope(execution);
     NetSenderLocalInbox inbox;
-    ProcessWork& work = ProcessWork::instance();
-    if (execution.status() != NI_OK || !work.canStartExclusiveReceive() || !configureIpc(work) ||
+    ProcessWork& work = NetSenderDesktopBackend::processWork();
+    const bool lowMemory = ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server);
+    if (execution.status() != NI_OK || !work.canStartExclusiveReceive() || !configureIpc(work, lowMemory) ||
         !work.addProcessReceiveCallback(&inbox))
     {
         std::fputs("DtwsServer: IPC setup failed\n", stderr);
         return 1;
     }
     // One full gateway fragment per block, expanding only when the existing blocks are full.
-    const bool receiving = work.initReceive(kNetSenderLocalReceiveBytes, kInitialBlocks, 0,
+    const bool receiving = lowMemory ? work.initLowMemoryReceive(kNetSenderLocalReceiveBytes) : work.initReceive(kNetSenderLocalReceiveBytes, kInitialBlocks, 0,
         kGrowthBlocks, kIdleSeconds, kGrowthRounds);
     if (!receiving)
     {

@@ -48,6 +48,7 @@ public:
     /** 采用桌面接收区的原有初始值和增长策略
     */
     NetSenderReceiverConfig();
+    void useLowMemory();
 };
 
 class NetClientSession;
@@ -103,6 +104,9 @@ public:
     @return 模块生命期的借用引用；配置须遵守ProcessWork独占生命周期契约
     */
     static ProcessWork& processWork();
+
+    // 首次准备本机 IPC 时按可用内存比例选择模式；重复调用复用成功配置。
+    static int32_t configureClientMemory();
 
     /** 特殊宿主在自己的ProcessWork.initReceive之前声明外部接收所有权
     宿主随后调用 initReceive，单块至少 16452 字节；prepareGateway 要求本代有效单包接纳上限至少 16440 字节。createClient 只创建静止对象。

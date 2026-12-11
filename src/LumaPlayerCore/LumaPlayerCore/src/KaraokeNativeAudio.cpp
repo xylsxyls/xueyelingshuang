@@ -13,7 +13,7 @@
 @param [in] level miniaudio日志级别，本适配器统一转交INFO
 @param [in] message 借用的诊断文本，空值使用入口约定的默认文本
 */
-static void NativeInitializationLog(void* userData, ma_uint32 level, const char* message)
+static void NativeInitializationLog(void*, ma_uint32, const char* message)
 {
     LOGINFO("Microphone device initialization: %s", message);
 }
@@ -256,6 +256,9 @@ void KaraokeNativeAudio::observeCapturePacket(uint64_t timestamp, uint32_t flags
             m_maxCaptureAgeMs.store((std::max)(m_maxCaptureAgeMs.load(), age));
         }
     }
+#else
+    (void)timestamp;
+    (void)flags;
 #endif
     if (rate)
     {

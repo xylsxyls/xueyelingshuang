@@ -1,4 +1,5 @@
 ﻿#include "ProcessWorkChannel.h"
+#include "ProcessWork.h"
 #include "ProcessWorkAtomic.h"
 #include "ProcessWorkStorage.h"
 #include "ProcessWorkSharedQueue.h"
@@ -375,7 +376,8 @@ bool ProcessWorkChannel::prepareSend(int32_t blocks, bool payloads)
 
 bool ProcessWorkChannel::openSender(int32_t pid)
 {
-    const ProcessWorkMemoryConfig defaults;
+    ProcessWorkMemoryConfig defaults;
+    if (ProcessWork::instance().lowMemoryMode()) { defaults.useLowMemory(); }
     return openSender(pid, defaults.m_reserveBytes, defaults.m_reservePercent);
 }
 
@@ -427,6 +429,7 @@ bool ProcessWorkChannel::openSender(int32_t pid, uint64_t reserveBytes, uint32_t
             return false;
         }
         ProcessWorkMemoryConfig mapping;
+        if (ProcessWork::instance().lowMemoryMode()) { mapping.useLowMemory(); }
         mapping.m_reserveBytes = reserveBytes;
         mapping.m_reservePercent = reservePercent;
         m_storage.reset(new ProcessWorkStorage(pid, m_identity, static_cast<uint32_t>(m_session),

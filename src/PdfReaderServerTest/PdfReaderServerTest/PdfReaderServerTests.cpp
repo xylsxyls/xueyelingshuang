@@ -35,12 +35,15 @@ void PdfReaderServerTests::parameters()
     require(!PdfReaderServerHelper::arguments(std::vector<std::string>(1, "--unknown=1"), config), "unknown option");
     require(config.m_workerCount == 2 && config.m_channels == 128 && PROJECT_PDF_READER == 103, "server defaults");
     ProcessWorkConfig ipc;
-    require(config.configureIpc(ipc) && config.m_ipcBlocks == 16 &&
-            config.m_ipcBlocks * (1 + config.m_ipcGrowthRounds) == 128 && config.m_ipcIdleSeconds == 60 &&
+    const int32_t blocks = config.m_lowMemory ? 4 : 16;
+    const int64_t queueMiB = config.m_lowMemory ? 2 : 4;
+    require(config.configureIpc(ipc) && config.m_ipcBlocks == blocks &&
+            config.m_ipcGrowthRounds == 7 && config.m_ipcIdleSeconds == 60 &&
             ipc.m_receiveMemory.receivePayloadLimit(kNetSenderLocalReceiveBytes) == kNetSenderLocalReceiveBytes - 12 &&
-            ipc.m_receiveMemory.m_localQueueBytes == 4 * 1024 * 1024 &&
-            ipc.m_receiveMemory.m_receiveBatchMaximumBytes == 4 * 1024 * 1024 &&
-            ipc.m_sendMappingReserveBytes == 128ULL * 1024 * 1024 && ipc.m_sendMappingReservePercent == 10,
+            ipc.m_receiveMemory.m_localQueueBytes == queueMiB * 1024 * 1024 &&
+            ipc.m_receiveMemory.m_receiveBatchMaximumBytes == queueMiB * 1024 * 1024 &&
+            ipc.m_sendMappingReserveBytes == (config.m_lowMemory ? 200ULL : 128ULL) * 1024 * 1024 &&
+            ipc.m_sendMappingReservePercent == (config.m_lowMemory ? 0u : 10u),
             "bounded IPC growth must retain full NetSender payload and system reserve");
     PdfReaderServerState state(config);
     std::vector<PdfReaderServerPacket> fullFrames(config.m_maxPending);

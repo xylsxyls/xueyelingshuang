@@ -1110,9 +1110,10 @@ static int RunMain(int argc, char** argv)
 #else
     const std::string& cmakeBit = bit;
 #endif
-    std::vector<std::string> command = { cmake, "-S", cmakelistsPath, "-B", buildPath,
+    std::vector<std::string> command = { cmake, "-E", "env", "CLOUD_REBUILD_DEFER_AFTER=1",
+        cmake, "-S", cmakelistsPath, "-B", buildPath,
         "-DBIT=" + cmakeBit, "-DDLLLIB=" + dlllib, "-DDEBUGRELEASE=" + debugRelease,
-        "-DLIBRARIESRELY=" + librariesRely, "-DSDK_ROOT:PATH=" + sdkRoot, "-DCLOUD_REBUILD_DEFER_AFTER=ON" };
+        "-DLIBRARIESRELY=" + librariesRely, "-DSDK_ROOT:PATH=" + sdkRoot };
 #if defined(__APPLE__)
     command.push_back("-DEXPECTED_TARGET_SYSTEM=Darwin");
 #endif

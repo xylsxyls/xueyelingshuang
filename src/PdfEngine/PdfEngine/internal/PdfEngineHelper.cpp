@@ -4,7 +4,7 @@
 
 #include <sstream>
 
-#include <pdfium/fpdfview.h>
+#include <fpdfview.h>
 
 void PdfEngineHelper::setErrorText(std::string* errorText, const std::string& value)
 {

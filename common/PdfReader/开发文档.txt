@@ -1,3 +1,10 @@
+2026-12-10　Qt 5.5.1 Release 安装包
+
+在仓库中执行 ./common/PdfReader/setup.sh 会按本机系统和架构构建。一次生成多个包可执行 ./common/PdfReader/setup.sh arm32 arm64。运行 --help 查看全部目标及签名参数。mac-intel 与 mac-intel64 都选择 macOS x86-64。安装包写入 common/PdfReader。
+Linux、macOS、Android 和 iOS 流程逐目标检查 Qt 5.5.1 工具链，编译产品、仓库依赖、Protobuf 3.3.0、Mbed TLS 和 Zstandard。通过 PDFREADER_QMAKE_ARM64 等变量可指定各目标的 qmake。Linux 使用目标 Debian 根文件系统解析运行库及其版权文件。Android 使用 SDK、NDK 和发布签名，Apple 平台使用相应 Xcode SDK。Windows 沿用现有 CloudRebuild 可执行文件和 Inno Setup。
+PDFium 固定为 Chromium 8035。Linux 打包由已有的 CloudRebuild 运行各库的 CMake 和发布钩子，再由应用 CMakeLists.txt 编译 PdfReader。PdfReaderCore 只依赖 PdfEngine 的公开 SDK。PDFium 头文件仅供 PdfEngine 编译，安装包按动态依赖收集运行库。缺少目标库时报告查找路径并停止。Linux x86-64、ARM32、ARM64 的目录、来源和 SHA-256 见 common/AI文档/使用说明/PdfEngine使用说明.txt。安装包随附 Qt、PDFium、静态第三方依赖和随包系统库的许可。Linux 的 glibc、系统图形库和基础字体由 Debian 包依赖提供。
+Ubuntu 24.04 x86-64 实测 amd64、armhf 和 arm64 三个安装包。分别在临时 dpkg 根目录安装后打开中文文件名 PDF，检查渲染像素及窗口退出，ARM 使用 QEMU。Linux 首次生成的账号设备标识保存在原配置旁的独立文件中；已存在的 desktopDevice 优先读取。旧版 Qt 5.5.1 的 xcb 插件遇到 Xvfb 零时序的 RandR 模式会异常退出，虚拟屏幕验证使用 Xvfb -extension RANDR。
+
 2026-12-07　Windows x64 Release 1.1 已发布到 common/PdfReader。客户端从空 lib 执行 version_release.sh 准备动态依赖，VS2013 的 Release|x64 重建产品与测试程序。通过发布目录中的 40 项本地回归。NetSender 已包含 Windows 网关控制快照写入和重启恢复更新。调试符号与本批程序匹配，存放在 symbols-PdfReader-1.1-win-x64-release.7z。
 测试 EXE 仅在构建输出目录使用。发布目录保留本版本的 .7z 符号包，含产品及测试程序的 PDB。测试说明、用例与验证记录见 src/PdfReaderTest/PdfReaderTest/PdfReaderTest.h。
 安装包的第三方声明在打包时从 tools 读取。PdfReader.iss 和 setup.sh 从 tools/protobuf-3.3.0、tools/mbedtls、tools/zstandard 和 tools/pdfium 逐项读取许可。tools/pdfium/licenses 保留 PDFium 上游和内含组件的声明。Qt 5.5.1 和 PDFium 的声明分别归入安装目录的 licenses 子目录。可通过 PDFREADER_TOOLS_DIR 指定仓库 tools 目录。

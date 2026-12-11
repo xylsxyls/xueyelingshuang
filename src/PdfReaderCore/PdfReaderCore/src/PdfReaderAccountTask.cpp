@@ -641,7 +641,7 @@ void PdfReaderAccountTask::pollSession()
             return;
         }
         const int32_t created = m_network ? NI_OK : NetSender::instance().createClient(m_network);
-        const int32_t prepared = created == NI_OK ? NetSender::instance().prepareGateway(m_network) : created;
+        const int32_t prepared = created == NI_OK ? NetSender::instance().prepareGatewayWithMemoryProfile(m_network) : created;
         if (prepared == NI_INVALID_STATE || prepared == NI_NO_MEMORY || prepared == NI_LIMIT_EXCEEDED)
         {
             m_retryAt = now + std::chrono::milliseconds(m_config.m_reconnectMs);

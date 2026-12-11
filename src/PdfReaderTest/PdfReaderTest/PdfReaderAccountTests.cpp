@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QTimer>
 #include <QAbstractButton>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QLabel>
 #include <cstring>
@@ -91,6 +92,7 @@ void PdfReaderAccountTests::dialogs(bool recharge, const QString& input, const Q
             vip->text() == g_config.m_rechargeEntryText && title->height() == g_config.m_mainTitleHeight,
         "visible title entries");
     bool observed = false, tracked = false, details = false;
+    bool offlineInputChecked = false;
     QTimer timer;
     QObject::connect(
         &timer, &QTimer::timeout,
@@ -116,11 +118,22 @@ void PdfReaderAccountTests::dialogs(bool recharge, const QString& input, const Q
                       shell->windowShadowSize() == 2 && close && close->isVisible();
             if (!recharge)
             {
+                QLineEdit* accountName = view->findChild<QLineEdit*>(QStringLiteral("account.login"));
                 QLineEdit* password = view->findChild<QLineEdit*>(QStringLiteral("account.password"));
+                QAbstractButton* signIn = view->findChild<QAbstractButton*>(QStringLiteral("account.signIn"));
+                QAbstractButton* signUp = view->findChild<QAbstractButton*>(QStringLiteral("account.register"));
                 QLabel* identity = view->findChild<QLabel*>(QStringLiteral("account.identity"));
-                if (password)
+                if (accountName && password)
                 {
-                    password->setText(QStringLiteral("not-a-real-password"));
+                    QKeyEvent nameKey(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+                    QKeyEvent passwordKey(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("b"));
+                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(accountName, &nameKey);
+                    QApplication::sendEvent(password, &passwordKey);
+                    QApplication::sendEvent(password, &enter);
+                    offlineInputChecked = modal->isVisible() && accountName->text() == QStringLiteral("a") &&
+                                          password->text() == QStringLiteral("b") &&
+                                          signIn && !signIn->isEnabled() && signUp && !signUp->isEnabled();
                 }
                 details = details && password && password->echoMode() == QLineEdit::Password &&
                           password->toolTip().isEmpty() && identity &&
@@ -159,6 +172,7 @@ void PdfReaderAccountTests::dialogs(bool recharge, const QString& input, const Q
     timer.stop();
     DialogCountOperateParam count;
     DialogManager::instance().operateDialog(count);
+    PdfReaderTestHelper::require(recharge || offlineInputChecked, "offline account entry and Enter handling");
     PdfReaderTestHelper::require(observed && tracked && details && count.m_count == 0,
                                  "managed account dialog options and content");
     if (recharge)

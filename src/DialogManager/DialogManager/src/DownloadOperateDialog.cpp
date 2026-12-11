@@ -335,7 +335,7 @@ void DownloadOperateDialog::onChangeNormalStatus()
 	return;
 }
 
-void DownloadOperateDialog::downloadAccept(QObject* tar, Qt::Key key)
+void DownloadOperateDialog::downloadAccept(QObject*, Qt::Key)
 {
     if (!check())
     {

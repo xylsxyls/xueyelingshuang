@@ -42,7 +42,7 @@ public:
 	@param [in] model 模型指针
 	@param [in] index 节点包
 	*/
-	void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index);
+	void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override;
 
 protected:
 	/** 初始化

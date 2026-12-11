@@ -7,13 +7,13 @@
 #include "QtControls/CPasswordInputBox.h"
 
 InputDialog::InputDialog() :
-m_edit(nullptr),
 m_editTip(nullptr),
 m_accept(nullptr),
-m_editText(nullptr),
+m_edit(nullptr),
 m_passwordInputBox(nullptr),
-m_isPassword(false),
-m_inputEx(nullptr)
+m_editText(nullptr),
+m_inputEx(nullptr),
+m_isPassword(false)
 {
     m_editTip = new Label(this);
     m_accept = new PushButton(this);

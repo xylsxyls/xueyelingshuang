@@ -50,8 +50,10 @@ void NetSenderLocalHubSlot::release()
 static LockFreeHashMapPoolConfig NetLocalHubPool()
 {
     LockFreeHashMapPoolConfig result;
-    result.initialCapacity = 128;
-    result.maximumCapacity = 8388608 / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetSenderLocalHubSlot>>);
+    const bool lowMemory = NetSenderDesktopBackend::processWork().lowMemoryMode();
+    result.initialCapacity = lowMemory ? 8 : 128;
+    const size_t poolBytes = (lowMemory ? 2 : 8) * 1024 * 1024;
+    result.maximumCapacity = poolBytes / sizeof(LockFreeHashMapPoolSlot<NetObjectPoolItem<NetSenderLocalHubSlot>>);
     result.directoryCapacity = 128;
     result.lookupCacheCapacity = 0;
     return result;

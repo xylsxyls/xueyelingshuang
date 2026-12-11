@@ -16,10 +16,10 @@
 #include <shellapi.h>
 #endif
 
-#include <pdfium/fpdf_edit.h>
-#include <pdfium/fpdf_ppo.h>
-#include <pdfium/fpdf_save.h>
-#include <pdfium/fpdfview.h>
+#include <fpdf_edit.h>
+#include <fpdf_ppo.h>
+#include <fpdf_save.h>
+#include <fpdfview.h>
 
 #ifdef _MSC_VER
 #pragma comment(lib, "pdfium.lib")

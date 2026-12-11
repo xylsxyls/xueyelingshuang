@@ -260,8 +260,19 @@ int NetClientManager::prepare(const std::vector<std::string>& input)
     // 取得Guard许可后按本代用途安装接收器和文件后端；本代失败仍由生命周期负责回收。
     ProcessWork& work = NetSenderDesktopBackend::processWork();
     const bool cache = configuration.m_protocol == 3 && !configuration.m_cachePath.empty() && NetWork::nativeFileIoConfigured();
-    if (!work.canStartExclusiveReceive() || (m_resources &&
-        ((cache && NetWork::configureFilePools(m_resources->m_filePools) != NI_OK) || !work.configure(m_resources->m_process))))
+    const bool lowMemory = ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Client);
+    if (lowMemory)
+    {
+        configuration.m_resources.m_process.useLowMemory();
+        for (auto* local : { &configuration.m_resources.m_relay.m_local, &configuration.m_resources.m_session.m_local })
+        {
+            local->m_receiver.useLowMemory();
+            local->m_reserve = (std::min)(local->m_reserve, 8U);
+        }
+    }
+    if (!work.canStartExclusiveReceive() ||
+        (m_resources && cache && NetWork::configureFilePools(m_resources->m_filePools) != NI_OK) ||
+        ((lowMemory || m_resources || work.lowMemoryMode()) && !work.configure(configuration.m_resources.m_process)))
     {
         return 1;
     }

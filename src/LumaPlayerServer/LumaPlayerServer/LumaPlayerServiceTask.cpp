@@ -268,20 +268,15 @@ void LumaPlayerServiceTask::doTask()
     try
     {
         // 生命周期由本Task独占；登记失败不能关闭其他模块已有的接收器。
-        ProcessWork& work = ProcessWork::instance();
+        ProcessWork& work = NetSenderDesktopBackend::processWork();
         ProcessWorkConfig ipc;
         bool prepared = work.canStartExclusiveReceive();
         const char* phase = "ipc_owner";
         if (prepared && m_lowMemory)
         {
             phase = "ipc_config";
-            // 保留库的物理内存比例保护，收包、发送映射使用相同的最低余量。
-            ipc.m_receiveMemory.m_reserveBytes = 128ULL * 1024 * 1024;
-            ipc.m_postMemory.m_reserveBytes = ipc.m_receiveMemory.m_reserveBytes;
-            prepared = ipc.m_receiveMemory.setLocalQueueLimitMB(4) &&
-                ipc.m_receiveMemory.setReceiveBatchPool(ipc.m_receiveMemory.m_receiveBatchBytes, 4 * 1024 * 1024, 2) &&
-                ipc.setSendMappingReserve(ipc.m_receiveMemory.m_reserveBytes, ipc.m_receiveMemory.m_reservePercent) &&
-                work.configure(ipc);
+            ipc.useLowMemory();
+            prepared = work.configure(ipc);
         }
         if (prepared)
         {
@@ -292,7 +287,7 @@ void LumaPlayerServiceTask::doTask()
         {
             phase = "ipc_init_receive";
             // 16452含IPC头，缩小块数时仍须容纳完整网关帧。
-            receiving = m_lowMemory ? work.initReceive(16452, 16, 0, 16, 60, 7) : work.initReceive(16452, 64);
+            receiving = m_lowMemory ? work.initLowMemoryReceive(16452) : work.initReceive(16452, 64);
         }
         if (!receiving)
         {
@@ -379,7 +374,7 @@ void LumaPlayerServiceTask::doTask()
     if (callbackRegistered)
     {
         // 初始化失败也移除已登记的借用回调，防止任务析构后仍留下悬空收件箱。
-        while (!ProcessWork::instance().uninitReceiveCallback(&m_inbox))
+        while (!NetSenderDesktopBackend::processWork().uninitReceiveCallback(&m_inbox))
         {
             // 回调借用尚未归还时保留收件箱；不能带悬空指针退出Task。
             CSystem::sleepPrecise(1);

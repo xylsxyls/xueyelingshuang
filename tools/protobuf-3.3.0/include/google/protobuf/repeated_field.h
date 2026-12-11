@@ -1359,7 +1359,7 @@ void RepeatedField<Element>::Reserve(int new_size) {
   for (; e < limit; e++) {
     new (e) Element;
   }
-  if (current_size_ > 0) {
+  if (old_rep != NULL && current_size_ > 0) {
     MoveArray(rep_->elements, old_rep->elements, current_size_);
   }
 

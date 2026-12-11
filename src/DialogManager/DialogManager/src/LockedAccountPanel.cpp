@@ -181,7 +181,7 @@ LockedAccountItemDelegate::LockedAccountItemDelegate(QObject* parent)
 
 }
 
-void LockedAccountItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
+void LockedAccountItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem&, const QModelIndex& index) const
 {
 	if (painter == nullptr || !index.isValid())
 	{

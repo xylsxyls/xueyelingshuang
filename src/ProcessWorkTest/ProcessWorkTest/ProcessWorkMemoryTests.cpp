@@ -582,6 +582,28 @@ void testProcessWorkSharedGrowth()
 
 void testProcessWorkDependencyOptions()
 {
+    using Role = ProcessWorkMemory::Role;
+    const uint64_t eightGiB = 8ULL << 30;
+    bbCheck(ProcessWorkMemory::needsLowMemory(Role::Server, eightGiB - 1, eightGiB - 1) &&
+        !ProcessWorkMemory::needsLowMemory(Role::Server, eightGiB, 0), "server physical memory boundary");
+    bbCheck(ProcessWorkMemory::needsLowMemory(Role::Client, eightGiB, eightGiB / 2 - 1) &&
+        !ProcessWorkMemory::needsLowMemory(Role::Client, eightGiB, eightGiB / 2) &&
+        ProcessWorkMemory::needsLowMemory(Role::Client, UINT64_MAX, UINT64_MAX / 2) &&
+        !ProcessWorkMemory::needsLowMemory(Role::Client, 0, 0), "client available memory boundary");
+    ProcessWorkConfig profile;
+    bbCheck(!profile.m_receiveMemory.m_lowMemory && profile.m_receiveMemory.m_reservePercent == 10,
+        "normal IPC defaults");
+    profile.useLowMemory();
+    bbCheck(profile.m_receiveMemory.m_lowMemory && profile.m_postMemory.m_lowMemory &&
+        profile.m_receiveMemory.m_reserveBytes == (200ULL << 20) && profile.m_postMemory.m_reservePercent == 0 &&
+        profile.m_sendMappingReserveBytes == (200ULL << 20) && profile.m_sendMappingReservePercent == 0,
+        "compact receive, post and mapping budgets");
+    const uint64_t floor = ProcessWorkMemory::LowMemoryThreshold;
+    bbCheck(!ProcessWorkMemory::allowsPhysical(profile.m_receiveMemory, 1, eightGiB, floor - 1) &&
+        ProcessWorkMemory::allowsPhysical(profile.m_receiveMemory, 1, eightGiB, floor) &&
+        !ProcessWorkMemory::allowsPhysical(profile.m_postMemory, floor + 1, eightGiB, floor) &&
+        !ProcessWorkMemory::allowsPhysical(ProcessWorkMemoryConfig(), 1, eightGiB, floor),
+        "200 MiB admission boundary, requested bytes and normal reserve");
     uint64_t total = 0, available = 0, virtualBytes = 0;
     bbCheck(CSystem::queryMemoryAvailability(total, available, virtualBytes) && total != 0 &&
         available <= total && virtualBytes != 0, "native memory snapshot invalid");

@@ -348,11 +348,7 @@ static int playbackAudioChannelCount(const AVCodecContext* codecContext)
     {
         return 0;
     }
-    if (codecContext->ch_layout.nb_channels > 0)
-    {
-        return codecContext->ch_layout.nb_channels;
-    }
-    return codecContext->channels;
+    return codecContext->ch_layout.nb_channels;
 }
 
 /** 初始化音频声道布局
@@ -996,7 +992,7 @@ bool FFmpegCppPlaybackReaderImpl::fillPreviewVideoFrameInfo(const AVFrame* frame
     frameInfo->width = frame->width;
     frameInfo->height = frame->height;
     frameInfo->stride = frame->width * 4;
-    frameInfo->keyFrame = frame->key_frame != 0;
+    frameInfo->keyFrame = (frame->flags & AV_FRAME_FLAG_KEY) != 0;
 
     const int64_t rawTimestamp = playbackBestFrameTimestamp(frame);
     int64_t timestamp100ns = playbackRescaleTo100ns(rawTimestamp, m_videoTimeBase);
@@ -1017,10 +1013,6 @@ bool FFmpegCppPlaybackReaderImpl::fillPreviewVideoFrameInfo(const AVFrame* frame
     if (frame->duration > 0)
     {
         duration100ns = playbackRescaleTo100ns(frame->duration, m_videoTimeBase);
-    }
-    if (duration100ns <= 0 && frame->pkt_duration > 0)
-    {
-        duration100ns = playbackRescaleTo100ns(frame->pkt_duration, m_videoTimeBase);
     }
     if (duration100ns <= 0)
     {
@@ -1159,7 +1151,7 @@ bool FFmpegCppPlaybackReaderImpl::convertVideoFrameToBgra(const AVFrame* frame, 
     playbackFrame->width = frame->width;
     playbackFrame->height = frame->height;
     playbackFrame->stride = frame->width * 4;
-    playbackFrame->keyFrame = frame->key_frame != 0;
+    playbackFrame->keyFrame = (frame->flags & AV_FRAME_FLAG_KEY) != 0;
 
     AVPixelFormat sourceFormat = static_cast<AVPixelFormat>(frame->format);
     m_scaleContext = sws_getCachedContext(m_scaleContext,
@@ -1552,7 +1544,7 @@ bool FFmpegCppPlaybackReaderImpl::queueVideoFrame(const AVFrame* frame)
     playbackFrame.videoFrame.width = frame->width;
     playbackFrame.videoFrame.height = frame->height;
     playbackFrame.videoFrame.stride = frame->width * 4;
-    playbackFrame.videoFrame.keyFrame = frame->key_frame != 0;
+    playbackFrame.videoFrame.keyFrame = (frame->flags & AV_FRAME_FLAG_KEY) != 0;
 
     const int64_t rawTimestamp = playbackBestFrameTimestamp(frame);
     int64_t timestamp100ns = playbackRescaleTo100ns(rawTimestamp, m_videoTimeBase);
@@ -1573,10 +1565,6 @@ bool FFmpegCppPlaybackReaderImpl::queueVideoFrame(const AVFrame* frame)
     if (frame->duration > 0)
     {
         duration100ns = playbackRescaleTo100ns(frame->duration, m_videoTimeBase);
-    }
-    if (duration100ns <= 0 && frame->pkt_duration > 0)
-    {
-        duration100ns = playbackRescaleTo100ns(frame->pkt_duration, m_videoTimeBase);
     }
     if (duration100ns <= 0)
     {

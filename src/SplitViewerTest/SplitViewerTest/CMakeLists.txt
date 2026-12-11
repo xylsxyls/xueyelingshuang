@@ -132,6 +132,7 @@ ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES}
     ${PRODUCT_UI}/SplitViewerFileAssociationHelper.cpp
     ${PRODUCT_UI}/SplitViewerForeignWindowIdentity.cpp
     ${PRODUCT_UI}/SplitViewerForeignWindowHelper.cpp
+    ${PRODUCT_UI}/SplitViewerX11.cpp
     ${PRODUCT_UI}/SplitViewerHitTestHelper.cpp
     ${PRODUCT_UI}/SplitViewerHit.cpp
     ${PRODUCT_UI}/SplitViewerIconHelper.cpp
@@ -197,4 +198,8 @@ if(APPLE)
 SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "@loader_path")
 elseif(UNIX)
 SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(${PROJECT_NAME} xcb)
 endif()

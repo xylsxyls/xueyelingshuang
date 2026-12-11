@@ -811,6 +811,8 @@ public:
     @note 支持平台 Windows、Linux（含 ARM）、macOS、Android、iOS
     */
     static bool queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes);
+    // 分别返回可用物理内存和可提交字节数。没有独立提交上限的平台返回 UINT64_MAX。
+    static bool queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes, uint64_t& commitBytes);
 
     /** 获取原生单调时钟的 64 位毫秒数，用于比较同一平台上的间隔
     @return 单调时钟纪元以来的毫秒数

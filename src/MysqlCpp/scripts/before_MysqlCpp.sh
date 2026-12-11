@@ -61,7 +61,11 @@ done <<< "$records"
 if [[ $platform == windows ]]; then
     THIRDPARTY_CRT=md bash "$thirdparty" mysqlclient "$1" dll "$3" "$4" || exit 1
 else
-    records=$(bash "$thirdparty" --print-rely mysqlclient "$1" dll "$3" "$4") || exit 1
+    mysqlclient_link=dll
+    if [[ ($platform == linux || $platform == arm) && $2 == lib && $3 == release && ($1 == 64 || $1 == arm64) ]]; then
+        mysqlclient_link=lib
+    fi
+    records=$(bash "$thirdparty" --print-rely mysqlclient "$1" "$mysqlclient_link" "$3" "$4") || exit 1
     while IFS= read -r record; do
         if [[ -n $record ]]; then librariesrely+=("$record"); fi
     done <<< "$records"

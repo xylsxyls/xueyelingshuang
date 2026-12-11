@@ -18,8 +18,8 @@ AccountServer单独在其目录启动并注册内部0。没有内部服务时注
 
 二、任务与转发
 LumaPlayerServiceTask为CTaskThreadManager任务，拥有Inbox、NetSenderService和NetSenderServiceProxy；初始化ProcessWork后connectManaged注册101。网关未就绪按有界间隔重试本机发现，代次终止关闭旧服务/Proxy后再注册。
-物理内存不超过 2 GiB 时自动使用小内存配置；容器只暴露宿主内存时可加 --low-memory。每个共享块 16452 字节，单条正文仍可用 16440 字节。小内存配置初始 16 块，每次增加 16 块，最多 128 块，扩容块空闲 60 秒后可回收。接收积压和批次存储各限 4 MiB，最多缓存 2 个归还批次。这些额度仅约束对应资源，不能相加当作进程总内存。
-小内存配置对接收、发送和预映射保留至少 128 MiB 或物理内存的 10%，取较大值。启动日志 LUMA_SERVICE_IPC 给出实际块数和单条上限；初始化失败时 LUMA_SERVICE_INIT_FAILED 给出阶段和当时的内存快照。LUMA_SERVICE_READY 表示产品 101 已向网关就绪。普通配置沿用 SDK 默认预算和原有 64 个初始块。
+物理总内存小于 8 GiB 时自动使用小内存配置；容器只暴露宿主内存时可加 --low-memory。每个共享块 16452 字节，单条正文仍可用 16440 字节。小内存配置初始 4 块，每次增加 4 块，最多 32 块，扩容块空闲 60 秒后可回收。接收积压和批次存储各限 2 MiB，最多缓存 1 个归还批次。这些额度仅约束对应资源，不能相加当作进程总内存。
+小内存模式对接收、发送和预映射使用同一门槛。每次申请时要求系统当前可用内存至少 200 MiB，且足以容纳本次申请。启动日志 LUMA_SERVICE_IPC 给出实际块数和单条上限；初始化失败时 LUMA_SERVICE_INIT_FAILED 给出阶段和当时的内存快照。LUMA_SERVICE_READY 表示产品 101 已向网关就绪。普通配置沿用 SDK 默认预算和原有 64 个初始块。
 isAccountRequest 只允许 40000–40016、40018、40019 的请求进入通用 Proxy。40017 是服务通知，作为客户端请求提交时返回失败，原根产品保留101，父子关联及可信origin由框架验证。Proxy处理32条/8MiB上限、取消、期限及终态；其他业务请求回复NI_RPC_FAILED。账户及VIP规则仅在Account核心，不在本服务重复实现。
 onServiceClosed只记录原因和标记本代关闭，不在poll回调栈中reset代理。外层poll返回后停止推进已关闭代理，shutdown服务并清理Proxy关联；停止时依据本实例回调是否已登记调用uninitReceive（initReceive失败也移除已借用Inbox），任务完成标志由外层负责人回收。findGateway仅将NOT_FOUND视为等待，INVALID_STATE等歧义/非法结果明确失败，不无限等待。编码、send、poll结果按真实接纳/背压处理，不伪造终态；回调不阻塞等待内部账户结果。
 接入边界：通道固定实例，重连可能换实例；网关不复制任务/文件，没有原实例亲和、在线排空或按业务模型筛选实例。相同产品号必须保持业务协议兼容。connectManaged显式传limit=32、weight=1、channels=256；limit限制处理器/单客户端协商在途，channels独立限制在线通道（含未认证握手），均不是推理并发。串行回调仅转发，Inbox内部已经使用LockFreeQueue，不重复创建业务收件箱。公开Managed依赖只支持内部0和一层子请求；媒体服务图、云端状态和跨实例恢复未在本版实现。

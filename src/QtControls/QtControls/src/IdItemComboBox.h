@@ -79,7 +79,7 @@ private slots:
 	/** 占位处理当前索引变化，避免连接重载信号时产生二义性
 	@param [in] index 当前索引
 	*/
-	void curIndexChanged(int index){}
+	void curIndexChanged(int){}
 
 	/** 处理列表项按下事件，按当前项ID发出idItemPressed信号
 	@param [in] index 被按下的列表项索引

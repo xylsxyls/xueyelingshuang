@@ -141,7 +141,7 @@ void TreeViewDelegate::setEditorData(QWidget* editor, const QModelIndex& index) 
 	return QStyledItemDelegate::setEditorData(editor, index);
 }
 
-void TreeViewDelegate::setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index)
+void TreeViewDelegate::setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const
 {
 	return QStyledItemDelegate::setModelData(editor, model, index);
 }

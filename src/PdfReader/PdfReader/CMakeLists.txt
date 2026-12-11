@@ -1,109 +1,266 @@
-#设置CMAKE最低版本
-CMAKE_MINIMUM_REQUIRED(VERSION 3.10.1)
-SET(CMAKE_CXX_STANDARD 11)
+cmake_minimum_required(VERSION 3.15)
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QT_DEPLOY_PROJECT)
+    file(WRITE "${QT_DEPLOY_PROJECT}" [==[
+APP_SOURCE = $$(QT_APP_SOURCE)
+TEMPLATE = app
+TARGET = PdfReader
+VERSION = 1.1
+QT += widgets xml
+CONFIG += release c++11
+CONFIG -= debug debug_and_release
+DEFINES += STATIC_LIB
+WORK = $$(PDFREADER_WORK)
+isEmpty(WORK): error(Run common/PdfReader/setup.sh)
+APP = $$APP_SOURCE
+INCLUDEPATH += "$$WORK/include" "$$APP"
+# Qt 5.5 generates the platform launcher, bundle and deployment metadata.
+SOURCES += "$$APP_SOURCE/main.cpp"
+archive = "$$WORK/kit-lib/libPdfReaderObjects.a"
+macx: LIBS += -Wl,-force_load,$$shell_quote($$archive)
+else: LIBS += -Wl,--whole-archive "$$archive" -Wl,--no-whole-archive
+LIBS += -L"$$WORK/lib" -lPdfDependencies -lprotobuf-lite -lzstd -lmbedtls -lmbedx509 -lmbedcrypto
+for(component, $$list(everest p256m)) {
+    exists($$WORK/lib/lib$${component}.a): LIBS += -l$$component
+}
+linux {
+    for(module, $$list(Core Gui Widgets Xml)) {
+        QMAKE_CXXFLAGS += -isystem $$shell_quote($$[QT_INSTALL_HEADERS/get]/Qt$$module)
+    }
+    QMAKE_CXXFLAGS += -isystem $$shell_quote($$[QT_INSTALL_HEADERS/get])
+    LIBS += -ldl -latomic
+}
+linux:!android {
+    LIBS += -lpthread -lrt
+    equals(QT_ARCH, i386) {
+        QMAKE_CXXFLAGS *= -m32
+        QMAKE_LFLAGS *= -m32
+    }
+}
+!ios: LIBS += -L"$$WORK/lib" -lPdfEngine
+android {
+    LIBS += -llog -landroid -ldl -latomic
+    ANDROID_EXTRA_LIBS += $$files($$WORK/lib/*.so)
+    ANDROID_PACKAGE_SOURCE_DIR = $$WORK/android-source
+}
+macx {
+    LIBS += -framework CoreFoundation -framework Security
+    QMAKE_TARGET_BUNDLE_PREFIX = org.xueyelingshuang
+}
+macx:!ios {
+    LIBS += -lproc
+    ICON = $$WORK/PdfReader.icns
+}
+ios {
+    LIBS += -F"$$WORK/Frameworks" -framework PdfEngine
+    QMAKE_LFLAGS += -Wl,-rpath,@executable_path/Frameworks
+    framework.files = $$files($$WORK/Frameworks/*.framework)
+    framework.path = Frameworks
+    assets.files = $$files($$WORK/assets/*)
+    assets.path = .
+    QMAKE_BUNDLE_DATA += framework assets
+}
 
-SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
-
-#SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -finput-charset='gb2312'")
-#SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -finput-charset='gb2312'")
-
-if(${DEBUGRELEASE} STREQUAL "debug")
-#设置项目名称
-SET(PROJECT_NAME PdfReaderd)
-SET(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
-SET(CMAKE_BUILD_TYPE "Debug")
-elseif(${DEBUGRELEASE} STREQUAL "release")
-#设置项目名称
-SET(PROJECT_NAME PdfReader)
-SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O0")
-SET(CMAKE_BUILD_TYPE "Release")
+]==])
+    return()
 endif()
 
-if(${BIT} STREQUAL "32")
-    MESSAGE(STATUS "using 32bits (x86)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
-    SET(QT5_GCC "$ENV{QT5GCC32}")
-elseif(${BIT} STREQUAL "64")
-    MESSAGE(STATUS "using 64bits (x86_64)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m64")
-    SET(QT5_GCC "$ENV{QT5GCC64}")
-elseif(${BIT} STREQUAL "arm32")
-    MESSAGE(STATUS "using arm32 (armhf)")
-    SET(CMAKE_C_COMPILER "arm-linux-gnueabihf-gcc")
-    SET(CMAKE_CXX_COMPILER "arm-linux-gnueabihf-g++")
-elseif(${BIT} STREQUAL "arm64")
-    MESSAGE(STATUS "using arm64 (aarch64)")
-    SET(CMAKE_C_COMPILER "aarch64-linux-gnu-gcc")
-    SET(CMAKE_CXX_COMPILER "aarch64-linux-gnu-g++")
-else()
-    MESSAGE(FATAL_ERROR "Unknown BIT value: ${BIT}. Please set BIT to '32', '64', 'arm32', or 'arm64'")
+# Compile the client with the target CMake toolchain. The Qt 5.5 deployment
+# generator links this archive and main.cpp to create the platform launcher.
+if(QT_KIT_OBJECTS)
+    project(PdfReaderKit LANGUAGES C CXX)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    find_package(Qt5 5.5.1 EXACT REQUIRED COMPONENTS Widgets Xml)
+    file(GLOB sources CONFIGURE_DEPENDS "*.cpp" "*.h" "*.ui")
+    list(REMOVE_ITEM sources "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+    set(modules DialogManager EO_XmlSax2Parser QssString QtControls)
+    foreach(module IN LISTS modules)
+        set(directory "${WORK}/include/${module}")
+        file(GLOB module_sources CONFIGURE_DEPENDS "${directory}/*.cpp" "${directory}/*.cc"
+            "${directory}/*.c" "${directory}/*.h" "${directory}/*.ui")
+        list(APPEND sources ${module_sources})
+    endforeach()
+    list(FILTER sources EXCLUDE REGEX "/QtControls/(WebViewEx|COriginalWebView)[.](cpp|h)$")
+    add_library(PdfReaderObjects STATIC ${sources} PdfReader.qrc)
+    set_target_properties(PdfReaderObjects PROPERTIES AUTOMOC ON AUTORCC ON AUTOUIC ON
+        ARCHIVE_OUTPUT_DIRECTORY "${WORK}/kit-lib")
+    target_include_directories(PdfReaderObjects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${WORK}/include" "${SDK}/include" "${SDK}/include/protobuf" "${SDK}/include/mbedtls")
+    target_compile_definitions(PdfReaderObjects PRIVATE STATIC_LIB PROTO_MESSAGE_USE_RELEASE_PROTOBUF)
+    target_link_libraries(PdfReaderObjects PRIVATE Qt5::Widgets Qt5::Xml)
+    return()
 endif()
 
-#建立项目
-PROJECT(${PROJECT_NAME} VERSION 1.1)
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED VENDOR_SOURCE)
+    set(patch_file "${VENDOR_SOURCE}/upstream.patch")
+    file(WRITE "${patch_file}" [==[
+--- a/zstandard/lib/legacy/zstd_v01.c
++++ b/zstandard/lib/legacy/zstd_v01.c
+@@ -1486,7 +1486,7 @@
+     const BYTE* ip = istart;
+     BYTE* const ostart = (BYTE* const)dst;
+     BYTE* const oend = ostart + maxDstSize;
+-    blockProperties_t litbp;
++    blockProperties_t litbp = {0};
 
-#MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
-#${PROJECT_SOURCE_DIR}="xueyelingshuang/src/PdfReader/PdfReader"
-SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-#SET(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
+     size_t litcSize = ZSTDv01_getcBlockSize(src, srcSize, &litbp);
+     if (ZSTDv01_isError(litcSize)) return litcSize;
+@@ -1823,11 +1823,11 @@
+     BYTE* const ostart = (BYTE* const)dst;
+     BYTE* op = ostart;
+     BYTE* const oend = ostart + maxDstSize;
+-    size_t errorCode, dumpsLength;
++    size_t errorCode, dumpsLength = 0;
+     const BYTE* litPtr = litStart;
+     const BYTE* const litEnd = litStart + litSize;
+-    int nbSeq;
+-    const BYTE* dumps;
++    int nbSeq = 0;
++    const BYTE* dumps = NULL;
+     U32* DTableLL = dctx->LLTable;
+     U32* DTableML = dctx->MLTable;
+     U32* DTableOffb = dctx->OffTable;
+@@ -1915,7 +1915,7 @@
+     size_t remainingSize = srcSize;
+     U32 magicNumber;
+     size_t errorCode=0;
+-    blockProperties_t blockProperties;
++    blockProperties_t blockProperties = {0};
 
-#添加包含目录
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../include/)
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../PdfReaderCore/PdfReaderCore/src/)
+     /* Frame Header */
+     if (srcSize < ZSTD_frameHeaderSize+ZSTD_blockHeaderSize) return ERROR(srcSize_wrong);
+@@ -1983,7 +1983,7 @@
+     size_t remainingSize = srcSize;
+     size_t nbBlocks = 0;
+     U32 magicNumber;
+-    blockProperties_t blockProperties;
++    blockProperties_t blockProperties = {0};
 
-#添加库目录
-LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
+     /* Frame Header */
+     if (srcSize < ZSTD_frameHeaderSize+ZSTD_blockHeaderSize) {
+--- a/protobuf-3.3.0/cmake/CMakeLists.txt
++++ b/protobuf-3.3.0/cmake/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ # Minimum CMake required
+-cmake_minimum_required(VERSION 2.8.12)
++cmake_minimum_required(VERSION 2.8.12...3.5)
 
-SET(CMAKE_INCLUDE_CURRENT_DIR ON) 
+ if(protobuf_VERBOSE)
+   message(STATUS "Protocol Buffers Configuring...")
+]==])
+    execute_process(COMMAND patch -p1 --batch -i "${patch_file}"
+        WORKING_DIRECTORY "${VENDOR_SOURCE}" RESULT_VARIABLE status)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "Could not apply compatibility changes to the extracted vendor sources")
+    endif()
+    return()
+endif()
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED DEPLOY_ROOT)
+    file(GLOB_RECURSE deployed "${DEPLOY_ROOT}/lib/*.so*" "${DEPLOY_ROOT}/plugins/*.so")
+    foreach(binary IN ITEMS "${DEPLOY_ROOT}/bin/PdfReader" ${deployed})
+        file(RPATH_REMOVE FILE "${binary}")
+    endforeach()
+    return()
+endif()
+if(PDFREADER_CROSS_DEPENDENCIES)
+    cmake_minimum_required(VERSION 3.16)
+    project(PdfReaderDependencies LANGUAGES C CXX)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${WORK}/lib")
+    set(BUILD_SHARED_LIBS OFF)
+    set(protobuf_BUILD_TESTS OFF CACHE BOOL "")
+    set(protobuf_WITH_ZLIB OFF CACHE BOOL "")
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "")
+    set(ZSTD_BUILD_SHARED OFF CACHE BOOL "")
+    set(ZSTD_BUILD_TESTS OFF CACHE BOOL "")
+    set(ENABLE_PROGRAMS OFF CACHE BOOL "")
+    set(ENABLE_TESTING OFF CACHE BOOL "")
+    set(MBEDTLS_CONFIG_FILE "${WORK}/include/mbedtls_sdk_config.h" CACHE FILEPATH "")
+    set(vendor "${WORK}/vendor")
+    add_subdirectory("${vendor}/protobuf-3.3.0/cmake" protobuf EXCLUDE_FROM_ALL)
+    add_subdirectory("${vendor}/zstandard/build/cmake" zstd EXCLUDE_FROM_ALL)
+    add_subdirectory("${vendor}/mbedtls" mbed EXCLUDE_FROM_ALL)
 
-#添加QT库
-SET(CMAKE_AUTOMOC ON)
-SET(CMAKE_AUTORCC ON)
-SET(CMAKE_AUTOUIC ON)
+    set(modules Account CDump CEncodeDecode CStringManager CSystem CTaskThreadManager
+        Compress CorrespondParam IntDateTime LockFreeHashMap LockFreeMap LockFreeQueue
+        LogManager ManagerBase NetChannel NetInterface PdfReaderCore
+        ProtoMessageManager Semaphore Variant)
+    if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        list(APPEND modules NetPeer NetWork)
+    else()
+        list(APPEND modules NetSender ProcessWork SharedMemory)
+    endif()
+    foreach(module IN LISTS modules)
+        file(GLOB sources CONFIGURE_DEPENDS "${WORK}/include/${module}/*.cpp"
+            "${WORK}/include/${module}/*.cc" "${WORK}/include/${module}/*.c")
+        list(APPEND all_sources ${sources})
+    endforeach()
+    add_library(PdfDependencies STATIC ${all_sources})
+    target_compile_definitions(PdfDependencies PRIVATE STATIC_LIB PROTO_MESSAGE_USE_RELEASE_PROTOBUF)
+    target_include_directories(PdfDependencies PRIVATE "${WORK}/include")
+    target_link_libraries(PdfDependencies PRIVATE libprotobuf-lite libzstd_static mbedtls)
+    # Upstream subprojects choose different output directories. Export exactly the
+    # archives needed by the final qmake link, including the Mbed TLS private libs.
+    foreach(component libprotobuf-lite libzstd_static mbedtls mbedx509 mbedcrypto everest p256m)
+        if(TARGET ${component})
+            set_target_properties(${component} PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${WORK}/lib")
+        endif()
+    endforeach()
+    return()
+endif()
 
-SET(Qt5_DIR "${QT5_GCC}/lib/cmake/Qt5")
+# The desktop build consumes the SDK produced by version_release.sh.
+project(PdfReader VERSION 1.1 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+get_filename_component(repository "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+if(NOT SDK_ROOT)
+    set(SDK_ROOT "${repository}")
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${repository}/lib")
+    set(versioned_output ON)
+endif()
+if(DEBUGRELEASE STREQUAL "debug" OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(suffix d)
+endif()
+if(BIT MATCHES "^(32|64|arm32|arm64)$")
+    math(EXPR compiler_bits "${CMAKE_SIZEOF_VOID_P} * 8")
+    if(NOT BIT MATCHES "${compiler_bits}$")
+        message(FATAL_ERROR "Requested ${BIT}, but the selected compiler produces ${compiler_bits}-bit objects")
+    endif()
+endif()
 
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
-
-#添加Qt依赖库
-SET(QTRELY Widgets;Core;Gui;Qml;Quick)
-
-list(APPEND QTRELYLIST ${QTRELY})
-foreach (EVERYQTRELY ${QTRELYLIST})
-SET(Qt5${EVERYQTRELY}_DIR "${QT5_GCC}/lib/cmake/Qt5${EVERYQTRELY}")
-FIND_PACKAGE(Qt5${EVERYQTRELY})
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/Qt${EVERYQTRELY}/")
-endforeach ()
-
-#查找当前文件夹中的所有源代码文件，也可以通过Set命令将所有文件设置为一个变量
-AUX_SOURCE_DIRECTORY("${PROJECT_SOURCE_DIR}/" DIR_SRCS)
-#查找当前文件夹中所有的ui文件
-FILE(GLOB UI_FILES "${PROJECT_SOURCE_DIR}/*.ui")
-#转换UI文件
-QT5_WRAP_UI(WRAP_FILES ${UI_FILES})
-#设置qrc
-SET(RCC_FILES "${PROJECT_SOURCE_DIR}/PdfReader.qrc")
-
-#编译可执行程序
-ADD_EXECUTABLE(${PROJECT_NAME} ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES})
-SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${PROJECT_VERSION}")
-##如果要生成静态链接库
-##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-##如果要生成动态链接库
-##ADD_LIBRARY(${PROJECT_NAME} SHARED ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-foreach (EVERYQTRELY ${QTRELYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} Qt5::${EVERYQTRELY})
-endforeach ()
-
-#添加库
-list(APPEND LIBRARYLIST ${LIBRARIESRELY})
-foreach (EVERYLIBRARY ${LIBRARYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
-endforeach ()
-
+set(PROJECT_NAME "PdfReader${suffix}")
+if(NOT Qt5_DIR)
+    if(BIT STREQUAL "32")
+        set(kit "$ENV{QT5GCC32}")
+    else()
+        set(kit "$ENV{QT5GCC64}")
+    endif()
+    if(kit)
+        list(PREPEND CMAKE_PREFIX_PATH "${kit}")
+    endif()
+endif()
+find_package(Qt5 5.5.1 EXACT REQUIRED COMPONENTS Widgets Xml)
+file(GLOB sources CONFIGURE_DEPENDS "*.cpp" "*.h" "*.ui")
+add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${sources} PdfReader.qrc)
+if(versioned_output)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${PROJECT_VERSION}")
+endif()
+target_include_directories(${PROJECT_NAME} PRIVATE "${SDK_ROOT}/include")
+target_link_directories(${PROJECT_NAME} PRIVATE "${SDK_ROOT}/lib")
+target_link_libraries(${PROJECT_NAME} Qt5::Widgets Qt5::Xml PdfReaderCore${suffix})
+foreach(dependency IN LISTS LIBRARIESRELY)
+    if(IS_ABSOLUTE "${dependency}")
+        target_link_libraries(${PROJECT_NAME} "${dependency}")
+    else()
+        target_link_libraries(${PROJECT_NAME} "${SDK_ROOT}/lib/${dependency}")
+    endif()
+endforeach()
 
 IF(WIN32 OR APPLE)
     FIND_PROGRAM(PDFREADER_SHELL NAMES bash sh HINTS "$ENV{ProgramW6432}/Git/bin" "$ENV{ProgramFiles}/Git/bin")

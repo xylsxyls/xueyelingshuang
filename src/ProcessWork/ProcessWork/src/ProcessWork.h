@@ -87,6 +87,10 @@ public:
     */
     bool configure(const ProcessWorkConfig& config);
 
+    // 独立原始发送通道也使用本进程启动时选定的内存策略。
+    bool lowMemoryMode() const;
+    bool initLowMemoryReceive(int32_t blockBytes);
+
 public:
     /** 在串行生命周期操作中检查能否独占启动接收器；调用方须将检查、登记与启动串行化
     @return 没有任何回调登记、接收通道或读/接收线程时为true；允许已有Post线程、待发项及发送缓存
@@ -552,4 +556,5 @@ protected:
     ProcessWorkLocalQueue m_postQueue;
     // 初始化时复制的完整组件配置；活动收发期间只读
     ProcessWorkConfig m_components;
+    std::atomic<bool> m_lowMemoryMode;
 };

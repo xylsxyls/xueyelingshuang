@@ -148,7 +148,9 @@ void SplitViewerAccountTask::doTask()
         }
         NetExecution execution;
         NetExecutionScope networkScope(execution);
+#ifndef SPLITVIEWER_IN_PROCESS_GATEWAY
         NetSenderExecutionScope senderScope(execution);
+#endif
         SplitViewerCoreAccountClient client;
         if (client.init(m_config))
         {

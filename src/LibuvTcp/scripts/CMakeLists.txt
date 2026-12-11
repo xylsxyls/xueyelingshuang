@@ -1261,7 +1261,8 @@ elseif(CMAKE_HOST_APPLE OR CMAKE_SYSTEM_NAME MATCHES "^(Darwin|iOS)$")
         set(CMAKE_OSX_ARCHITECTURES "${native_apple_arch}" CACHE STRING "Apple target architecture")
     endif()
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    string(TOLOWER "${CMAKE_HOST_SYSTEM_PROCESSOR}" native_host_arch)
+    cmake_host_system_information(RESULT native_host_arch QUERY OS_PLATFORM)
+    string(TOLOWER "${native_host_arch}" native_host_arch)
     if(BIT STREQUAL "32" OR BIT STREQUAL "64")
         if(NOT native_host_arch MATCHES "^(x86_64|amd64|i[3-6]86|x86)$")
             message(FATAL_ERROR "An x86 cross toolchain is required on this host")
@@ -1441,7 +1442,7 @@ add_custom_command(TARGET LibuvTcp POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/LibuvTcp/LibuvTcpMacro.h"
     VERBATIM)
 
-if(NOT CLOUD_REBUILD_DEFER_AFTER)
+if(NOT CLOUD_REBUILD_DEFER_AFTER AND NOT "$ENV{CLOUD_REBUILD_DEFER_AFTER}" STREQUAL "1")
     add_custom_command(TARGET LibuvTcp POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E env "CLOUD_REBUILD_SDK_ROOT=${SDK_ROOT}"
             bash "${CMAKE_CURRENT_SOURCE_DIR}/after_LibuvTcp.sh"

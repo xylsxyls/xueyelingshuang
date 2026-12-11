@@ -82,14 +82,14 @@ bool SplitViewerServerTestCases::run(uint32_t id)
 {
     if (id == 11)
     {
-        const uint64_t twoGiB = 2ULL * 1024 * 1024 * 1024;
+        const uint64_t eightGiB = 8ULL * 1024 * 1024 * 1024;
         Config profile = g_config;
-        profile.selectMemoryProfile(twoGiB, false);
+        profile.selectMemoryProfile(eightGiB - 1, false);
         ProcessWorkConfig ipc;
         NetSenderLocalInboxPools inbox;
         profile.setInboxBudgets(inbox);
-        if (!profile.m_lowMemory || profile.m_initialBlocks != 16 ||
-            profile.m_initialBlocks + profile.m_growthBlocks * profile.m_maxGrowthBatches != 128 ||
+        if (!profile.m_lowMemory || profile.m_initialBlocks != ProcessWorkMemory::LowMemoryBlocks ||
+            profile.m_initialBlocks + profile.m_growthBlocks * profile.m_maxGrowthBatches != 32 ||
             profile.m_controlReserve == 0 || profile.m_maxPendingBytes != profile.m_maxPending * 8208 ||
             !profile.setIpcBudgets(ipc) || ipc.m_receiveMemory.receivePayloadLimit(kNetSenderLocalReceiveBytes) != kNetSenderLocalReceiveBytes - 12 ||
             inbox.m_data.m_classes[2].maximumCapacity < profile.m_maxPending ||
@@ -99,7 +99,7 @@ bool SplitViewerServerTestCases::run(uint32_t id)
         }
         profile.selectMemoryProfile(0, false);
         if (profile.m_lowMemory) { return false; }
-        profile.selectMemoryProfile(twoGiB + 1, false);
+        profile.selectMemoryProfile(eightGiB, false);
         if (profile.m_lowMemory || profile.m_initialBlocks != 64 || profile.m_maxPending != 64) { return false; }
         return profile.load(std::vector<std::string>(1, "--low-memory")) && profile.m_lowMemory;
     }

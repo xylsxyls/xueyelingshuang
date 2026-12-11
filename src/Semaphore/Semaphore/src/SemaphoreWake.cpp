@@ -179,6 +179,7 @@ bool SemaphoreWake::canSignalAndWait(const SemaphoreWake& waitOn) const
     return m_handle != nullptr && waitOn.m_handle != nullptr && m_waitAddress == nullptr &&
         waitOn.m_waitAddress == nullptr;
 #else
+    (void)waitOn;
     return false;
 #endif
 }
@@ -208,6 +209,9 @@ SemaphoreResult SemaphoreWake::signalAndSleep(SemaphoreWake& waitOn, uint32_t ex
         waited == WAIT_TIMEOUT ? 0
                                : static_cast<int32_t>(waited == WAIT_FAILED ? ::GetLastError() : ERROR_GEN_FAILURE));
 #else
+    (void)waitOn;
+    (void)expected;
+    (void)milliseconds;
     return SemaphoreResult(SEMAPHORE_UNSUPPORTED);
 #endif
 }

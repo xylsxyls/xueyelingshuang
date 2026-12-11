@@ -174,7 +174,8 @@ bool SplitViewerCoreProfileHelper::parseProfileText(
     const std::vector<uint8_t>& bytes, SplitViewerCoreProfile& profile, const SplitViewerCoreConfig& config)
 {
     profile.m_values.clear();
-    if (bytes.size() < 2 || bytes.size() > config.m_maximumProfileBytes)
+    if (config.m_maximumProfileBytes < 2 || bytes.size() < 2 ||
+        bytes.size() > static_cast<size_t>(config.m_maximumProfileBytes))
     {
         return false;
     }

@@ -3,6 +3,7 @@
 #include "FFmpegCppAudioTranscoder.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -342,14 +343,19 @@ static int32_t ffmpegCppStreamRotationDegree(const AVStream* stream)
         return atoi(rotate->value);
     }
 
-    size_t displayMatrixSize = 0;
-    const uint8_t* displayMatrix = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &displayMatrixSize);
-    if (displayMatrix == nullptr || displayMatrixSize == 0)
+    const AVCodecParameters* params = stream->codecpar;
+    const AVPacketSideData* matrix = params == nullptr ? nullptr :
+        av_packet_side_data_get(params->coded_side_data, params->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (matrix == nullptr || matrix->data == nullptr || matrix->size < 9 * sizeof(int32_t))
     {
         return 0;
     }
 
-    double rotation = -av_display_rotation_get(reinterpret_cast<const int32_t*>(displayMatrix));
+    double rotation = -av_display_rotation_get(reinterpret_cast<const int32_t*>(matrix->data));
+    if (std::isnan(rotation))
+    {
+        return 0;
+    }
     if (rotation > 180.0)
     {
         rotation -= 360.0;

@@ -117,7 +117,7 @@ bool CookVoiceProcessManager::start(bool parent, int32_t peerPid, const std::str
                 return false;
             }
         }
-        if (!ProcessWork::instance().addProcessReceiveCallback(this)) { shutdown(false); return false; }
+        if (!NetSenderDesktopBackend::processWork().addProcessReceiveCallback(this)) { shutdown(false); return false; }
         m_enabled.store(true);
         return true;
     }
@@ -455,7 +455,7 @@ void CookVoiceProcessManager::shutdown(bool ownsReceive)
     // Both gateway and voice register before a shared receiver starts. The host
     // stops IPC producers before shutdown and each owner retires its own registration.
     (void)ownsReceive;
-    while (!ProcessWork::instance().uninitReceiveCallback(this)) CSystem::sleepPrecise(1);
+    while (!NetSenderDesktopBackend::processWork().uninitReceiveCallback(this)) CSystem::sleepPrecise(1);
     m_jobs.forEach([](const std::string&, const CookVoiceProcessJob& job) { job.m_cancelled->store(true); });
     m_pending.forEach([](const std::string&, const std::shared_ptr<CookVoiceProcessPending>& pending) {
         pending->m_changed.signal();

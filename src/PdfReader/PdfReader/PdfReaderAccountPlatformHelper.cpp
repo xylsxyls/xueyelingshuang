@@ -2,6 +2,12 @@
 #include "CSystem/CSystemAPI.h"
 #include <QSettings>
 #include <QUuid>
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <QDir>
+#include <QFileInfo>
+#include <QTemporaryFile>
+#include <QUrl>
+#endif
 #include <QByteArray>
 #include <cstring>
 #include <stdexcept>
@@ -67,6 +73,31 @@ QString PdfReaderAccountPlatformHelper::startup(const QStringList& arguments, bo
     return path;
 }
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+// Qt 5.5.1's Unix QSettings writer can abort inside QLockFile::tryLock on
+// fortified Qt builds. Publish the UUID once and read the winning file when
+// multiple instances start together. Existing QSettings identities take priority.
+static QUuid linuxDeviceId(const QSettings& settings, const QString& key)
+{
+    const QString path = settings.fileName() + "." + QString::fromLatin1(QUrl::toPercentEncoding(key));
+    QFile saved(path);
+    if (!saved.exists())
+    {
+        const QDir directory = QFileInfo(path).absoluteDir();
+        if (!directory.mkpath(QStringLiteral("."))) return QUuid();
+        QTemporaryFile candidate(directory.filePath(QStringLiteral(".PdfReader-device-XXXXXX")));
+        const QUuid id(QString::fromStdString(CSystem::uuid()));
+        const QByteArray encoded = id.toString().toLatin1();
+        if (id.isNull() || !candidate.open() || candidate.write(encoded) != encoded.size() || !candidate.flush())
+            return QUuid();
+        if (!CSystem::publishFileUtf8(candidate.fileName().toUtf8().constData(), path.toUtf8().constData(), false)
+            && !saved.exists()) return QUuid();
+    }
+    if (!saved.open(QIODevice::ReadOnly) || saved.size() != 38) return QUuid();
+    return QUuid(QString::fromLatin1(saved.readAll()));
+}
+#endif
+
 PdfReaderCoreAccountConfig PdfReaderAccountPlatformHelper::configuration()
 {
     PdfReaderCoreAccountConfig config = g_config.m_account;
@@ -83,12 +114,16 @@ PdfReaderCoreAccountConfig PdfReaderAccountPlatformHelper::configuration()
     QUuid id(settings.value(g_config.m_accountDeviceKey).toString());
     if (id.isNull())
     {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        id = linuxDeviceId(settings, g_config.m_accountDeviceKey);
+#else
         id = QUuid(QString::fromStdString(CSystem::uuid()));
         if (!id.isNull())
         {
             settings.setValue(g_config.m_accountDeviceKey, id.toString());
             settings.sync();
         }
+#endif
     }
     const QByteArray bytes = id.toRfc4122();
     if (!id.isNull() && bytes.size() == sizeof(config.m_device))

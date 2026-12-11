@@ -25,6 +25,7 @@ CLIENT_GATEWAY_STARTED pid=... 只表示本机入口完成初始化，不能作�
 
 初始化前配置
 NetClientGatewayConfiguration::parseArguments(arguments, configuration, stopFile) 供启动入口校验 CLI，返回 bool；资源模板从传入配置保留。Windows 会把相对文件参数固定为启动目录下的路径，供 Guard 回放。输入 stopFile 通常为空，未指定该选项时保持原值；解析失败可能已写入部分字段，应丢弃该配置。此入口不取得启动资格，POSIX 名称等价检查可在自有父目录建立并清理独占临时探测目录。业务接入通过NetSender或Guard；内部宿主由Manager::init调用解析入口。
+启动时系统可用内存低于物理总内存的 50% 会自动启用低内存模式。共享接收区初始 4 块，每轮增加 4 块，最多 32 块。收发本地队列各限 2 MiB。每次申请时要求系统当前可用内存至少 200 MiB，且足以容纳本次申请。等于 50% 时沿用正常模式。
 构造 NetClientResourceConfig 即取得完整默认配置。按需修改后调用 configure(resources)，返回 NI_OK 表示保存。传入对象可随后释放；回调按值保存，捕获的外部引用须覆盖其实际使用期。任务线程和文件线程的配置对象会独立复制。配置无效或内存不足返回错误并保留上次成功配置。完成 uninit 后可重新配置；运行期间不可调用 configure。各业务连接的内存池和运输回调在实际实例创建时使用。
 Guard 的恢复入口固定为同目录的 NetClientManager1.2（Windows带.exe），不会重启整个嵌入应用。它回放支持的命令行参数和已经固定的路径；configure 保存的 C++ 资源模板及回调不跨进程序列化。需要恢复后继续使用相同自定义配置时，应在正式 NetClientManager 入口每次启动时重新调用 configure，不能依赖已经退出的宿主内存。
 协议 2 与协议 3 各自的 m_local.m_receiver 默认每块 16452 字节，初始 16 块，满时每次申请增加 16 块，最多保留 31 轮扩容，共 512 块。扩容块空闲 60 秒后可回收。按块长计算的共享存储起步约 257 KiB，上限约 8.03 MiB，映射开销、元数据、进程内队列和 TCP 连接另计。需要接纳更大的突发时，可在初始化前调整 m_rounds；-1 表示不设扩容次数上限。

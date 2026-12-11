@@ -540,7 +540,7 @@ void CookGatewayNetwork::advance()
     if (!m_started)
     {
         m_started = true;
-        ProcessWork& work = ProcessWork::instance();
+        ProcessWork& work = NetSenderDesktopBackend::processWork();
         m_receiving = work.addProcessReceiveCallback(&m_inbox);
         std::string error;
         if (!m_receiving || !CookProcessMemory::startReceiver(error))
@@ -634,7 +634,7 @@ void CookGatewayNetwork::advance()
     {
         if (m_receiving)
         {
-            if (!ProcessWork::instance().uninitReceiveCallback(&m_inbox)) return;
+            if (!NetSenderDesktopBackend::processWork().uninitReceiveCallback(&m_inbox)) return;
             m_receiving = false;
         }
         m_queue.m_networkDone.store(true);

@@ -18,7 +18,7 @@
 
 ProcessWork::ProcessWork() :
 m_nameOwned(false), m_thisProcessPid(CSystem::currentProcessPid()),
-m_readThreadId(0), m_receiveThreadId(0), m_postThreadId(0), m_postStarted(false), m_fullCount(0), m_waitEndPost(false)
+m_readThreadId(0), m_receiveThreadId(0), m_postThreadId(0), m_postStarted(false), m_fullCount(0), m_waitEndPost(false), m_lowMemoryMode(false)
 {
 
 }
@@ -86,12 +86,24 @@ bool ProcessWork::configure(const ProcessWorkConfig& config)
             return false;
         }
         m_components = config;
+        m_lowMemoryMode.store(config.m_receiveMemory.m_lowMemory);
         return true;
     }
     catch (...)
     {
         return false;
     }
+}
+
+bool ProcessWork::initLowMemoryReceive(int32_t blockBytes)
+{
+    return initReceive(blockBytes, ProcessWorkMemory::LowMemoryBlocks, 0, ProcessWorkMemory::LowMemoryBlocks,
+        60, ProcessWorkMemory::LowMemoryGrowthRounds);
+}
+
+bool ProcessWork::lowMemoryMode() const
+{
+    return m_lowMemoryMode.load();
 }
 
 bool ProcessWork::canStartExclusiveReceive() const
@@ -519,7 +531,7 @@ std::shared_ptr<ProcessWorkChannel> ProcessWork::resolveName(const std::string& 
         }
         ProcessWorkNameDirectory* directory = static_cast<ProcessWorkNameDirectory*>(memory->memory());
         const int32_t pid = ProcessWorkAtomic::load(&directory->m_pid);
-        if (pid > 0 && ProcessWorkAtomic::load(&directory->m_length) == name.size() && std::memcmp(directory->m_name, name.data(), name.size()) == 0)
+        if (pid > 0 && ProcessWorkAtomic::load(&directory->m_length) == static_cast<int32_t>(name.size()) && std::memcmp(directory->m_name, name.data(), name.size()) == 0)
         {
             const uint64_t identity = static_cast<uint64_t>(ProcessWorkAtomic::load(reinterpret_cast<int64_t*>(&directory->m_identity)));
             std::shared_ptr<ProcessWorkChannel> channel = sender(pid);
@@ -574,7 +586,7 @@ int32_t ProcessWork::trySend(const std::string& processName, const char* buffer,
                 return;
             }
             const int32_t pid = ProcessWorkAtomic::load(&directory->m_pid);
-            if (pid <= 0 || ProcessWorkAtomic::load(&directory->m_length) != processName.size() ||
+            if (pid <= 0 || ProcessWorkAtomic::load(&directory->m_length) != static_cast<int32_t>(processName.size()) ||
                 std::memcmp(directory->m_name, processName.data(), processName.size()) != 0)
             {
                 return;

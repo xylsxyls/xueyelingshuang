@@ -1,5 +1,6 @@
 ﻿#include "SplitViewerNativeMouseHelper.h"
 #include "Config.h"
+#include "SplitViewerX11.h"
 #include "SplitViewerNativeMouseManager.h"
 #include "SplitViewerNativeHookTask.h"
 #include "CSystem/CSystemAPI.h"
@@ -300,6 +301,8 @@ void SplitViewerNativeMouseHelper::watchNativeMouse(
         manager.m_subscription.store(manager.m_clientGeneration);
     }
     manager.updateTimer();
+#elif defined(SPLITVIEWER_X11)
+    SplitViewerX11::watch(owner, callback);
 #else
     Q_UNUSED(owner);
     Q_UNUSED(callback);
@@ -314,6 +317,8 @@ void SplitViewerNativeMouseHelper::unwatchNativeMouse(QObject* owner)
     SplitViewerNativeMouseManager& manager = SplitViewerNativeMouseManager::instance();
     manager.m_subscription.store(manager.m_mouseClients.isEmpty() ? 0 : manager.m_clientGeneration);
     SplitViewerNativeMouseManager::instance().updateTimer();
+#elif defined(SPLITVIEWER_X11)
+    SplitViewerX11::unwatch(owner);
 #else
     Q_UNUSED(owner);
 #endif

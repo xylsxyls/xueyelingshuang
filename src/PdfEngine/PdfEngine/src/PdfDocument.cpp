@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <limits>
 
-#include <pdfium/fpdfview.h>
+#include <fpdfview.h>
 
 #ifdef _MSC_VER
 #pragma comment(lib, "pdfium.lib")

@@ -3438,7 +3438,11 @@ void LumaPlayer::toggleVocalRemoval()
     {
         const QString runtime = LumaPlayerHelper::karaokeRuntimePath();
         const QString model = LumaPlayerHelper::karaokeModelPath();
-        if (!QFileInfo(runtime).isFile() || !QFileInfo(model).isFile())
+        if (!QFileInfo(model).isFile()
+#ifndef LUMAPLAYER_ORT_LINKED
+            || !QFileInfo(runtime).isFile()
+#endif
+        )
         {
             m_karaokeNotice = QStringLiteral("缺少人声分离模型或运行库");
             return;

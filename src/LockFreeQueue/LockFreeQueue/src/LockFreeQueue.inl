@@ -817,8 +817,8 @@ inline bool LockFreeQueue<T>::possiblyReady() const
 template <class T>
 bool LockFreeQueue<T>::consumeBatch(T* output, size_t maximum, size_t& consumed)
 {
-    Node* nodes[64];
-    Block* externalOwners[64];
+    Node* nodes[64] = {};
+    Block* externalOwners[64] = {};
     try
     {
         Node* ready[64];

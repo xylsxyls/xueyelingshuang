@@ -9,7 +9,7 @@ std::wstring QssHelper::QColorToWString(const QColor& color)
 
 bool QssHelper::GetPicHeight(const std::wstring& path, qint32 count, std::vector<qint32>& vecHeight)
 {
-	if (count == 0)
+	if (count <= 0)
 	{
 		return false;
 	}
@@ -24,23 +24,17 @@ bool QssHelper::GetPicHeight(const std::wstring& path, qint32 count, std::vector
 	qint32 imgHeight = imgPixmap.height();
 	qint32 stepHeight = imgHeight / count;
 
-	if (imgHeight % count != 0)
+	if (stepHeight == 0 || imgHeight % count != 0)
 	{
 		return false;
 	}
 
-	qint32 height = 0;
 	vecHeight.clear();
-	while (height <= imgHeight)
+	for (size_t index = 0; index <= static_cast<size_t>(count); ++index)
 	{
-		vecHeight.push_back(height);
-		height += stepHeight;
+		vecHeight.push_back(static_cast<qint32>(index) * stepHeight);
 	}
 
-	if (vecHeight.size() != count + 1)
-	{
-		return false;
-	}
 
 	return true;
 }

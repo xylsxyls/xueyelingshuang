@@ -62,7 +62,7 @@ BatchPrinterResult BatchPrinterLinux::paint(const BatchPrinterOfficePage& source
     copy.m_width = rect.m_width;
     copy.m_height = rect.m_height;
     copy.m_stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, rect.m_width);
-    if (copy.m_stride <= 0 || !rect.m_height || rect.m_height > SIZE_MAX / copy.m_stride)
+    if (copy.m_stride <= 0 || rect.m_height <= 0 || static_cast<size_t>(rect.m_height) > SIZE_MAX / copy.m_stride)
         return BatchPrinterLimitExceeded;
     copy.m_pixels.assign(static_cast<size_t>(copy.m_stride) * rect.m_height, 255);
     Surface surface(cairo_image_surface_create_for_data(copy.m_pixels.data(), CAIRO_FORMAT_ARGB32,

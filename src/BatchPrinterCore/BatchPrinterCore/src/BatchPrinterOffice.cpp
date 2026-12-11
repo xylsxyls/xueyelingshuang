@@ -1669,17 +1669,6 @@ BatchPrinterResult BatchPrinterOffice::render(const BatchPrinterFileEntry& file,
     return result;
 }
 
-/** 读取BIFF小端浮点数
-@param [in] data 至少8字节
-@return数值
-*/
-static double LegacyDouble(const unsigned char* data)
-{
-    double value = 0;
-    memcpy(&value, data, sizeof(value));
-    return value;
-}
-
 static uint16_t LegacyU16(const unsigned char* data)
 {
     return static_cast<uint16_t>(data[0] | (static_cast<uint16_t>(data[1]) << 8));

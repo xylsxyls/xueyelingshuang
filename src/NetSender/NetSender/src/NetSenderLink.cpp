@@ -144,7 +144,7 @@ int32_t NetSenderLink::listen(const NetInterfaceLinkOptions& options, NetLinkTra
 int32_t NetSenderLink::connect(int32_t pid, const NetInterfaceLinkOptions& options, NetLinkTransportListener* listener, uint64_t& peer)
 {
     peer = 0;
-    if (pid <= 0 || pid == CSystem::currentProcessPid()) { return NI_INVALID_ARGUMENT; }
+    if (pid <= 0 || static_cast<uint32_t>(pid) == CSystem::currentProcessPid()) { return NI_INVALID_ARGUMENT; }
     const int32_t configured = prepareConnect(options, listener);
     return configured != NI_OK ? configured : connectPrepared(pid, peer);
 }
@@ -162,7 +162,7 @@ int32_t NetSenderLink::connectPrepared(int32_t pid, uint64_t& peer)
 {
     peer = 0;
     if (!m_prepared || m_state->m_stopping) { return NI_INVALID_STATE; }
-    if (pid <= 0 || pid == CSystem::currentProcessPid()) { return NI_INVALID_ARGUMENT; }
+    if (pid <= 0 || static_cast<uint32_t>(pid) == CSystem::currentProcessPid()) { return NI_INVALID_ARGUMENT; }
     m_prepared = false;
     const int32_t result = m_state->connectPeer(pid, peer);
     m_state->wipePrivateKey();

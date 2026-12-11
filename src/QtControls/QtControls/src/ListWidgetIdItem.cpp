@@ -1,6 +1,6 @@
 ﻿#include "ListWidgetIdItem.h"
 
-ListWidgetIdItem::ListWidgetIdItem(QListWidget* view)
+ListWidgetIdItem::ListWidgetIdItem(QListWidget*)
 {
 
 }

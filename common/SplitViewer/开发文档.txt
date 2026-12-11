@@ -289,3 +289,10 @@ Windows 准备同版 SDK 后，使用 VS2013 的 Release x64 构建。移动端�
 桌面网关生命周期（SplitViewer 1.1 / NetClientManager 1.2）
 首次使用默认网关的会话在网络执行者上调用 controlGateway(START)，再连接产品 102，并等待真实握手。多个会话共用本进程的登记；最后一个会话销毁句柄后调用 DETACH 并推进 pollGatewayControl。进程继续运行时，新建会话重新显式 START。诊断 PID 只选择目标进程。服务端通过 findGateway、connectManaged 向 NetServerManager 登记服务 102。
 Windows 试运行和安装环境使用同版 NetSender.dll、NetClientManagerGuard1.2.exe、NetClientManager1.2.exe。两个可执行文件同放在业务目录旁的 NetClientManager 目录。宿主禁止 Guard 脱离作业时，由 NetSender 在原作业内重试创建。
+
+Ubuntu 24.04 / Qt 5.5.1 桌面核对（2026-12-11）
+需求第四节记录的旧 Linux 分支没有订阅外部鼠标手势，窗口命中和候选校验也直接返回空。当前 xcb 实现从窗口管理器的客户端列表解析真正的客户窗口。拖住外部窗口标题栏，在空分屏松开可嵌入；从分屏拖至舞台外松开，恢复同一窗口及其原尺寸。
+amd64 deb 已在独立 GNOME X11 会话中使用实际 LumaPlayer 播放 AVI，并使用另一个带系统标题栏的 X11 程序复测。已检查原生窗口父子关系、播放器自行改动尺寸后的纠正、播放器持有焦点时 F11/Esc 切换宿主全屏、拖出后的窗口身份及原尺寸、关闭宿主后普通借用窗口仍可见。普通程序客户区内容拖动不会把该程序窗口嵌入。原生 Wayland 窗口没有对应实现。
+需求第四、五节的其余平台差异：Linux 视频启动请求仍返回“当前平台尚未实现按进程识别播放器窗口，视频未加载。”，影响直接打开视频及从 .sv 恢复视频；外部拖入的播放器也没有 Windows 的稳定进程身份和关闭名单收尾。在嵌入区域，宿主右键菜单和区分播放器单击、宿主双击的输入拦截仍为 Windows 专用。Linux 快照走 Qt 的 grabWindow，GPU 视频导出本次未验。
+Linux deb 提供程序图标和桌面入口，未登记 .sv 的 MIME 打开关联及桌面缩略图处理器。图片、分屏树、图层、.sv 文件内容读写、图片导出、关于及账户界面都有共用实现；本次桌面验证范围为窗口交互，未做这些功能的全量回归或真实账户/VIP 联调。
+common/SplitViewer/setup.sh 在 Linux 使用各业务库已有的 CMake 工程，以静态业务库链接 Release 程序，按目标和工具链保留 build/SplitViewer 下的构建目录。无源码改动时，日志里的 Automatic MOC 是构建目标的增量检查；重复出包的进程跟踪未执行 moc、C++ 编译或重新链接。Ubuntu 的 debug 启动日志进入当前用户的数据目录 SplitViewer/log。

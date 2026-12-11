@@ -17,19 +17,17 @@ GBK 文本由 CStringManager::GbkToUtf8 通过系统转换器解码。Core 负�
 
 构建和发布
 Windows x64 Release 使用 VS2013 v120 与同架构 Qt 5.5.1。仓库环境设置 XUEYELINGSHUANG、CLOUD_REBUILD 和 QTDIR 后，先用 Git Bash 执行 src/BatchPrinter/version_release.sh，再以 Release|x64 构建 BatchPrinter.sln 与 BatchPrinterTest.sln。服务端静态 SDK 和桌面动态 SDK 使用不同的库产物，切换后重新执行对应 version 脚本并重建目标配置。
-非 Windows 为每个 ABI 准备对应的 PdfEngine/PDFium、Account、线程池和网关 SDK。仓库自带 PDFium 二进制为 Windows 版，tools/pdfium 另有对应的源码归档。使用外部原生产物时，将 PDFium 的公开头文件按 include/pdfium 布局准备到目标 SDK，设置 PDFIUM_LIBRARY 为该 ABI 的库绝对路径。PdfEngine 的 CMake 入口位于 src/PdfEngine/scripts，可指定 SDK_ROOT 和 CMAKE_TOOLCHAIN_FILE。Core CMake 入口在 src/BatchPrinterCore/scripts，使用 SDK_ROOT、BIT、DLLLIB、DEBUGRELEASE 和该 SDK 的 LIBRARIESRELY。Linux 目标安装 zlib、CUPS 1.7 或以上、pangocairo、cairo-pdf、gdk-pixbuf-2.0、gio-2.0 开发包。Linux、Linux ARM 和 macOS 客户端共用 src/BatchPrinter/BatchPrinter/CMakeLists.txt。设置目标 Qt 的 CMAKE_PREFIX_PATH 和同架构的 SDK_ROOT，以 Release 构建。macOS 产物为 BatchPrinter.app。
+非 Windows 手动从 CMake 构建时，为每个 ABI 准备 PdfEngine、Account、线程池和网关的目标 SDK。需要外部 PDFium 制品时，为 PdfEngine 设置 PDFIUM_LIBRARY 和与之匹配的 PDFIUM_HEADERS。Core 和客户端只使用 PdfEngine 发布的接口。PdfEngine 的 CMake 入口位于 src/PdfEngine/scripts，可指定 SDK_ROOT 和 CMAKE_TOOLCHAIN_FILE。Core CMake 入口在 src/BatchPrinterCore/scripts，使用 SDK_ROOT、BIT、DLLLIB、DEBUGRELEASE 和该 SDK 的 LIBRARIESRELY。Linux 目标安装 zlib、CUPS 1.7 或以上、pangocairo、cairo-pdf、gdk-pixbuf-2.0、gio-2.0 开发包。Linux、Linux ARM 和 macOS 客户端共用 src/BatchPrinter/BatchPrinter/CMakeLists.txt。设置目标 Qt 的 CMAKE_PREFIX_PATH 和同架构的 SDK_ROOT，以 Release 构建。macOS 产物为 BatchPrinter.app。
 
-桌面客户端打包
-统一入口维护在 src/BatchPrinter/BatchPrinter/setup.sh。构建后，脚本与本机可执行文件或 BatchPrinter.app 同级。在该目录运行 sh setup.sh，安装包生成在脚本旁边。Windows 的 common/BatchPrinter 发布目录也可以直接运行相同命令。
-Windows x64 的 .sh 文件关联到 Git Bash 后，可直接双击 common/BatchPrinter/setup.sh。也可以双击源码目录的 setup.sh，它在源码旁没有客户端 EXE 时使用 common/BatchPrinter 的发布文件。脚本调用发布文件旁的 BatchPrinter.iss，成功后在同目录生成 BatchPrinter-1.1-Windows-x64-Setup.exe。
-打包机需要 Inno Setup 6.3 或以上、匹配的 QTDIR 和 VC 运行库。可用 INNO_COMPILER 指定编译器。默认先查 PATH 中的 ISCC.exe，再查当前用户及系统的 Inno Setup 安装目录。终端会显示实际使用的编译器路径。普通用户要直接在 EXE 旁生成日志及首次创建设备配置，所选安装目录须允许该用户创建文件。Program Files 的默认权限通常只允许读取和运行。
-本版与 1.0 共用 Inno Setup AppId {66D487BB-DA84-47AB-8971-6CBEC8AC4E93}，支持原位升级。安装包包含 Qt、VC 运行库及第三方许可。
-Linux 和 Linux ARM 在与二进制架构一致的 Debian 或 Ubuntu 上运行脚本。需要目标 Qt 的 qmake、linuxdeployqt、patchelf、dpkg-dev 和 dpkg-deb。脚本将 Qt、插件和项目动态库放入包内，并根据实际依赖生成系统软件包清单，输出 BatchPrinter-1.1-Linux-<Debian架构>.deb。
-macOS 使用目标 Qt 的 macdeployqt 部署应用，核对包内动态库和架构，再用系统 hdiutil 生成 BatchPrinter-1.1-macOS-<架构>.dmg。文件名中的架构取自主程序，Intel 为 x86_64，Apple Silicon 为 arm64，双架构产物为 universal2。
-macOS 完整 CMake 构建默认同时生成 BatchPrinterTest。测试目标构建完成时执行 BatchPrinterMacInstant，亦可在构建目录运行 ctest -C Release --output-on-failure -R BatchPrinterMacInstant。双架构 Release 使用 -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" 并准备相同架构的 Qt 与项目 SDK。打包只需要发布输入。MAC_CODESIGN_IDENTITY 启用应用签名，MAC_NOTARY_PROFILE 使用已配置的钥匙串配置提交 DMG 公证并装订回执。
-授权文件从仓库 tools 收集。移动发布目录后可设置 BATCHPRINTER_TOOLS_DIR 指向 tools。Linux 和 macOS 使用目标 Qt 的授权目录，可用 BATCHPRINTER_QT_LICENSE_DIR 显式指定。可分别用 LINUXDEPLOYQT、MACDEPLOYQT 和 QMAKE 指定匹配的部署工具。
+一键构建和打包
+在仓库运行 ./common/BatchPrinter/setup.sh，默认构建本机系统和架构的 Release 安装包。可一次指定多个目标，例如 ./common/BatchPrinter/setup.sh arm32 arm64。安装包放在 common/BatchPrinter。每次构建使用独立临时目录，完成校验后替换同名安装包。脚本先检查所选平台的工具链，缺少时退出。
+Linux 的 linux-amd64、linux-i386、arm32、arm64 分别对应 Debian 的 amd64、i386、armhf、arm64。Linux 由已有的 CloudRebuild 运行各库的 CMake，再用客户端 CMakeLists.txt 和目标 Qt 5.5.1 编译客户端，使用目标开发环境中的 CUPS、Pango/Cairo、GdkPixbuf、GIO、zlib、OpenGL。交叉构建还需要目标 Debian sysroot 和其软件包数据库。BATCHPRINTER_SYSROOT 可指定该目录，BATCHPRINTER_DEV_PREFIX 可指定额外的开发文件前缀。安装包包含 Qt 插件、PDFium、私有运行库和对应许可；glibc、CUPS、图像加载器、字体和图形驱动接口由 Depends 声明。在 /opt 等只读目录启动时，设备配置和诊断写入用户数据目录。
+mac-intel 和 mac-intel64 均为 x86_64，mac-apple-silicon64 为 arm64。macOS 使用匹配的 Qt、Xcode、macdeployqt 和 hdiutil 生成 DMG。MAC_CODESIGN_IDENTITY 指定签名身份，MAC_NOTARY_PROFILE 指定公证配置。
+android32、android64 分别使用 armeabi-v7a、arm64-v8a。需要已配置的 Qt 5.5.1 目标套件、Android SDK/NDK、Java、Ant、zipalign 和 apksigner。BATCHPRINTER_ANDROID_KEYSTORE 指定 Release 签名库。iOS-arm64 使用 iphoneos，生成签名 IPA；BATCHPRINTER_IOS_EXPORT_OPTIONS 指定导出配置，BATCHPRINTER_IOS_TEAM 可指定团队。iOS-intel-simulator64 和 iOS-apple-silicon-simulator64 使用 iphonesimulator，生成可用 simctl install 安装的 .app 压缩包。移动端打印系统仍由宿主对接。
+BATCHPRINTER_QMAKE 指定目标 qmake。多目标调用可分别设置 BATCHPRINTER_QMAKE_ARM32、BATCHPRINTER_QMAKE_ARM64 等变量，目标名转成大写，连字符换成下划线。PROTOC 可指定运行在宿主机上的 protobuf 3.3.0 编译器。默认由 before_PdfEngine.sh 调用 tools/thirdparty.sh，从 tools/pdfium 准备 PdfEngine 专用的头文件和目标运行库。目标库缺少时报告查找路径并停止。仓库制品的版本、来源和摘要见 common/AI文档/使用说明/PdfEngine使用说明.txt。自备匹配版本可指定 PDFIUM_LIBRARY、BATCHPRINTER_PDFIUM_LICENSE_DIR 和 BATCHPRINTER_PDFIUM_HEADERS。其他第三方依赖优先使用仓库内目标架构的静态库，缺少时用 tools 中的源码构建。
+Windows x64 使用 VS2013、x64 Qt 5.5.1、仓库已有的 CloudRebuild 和 Inno Setup 6.3 或以上。QTDIR、MSBUILD_EXE_PATH 和 INNO_COMPILER 可指定本机工具。沿用 1.0 的 Inno Setup AppId {66D487BB-DA84-47AB-8971-6CBEC8AC4E93}。已有桌面 Release 目录可以在可执行文件旁运行 sh setup.sh --package-only，使用原有打包流程。
 官网独立工程为 src/BatchPrinterWebsite。更新 site.json 的版本和安装包摘要后，执行 python build.py 和 python verify.py。托管配置从 cache/dist 发布，cache 可在提交前整目录删除。构建会清理已从清单撤下的安装包；校验覆盖中英文 8 页、404、站内链接、下载清单和 SHA-256。两个命令支持相同的 --site-url 参数。
-客户端测试说明及编号见 src/BatchPrinterTest/BatchPrinterTest/BatchPrinterTest.h。Windows 自动回归覆盖主窗口与 Core，其他目标未执行构建或运行验证。
+客户端测试说明及编号见 src/BatchPrinterTest/BatchPrinterTest/BatchPrinterTest.h。Windows 自动回归覆盖主窗口与 Core。Linux amd64、armhf、arm64 在 Ubuntu 24.04 完成了 Release 打包、隔离安装和主窗口启停验证，ARM 窗口通过 QEMU 检查。使用 Xvfb 验证 Qt 5.5.1 时可加 -extension RANDR，避开 Qt XCB 插件计算零刷新率时的除零问题。
 
 当前发布件（2026-12-08）
 Windows x64 安装包　BatchPrinter-1.1-Windows-x64-Setup.exe

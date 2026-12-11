@@ -96,6 +96,9 @@ public:
     */
     ProcessWorkConfig();
 
+    // 同步设置接收、Post 和发送端预映射的低内存预算。
+    void useLowMemory();
+
     /** 设置本进程发送端主动预映射的系统保护，取字节和比例保留量中的较大值
     @param [in] bytes 给系统保留的可用字节，0关闭此项
     @param [in] percent 给系统保留的物理内存百分比，0..90

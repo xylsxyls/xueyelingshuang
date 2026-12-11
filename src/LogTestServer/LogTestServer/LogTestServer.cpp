@@ -47,23 +47,20 @@ static BOOL WINAPI ConsoleStop(DWORD event)
 static bool ConfigureSmallReceiver(ProcessWork& work)
 {
     ProcessWorkConfig config;
-    ProcessWorkMemoryConfig& memory = config.m_receiveMemory;
-    memory.m_reserveBytes = 128ULL * 1024 * 1024;
-    return memory.setLocalQueueLimitMB(4) &&
-        memory.setReceiveBatchPool(memory.m_receiveBatchBytes, 4 * 1024 * 1024, 2) &&
-        config.setSendMappingReserve(memory.m_reserveBytes, memory.m_reservePercent) &&
-        work.configure(config);
+    config.useLowMemory();
+    return work.configure(config);
 }
 
 int main(int argc, char** argv)
 {
     uint64_t total = 0, available = 0, virtualBytes = 0;
-    bool lowMemory = CSystem::queryMemoryAvailability(total, available, virtualBytes) && total <= 2ULL * 1024 * 1024 * 1024;
+    bool lowMemory = CSystem::queryMemoryAvailability(total, available, virtualBytes) &&
+        ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server, total, available);
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--help") == 0)
         {
-            std::puts("LogTestServer 1.2 [--low-memory] (automatic on hosts with up to 2 GiB RAM)");
+            std::puts("LogTestServer 1.2 [--low-memory] (automatic below 8 GiB physical RAM)");
             return 0;
         }
         if (std::strcmp(argv[i], "--low-memory") == 0) { lowMemory = true; }
@@ -84,8 +81,7 @@ int main(int argc, char** argv)
         std::fputs("LogTestServer IPC configuration failed\n", stderr);
         return 1;
     }
-    // 小内存模式初始 16 块，最多再增长 7 组，每组 16 块，空闲 60 秒允许回收。
-    const bool receiving = lowMemory ? work.initReceive(kNetSenderLocalReceiveBytes, 16, 0, 16, 60, 7) :
+    const bool receiving = lowMemory ? work.initLowMemoryReceive(kNetSenderLocalReceiveBytes) :
         work.initReceive(kNetSenderLocalReceiveBytes, 64);
     if (!receiving)
     {

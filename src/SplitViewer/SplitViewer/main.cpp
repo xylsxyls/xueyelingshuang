@@ -8,6 +8,7 @@
 #include "LogManager/LogManagerAPI.h"
 #include <QtWidgets/QApplication>
 #include <QtCore/QStringList>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QVariant>
 #include <QtGui/QIcon>
 #ifdef Q_OS_WIN
@@ -34,6 +35,10 @@ int main(int argc, char* argv[])
     if (g_config.m_logEnabled)
     {
         LogManagerConfig config;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        config.m_path = (QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+            + QStringLiteral("/SplitViewer/log")).toUtf8().toStdString();
+#endif
         config.m_outputConsole = g_config.m_logConsoleEnabled;
         config.m_maxFileBytes = g_config.m_logMaximumBytes;
         config.m_maxFileCount = g_config.m_logMaximumCount;

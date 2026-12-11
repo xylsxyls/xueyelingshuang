@@ -32,4 +32,14 @@ if [[ $4 != only ]]; then
 fi
 librariesrely+=($'project\tIntDateTime\t'"$IntDateTime_dlllib")
 
+#--------------------------------------------------------------------
+CStringManager_bit=$1
+CStringManager_dlllib=$2
+CStringManager_debugRelease=$3
+CStringManager_allSame=$4
+if [[ $4 != only ]]; then
+    "$CLOUD_REBUILD" CStringManager "$CStringManager_bit" "$CStringManager_dlllib" "$CStringManager_debugRelease" "$CStringManager_allSame"
+fi
+librariesrely+=($'project\tCStringManager\t'"$CStringManager_dlllib")
+
 printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return

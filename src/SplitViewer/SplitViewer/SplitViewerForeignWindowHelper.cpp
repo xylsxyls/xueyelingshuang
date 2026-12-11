@@ -1,6 +1,7 @@
 ﻿#include "SplitViewerForeignWindowHelper.h"
 #include "SplitViewerForeignWindowIdentity.h"
 #include "Config.h"
+#include "SplitViewerX11.h"
 #include "SplitViewerNativeMouseManager.h"
 #include "QtControls/Widget.h"
 #include <QtCore/QVariant>
@@ -28,7 +29,9 @@ QWidget* SplitViewerForeignWindowHelper::embedForeignWindow(WId windowId, QWidge
     {
         return nullptr;
     }
-#if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MAC) || defined(Q_OS_MACX)
+#ifdef SPLITVIEWER_X11
+    return SplitViewerX11::embed(windowId, parent);
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MAC) || defined(Q_OS_MACX)
 #ifdef Q_OS_WIN
     HWND hwnd = reinterpret_cast<HWND>(windowId);
     SplitViewerNativeMouseManager& manager = SplitViewerNativeMouseManager::instance();
@@ -151,6 +154,8 @@ void SplitViewerForeignWindowHelper::syncForeignWindow(QWidget* container, const
         SetWindowPos(hwnd, HWND_TOP, 0, 0, width, height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
     }
+#elif defined(SPLITVIEWER_X11)
+    SplitViewerX11::resize(container);
 #else
     Q_UNUSED(container);
 #endif
@@ -162,6 +167,10 @@ void SplitViewerForeignWindowHelper::detachForeignWindow(QWidget* container, boo
     {
         return;
     }
+#ifdef SPLITVIEWER_X11
+    SplitViewerX11::detach(container, restoreVisibility);
+    return;
+#endif
     QWindow* foreign =
         reinterpret_cast<QWindow*>(static_cast<quintptr>(container->property("foreignWindow").toULongLong()));
 #ifdef Q_OS_WIN
@@ -224,7 +233,9 @@ WId SplitViewerForeignWindowHelper::windowUnderCursor(WId ownWindowId)
         return 0;
     }
     return reinterpret_cast<WId>(window);
-#elif defined(Q_OS_LINUX) || defined(Q_OS_MAC) || defined(Q_OS_MACX)
+#elif defined(SPLITVIEWER_X11)
+    return SplitViewerX11::underCursor(ownWindowId);
+#elif defined(Q_OS_MAC) || defined(Q_OS_MACX)
     Q_UNUSED(ownWindowId);
     return 0;
 #else
@@ -294,6 +305,7 @@ QImage SplitViewerForeignWindowHelper::foreignWindowSnapshot(QWidget* container)
     ReleaseDC(hwnd, dc);
     return copied == rect.bottom ? image : QImage();
 #elif defined(Q_OS_LINUX) || defined(Q_OS_MAC) || defined(Q_OS_MACX)
+    if (!foreignWindowValid(container)) return QImage();
     QScreen* screen = QGuiApplication::primaryScreen();
     return screen ? screen->grabWindow(id).toImage() : QImage();
 #else
@@ -307,6 +319,8 @@ bool SplitViewerForeignWindowHelper::isExternalWindow(WId id, WId own)
     HWND hwnd = reinterpret_cast<HWND>(id);
     return hwnd && id != own && IsWindow(hwnd) && IsWindowVisible(hwnd) && hwnd != GetDesktopWindow() &&
         hwnd != GetShellWindow() && !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD);
+#elif defined(SPLITVIEWER_X11)
+    return SplitViewerX11::external(id, own);
 #else
     Q_UNUSED(id);
     Q_UNUSED(own);
@@ -323,6 +337,8 @@ bool SplitViewerForeignWindowHelper::foreignWindowValid(QWidget* container)
 #ifdef Q_OS_WIN
     const SplitViewerForeignWindowIdentity* retained = identity(container);
     return retained && retained->matches(static_cast<quintptr>(container->property("foreignId").toULongLong()));
+#elif defined(SPLITVIEWER_X11)
+    return SplitViewerX11::valid(container);
 #else
     return true;
 #endif
@@ -338,6 +354,8 @@ void SplitViewerForeignWindowHelper::moveDetachedWindow(WId id, const QPoint& ce
         SetWindowPos(hwnd, nullptr, center.x() - (rect.right - rect.left) / 2,
             center.y() - (rect.bottom - rect.top) / 2, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+#elif defined(SPLITVIEWER_X11)
+    SplitViewerX11::moveDetached(id, center);
 #else
     Q_UNUSED(id);
     Q_UNUSED(center);

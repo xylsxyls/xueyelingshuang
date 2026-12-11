@@ -253,11 +253,6 @@ private:
     /** 尝试消耗一次退避提示并作有界让步，调用方已结束容器借用
     @param [in] pending 先前读到的非零提示计数；只影响调度，不授予访问权限
     */
-#if defined(_MSC_VER)
-    __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-    __attribute__((noinline))
-#endif
     void pauseConditional(uint32_t pending);
 
     /** 禁止复制保护域
@@ -312,20 +307,10 @@ public:
     /** 累计竞争失败后分摊运行库调度提示，不影响无竞争的成功路径
     @param [in] writing 是否为写入或提取的提交竞争，源保护重试使用默认读取计数
     */
-#if defined(_MSC_VER)
-    __declspec(noinline)
-#elif !defined(__EMSCRIPTEN__) && (defined(__GNUC__) || defined(__clang__))
-    __attribute__((noinline))
-#endif
     void conflict(bool writing = false);
 
     /** 根索引发布竞争时分散重试节奏，不等待其他调用；须持有有效记录
     */
-#if defined(_MSC_VER)
-    __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-    __attribute__((noinline))
-#endif
     void structuralConflict();
 
     /** 查询成功且全部借用访问已结束时，归还保护记录

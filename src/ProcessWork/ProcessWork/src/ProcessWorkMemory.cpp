@@ -69,12 +69,47 @@ bool ProcessWorkQueueOptions::valid() const
 }
 
 ProcessWorkMemoryConfig::ProcessWorkMemoryConfig() :
-m_reserveBytes(256ULL * 1024 * 1024), m_reservePercent(10),
+m_reserveBytes(256ULL * 1024 * 1024), m_reservePercent(10), m_lowMemory(false),
 m_growthBytes(4ULL * 1024 * 1024), m_retryMilliseconds(100), m_localQueueBytes(-1),
 m_localQueueInitialCapacity(64), m_receiveBatchReserve(0), m_receiveBatchBytes(65536 + 32),
 m_receiveBatchMaximumBytes(-1), m_receiveBatchCacheLimit(8), m_postBufferReserve(0), m_postBufferSlotBytes(128), m_postBufferMaximum(-1)
 {
 
+}
+
+const uint64_t ProcessWorkMemory::LowMemoryThreshold;
+
+bool ProcessWorkMemory::needsLowMemory(Role role, uint64_t total, uint64_t available)
+{
+    if (total == 0 || available > total) { return false; }
+    return role == Role::Server ? total < (8ULL << 30) : available < total - available;
+}
+
+bool ProcessWorkMemory::needsLowMemory(Role role)
+{
+    uint64_t total = 0, available = 0, addressSpace = 0, commit = 0;
+    return CSystem::queryMemoryAvailability(total, available, addressSpace, commit) &&
+        needsLowMemory(role, total, available);
+}
+
+void ProcessWorkMemoryConfig::useLowMemory()
+{
+    m_lowMemory = true;
+    m_reserveBytes = ProcessWorkMemory::LowMemoryThreshold;
+    m_reservePercent = 0;
+    const int64_t queueBytes = 2 * 1024 * 1024;
+    m_growthBytes = (std::min)(m_growthBytes, uint64_t(1024 * 1024));
+    m_localQueueBytes = m_localQueueBytes < 0 ? queueBytes : (std::min)(m_localQueueBytes, queueBytes);
+    m_localQueueInitialCapacity = static_cast<uint32_t>((std::min)(
+        size_t((std::min)(m_localQueueInitialCapacity, uint32_t(8))),
+        (std::min)(m_queuePool.initialCapacity, m_freeQueuePool.initialCapacity)));
+    m_queuePool.initialCapacity = m_freeQueuePool.initialCapacity = m_localQueueInitialCapacity;
+    m_receiveBatchReserve = 0;
+    m_receiveBatchBytes = (std::min)(m_receiveBatchBytes, uint32_t(65536 + 32));
+    m_receiveBatchMaximumBytes = m_receiveBatchMaximumBytes < 0 ? queueBytes : (std::min)(m_receiveBatchMaximumBytes, queueBytes);
+    m_receiveBatchCacheLimit = m_receiveBatchCacheLimit == 0 ? 0 : 1;
+    m_postBufferReserve = 0;
+    m_postBufferMaximum = m_postBufferMaximum < 0 ? 32 : (std::min)(m_postBufferMaximum, int64_t(32));
 }
 
 bool ProcessWorkMemoryConfig::setLocalQueueLimitMB(int64_t megabytes)
@@ -196,7 +231,8 @@ bool ProcessWorkMemory::allows(const ProcessWorkMemoryConfig& config, uint64_t b
     uint64_t available = 0;
     uint64_t total = 0;
     uint64_t virtualBytes = 0;
-    if (!CSystem::queryMemoryAvailability(total, available, virtualBytes))
+    uint64_t commitBytes = 0;
+    if (!CSystem::queryMemoryAvailability(total, available, virtualBytes, commitBytes))
     {
         return false;
     }
@@ -206,7 +242,18 @@ bool ProcessWorkMemory::allows(const ProcessWorkMemoryConfig& config, uint64_t b
     {
         return false;
     }
+    if (totalOnly) { return allowsPhysical(config, bytes, total, total); }
+    if (bytes > commitBytes) { return false; }
+    const uint64_t capacity = config.m_lowMemory ? available : (std::min)(available, commitBytes);
+    return allowsPhysical(config, bytes, total, capacity);
+}
+
+bool ProcessWorkMemory::allowsPhysical(const ProcessWorkMemoryConfig& config, uint64_t bytes, uint64_t total, uint64_t capacity)
+{
+    if (config.m_lowMemory)
+    {
+        return capacity >= LowMemoryThreshold && bytes <= capacity;
+    }
     const uint64_t reserve = (std::max)(config.m_reserveBytes, total / 100 * config.m_reservePercent);
-    const uint64_t capacity = totalOnly ? total : available;
     return reserve < capacity && bytes <= capacity - reserve;
 }

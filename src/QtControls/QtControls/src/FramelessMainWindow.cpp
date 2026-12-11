@@ -14,7 +14,12 @@ MainWindow(parent),
 m_resizeBorder(5),
 m_resizeEdges(0)
 {
-    setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
+    Qt::WindowFlags flags = windowFlags() | Qt::FramelessWindowHint;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // Qt 5.5 的 XCB 后端会在显示窗口时按这两个标志重新请求系统装饰。
+    flags &= ~Qt::WindowMinMaxButtonsHint;
+#endif
+    setWindowFlags(flags);
     setMouseTracking(true);
 }
 

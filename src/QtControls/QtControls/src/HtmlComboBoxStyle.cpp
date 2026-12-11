@@ -17,9 +17,9 @@ HtmlComboBoxStyle::~HtmlComboBoxStyle()
 
 void HtmlComboBoxStyle::drawItemText(QPainter* painter,
 									 const QRect& rect,
-									 int flags,
+									 int,
 									 const QPalette& pal,
-									 bool enabled,
+									 bool,
 									 const QString& text,
 									 QPalette::ColorRole textRole) const
 {

@@ -133,7 +133,7 @@ void DialogShow::onTimeUpdate(qint32 timeOut)
     m_time->setText(QString::fromStdWString(CStringManager::Format(L"还有%d秒自动关闭", timeOut)));
 }
 
-void DialogShow::onKeyboardAccept(QObject* tar, Qt::Key key)
+void DialogShow::onKeyboardAccept(QObject*, Qt::Key key)
 {
     switch (key)
     {

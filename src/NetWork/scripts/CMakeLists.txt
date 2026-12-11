@@ -1713,7 +1713,7 @@ target_include_directories(NetWork BEFORE INTERFACE "$<BUILD_INTERFACE:${native_
 
 # CloudRebuild defers the after hook until its final header/Macro copy; direct CMake runs it here.
 option(CLOUD_REBUILD_DEFER_AFTER "Let the outer build driver run after following SDK publication" OFF)
-if(NOT CLOUD_REBUILD_DEFER_AFTER)
+if(NOT CLOUD_REBUILD_DEFER_AFTER AND NOT "$ENV{CLOUD_REBUILD_DEFER_AFTER}" STREQUAL "1")
     find_program(native_after_shell NAMES bash REQUIRED)
     add_custom_command(TARGET NetWork POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E env "CLOUD_REBUILD_SDK_ROOT=${SDK_ROOT}"

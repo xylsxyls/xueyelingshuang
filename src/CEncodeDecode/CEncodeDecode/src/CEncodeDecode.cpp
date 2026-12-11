@@ -473,6 +473,7 @@ bool CEncodeDecode::SM2Key(std::string& publicKeyX, std::string& publicKeyY, std
     OPENSSL_cleanse(&key, sizeof(key));
     return success;
 #else
+    (void)hasPrefix;
     return false;
 #endif
 }
@@ -553,6 +554,11 @@ std::string CEncodeDecode::SM2Decode(const std::string& privateKey, const std::s
     {
         // 认证或分配失败不返回部分明文
     }
+#else
+    (void)privateKey;
+    (void)c1;
+    (void)c2;
+    (void)c3;
 #endif
     return "";
 }
@@ -626,6 +632,7 @@ X509* CEncodeDecode::getCert(const std::string& path)
     BIO_free(input);
     return certificate;
 #else
+    (void)path;
     return nullptr;
 #endif
 }
@@ -634,6 +641,8 @@ void CEncodeDecode::releaseCert(X509* cert)
 {
 #ifdef USE_OPENSSL
     X509_free(cert);
+#else
+    (void)cert;
 #endif
 }
 
@@ -668,6 +677,7 @@ std::string CEncodeDecode::getPublicKey(X509* cert)
     EVP_PKEY_free(key);
     return result;
 #else
+    (void)cert;
     return "";
 #endif
 }

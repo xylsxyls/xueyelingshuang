@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryFile>
 #include "CSystem/CSystemAPI.h"
 #ifdef Q_OS_WIN
@@ -21,6 +22,13 @@ QUuid previousDeviceId()
         RRF_RT_REG_SZ, nullptr, value, &size) != ERROR_SUCCESS) return QUuid();
     return QUuid(QString::fromWCharArray(value));
 #else
+    const QString oldPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("BatchPrinter.ini"));
+    if (QFileInfo::exists(oldPath))
+    {
+        QSettings existing(oldPath, QSettings::IniFormat);
+        const QUuid id(existing.value(QStringLiteral("account/device")).toString());
+        if (!id.isNull()) return id;
+    }
     QSettings previous(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("BatchPrinter"),
         QStringLiteral("BatchPrinter"));
     previous.setFallbacksEnabled(false);
@@ -50,7 +58,16 @@ bool Config::debugLoggingEnabled(const QStringList& arguments)
 
 QString Config::runtimeDirectory() const
 {
-    return QCoreApplication::applicationDirPath();
+    const QString directory = QCoreApplication::applicationDirPath();
+#ifdef Q_OS_UNIX
+    // Installed bundles and /opt are normally read-only for the desktop user.
+    if (!QFileInfo(directory).isWritable())
+    {
+        const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        if (!data.isEmpty() && QDir().mkpath(data)) return data;
+    }
+#endif
+    return directory;
 }
 
 QUuid Config::loadDeviceId(const QString& directory)

@@ -908,9 +908,14 @@ LockFreeHashMapPoolStats LockFreeHashMapPool<T>::stats()
         m_epoch.count() * ((sizeof(LockFreeHashMapEpochRecord) + 63) & ~size_t(63)) + 63;
     for (size_t i = 0; i < m_epoch.count(); ++i)
     {
-        result.activeProtectionRecords += m_epoch.record(i)->m_epoch.load() != 0 ? 1 : 0;
-        result.cachedFree += m_epoch.record(i)->m_cachedCount.load(std::memory_order_relaxed);
-        result.retainedBytes += m_epoch.record(i)->m_snapshotBytes.load(std::memory_order_relaxed);
+        LockFreeHashMapEpochRecord* record = m_epoch.record(i);
+        if (record == nullptr)
+        {
+            continue;
+        }
+        result.activeProtectionRecords += record->m_epoch.load() != 0 ? 1 : 0;
+        result.cachedFree += record->m_cachedCount.load(std::memory_order_relaxed);
+        result.retainedBytes += record->m_snapshotBytes.load(std::memory_order_relaxed);
     }
     size_t high = m_high.load();
     for (size_t i = 0; i < high; ++i)

@@ -218,7 +218,7 @@ void SplitViewerServerNetworkTask::disconnect()
 
 bool SplitViewerServerNetworkTask::startReceive(bool& registered)
 {
-    ProcessWork& work = ProcessWork::instance();
+    ProcessWork& work = NetSenderDesktopBackend::processWork();
     if (!work.canStartExclusiveReceive())
     {
         return false;
@@ -374,7 +374,7 @@ void SplitViewerServerNetworkTask::doTask()
     disconnect();
     if (registered)
     {
-        while (!ProcessWork::instance().uninitReceiveCallback(&m_inbox))
+        while (!NetSenderDesktopBackend::processWork().uninitReceiveCallback(&m_inbox))
         {
             CSystem::sleepPrecise(1);
         }

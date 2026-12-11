@@ -62,6 +62,9 @@ public:
     */
     int32_t prepareGateway(NetSenderClient* client);
 
+    // 桌面业务客户端采用启动期内存配置，再取得本机接收器。
+    int32_t prepareGatewayWithMemoryProfile(NetSenderClient* client);
+
     /** 连接安全网关；桌面IPC经已配置后端接本机网关，进程内接远端数值IP
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁

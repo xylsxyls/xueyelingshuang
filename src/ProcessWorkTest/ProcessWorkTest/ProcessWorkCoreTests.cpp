@@ -9,6 +9,7 @@
 #include "ProcessWorkCrashStreamTests.h"
 #include "CSystem/CSystemAPI.h"
 #include <limits>
+#include <stdexcept>
 #include <thread>
 #include <cstring>
 

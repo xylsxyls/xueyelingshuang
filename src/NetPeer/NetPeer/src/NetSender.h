@@ -62,6 +62,9 @@ public:
     */
     int32_t prepareGateway(NetSenderClient* client);
 
+    // 进程内提供方没有本机 IPC 接收区。
+    int32_t prepareGatewayWithMemoryProfile(NetSenderClient* client) { return prepareGateway(client); }
+
     /** 通过已配置的字节宿主连接远端 TLS 网关
     线程：同一提供方的所有客户端共用一个生命周期执行者，由其串行操作，协议回调内禁止调用
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁

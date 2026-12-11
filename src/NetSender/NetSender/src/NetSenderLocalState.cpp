@@ -1016,13 +1016,13 @@ void NetSenderLocalState::accept(NetSenderLocalInput& input)
         close(id, NI_TRUNCATED);
         return;
     }
-    if (packet.m_packet <= peer.m_window.receipt())
+    const uint64_t receipt = peer.m_window.receipt();
+    if (packet.m_packet <= receipt)
     {
-        peer.m_ackPending = peer.m_window.receipt();
+        peer.m_ackPending = receipt;
         return;
     }
-    if (peer.m_input.size() == UINT64_MAX || peer.m_window.receipt() > UINT64_MAX - peer.m_input.size() - 1 ||
-        packet.m_packet != peer.m_window.receipt() + peer.m_input.size() + 1)
+    if (packet.m_packet - receipt - 1 != peer.m_input.size())
     {
         close(id, NI_PROTOCOL_ERROR);
         return;

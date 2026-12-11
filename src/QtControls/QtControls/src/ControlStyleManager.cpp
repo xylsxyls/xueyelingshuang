@@ -162,7 +162,11 @@ m_doc(nullptr)
 {
 	m_defaultFont.setFamily(QStringLiteral("微软雅黑"));
 	m_defaultFont.setPixelSize(14);
+#ifdef Q_OS_ANDROID
+	m_resourceRootPath = QStringLiteral("assets:");
+#else
 	m_resourceRootPath = normalizePath(QCoreApplication::applicationDirPath());
+#endif
 	qAddPostRoutine(ControlStyleManager::clearRenderCacheForApplicationExit);
 }
 

@@ -70,9 +70,11 @@ int main()
     uint32_t screenId = 0;
     uint32_t fileId = 0;
     const bool outputs = StartOutput(screen, screenId) && StartOutput(file, fileId);
-    const bool external = outputs && NetSenderDesktopBackend::prepareExternalReceiver() == NI_OK;
+    const bool external = outputs && NetSenderDesktopBackend::configureClientMemory() == NI_OK &&
+        NetSenderDesktopBackend::prepareExternalReceiver() == NI_OK;
     const bool receiving = external && work.setReceiveName("LogTest1.3") &&
-        work.addProcessReceiveCallback(&receive) && work.initReceive();
+        work.addProcessReceiveCallback(&receive) &&
+        (work.lowMemoryMode() ? work.initLowMemoryReceive(500 * 1024) : work.initReceive());
     const bool online = receiving && execution.status() == NI_OK && network.init();
     if (!online)
     {

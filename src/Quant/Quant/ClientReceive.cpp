@@ -195,7 +195,7 @@ void ClientReceive::doTask()
             }
             if (result == NI_OK)
             {
-                result = sender.prepareGateway(m_client);
+                result = sender.prepareGatewayWithMemoryProfile(m_client);
             }
             if (result == NI_OK)
             {

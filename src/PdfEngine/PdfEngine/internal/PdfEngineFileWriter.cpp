@@ -4,7 +4,7 @@
 
 #include <new>
 
-#include <pdfium/fpdf_save.h>
+#include <fpdf_save.h>
 
 /** PDFium写文件结构和所属C++回调对象的绑定状态
 */

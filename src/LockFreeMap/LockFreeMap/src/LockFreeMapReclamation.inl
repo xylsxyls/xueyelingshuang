@@ -115,6 +115,11 @@ inline void LockFreeMapReclamation::finishConditional()
 #endif
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 inline void LockFreeMapReclamation::pauseConditional(uint32_t pending)
 {
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -409,6 +414,11 @@ m_record(domain.acquire(source))
     // 原生后端缩短首次加载与保护发布的间隔；Wasm保留已验证的入口。
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif !defined(__EMSCRIPTEN__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((noinline))
+#endif
 inline void LockFreeMapGuard::conflict(bool writing)
 {
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -425,6 +435,11 @@ inline void LockFreeMapGuard::conflict(bool writing)
 #endif
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 inline void LockFreeMapGuard::structuralConflict()
 {
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)

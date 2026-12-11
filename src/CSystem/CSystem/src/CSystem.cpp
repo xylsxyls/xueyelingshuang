@@ -1495,10 +1495,20 @@ uint64_t CSystem::currentMemory()
 
 bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes)
 {
+    uint64_t commitBytes = 0;
+    if (!queryMemoryAvailability(physicalBytes, availableBytes, virtualBytes, commitBytes)) { return false; }
+    availableBytes = (std::min)(availableBytes, commitBytes);
+    return true;
+}
+
+bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes, uint64_t& commitBytes)
+{
+    commitBytes = 0;
     physicalBytes = 0;
     availableBytes = 0;
     virtualBytes = 0;
-    if (&physicalBytes == &availableBytes || &physicalBytes == &virtualBytes || &availableBytes == &virtualBytes)
+    if (&physicalBytes == &availableBytes || &physicalBytes == &virtualBytes || &availableBytes == &virtualBytes ||
+        &commitBytes == &physicalBytes || &commitBytes == &availableBytes || &commitBytes == &virtualBytes)
     {
         return false;
     }
@@ -1510,7 +1520,8 @@ bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availab
         return false;
     }
     physicalBytes = state.ullTotalPhys;
-    availableBytes = (std::min)(state.ullAvailPhys, state.ullAvailPageFile);
+    availableBytes = state.ullAvailPhys;
+    commitBytes = state.ullAvailPageFile;
     virtualBytes = state.ullAvailVirtual;
 #elif defined(__APPLE__)
     uint64_t total = 0;
@@ -1542,9 +1553,31 @@ bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availab
     }
     physicalBytes = static_cast<uint64_t>(totalPages) * page;
     availableBytes = static_cast<uint64_t>(freePages) * page;
+    // Linux 的 MemAvailable 包含可回收缓存；旧内核没有该字段时沿用空闲页数。
+    FILE* info = fopen("/proc/meminfo", "r");
+    if (info != nullptr)
+    {
+        char line[128];
+        while (fgets(line, sizeof(line), info) != nullptr)
+        {
+            unsigned long long availableKiB = 0;
+            if (sscanf(line, "MemAvailable: %llu kB", &availableKiB) == 1)
+            {
+                if (availableKiB <= physicalBytes / 1024)
+                {
+                    availableBytes = static_cast<uint64_t>(availableKiB) * 1024;
+                }
+                break;
+            }
+        }
+        fclose(info);
+    }
     virtualBytes = UINT64_MAX;
 #else
     return false;
+#endif
+#ifndef _WIN32
+    commitBytes = UINT64_MAX;
 #endif
     return true;
 }

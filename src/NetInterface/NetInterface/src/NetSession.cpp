@@ -395,7 +395,7 @@ bool NetSession::onFrame(uint64_t peer, const NetInterfaceFrame& frame)
         NetSessionPending completed = {};
         m_state->take(original, completed);
         const bool expired = now >= request.m_deadline;
-        notifyResult(request, expired ? NI_RPC_TIMEOUT : view.m_value,
+        notifyResult(request, expired ? static_cast<uint32_t>(NI_RPC_TIMEOUT) : view.m_value,
             expired ? nullptr : view.m_data, expired ? 0 : view.m_size);
         return true;
     }

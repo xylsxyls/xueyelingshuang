@@ -158,6 +158,7 @@ Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\pcre\LICENCE"; DestDir: "{app}\l
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\freetype\FTL.TXT"; DestDir: "{app}\licenses\Qt\freetype"; Flags: ignoreversion
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\harfbuzz\COPYING"; DestDir: "{app}\licenses\Qt\harfbuzz"; Flags: ignoreversion
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\harfbuzz-ng\COPYING"; DestDir: "{app}\licenses\Qt\harfbuzz-ng"; Flags: ignoreversion
+Source: "{#ToolsDir}\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "SplitViewer-LICENSE"; Flags: ignoreversion
 Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
 Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
 Source: "{#ToolsDir}\mbedtls\NOTICE.txt"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion

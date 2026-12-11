@@ -220,7 +220,7 @@ void ClientReceive::doTask()
             int32_t result = m_client ? NI_OK : sender.createClient(m_client);
             if (result == NI_OK)
             {
-                result = sender.prepareGateway(m_client);
+                result = sender.prepareGatewayWithMemoryProfile(m_client);
             }
             if (result == NI_OK)
             {

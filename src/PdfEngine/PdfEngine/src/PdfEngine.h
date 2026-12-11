@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-/** PDFium生命周期管理和PDF页面保存服务
+/** 管理 PDF 引擎的生命周期并保存 PDF 页面
 */
 class PdfEngineAPI PdfEngine
 {
@@ -17,7 +17,7 @@ public:
     */
     PdfEngine();
 
-    /** 析构函数，作为兜底释放当前对象持有的PDFium初始化引用
+    /** 析构函数，作为兜底释放当前对象持有的引擎初始化引用
     */
     ~PdfEngine();
 
@@ -27,20 +27,20 @@ private:
     */
     PdfEngine(const PdfEngine& other);
 
-    /** 禁止赋值，避免PDFium生命周期引用计数被错误复制
+    /** 禁止赋值，避免引擎生命周期引用计数被错误复制
     @param [in] other 另一个PDF引擎对象
     @return 返回当前对象引用
     */
     PdfEngine& operator=(const PdfEngine& other);
 
 public:
-    /** 初始化PDFium库，重复调用会直接成功
+    /** 初始化 PDF 引擎，重复调用会直接成功
     @param [out] errorText 初始化失败原因，可为空
     @return 初始化成功返回true，否则返回false
     */
     bool init(std::string* errorText = nullptr);
 
-    /** 释放当前对象持有的PDFium初始化引用
+    /** 释放当前对象持有的引擎初始化引用
     */
     void uninit();
 

@@ -234,7 +234,7 @@ void NetSenderDispatch::onSessionClosed(uint64_t generation, int32_t reason, int
         return;
     }
     // 先固定终态，后续业务回调请求close不能改写同代剩余请求的结果。
-    const uint32_t status = m_session == nullptr ? NI_RPC_UNAVAILABLE : m_session->requestCloseStatus();
+    const uint32_t status = m_session == nullptr ? static_cast<uint32_t>(NI_RPC_UNAVAILABLE) : m_session->requestCloseStatus();
     m_closedGeneration = generation;
     m_mapping->clear();
     m_outputPending = false;

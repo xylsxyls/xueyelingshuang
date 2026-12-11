@@ -17,18 +17,18 @@
 #include <string.h>
 #include <vector>
 
-static_assert(LumaPlayerCoreCResultSuccess == LumaPlayerCoreResultSuccess, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultInvalidParam == LumaPlayerCoreResultInvalidParam, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultNotInit == LumaPlayerCoreResultNotInit, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultNotOpen == LumaPlayerCoreResultNotOpen, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultOpenFailed == LumaPlayerCoreResultOpenFailed, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultStateError == LumaPlayerCoreResultStateError, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultCanceled == LumaPlayerCoreResultCanceled, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultTimeout == LumaPlayerCoreResultTimeout, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultInternalError == LumaPlayerCoreResultInternalError, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCResultEnd == LumaPlayerCoreResultEnd, "C and C++ result values must match");
-static_assert(LumaPlayerCoreCLoopPointA == LumaPlayerCoreLoopPointA, "C and C++ loop point values must match");
-static_assert(LumaPlayerCoreCLoopPointB == LumaPlayerCoreLoopPointB, "C and C++ loop point values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultSuccess) == static_cast<int>(LumaPlayerCoreResultSuccess), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultInvalidParam) == static_cast<int>(LumaPlayerCoreResultInvalidParam), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultNotInit) == static_cast<int>(LumaPlayerCoreResultNotInit), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultNotOpen) == static_cast<int>(LumaPlayerCoreResultNotOpen), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultOpenFailed) == static_cast<int>(LumaPlayerCoreResultOpenFailed), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultStateError) == static_cast<int>(LumaPlayerCoreResultStateError), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultCanceled) == static_cast<int>(LumaPlayerCoreResultCanceled), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultTimeout) == static_cast<int>(LumaPlayerCoreResultTimeout), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultInternalError) == static_cast<int>(LumaPlayerCoreResultInternalError), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCResultEnd) == static_cast<int>(LumaPlayerCoreResultEnd), "C and C++ result values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCLoopPointA) == static_cast<int>(LumaPlayerCoreLoopPointA), "C and C++ loop point values must match");
+static_assert(static_cast<int>(LumaPlayerCoreCLoopPointB) == static_cast<int>(LumaPlayerCoreLoopPointB), "C and C++ loop point values must match");
 
 LumaPlayerCoreHandle lumaPlayerCoreCreate()
 {

@@ -955,7 +955,7 @@ private:
     // 缩小显示的平滑采样缓存，仅在帧或目标尺寸变化时重新生成
     QImage m_scaledFrame;
     // 缩放缓存对应的源QImage标识，防止换帧后复用旧画面
-    int64_t m_scaledFrameSourceKey;
+    uint64_t m_scaledFrameSourceKey;
     // 最近一次已经复制到窗口层的视频帧序号
     uint64_t m_cachedFrameSerial;
     // 与缓存画面在同一锁下取得的帧起点

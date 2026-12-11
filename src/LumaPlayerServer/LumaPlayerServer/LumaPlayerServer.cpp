@@ -61,7 +61,7 @@ int main(int argc, char** argv)
         }
         if (argument == "--help")
         {
-            std::puts("LumaPlayerServer 1.1: --gateway-pid=N (default discover), --run-for-ms=N, --stop-file=UTF8_PATH, --low-memory (automatic on hosts up to 2 GiB); product=101, protocol=3");
+            std::puts("LumaPlayerServer 1.1: --gateway-pid=N (default discover), --run-for-ms=N, --stop-file=UTF8_PATH, --low-memory (automatic below 8 GiB physical RAM); product=101, protocol=3");
             return 0;
         }
         if (argument == "--low-memory")
@@ -99,12 +99,7 @@ int main(int argc, char** argv)
     }
     std::signal(SIGINT, LumaServiceSignal);
     std::signal(SIGTERM, LumaServiceSignal);
-    uint64_t physicalBytes = 0, availableBytes = 0, virtualBytes = 0;
-    if (CSystem::queryMemoryAvailability(physicalBytes, availableBytes, virtualBytes) &&
-        physicalBytes <= 2ULL * 1024 * 1024 * 1024)
-    {
-        lowMemory = true;
-    }
+    lowMemory = lowMemory || ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server);
     std::shared_ptr<LumaPlayerServiceTask> task(new LumaPlayerServiceTask(static_cast<int32_t>(pid), lowMemory));
     const uint32_t thread = CTaskThreadManager::instance().init();
     auto executor = CTaskThreadManager::instance().getThreadInterface(thread);

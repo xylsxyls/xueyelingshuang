@@ -7,9 +7,9 @@
 #include <QDesktopWidget>
 
 NotifyDialog::NotifyDialog():
+m_animation(this, "geometry"),
 m_titleBar(nullptr),
 m_icon(nullptr),
-m_animation(this, "geometry"),
 m_isShow(false),
 m_isExiting(false)
 {

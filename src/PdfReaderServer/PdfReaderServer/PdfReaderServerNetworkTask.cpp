@@ -276,7 +276,7 @@ void PdfReaderServerNetworkTask::doTask()
     bool registered = false;
     try
     {
-        ProcessWork& work = ProcessWork::instance();
+        ProcessWork& work = NetSenderDesktopBackend::processWork();
         ProcessWorkConfig ipc;
         registered = work.canStartExclusiveReceive() && m_config.configureIpc(ipc) && work.configure(ipc) &&
             work.addProcessReceiveCallback(&m_inbox);
@@ -373,7 +373,7 @@ void PdfReaderServerNetworkTask::doTask()
     }
     reset();
     // 本独立服务是进程接收器唯一owner；初始化失败也清理预登记的inbox回调。
-    while (registered && !ProcessWork::instance().uninitReceiveCallback(&m_inbox))
+    while (registered && !NetSenderDesktopBackend::processWork().uninitReceiveCallback(&m_inbox))
     {
         m_error.store(NI_INVALID_STATE);
         CSystem::sleepPrecise(m_config.m_pollMs);

@@ -273,7 +273,15 @@ LOCKFREEHASHMAP_FORCE_INLINE void LockFreeHashMapEpochGuard::track() throw()
     {
         m_threadHead = &current();
         m_previous = *m_threadHead;
+        // release() restores this thread's previous guard before this object dies.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
         *m_threadHead = this;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
     }
 }
 

@@ -931,6 +931,20 @@ int NetServerManager::prepare(const std::vector<std::string>& arguments)
         return 2;
     }
     NetGatewayConfiguration configuration(m_resources ? *m_resources : NetServerResourceConfig());
+    const bool lowMemory = ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server);
+    if (lowMemory)
+    {
+        auto& resources = configuration.m_resources;
+        resources.m_process.useLowMemory();
+        auto& receive = resources.m_receive;
+        const int32_t blocks = ProcessWorkMemory::LowMemoryBlocks;
+        const int32_t rounds = ProcessWorkMemory::LowMemoryGrowthRounds;
+        receive.m_blocks = (std::min)(receive.m_blocks, blocks);
+        receive.m_expandCount = (std::min)(receive.m_expandCount, blocks);
+        receive.m_maxExpansions = receive.m_maxExpansions < 0 ? rounds : (std::min)(receive.m_maxExpansions, rounds);
+        resources.m_node.m_localPeers = (std::min)(resources.m_node.m_localPeers, 8U);
+        resources.m_legacy.m_localPeers = (std::min)(resources.m_legacy.m_localPeers, 8U);
+    }
     uint32_t runForMs = 0;
     configuration.m_useHostPools = static_cast<bool>(m_resources);
     if (options.count("--listen"))
@@ -1139,16 +1153,16 @@ int NetServerManager::prepare(const std::vector<std::string>& arguments)
         CSystem::writeTextOutput("Cannot configure gateway threads\n", stderr);
         return 1;
     }
-    if (m_resources)
+    if (m_resources || lowMemory || (localIpc && NetSenderDesktopBackend::processWork().lowMemoryMode()))
     {
-        if ((directoryCache && NetWork::configureFilePools(m_resources->m_filePools) != NI_OK) ||
-            (localIpc && !NetSenderDesktopBackend::processWork().configure(m_resources->m_process)))
+        if ((m_resources && directoryCache && NetWork::configureFilePools(m_resources->m_filePools) != NI_OK) ||
+            (localIpc && !NetSenderDesktopBackend::processWork().configure(configuration.m_resources.m_process)))
         {
             CSystem::writeTextOutput("Cannot configure gateway resources\n", stderr);
             return 1;
         }
         // 重配注册表不会重置进程的单调线程编号；核实刚生效的双池和剩余编号。
-        if (localIpc && m_resources->m_process.m_configureManager &&
+        if (localIpc && configuration.m_resources.m_process.m_configureManager &&
             !CTaskThreadManager::instance().canStartThreads(directoryCache ? 4U : 3U, false))
         {
             CSystem::writeTextOutput("Cannot register gateway threads\n", stderr);

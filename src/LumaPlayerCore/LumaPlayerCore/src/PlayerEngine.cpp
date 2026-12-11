@@ -172,8 +172,8 @@ m_videoRender(nullptr),
 m_state(LumaPlayerCoreStateClosed),
 m_mediaSerial(0),
 m_recordingSerial(0),
-m_position100ns(0),
 m_presentedFrames(1),
+m_position100ns(0),
 m_ratePermille(LumaPlayerCoreConfig().m_defaultRatePermille),
 m_karaokePitchSemitones(0),
 m_karaokeRecording(false),
@@ -184,6 +184,7 @@ m_publishedSnapshots(1),
 m_lastResult(LumaPlayerCoreResultSuccess),
 m_videoReader(nullptr),
 m_audioReader(nullptr),
+m_previewReaderMutex(new std::mutex),
 m_previewReader(nullptr),
 m_hasPendingVideoFrame(false),
 m_hasPendingAudioFrame(false),
@@ -193,8 +194,7 @@ m_videoFrameIndex(0),
 m_decodeFloor100ns(0),
 m_previewSerial(0),
 m_loopVideoIndex(0),
-m_loopAudioIndex(0),
-m_previewReaderMutex(new std::mutex)
+m_loopAudioIndex(0)
 {
     m_snapshot.reset();
 }

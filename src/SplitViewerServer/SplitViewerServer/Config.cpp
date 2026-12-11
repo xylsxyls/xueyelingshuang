@@ -101,8 +101,8 @@ bool Config::load(const std::vector<std::string>& arguments)
 
 void Config::selectMemoryProfile(uint64_t physicalBytes, bool forceLowMemory)
 {
-    m_lowMemory = forceLowMemory || (physicalBytes > 0 && physicalBytes <= 2ULL * 1024 * 1024 * 1024);
-    m_initialBlocks = m_lowMemory ? 16 : 64;
+    m_lowMemory = forceLowMemory || ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server, physicalBytes, 0);
+    m_initialBlocks = m_lowMemory ? ProcessWorkMemory::LowMemoryBlocks : 64;
     m_growthBlocks = m_initialBlocks;
     m_idleSeconds = m_lowMemory ? 60 : 600;
     m_maxGrowthBatches = m_lowMemory ? 7 : -1;
@@ -115,17 +115,8 @@ void Config::selectMemoryProfile(uint64_t physicalBytes, bool forceLowMemory)
 bool Config::setIpcBudgets(ProcessWorkConfig& ipc) const
 {
     if (!m_lowMemory) { return true; }
-    const int64_t queueMiB = 4;
-    const uint64_t floorBytes = 128ULL * 1024 * 1024;
-    ipc.m_receiveMemory.m_reserveBytes = floorBytes;
-    ipc.m_postMemory.m_reserveBytes = floorBytes;
-    ipc.m_receiveMemory.m_localQueueInitialCapacity = m_initialBlocks;
-    ipc.m_postMemory.m_localQueueInitialCapacity = m_initialBlocks;
-    ipc.m_postMemory.m_postBufferMaximum = m_initialBlocks + m_growthBlocks * m_maxGrowthBatches;
-    return ipc.m_receiveMemory.setLocalQueueLimitMB(queueMiB) &&
-        ipc.m_postMemory.setLocalQueueLimitMB(queueMiB) &&
-        ipc.m_receiveMemory.setReceiveBatchPool(ipc.m_receiveMemory.m_receiveBatchBytes, queueMiB * 1024 * 1024, 2) &&
-        ipc.setSendMappingReserve(floorBytes, ipc.m_receiveMemory.m_reservePercent);
+    ipc.useLowMemory();
+    return true;
 }
 
 void Config::setGatewayBudgets(NetBufferPoolConfig& bodies, LockFreeHashMapPoolConfig& records) const

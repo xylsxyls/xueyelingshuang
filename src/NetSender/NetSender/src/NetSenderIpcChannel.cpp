@@ -1,6 +1,7 @@
 ﻿#include "NetSenderIpcChannel.h"
 #include "NetSenderMacro.h"
 #include "NetSenderIpcState.h"
+#include "ProcessWork/ProcessWorkAPI.h"
 #include "CSystem/CSystemAPI.h"
 
 NetSenderIpcOptions::NetSenderIpcOptions() :
@@ -9,7 +10,8 @@ m_reservePercent(0),
 m_prepareBlocks(0),
 m_preparePayloads(false)
 {
-    const ProcessWorkMemoryConfig defaults;
+    ProcessWorkMemoryConfig defaults;
+    if (ProcessWork::instance().lowMemoryMode()) { defaults.useLowMemory(); }
     m_reserveBytes = defaults.m_reserveBytes;
     m_reservePercent = defaults.m_reservePercent;
 }
@@ -62,7 +64,7 @@ int32_t NetSenderIpcChannel::configureProducers(const LockFreeMapConfig& config)
 
 int32_t NetSenderIpcChannel::open(int32_t destinationPid, int32_t senderPid, uint32_t payloadLimit)
 {
-    if (m_state->m_channel || destinationPid <= 0 || senderPid != CSystem::currentProcessPid() ||
+    if (m_state->m_channel || destinationPid <= 0 || senderPid <= 0 || static_cast<uint32_t>(senderPid) != CSystem::currentProcessPid() ||
         payloadLimit == 0 || payloadLimit > 1048608)
     {
         return NET_SENDER_IPC_INVALID;

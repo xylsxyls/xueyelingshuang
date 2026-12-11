@@ -86,7 +86,6 @@ UninstallDisplayIcon={app}\LumaPlayer1.1.exe
 CloseApplications=yes
 CloseApplicationsFilter=LumaPlayer1.1.exe,*.dll
 RestartApplications=no
-InfoAfterFile={#ToolsDir}\karaoke\licenses\第三方使用说明.txt
 
 [Languages]
 #if FileExists(CompilerPath + "\Languages\ChineseSimplified.isl")
@@ -135,18 +134,17 @@ Source: "{#ProductDir}\avformat-60.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\avutil-58.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\swresample-4.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\swscale-7.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ProductDir}\res\*"; DestDir: "{app}\res"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ProductDir}\res\*"; Excludes: "LGPL库替换及权利说明.txt"; DestDir: "{app}\res"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ProductDir}\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\onnxruntime_providers_shared.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProductDir}\DirectML.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ToolsDir}\onnxruntime\licenses\DirectML-LICENSE-CODE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#ToolsDir}\onnxruntime\licenses\DirectML-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#ToolsDir}\onnxruntime\licenses\DirectML-ThirdPartyNotices.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#ToolsDir}\directml\licenses\DirectML-LICENSE-CODE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#ToolsDir}\directml\licenses\DirectML-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#ToolsDir}\directml\licenses\DirectML-ThirdPartyNotices.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\onnxruntime\licenses\onnxruntime-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\onnxruntime\licenses\onnxruntime-ThirdPartyNotices.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\ffmpeg\LICENSE"; DestDir: "{app}\licenses"; DestName: "FFmpeg-LICENSE.txt"; Flags: ignoreversion
 Source: "{#ToolsDir}\kissfft\kissfft-BSD-3-Clause.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#ToolsDir}\karaoke\licenses\LGPL库替换及权利说明.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\Qt-LGPL_EXCEPTION.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\Qt-LICENSE.LGPLv21.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\Qt-LICENSE.LGPLv3.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -161,8 +159,7 @@ Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\libpng\LICENSE"; DestDir: "{app}
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\pcre\LICENCE"; DestDir: "{app}\licenses\Qt\pcre"; Flags: ignoreversion
 Source: "{#ToolsDir}\平台库\Qt5.5.1\licenses\zlib\README"; DestDir: "{app}\licenses\Qt\zlib"; Flags: ignoreversion
 Source: "{#ToolsDir}\soundtouch-2.4.1\LICENSE"; DestDir: "{app}\licenses"; DestName: "SoundTouch-LICENSE.txt"; Flags: ignoreversion
-Source: "{#ToolsDir}\karaoke\models\UVR-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#ToolsDir}\karaoke\licenses\第三方使用说明.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#ToolsDir}\karaoke\LICENSE"; DestDir: "{app}\licenses"; DestName: "UVR-MIT.txt"; Flags: ignoreversion
 Source: "{#ToolsDir}\protobuf-3.3.0\LICENSE"; DestDir: "{app}\licenses\protobuf-3.3.0"; Flags: ignoreversion
 Source: "{#ToolsDir}\mbedtls\LICENSE"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
 Source: "{#ToolsDir}\mbedtls\NOTICE.txt"; DestDir: "{app}\licenses\mbedtls"; Flags: ignoreversion
@@ -170,6 +167,7 @@ Source: "{#ToolsDir}\libuv\LICENSE"; DestDir: "{app}\licenses\libuv"; Flags: ign
 Source: "{#ToolsDir}\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignoreversion
 Source: "{#ToolsDir}\zstandard\LICENSE"; DestDir: "{app}\licenses\zstandard"; Flags: ignoreversion
 Source: "{#ToolsDir}\openh264\LICENSE"; DestDir: "{app}\licenses\openh264"; Flags: ignoreversion
+Source: "{#ToolsDir}\miniaudio\LICENSE"; DestDir: "{app}\licenses\miniaudio"; Flags: ignoreversion
 Source: "{#ToolsDir}\libuv\LICENSE-extra"; DestDir: "{app}\licenses\libuv"; Flags: ignoreversion
 
 Source: "{#QtDir}\bin\Qt5Core.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -203,6 +201,8 @@ Type: files; Name: "{app}\karaoke\licenses\FFmpeg-COPYING.LGPLv2.1.txt"
 Type: files; Name: "{app}\karaoke\licenses\FFmpeg-LICENSE.md"
 Type: files; Name: "{app}\karaoke\licenses\kissfft-BSD-3-Clause.txt"
 Type: files; Name: "{app}\karaoke\licenses\LGPL库替换及权利说明.txt"
+Type: files; Name: "{app}\licenses\LGPL库替换及权利说明.txt"
+Type: files; Name: "{app}\res\LGPL库替换及权利说明.txt"
 Type: files; Name: "{app}\karaoke\licenses\onnxruntime-LICENSE.txt"
 Type: files; Name: "{app}\karaoke\licenses\onnxruntime-ThirdPartyNotices.txt"
 Type: files; Name: "{app}\karaoke\licenses\Qt-LGPL_EXCEPTION.txt"
@@ -213,6 +213,7 @@ Type: files; Name: "{app}\karaoke\licenses\UVR-MIT.txt"
 Type: files; Name: "{app}\karaoke\licenses\第三方使用说明.txt"
 Type: files; Name: "{app}\network-third-party.txt"
 Type: files; Name: "{app}\licenses\network-third-party.txt"
+Type: files; Name: "{app}\licenses\第三方使用说明.txt"
 Type: dirifempty; Name: "{app}\karaoke\licenses"
 Type: dirifempty; Name: "{app}\karaoke"
 

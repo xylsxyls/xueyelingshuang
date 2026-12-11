@@ -1,5 +1,5 @@
 #设置CMAKE最低版本
-CMAKE_MINIMUM_REQUIRED(VERSION 3.1.1)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.1.1...3.5)
 if(DEFINED LUMAPLAYER_DEPS_ROOT)
     # Target-SDK build, isolated from the repository's shared Windows include/lib staging.
     cmake_minimum_required(VERSION 3.18)

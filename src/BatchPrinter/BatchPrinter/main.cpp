@@ -10,6 +10,18 @@
 #include <QApplication>
 #include <QDir>
 #include <QFont>
+#if defined(Q_OS_MAC) && !defined(Q_OS_IOS)
+#include "QtControls/ControlStyleManager.h"
+#endif
+#if defined(Q_OS_ANDROID) && defined(STATIC_LIB)
+#include "CStringManager/CStringManagerAPI.h"
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)
+{
+    CStringManager::SetAndroidJavaVM(vm);
+    return JNI_VERSION_1_6;
+}
+#endif
 
 /** 桌面启动入口
 @param [in] argc 参数数量
@@ -28,6 +40,11 @@ int main(int argc, char* argv[])
     app.setFont(QFont(QStringLiteral("PingFang SC"), 10));
 #else
     app.setFont(QFont(QStringLiteral("Microsoft YaHei"), 10));
+#endif
+#if defined(Q_OS_MAC) && !defined(Q_OS_IOS)
+    const QDir resources(QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources"));
+    if (resources.exists(QStringLiteral("res")))
+        ControlStyleManager::instance().setResourceRootPath(resources.canonicalPath());
 #endif
     app.setApplicationVersion(QStringLiteral("1.1"));
     const QString directory = g_config.runtimeDirectory();

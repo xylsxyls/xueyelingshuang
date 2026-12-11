@@ -3,6 +3,8 @@
 #include "NetSenderLocalPacket.h"
 #include "NetSenderGatewayState.h"
 #include "NetSenderLocalHub.h"
+#include <algorithm>
+#include <mutex>
 
 NetSenderExecutionScope::NetSenderExecutionScope(NetExecution& execution) :
 m_scope(execution)
@@ -24,6 +26,35 @@ m_idleSeconds(600),
 m_rounds(-1)
 {
 
+}
+
+int32_t NetSenderDesktopBackend::configureClientMemory()
+{
+    static const bool low = ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Client);
+    if (!low) { return NI_OK; }
+    static std::mutex lock;
+    const std::lock_guard<std::mutex> guard(lock);
+    static bool configured = false;
+    if (configured && processWork().lowMemoryMode()) { return NI_OK; }
+    NetSenderReceiverConfig receiver;
+    receiver.useLowMemory();
+    const int32_t status = configureReceiver(receiver);
+    if (status != NI_OK) { return status; }
+    ProcessWorkConfig config;
+    config.useLowMemory();
+    if (!processWork().lowMemoryMode() && !processWork().configure(config)) { return NI_INVALID_STATE; }
+    configured = true;
+    return NI_OK;
+}
+
+void NetSenderReceiverConfig::useLowMemory()
+{
+    const int32_t blocks = ProcessWorkMemory::LowMemoryBlocks;
+    const int32_t rounds = ProcessWorkMemory::LowMemoryGrowthRounds;
+    m_initial = (std::min)(m_initial, blocks);
+    m_increment = (std::min)(m_increment, blocks);
+    m_idleSeconds = m_idleSeconds == 0 ? 60 : (std::min)(m_idleSeconds, int32_t(60));
+    m_rounds = m_rounds < 0 ? rounds : (std::min)(m_rounds, rounds);
 }
 
 int32_t NetSenderDesktopBackend::configureReceiver(const NetSenderReceiverConfig& config)

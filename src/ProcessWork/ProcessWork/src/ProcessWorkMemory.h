@@ -97,6 +97,8 @@ public:
     uint64_t m_reserveBytes;
     // 同时保留的物理内存比例，默认10；取两种保留量的较大值，范围0..90。
     uint32_t m_reservePercent;
+    // 低内存模式按申请前的可用内存判断，同时检查本次申请能否容纳。
+    bool m_lowMemory;
     // 单轮扩容字节预算，默认4MiB；单块更大时一轮只创建一块。
     uint64_t m_growthBytes;
     // 申请失败后最短重试间隔毫秒，默认100，必须大于0。
@@ -188,6 +190,9 @@ public:
     */
     ProcessWorkMemoryConfig();
 
+    // 低内存 IPC 的进程内队列、缓存和物理内存门槛。
+    void useLowMemory();
+
     /** 初始化前按MB设置固定积压额度，1MB=1024*1024字节；不会调整运行中实例
     @param [in] megabytes 正整数MB，-1关闭额度限制；0、其他负数及换算溢出均非法
     @return true已更新本配置的m_localQueueBytes，false保持原配置不变
@@ -220,6 +225,12 @@ public:
     */
     static bool valid(const ProcessWorkMemoryConfig& config);
 
+    enum { LowMemoryBlocks = 4, LowMemoryGrowthRounds = 7 };
+    enum class Role { Client, Server };
+    static bool needsLowMemory(Role role, uint64_t total, uint64_t available);
+    static bool needsLowMemory(Role role);
+    static const uint64_t LowMemoryThreshold = 200ULL * 1024 * 1024;
+
     /** 计算 openReceiver 对初始共享块、元数据及管理区使用的系统预算，不创建映射。
     @param [in] bytes 单块总字节数
     @param [in] initial 初始共享块数
@@ -241,6 +252,8 @@ public:
     @return 预算在所选范围内可容纳时返回 true
     */
     static bool allows(const ProcessWorkMemoryConfig& config, uint64_t bytes, bool totalOnly);
+    // 在已取得的物理内存快照上判断申请，调用方另行校验配置和进程虚拟地址空间。
+    static bool allowsPhysical(const ProcessWorkMemoryConfig& config, uint64_t bytes, uint64_t total, uint64_t capacity);
 
     /** 合并旧初始容量参数与新的完整队列配置，检查冲突
     @param [in] config 初始化配置

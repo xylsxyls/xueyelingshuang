@@ -95,34 +95,37 @@ int main()
     records.directoryCapacity = 128;
     records.lookupCacheCapacity = 0;
 
-    ProcessWorkMemoryConfig memory;
+    ProcessWorkConfig ipc;
+    ProcessWorkMemoryConfig& memory = ipc.m_receiveMemory;
     NetSenderServiceConfig serviceConfig;
-    uint64_t total = 0, available = 0, addressSpace = 0;
-    if (CSystem::queryMemoryAvailability(total, available, addressSpace) && total <= (2ULL << 30))
+    const bool lowMemory = ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server);
+    if (lowMemory)
     {
-        memory.m_reserveBytes = 64ULL << 20;
-        memory.m_reservePercent = 5;
+        ipc.useLowMemory();
+        pools.m_queue.initialCapacity = 8;
+        records.initialCapacity = 8;
         // The managed gateway link opens its own IPC sender, independently of the receiver.
         serviceConfig.m_context = &memory;
         serviceConfig.m_configureManaged = configureManagedGateway;
     }
     if (execution.status() != NI_OK) { return startupFailure("execution", execution.status()); }
     if (!work.canStartExclusiveReceive()) { return startupFailure("ipc_owner", 0); }
-    if (!memory.setLocalQueueLimitMB(4) || !memory.setReceiveBatchPool(memory.m_receiveBatchBytes, 4 * 1024 * 1024, 2))
+    if (lowMemory && !work.configure(ipc)) { return startupFailure("ipc_config", 0); }
+    if (!lowMemory && (!memory.setLocalQueueLimitMB(4) || !memory.setReceiveBatchPool(memory.m_receiveBatchBytes, 4 * 1024 * 1024, 2)))
     {
         return startupFailure("receive_limits", 0);
     }
     const int32_t inboxStatus = inbox.configurePools(pools);
     if (inboxStatus != NI_OK) { return startupFailure("inbox_pools", inboxStatus); }
     if (!work.addProcessReceiveCallback(&inbox)) { return startupFailure("ipc_callback", 0); }
-    // Start with 16 complete IPC blocks, grow in groups of 16 up to 128, and reclaim idle groups after 60 s.
+    const int32_t blocks = lowMemory ? ProcessWorkMemory::LowMemoryBlocks : 16;
     bool reported = false;
     while (!g_stop.load(std::memory_order_relaxed) &&
-        !work.initReceive(kNetSenderLocalReceiveBytes, 16, 0, 16, 60, 7, memory))
+        !work.initReceive(kNetSenderLocalReceiveBytes, blocks, 0, blocks, 60, 7, memory))
     {
         if (!reported)
         {
-            const uint64_t initialBytes = ProcessWorkMemory::initialReceiveBytes(kNetSenderLocalReceiveBytes, 16);
+            const uint64_t initialBytes = ProcessWorkMemory::initialReceiveBytes(kNetSenderLocalReceiveBytes, blocks);
             startupFailure(ProcessWorkMemory::allows(memory, initialBytes) ? "ipc_receiver" : "ipc_memory_budget", 0, true);
             reported = true;
         }

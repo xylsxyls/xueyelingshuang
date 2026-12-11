@@ -15,6 +15,7 @@ PdfReaderDialog::PdfReaderDialog() :
     if (m_exit != nullptr)
     {
         m_exit->setObjectName(QStringLiteral("dialogCloseButton"));
+        m_exit->setAutoDefault(false);
         QPixmap closeIcon(g_config.m_titleCloseIconSize, g_config.m_titleCloseIconSize);
         closeIcon.fill(Qt::transparent);
         QPainter iconPainter(&closeIcon);

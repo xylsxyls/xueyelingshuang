@@ -40,6 +40,7 @@ BatchPrinterResult BatchPrinterCompoundFile::open(const std::string& path, uint3
     if (fseek(raw, 0, SEEK_END) != 0) return BatchPrinterAccessDenied;
     const long length = ftell(raw);
     if (length < 512 || static_cast<uint64_t>(length) > maxBytes || fseek(raw, 0, SEEK_SET) != 0) return BatchPrinterRenderFailed;
+    if (exitFlag.load()) return BatchPrinterCanceled;
     m_bytes.resize(static_cast<size_t>(length));
     if (fread(m_bytes.data(), 1, m_bytes.size(), raw) != m_bytes.size()) return BatchPrinterAccessDenied;
     if (memcmp(m_bytes.data(), "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8) != 0) return BatchPrinterUnsupportedFormat;
@@ -76,6 +77,7 @@ BatchPrinterResult BatchPrinterCompoundFile::open(const std::string& path, uint3
     if (fatSectors.empty() || fatSectors.size() > 1024) { *detail = "CFB FAT list is empty"; return BatchPrinterRenderFailed; }
     for (size_t sectorIndex = 0; sectorIndex < fatSectors.size(); ++sectorIndex)
     {
+        if (exitFlag.load()) return BatchPrinterCanceled;
         if (!CfbValidSector(fatSectors[sectorIndex], m_bytes.size(), m_sectorSize)) { *detail = "CFB FAT sector is outside file"; return BatchPrinterRenderFailed; }
         const unsigned char* sector = m_bytes.data() + (static_cast<size_t>(fatSectors[sectorIndex]) + 1) * m_sectorSize;
         for (uint32_t index = 0; index < m_sectorSize / 4; ++index) m_fat.push_back(CfbU32(sector + index * 4));
@@ -87,7 +89,6 @@ BatchPrinterResult BatchPrinterCompoundFile::open(const std::string& path, uint3
     if (result != BatchPrinterSuccess) { *detail = "CFB directory chain is invalid"; return result; }
     if (directory.size() < 128 || directory.size() % 128 != 0) { *detail = "CFB directory size is invalid"; return BatchPrinterRenderFailed; }
     const uint32_t miniCutoff = CfbU32(m_bytes.data() + 56);
-    const uint32_t miniSector = CfbU32(m_bytes.data() + 60);
     const uint32_t miniCount = CfbU32(m_bytes.data() + 64);
     const uint32_t rootStart = CfbU32(reinterpret_cast<const unsigned char*>(directory.data()) + 116);
     const uint64_t rootSize = CfbU64(reinterpret_cast<const unsigned char*>(directory.data()) + 120);
