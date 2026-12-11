@@ -3,13 +3,8 @@
     "pages/auth/login/login",
     "pages/home/home",
     "pages/comments/comments",
-    "pages/videoDecoderLab/videoDecoderLab",
-    "pages/videoPlayer/videoPlayer",
-    "pages/vip/vip",
     "pages/menu/menu",
     "pages/plan/plan",
-    "pages/cook/cook",
-    "pages/recipe/recipe",
     "pages/personalization/personalization",
     "pages/personalization/taskEditor",
     "pages/creationEditor/creationEditor",
@@ -18,11 +13,18 @@
     "pages/messages/messages",
     "pages/mine/mine",
     "pages/avatarCrop/avatarCrop",
-    "pages/profile/profile",
-    "pages/fans/fans",
-    "pages/conversation/conversation",
-    "pages/recipeReview/recipeReview",
-    "pages/reviewMedia/reviewMedia"
+    "pages/fans/fans"
+  ],
+  "subPackages": [
+    {"root": "pages/cook", "pages": ["cook"]},
+    {"root": "pages/videoDecoderLab", "pages": ["videoDecoderLab"]},
+    {"root": "pages/recipe", "pages": ["recipe"]},
+    {"root": "pages/recipeReview", "pages": ["recipeReview"]},
+    {"root": "pages/reviewMedia", "pages": ["reviewMedia"]},
+    {"root": "pages/vip", "pages": ["vip"]},
+    {"root": "pages/profile", "pages": ["profile"]},
+    {"root": "pages/conversation", "pages": ["conversation"]},
+    {"root": "pages/videoPlayer", "pages": ["videoPlayer"]}
   ],
   "window": {
     "navigationBarTitleText": "会做饭",

@@ -66,11 +66,14 @@ async function main() {
   const automationPort = portProbe.address().port
   await new Promise(resolve => portProbe.close(resolve))
   const url = 'http://127.0.0.1:' + server.address().port + '/' + nonce
+  fs.writeFileSync(path.join(project, 'project.private.config.json'), JSON.stringify({
+    projectname: 'CookWxWasmProbe', setting: { urlCheck: false }
+  }))
   fs.writeFileSync(path.join(project, 'app.json'), JSON.stringify({ pages: ['pages/wxBindingProbe/index'],
     window: { navigationBarTitleText: 'CookWx Wasm 验证' } }))
   fs.mkdirSync(path.join(project, 'pages/wxBindingProbe'), { recursive: true })
   fs.writeFileSync(path.join(project, 'pages/wxBindingProbe/index.js'),
-    'Page({data:{stage:"等待运行"},onShow(){this.setData({stage:getApp().__cookWasmProbe?.stage||"等待运行"})}})')
+    'Page({data:{stage:"等待运行"},onReady(){getApp().run()}})')
   fs.writeFileSync(path.join(project, 'pages/wxBindingProbe/index.wxml'), '<view>{{stage}}</view>')
   fs.writeFileSync(path.join(project, 'app.js'), `
 const stages = []
@@ -117,7 +120,7 @@ async function run() {
   } catch(error) { report({stage:'FAILED',finished:true,pass:false,error:String(error && (error.stack||error)).slice(0,4000)}) }
   finally { if (client) client.dispose() }
 }
-App({globalData:{},onLaunch(){run()}})`)
+App({globalData:{},run})`)
   const cliEvents = []
   try {
     const log = fs.openSync(path.join(output, 'cli.log'), 'w')

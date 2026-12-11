@@ -3,7 +3,11 @@
   "compileType": "miniprogram",
   "miniprogramRoot": "./",
   "projectname": "CookWx",
+  "scripts": {
+    "beforeCompile": "python -B scripts/devtools_cache.py"
+  },
   "setting": {
+    "scriptsEnable": true,
     "es6": true,
     "postcss": true,
     "minified": true,
@@ -36,7 +40,9 @@
       {"type":"file","value":"version_debug.sh"},
       {"type":"file","value":"version_release.sh"}
     ],
-    "include": []
+    "include": [
+      {"type":"suffix","value":".wasm.br"}
+    ]
   },
   "editorSetting": {},
   "libVersion": "3.17.0"

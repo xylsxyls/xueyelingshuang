@@ -166,7 +166,16 @@ test('登录作为启动页，组件只在实际使用页面登记，不提前�
   const app = JSON.parse(fs.readFileSync(path.join(root, 'app.json'), 'utf8'))
   assert.equal(app.pages[0], 'pages/auth/login/login')
   assert.equal(app.usingComponents, undefined)
-  for (const route of app.pages) {
+  const routes = app.pages.concat((app.subPackages || []).flatMap(pkg =>
+    pkg.pages.map(page => pkg.root + '/' + page)))
+  const pageFiles = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const file = path.join(directory, entry.name)
+    if (entry.isDirectory()) return pageFiles(file)
+    return entry.name.endsWith('.wxml') ? [path.relative(root, file).replace(/\\/g, '/').slice(0, -5)] : []
+  })
+  assert.deepEqual([...routes].sort(), pageFiles(path.join(root, 'pages')).sort())
+  for (const tab of app.tabBar.list) assert.ok(app.pages.includes(tab.pagePath), tab.pagePath)
+  for (const route of routes) {
     const wxml = fs.readFileSync(path.join(root, route + '.wxml'), 'utf8')
     const json = JSON.parse(fs.readFileSync(path.join(root, route + '.json'), 'utf8'))
     for (const name of ['gateway-image', 'step-settings']) {

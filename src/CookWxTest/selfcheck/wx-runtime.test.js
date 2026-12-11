@@ -23,10 +23,10 @@ function host(t, failFirstLoad = false) {
   api.Function = undefined
   api.Module = api.compile = api.compileStreaming = api.instantiateStreaming = rejectDynamic
   api.instantiate = async (file, imports) => {
-    if (typeof file !== 'string' || !/^\/cache\/[A-Za-z]+d?\.wasm$/.test(file)) return rejectDynamic()
+    if (typeof file !== 'string' || !/^\/cache\/[A-Za-z]+d?\.wasm\.br$/.test(file)) return rejectDynamic()
     loads.push(file)
     if (failFirstLoad && !rejected) { rejected = true; throw originalError }
-    const bytes = fs.readFileSync(path.join(project.root(), file.slice(1)))
+    const bytes = require('node:zlib').brotliDecompressSync(fs.readFileSync(path.join(project.root(), file.slice(1))))
     const result = await native.instantiate(bytes, imports)
     const table = Object.values(result.instance.exports).find(value => value instanceof native.Table)
     if (table) tables.push(table)
@@ -52,11 +52,11 @@ function host(t, failFirstLoad = false) {
 async function loadPair(fixture) {
   const peer = project.load('cache/NetSenderAPI')
   const account = project.load('cache/AccountAPI')
-  const runtime = await project.load('network/NetWxClient').loadWxRuntime(peer, '/cache/' + peer.sdk.wasm, fixture.wx)
-  runtime.cookWire = await project.load('network/AccountRuntime').loadWxModule(project.load('cache/CookWire'), '/cache/CookWire.wasm')
+  const runtime = await project.load('network/NetWxClient').loadWxRuntime(peer, '/cache/' + peer.sdk.wasm + '.br', fixture.wx)
+  runtime.cookWire = await project.load('network/AccountRuntime').loadWxModule(project.load('cache/CookWire'), '/cache/CookWire.wasm.br')
   runtime.cookWire.wasmBits = peer.sdk.bits
   const accountRuntime = await project.load('network/AccountRuntime').loadWxAccountRuntime(account,
-    '/cache/' + account.sdk.wasm, runtime)
+    '/cache/' + account.sdk.wasm + '.br', runtime)
   return { runtime, accountRuntime }
 }
 
@@ -88,8 +88,8 @@ test('Cook WeChat loaders initialize both real modules through packaged paths an
       assert.equal(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true), 0)
     } finally { client.dispose(); message.dispose() }
   } finally { for (const sender of senders) sender.releaseGateway() }
-  assert.deepEqual(fixture.loads, ['/cache/' + project.load('cache/NetPeerAPI').sdk.wasm,
-    '/cache/CookWire.wasm', '/cache/' + project.load('cache/AccountAPI').sdk.wasm])
+  assert.deepEqual(fixture.loads, ['/cache/' + project.load('cache/NetPeerAPI').sdk.wasm + '.br',
+    '/cache/CookWire.wasm.br', '/cache/' + project.load('cache/AccountAPI').sdk.wasm + '.br'])
 })
 
 test('Cook login bootstrap keeps a failed SDK start single-flight without allocating more Wasm heaps', async t => {

@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { fixture } = require('./fixtures/cookPage')
-const runtime = require('../lib/wasmProject').load('utils/planRuntime')
+const runtime = require('../lib/wasmProject').load('pages/cook/planRuntime')
 const text = require('../lib/wasmProject').load('utils/cookVoiceText')
 const { buildItems } = require('../lib/wasmProject').load('utils/cookPersonalizationSync')
 const flush = () => new Promise(resolve => setImmediate(resolve))

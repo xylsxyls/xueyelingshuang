@@ -72,6 +72,12 @@ def build_wire(driver, sdk_root, output, bit, mode):
         subprocess.run(command, check=True, env=env)
 
 
+def pack_modules(driver, output, identities):
+    files = [output / identity['wasm'] for identity in identities.values()]
+    subprocess.run([sys.executable, '-B', SOURCE / 'scripts/pack_wasm.py',
+                    driver.locate_sdk(ROOT), output / 'CookWire.wasm', *files], check=True)
+
+
 def copy_sdk(driver, sdk_root, output, bit, mode, identities):
     build_wire(driver, sdk_root, output, bit, mode)
     for name, identity in identities.items():
@@ -84,6 +90,7 @@ def copy_sdk(driver, sdk_root, output, bit, mode, identities):
     if (sdk_root / 'lib/WasmBuild.lock').exists() or any(
             driver.validate(name, bit, mode, linkage='dll') != identity for name, identity in identities.items()):
         raise ValueError('SDK changed during preparation')
+    pack_modules(driver, output, identities)
 
 
 def prepare_sdk(mode='release', bit=32, sdk_root=None):

@@ -1,6 +1,6 @@
-const api = require('./api')
-const menu = require('./menuActions')
-const social = require('./socialActions')
+const api = require('../../utils/api')
+const menu = require('../../utils/menuActions')
+const social = require('../../utils/socialActions')
 
 module.exports = {
   openAuthor() { social.openProfile(this.data.item.authorUserId) },

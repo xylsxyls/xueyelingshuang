@@ -15,9 +15,9 @@ const { scheduleGateway } = require('./gatewayPump')
 let platform = null
 function host() { if (!platform) platform = createGatewayPlatform(wx); return platform }
 const runtimes = createRuntimeLoader(async () => {
-  const runtime = await loadWxRuntime(factory, '/cache/' + factory.sdk.wasm, host())
+  const runtime = await loadWxRuntime(factory, '/cache/' + factory.sdk.wasm + '.br', host())
   try {
-    runtime.cookWire = await loadWxModule(wireFactory, '/cache/CookWire.wasm')
+    runtime.cookWire = await loadWxModule(wireFactory, '/cache/CookWire.wasm.br')
     runtime.cookWire.wasmBits = factory.sdk.bits
     return runtime
   } catch (error) {
@@ -25,7 +25,7 @@ const runtimes = createRuntimeLoader(async () => {
     throw error
   }
 },
-  runtime => loadWxAccountRuntime(accountFactory, '/cache/' + accountFactory.sdk.wasm, runtime))
+  runtime => loadWxAccountRuntime(accountFactory, '/cache/' + accountFactory.sdk.wasm + '.br', runtime))
 
 let client = null
 let loading = null

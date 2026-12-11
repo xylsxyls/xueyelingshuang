@@ -5,7 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const settings = require('../lib/wasmProject').load('utils/stepSettings')
 const flow = require('../lib/wasmProject').load('utils/personalizationFlow')
 const voice = require('../lib/wasmProject').load('utils/cookVoiceText')
-const runtime = require('../lib/wasmProject').load('utils/planRuntime')
+const runtime = require('../lib/wasmProject').load('pages/cook/planRuntime')
 const sync = require('../lib/wasmProject').load('utils/cookPersonalizationSync')
 const assets = require('../lib/wasmProject').load('utils/creationAssets')
 const { fixture } = require('./fixtures/cookPage')

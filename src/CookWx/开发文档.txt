@@ -1,6 +1,9 @@
 ﻿CookWx 构建入口
 在仓库根目录执行 sh -e src/CookWx/version_release.sh，调试版使用 version_debug.sh。version 每个文件只调用一次 CloudRebuild。CookWx Wasm 目标按顺序准备 NetPeer、Account 和 CookWire，再校验并更新 src/CookWx/cache。默认 wasm32；设置 WASM_BIT=64 时使用 lib/Wasm64SDK，显式 CLOUD_REBUILD_SDK_ROOT 可指定独立 SDK。CookWire.cpp 在 scripts 中，仅编译时使用。测试项目组装由 CookWxTest/scripts/assemble_project.py 负责，临时文件在 src/temp/CookWxTest，测试文档在 src/CookWxTest/测试文档.txt。
-提交前可整个删除 src/CookWx/cache。运行或上传小程序前，在仓库根目录执行 sh -e src/CookWx/version_release.sh 即可重新生成。cache 内的 Wasm 和配套 JS 必须一起打入小程序包。network 中保留手写的适配和连接配置。下文旧批次使用的 network 产物路径仅为历史记录。
+提交前可以删除整个 src/CookWx/cache。在微信开发者工具打开 src/CookWx，首次使用时在「详情 → 本地设置」勾选「启用自定义处理命令」。点击「工具 → 编译」会先检查运行所需的 JS 和 Wasm，文件齐全且校验通过时直接编译页面。删除或损坏缓存后会自动调用 CloudRebuild，优先复用已编译的 SDK；首次生成需要本机 Python 3.8 以上及工程要求的 Emscripten 工具链。准备失败会在编译控制台显示原因。命令行仍可使用 version 脚本。cache 内的 Wasm 和配套 JS 需一起打包。network 中保留手写的适配和连接配置。下文旧批次使用的 network 产物路径仅为历史记录。
+
+微信主包内的 NetPeer、Account、CookWire 使用 .wasm.br。Windows 构建、Linux CMake 和测试副本在发布 cache 前使用 Emscripten 配套的 Node 做 Brotli 压缩、解压校验，再交给微信原生 WXWebAssembly 加载。SDK 原件保留在 SDK 目录。CookWxTest 的 measure_package.py 分别统计未压缩字节和打包文件字节。
+登录和五个底部标签在主包中。做菜计时、视频详情、解码诊断、菜谱详情、菜谱审核、审核媒体、VIP、作者资料和私信会话按原页面地址进入对应分包。仅在计时或视频详情中使用的辅助代码随页面加载，共用的模块与组件由主包提供。正式主包尺寸以微信开发者工具的代码质量扫描为准。
 
 2026-12-07　网关连接恢复与分片播放
 连接代次结束时，CookWx 立即结束属于该连接的在途业务与账号请求，SDK 的延迟回复不能写入新会话。新的授权请求通过 NetPeer 和 Account 的公开入口发送。

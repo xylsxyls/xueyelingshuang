@@ -111,7 +111,7 @@ test('返回点单后即使目录请求失败，旧选择和预览复位且搜�
 })
 
 test('原生提醒关闭无回调在期限内失败，随后可以重试', async () => {
-  const { createCookExitAlert } = require('../lib/wasmProject').load('utils/cookExitAlert')
+  const { createCookExitAlert } = require('../lib/wasmProject').load('pages/cook/cookExitAlert')
   const operations = []
   const guard = createCookExitAlert({
     enableAlertBeforeUnload: options => complete(options),
@@ -127,7 +127,7 @@ test('原生提醒关闭无回调在期限内失败，随后可以重试', async
 })
 
 test('旧基础库缺少提醒接口可以退出；从未开始无需调用原生关闭', async () => {
-  const { createCookExitAlert } = require('../lib/wasmProject').load('utils/cookExitAlert')
+  const { createCookExitAlert } = require('../lib/wasmProject').load('pages/cook/cookExitAlert')
   const guard = createCookExitAlert({}, () => {})
   guard.enable('退出？')
   await guard.disable()
@@ -140,7 +140,7 @@ test('旧基础库缺少提醒接口可以退出；从未开始无需调用原�
 })
 
 test('提醒开启超时后的晚到成功仍收回提醒，不重新开启', async () => {
-  const { createCookExitAlert } = require('../lib/wasmProject').load('utils/cookExitAlert')
+  const { createCookExitAlert } = require('../lib/wasmProject').load('pages/cook/cookExitAlert')
   const operations = { enable: [], disable: [] }
   const guard = createCookExitAlert({
     enableAlertBeforeUnload: options => operations.enable.push(options),
@@ -175,7 +175,7 @@ test('返回导航失败后可再次返回；不会重复清理或重新启动�
 })
 
 test('上一次流程超时后的晚到回调不能关闭下一次流程的退出提醒', async () => {
-  const { createCookExitAlert } = require('../lib/wasmProject').load('utils/cookExitAlert')
+  const { createCookExitAlert } = require('../lib/wasmProject').load('pages/cook/cookExitAlert')
   const operations = { enable: [], disable: [] }
   const platform = {
     enableAlertBeforeUnload: options => operations.enable.push(options),

@@ -11,7 +11,7 @@ const { until } = require('../lib/wait')
 const { hashFile } = require('../lib/report')
 const { TcpSocketHost } = require('../../NetGatewayTest/NetGatewayTest/service_gateway_process_test')
 const { NetPeerRuntime } = require('../../NetGatewayTest/NetGatewayTest/NetInterfaceRuntime')
-const { readWasm } = require('../../NetGatewayTest/NetGatewayTest/read_wasm')
+const { readWasm } = require('../lib/wasmProject')
 const project = require('../lib/wasmProject')
 const { CookGatewayClient } = project.load('utils/cookGatewayClient')
 const { NetInterfaceMessage } = project.load('network/NetInterfaceMessage')
@@ -93,7 +93,7 @@ async function main() {
     const accountPath = path.join(project.root(), 'cache/AccountAPI.js')
     const accountRuntime = await loadAccountRuntime(require(accountPath), runtime, { wasmBinary: readWasm(accountPath) })
     report.environment.bits = require(modulePath).sdk.bits
-    report.environment.peerSha256 = hashFile(path.join(project.root(), 'cache', require(modulePath).sdk.wasm))
+    report.environment.peerSha256 = require(modulePath).sdk.wasmSha256
     report.environment.gatewaySha256 = hashFile(args['--gateway-test-host'])
     const createClient = () => {
       const client = new CookGatewayClient({ runtime, accountRuntime, product: 100, clock: () => performance.now(), transport: {

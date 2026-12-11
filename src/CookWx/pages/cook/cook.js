@@ -1,10 +1,10 @@
 const time = require('../../utils/time')
 const api = require('../../utils/api')
-const planRuntime = require('../../utils/planRuntime')
+const planRuntime = require('./planRuntime')
 const voice = require('../../utils/voice')
 const cookVoiceText = require('../../utils/cookVoiceText')
 const debugLog = require('../../utils/debugLog')
-const { createCookExitAlert } = require('../../utils/cookExitAlert')
+const { createCookExitAlert } = require('./cookExitAlert')
 const personalizationSync = require('../../utils/cookPersonalizationSync')
 
 const BACKGROUND_ALARM_FILE_NAME = 'cook_background_end_alarm.wav'

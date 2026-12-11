@@ -134,7 +134,8 @@ class TestEnvironment {
       client: hashFile(path.join(this.projectPath, 'network/NetWxClient.js')),
       socket: hashFile(path.join(this.projectPath, 'cache/NetPeerAPI.js')),
       sender: hashFile(path.join(this.projectPath, 'cache/NetPeerAPI.js')),
-      wasm: hashFile(path.join(this.projectPath, 'cache/' + sdk.wasm))
+      wasm: sdk.wasmSha256,
+      wasmBr: hashFile(path.join(this.projectPath, 'cache/' + sdk.wasm + '.br'))
     }) + '\n')
     // Observe only the owned copy. The production file protocol and callbacks
     // are unchanged; no timing data is injected into the business response.

@@ -1,4 +1,4 @@
-const time = require('./time')
+const time = require('../../utils/time')
 
 
 function toNumber(value, fallback) {

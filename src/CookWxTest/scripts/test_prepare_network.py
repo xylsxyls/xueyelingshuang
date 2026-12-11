@@ -43,7 +43,7 @@ class SdkRollbackTest(unittest.TestCase):
                 raise PermissionError('controlled directory sharing failure')
             original_replace(source_path, destination)
         try:
-            with patch.object(module, 'build_wire'), patch.object(module, 'sdk_driver', return_value=Driver()), patch.object(module, 'replace_directory', side_effect=replace):
+            with patch.object(module, 'build_wire'), patch.object(module, 'pack_modules'), patch.object(module, 'sdk_driver', return_value=Driver()), patch.object(module, 'replace_directory', side_effect=replace):
                 if install_fails:
                     with self.assertRaises(OSError):
                         module.prepare_sdk(sdk_root=root)

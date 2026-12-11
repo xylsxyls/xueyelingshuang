@@ -82,6 +82,11 @@ def assemble(destination, mode='release', bit=32, address=None, port=None, proto
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(str(file), str(target))
+        # The test copy receives its own SDK below and has no source build scripts.
+        project_config = stage / 'project.config.json'
+        config = json.loads(project_config.read_text(encoding='utf-8'))
+        config.get('scripts', {}).pop('beforeCompile', None)
+        project_config.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         (stage / 'cache').mkdir()
         copy_sdk(driver, sdk_root, stage / 'cache', bit, mode, identities)
         settings['accountWasmSha256'] = identities['Account']['wasmSha256']

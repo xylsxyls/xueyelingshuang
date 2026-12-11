@@ -1,7 +1,7 @@
 const api = require('../../utils/api')
 const actions = require('../../utils/menuActions')
 const assets = require('../../utils/recipeAssets')
-const pageActions = require('../../utils/videoPageActions')
+const pageActions = require('./videoPageActions')
 const presentation = require('../../utils/videoPresentation')
 
 function formatSeconds(value) {

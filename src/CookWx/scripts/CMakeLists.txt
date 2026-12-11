@@ -51,6 +51,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 ROOT, sdk, target, work = map(Path, sys.argv[2:6])
@@ -90,6 +91,9 @@ try:
     (stage / 'NetSenderAPI.js').write_text("'use strict';" + chr(10) + "module.exports = require('./NetPeerAPI.js');", encoding='utf-8')
     for f in ('CookWire.js', 'CookWire.wasm'):
         shutil.copy2(work / f, stage / f)
+    subprocess.run([sys.executable, '-B', ROOT / 'src/CookWx/scripts/pack_wasm.py',
+                    driver.locate_sdk(ROOT), stage / 'CookWire.wasm',
+                    *(stage / data['wasm'] for data in values.values())], check=True)
     if json.loads(manifest.read_text(encoding='utf-8')) != values or identity() != values:
         raise ValueError('SDK changed during CookWx build')
     if target.exists():

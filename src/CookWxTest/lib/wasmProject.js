@@ -2,6 +2,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+const { brotliDecompressSync } = require('node:zlib')
+const { createHash } = require('node:crypto')
 let project
 
 function root() {
@@ -36,9 +38,18 @@ function load(file) {
   if (file === 'network/NetInterfaceAPI') file = 'cache/NetPeerAPI'
   return require(path.join(root(), file))
 }
-function read(file) { return fs.readFileSync(path.join(root(), file)) }
-function readSdk(name) {
-  const sdk = load('cache/' + (name === 'NetInterface' ? 'NetPeer' : name) + 'API').sdk
-  return read('cache/' + sdk.wasm)
+function read(file) {
+  const target = path.join(root(), file)
+  if (file.endsWith('.wasm')) return brotliDecompressSync(fs.readFileSync(target + '.br'))
+  return fs.readFileSync(target)
 }
-module.exports = { root, load, read, readSdk }
+function readWasm(entry) {
+  const { wasm, wasmSha256 } = require(entry).sdk
+  const bytes = brotliDecompressSync(fs.readFileSync(path.join(path.dirname(entry), wasm + '.br')))
+  if (createHash('sha256').update(bytes).digest('hex') !== wasmSha256) throw new Error('SDK identity mismatch: ' + entry)
+  return bytes
+}
+function readSdk(name) {
+  return readWasm(path.join(root(), 'cache', (name === 'NetInterface' ? 'NetPeer' : name) + 'API.js'))
+}
+module.exports = { root, load, read, readSdk, readWasm }
