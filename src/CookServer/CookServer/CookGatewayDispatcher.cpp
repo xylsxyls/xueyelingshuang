@@ -1,6 +1,7 @@
 ﻿#include "CookGatewayDispatcher.h"
 #include "CookGatewayWorker.h"
 #include "CookGatewayWire.h"
+#include "Config.h"
 #include "LogManager/LogManagerAPI.h"
 #include <functional>
 
@@ -15,6 +16,8 @@ m_media(media),
 m_plan(plan),
 m_nextVoice(0),
 m_nextMedia(0),
+m_nextPlayback(0),
+m_nextPoster(0),
 m_nextPlan(0),
 m_exit(false)
 {
@@ -39,6 +42,15 @@ uint32_t CookGatewayDispatcher::executor(const CookGatewayCall& call)
     if (request.m_uri.compare(0, 10, "/api/plan/") == 0)
     {
         return m_plan[m_nextPlan++ % m_plan.size()];
+    }
+    if (m_media.size() > 1 && request.m_method == "GET")
+    {
+        // Keep cold poster extraction off the executors serving playback leases.
+        const size_t playbackThreads = (m_media.size() + 1) / 2;
+        if (request.m_uri == "/api/videos/playback")
+            return m_media[m_nextPlayback++ % playbackThreads];
+        if (request.m_uri == (g_config.m_videoPosterApiPath.empty() ? "/api/videos/poster" : g_config.m_videoPosterApiPath))
+            return m_media[playbackThreads + m_nextPoster++ % (m_media.size() - playbackThreads)];
     }
     if (request.m_uri.compare(0, 12, "/api/videos/") == 0 || request.m_uri == "/api/voice/audio" ||
         request.m_uri == "/api/users/avatar/upload" || request.m_uri == "/api/users/avatar")

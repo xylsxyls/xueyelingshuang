@@ -1,15 +1,12 @@
 {
-    // 使用 IntelliSense 了解相关属性。 
-    // 悬停以查看现有属性的描述。
-    // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "g++ - 生成和调试活动文件",
+            "name": "Linux 调试 SemaphoreTest 白盒用例",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/../../lib/",
-            "args": [],
+            "program": "${command:cmake.launchTargetPath}",
+            "args": ["--execute", "25"],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}",
             "environment": [],
@@ -22,8 +19,7 @@
                     "ignoreFailures": true
                 }
             ],
-            "preLaunchTask": "C/C++: g++ build active file",
-            "miDebuggerPath": "/usr/bin/gdb",
+            "miDebuggerPath": "/usr/bin/gdb"
         }
     ]
 }

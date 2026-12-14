@@ -6,8 +6,6 @@
 
 template <class T>
 struct LockFreeQueueArenaBlock;
-template <class T>
-struct LockFreeQueueArenaNode;
 
 // Bounded auxiliary publication storage. Low bit denotes exclusive ownership;
 // unavailable slots are skipped. No address bits are truncated on any platform.
@@ -15,8 +13,6 @@ template <class T>
 struct LockFreeQueueArenaAuxiliary
 {
 public:
-    typedef LockFreeQueueChannelSegment<LockFreeQueueArenaNode<T>> Segment;
-    // 0 empty; 1 allocation reserved; aligned pointer cached; pointer|1 owned.
     // 辅助段所有权字：0 空槽，1 预留，偶数地址缓存，地址低位置位表示占用
     LockFreeQueueAtomic<uintptr_t> m_bits;
 
@@ -32,9 +28,7 @@ template <class T>
 struct LockFreeQueueArenaNode
 {
 public:
-    // Blocks are aligned to 64 bytes. Bit zero records an engaged payload;
-    // the remaining bits preserve the complete owner address on every target.
-    // 所属块完整地址与最低位载荷有效标志，节点寿命由块存储覆盖
+    // 所属块按 64 字节对齐，仅非平凡析构类型使用地址最低位记录是否需要析构
     uintptr_t m_owner;
     // 延迟构造的T存储，额外字节用于满足过度对齐类型的地址要求
     unsigned char m_storage[sizeof(T) + (std::alignment_of<T>::value > std::alignment_of<uintptr_t>::value
@@ -51,22 +45,22 @@ public:
     */
     ~LockFreeQueueArenaNode();
 
-    /** 读取节点完整所有者地址；低位只保存载荷有效标志
+    /** 读取节点完整所有者地址；非平凡析构类型须去除最低位标志
     @return 节点所属块的非空借用地址；有效期由节点额度或外部保护覆盖
     */
     LockFreeQueueArenaBlock<T>* block() const;
 
     /** 取得满足 T 对齐的节点内存；有效载荷由 construct 和 reset 管理
-    @return 节点内满足T对齐的非空存储地址；仅在有效标志存在时可当作已构造T访问
+    @return 节点内满足T对齐的非空存储地址；仅在成功构造后至归还前可当作有效T访问
     */
     T* data();
 
-    /** 在独占节点内复制构造 T；异常不设置有效标志
+    /** 在独占节点内复制构造 T，仅在成功且需要析构时置位
     @param [in] value 待复制的载荷；借用至本次调用返回
     */
     void construct(const T& value);
 
-    /** 析构非平凡的有效T并清除标志；平凡析构类型保留标志至下次节点重建；调用时必须独占节点
+    /** 析构非平凡的有效T并清除标志；平凡析构类型无需标志；调用时必须独占节点
     */
     void reset();
 
@@ -83,7 +77,7 @@ public:
     LockFreeQueueAtomic<LockFreeQueueArenaBlock*> m_next;
     // 块状态：0 发布记账中，1 开放，2 关闭中，3 已摘除
     LockFreeQueueAtomic<uint32_t> m_state;
-    // 生产者空闲基数，与唯一消费者归还数按无符号模合成
+    // 普通值块的生产者空闲基数，与消费者归还量按无符号模合成；外部块使用累计额度
     std::atomic<size_t> m_freeNodes;
     // 尚未被领取的块内发布段数
     std::atomic<size_t> m_freeSegments;
@@ -93,8 +87,10 @@ public:
     std::atomic<uint64_t> m_externalClaims;
     // 生产者回滚及私有缓存归还总量；不减小累计领取数
     std::atomic<uint64_t> m_externalRefunds;
+    // 最近一次成功领取发布段的位图字。并发提示不参与额度或所有权判断
+    std::atomic<size_t> m_segmentWordHint;
     // 常量地址元数据与生产者更新的领取计数隔离，消费者归还节点只读以下地址
-    char m_layoutPadding[64];
+    char m_layoutPadding[64 - sizeof(std::atomic<size_t>)];
     // 块内节点存储，位图领取后才开始对象生命周期
     Node* m_nodes;
     // 块内发布段存储，位图领取后才初始化
@@ -139,11 +135,14 @@ public:
     /** 建立块元数据和空闲基数；存储指针由createBlock安装，初始块扣除一个保留额度
     @param [in] capacity 块内物理节点数
     @param [in] initial 是否基础块，基础块预留一个哨兵额度
+    @param [in] nodeWords 节点位图字数，EntryOnly 时为零
+    @param [in] segments 已校验的段数，含预留段
+    @param [in] segmentWords 发布段位图字数
     */
-    LockFreeQueueArenaBlock(size_t capacity, bool initial);
+    LockFreeQueueArenaBlock(size_t capacity, bool initial, size_t nodeWords, size_t segments, size_t segmentWords);
 
     /** 观察块内可复用空闲数量；与位图及保护协议共同使用
-    @return 按生产者领取基数和消费者归还数合成的可用量；并发混合快照可能不精确
+    @return 按普通节点计数或外部领取和归还量合成的可用量；并发混合快照可能不精确
     */
     size_t freeNodes() const;
 
@@ -164,8 +163,6 @@ public:
     bool m_creditExhausted;
     // Once another record has registered, this lease only uses general reservations.
     bool m_reservedConcurrent;
-    // 非回绕发布段代次，用于使旧位置提示失效
-    uint64_t m_generation;
     // 登记槽租约：0 空闲，1 独占；不能等待另一持有者。
     LockFreeQueueAtomic<uint32_t> m_active;
     // 普通模式为未用节点位图，外部额度模式为未用数量；均已计入物理占用
@@ -174,7 +171,7 @@ public:
     LockFreeQueueAtomic<LockFreeQueueArenaBlock<T>*> m_block;
     // 当前私有批次所属块，非空缓存位使其不能释放
     LockFreeQueueArenaBlock<T>* m_cachedBlock;
-    // 私有批次位图字下标加一，同时用作下次查找提示
+    // 私有批次位图字下标，从零开始，同时用作下次查找提示
     size_t m_wordHint;
     // 分散计数模式下由当前租约持有者更新的累计发布预留
     std::atomic<size_t> m_published;
@@ -182,16 +179,20 @@ public:
     LockFreeQueueAtomic<uint64_t> m_retries;
 #if UINTPTR_MAX == UINT32_MAX
     // 缓存行隔离填充，不承载业务状态
-    char m_arenaPadding[7];
+    char m_arenaPadding[15];
 #else
     // 保持完整缓存行步长，避免相邻生产者相互失效
-    char m_arenaPadding[47];
+    char m_arenaPadding[55];
 #endif
 
 public:
     /** 建立空闲登记槽，清空保护、位置提示和私有缓存，初始化竞争退避
     */
     LockFreeQueueArenaRecord();
+
+    /** 当前登记的独占持有者记录一次发布争用，诊断计数饱和后不回绕
+    */
+    void noteRetry();
 
 };
 

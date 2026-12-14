@@ -22,7 +22,7 @@
 构建与平台范围
 Windows 使用 VS2013 v120，先用 version_debug.sh 或 version_release.sh 准备其指定的 32 位 DLL SDK，再编译对应解决方案。x64 另准备同配置的 64 位 SharedMemory、PlatformTest 及 SDK 头，TestSdkRoot 指向该 SDK；测试 EXE 旁放同批 DLL。静态链接须使用对应静态 SDK 的宏头及库。
 Linux、macOS 在本测试 CMakeLists.txt 所在目录运行 cmake -S . -B build -DSDK_ROOT=<同目标SDK> -DCMAKE_BUILD_TYPE=Release，然后 cmake --build build，在 build 内执行 ctest -V。
-Linux ARM 使用与被测库相同目标 ABI 的 PlatformTest 和编译器。在 Linux 上可给测试工程传入 -DBIT=arm32 或 -DBIT=arm64 选择 GNU 工具链；交叉构建测试时加 -DCMAKE_TOOLCHAIN_FILE=<同目标工具链>。配置时按实际编译器检查 ARMv7 硬浮点或 AArch64 ABI，选错工具链会使配置失败。在目标 Linux 上运行 ./SharedMemoryTest --all，动态链接时确保加载同一 SDK 的库。适用编号为 1、2、3、4、5、7、8、10。对应配置链接 Linux 静态 SDK 且 nm 可识别其系统调用时再登记 11，执行 ./SharedMemoryTest --cases 11 可单独复测。
+Linux ARM 使用与被测库相同目标 ABI 的 PlatformTest 和编译器。在 Linux 上可给测试工程传入 -DBIT=arm32 或 -DBIT=arm64 选择 GNU 工具链；交叉构建测试时加 -DCMAKE_TOOLCHAIN_FILE=<同目标工具链>。配置时按实际编译器检查 ARMv7 硬浮点或 AArch64 ABI，选错工具链会使配置失败。在目标 Linux 上运行 ./SharedMemoryTest --all，动态链接时确保加载同一 SDK 的库。适用编号为 1、2、3、4、5、7、8、10。对应配置链接 Linux 静态 SDK、nm 可识别其系统调用，且目标链接器通过 --wrap 实际链接检查时登记 11，执行 ./SharedMemoryTest --cases 11 可单独复测。
 Android 加 -DCMAKE_TOOLCHAIN_FILE=<NDK>/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24；连接 adb 设备，必要时指定 PLATFORM_TEST_DEVICE 和 PLATFORM_TEST_RUNTIME_LIBRARIES。iOS 用 -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64，模拟器选择 -DCMAKE_OSX_SYSROOT=iphonesimulator，真机选择 iphoneos 并提供开发团队和设备 UDID。多配置目标使用 cmake --build build --config Release，在 build 内运行 ctest -C Release -V。
 Android/iOS 宿主设置 SHARED_MEMORY_TEST_DIR 或 TMPDIR 为绝对可写目录。iOS 运行 1、2、3、7、8、10；App Group 中两个独立签名进程之间的通信需另在设备验证。
 
@@ -31,7 +31,7 @@ Windows VS2013 v120，Win32、x64 × Debug、Release × DLL、静态库，共 8 
 将隔离副本中的 realSize 正常容量人为增加 1 字节，用例 1 在创建者尚未映射时即检出偏差并返回 1，正式库通过相同用例。SharedMemory.cpp 末尾的注释 demo 在 Win32、x64 各以 Debug 和 Release 编译运行，4 次均返回 0。
 本批 x64 Release 动态链接实测产物的 SHA-256 前 16 位分别为 SharedMemoryTest.exe 464e094af11a77fa、SharedMemory.dll d68211318b6feef2、PlatformTest.dll 1b651cdb1bd36878。
 Linux x86_64 在 Windows 上交叉构建了生产库和测试程序。单配置 Debug、双配置 Debug/Release 均链接成功。静态 Debug 程序包含用例 11 的两个系统调用拦截符号，动态 Release 程序使用共享库。
-Linux ARM 已检查 ARMv7 硬浮点及 AArch64 源码分支。两种 ABI 的编译条件通过对应目标的 Clang 前端检查，ARM 软浮点及错误架构被拒绝。测试 CMake 分别指定 arm32、arm64 时均拒绝 x86_64 工具链。本机编译器缺少 ARM 机器码后端，未生成 ARM 目标程序。macOS、Android、iOS 已核对平台源码、构建与测试入口。五个非 Windows 目标均未执行功能用例。
+2026-12-12 适配回归。Windows v120 重新构建 Win32、x64 的 Debug/Release 和 DLL/静态库八种组合，9 个适用编号每种均通过，共 72 次。x64 Release DLL 的 CTest 功能入口也通过。Windows 宿主用 Zig 0.13 交叉构建 x86、x86_64、ARMv7 硬浮点和 AArch64 的 Release 静态 SDK 及测试程序，核对了四种 ELF 的架构、位数与 ARMv7 硬浮点标志。arm32 生产库配置拒绝软浮点工具链，测试工程拒绝 x86_64 工具链配 BIT=32 和 AArch64 工具链配 BIT=64。该驱动不支持 --wrap，本批四种目标均明确跳过编号 11 的登记。Linux 及 Linux ARM 均未在目标上执行。macOS、Android、iOS 仅核对过源码、构建和测试入口。
 
 性能用例与判定
 可选的 --benchmark 运行四个 C++ 场景，独立于功能选择。两个 4096 字节匿名对象分别保持已映射和未映射；预热、校准后取九批，不把创建和首次映射计入。测试调用方关闭跨翻译单元优化，避免静态链接下重复取地址被折叠。按系统页大小或请求长度计算期望容量。每批检查地址复用次数、累计容量、未映射对象的 memory() 及清零后的回读值。清零场景每次先改写不同偏移，再 clear 并读回。Windows 在当前处理器组内选择进程掩码允许的最低一位，固定计时线程并记录实际处理器组和组内编号。其他目标记录由系统调度。

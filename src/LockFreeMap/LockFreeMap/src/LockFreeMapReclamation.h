@@ -4,7 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <thread>
-#include <functional>
+#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#include <pthread.h>
+#include <cstring>
+#endif
 #include <new>
 #include <limits>
 
@@ -66,6 +69,12 @@ public:
     size_t m_searchHint;
     // 上次命中重复或相邻位置后才启用局部查找提示
     bool m_searchLocality;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+    // 同规模整数表关闭预测后的回退次数，满一轮后重新观察键分布
+    uint8_t m_rankMiss;
+    // 多记录期间凭据失效的累计次数，独立于发布冲突与资源不足
+    uint8_t m_conditionalMisses;
+#endif
     // 本记录独占的版本预留段，零表示没有剩余编号
     uint64_t m_versionNext;
     // 预留段的闭区间末尾，不超过 UINT64_MAX
@@ -78,10 +87,10 @@ public:
     void* m_indexCache;
     // 值池优先搜索的分散起点，仅影响探测顺序，不预占槽或限制其他调用
     size_t m_poolHome;
-    // 两个通道各保留一个已析构槽，记录独占者可直接复用，空闲记录允许别人转取
-    void* m_poolCache[2];
-    // 空槽所属池，防止同一个保护域内的不同池混用地址
-    void* m_poolOwner[2];
+    // 只有记录持有者发布已析构的空槽，取槽者通过同一个原子指针竞争所有权
+    std::atomic<void*> m_poolCache[2];
+    // 各通道首次缓存时绑定池身份，直到该池在外部静止期清空，防止跨池复用
+    std::atomic<void*> m_poolOwner[2];
     // 读取竞争失败累计次数，仅记录独占者访问，每次让步后归零
     uint32_t m_contentionFailures;
     // 写入及条件提取竞争的累计失败次数，查询或提交成功均不重置
@@ -91,7 +100,7 @@ public:
     size_t m_rankCount;
     // 视图首键的无符号表示，仅用于生成待验证坐标
     uint64_t m_rankOrigin;
-    // 等距键步长，零表示该规模下已停用预测
+    // 等距键步长，零表示暂时停用预测
     uint64_t m_rankStep;
     // 最近已命中的无条件覆盖位置，只保存坐标，每次使用重新验证键
     size_t m_writeHint;
@@ -128,10 +137,24 @@ public:
     */
     void release();
 
+    /** 转取已析构的原始槽，不领取或修改根保护
+    @param [in] pool 请求的池身份
+    @param [in] channel 键池为零，值池为一
+    @param [in] idleOnly 扫描其他记录时为真，观察到活动调用就跳过
+    @return 成功取得的独占槽，缓存为空、归属不符或竞争失败时返回 nullptr
+    */
+    void* takeCache(void* pool, size_t channel, bool idleOnly);
+
     /** 当前独占调用合并值竞争统计，达到上限后保持饱和
     @param [in] amount 尚未公布的失败次数；调用者须独占本记录
     */
     void addValueRetries(uint32_t amount);
+
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+    /** 累计整数位置预测回退次数，达到周期后让下一次查找重新估算
+    */
+    void rankMiss();
+#endif
 };
 
 /** 有界保护域，析构要求外部静止
@@ -200,36 +223,39 @@ public:
     */
     uint64_t valueRetries() const;
 
-    /** 判断本实例是否已经登记过多个同时或重入调用记录
-    @return 高水位超过一时返回 true，仅用于提高维护频率，不授予访问权限
+    /** 判断自初始化或上次整表释放以来是否登记过多个同时或重入调用记录
+    @return 登记高水位超过一时返回 true，用于维护频率和摘除后引用归还路径选择
+    @note 领取记录必须先登记再验证来源。摘除后高水位仍为一时，新调用无法验证旧值
     */
     bool multipleRecords() const;
 
     /** 从实例共享记录的活动拥有者识别当前线程外层借用，兼容跨模块重入
-    @return 活动拥有者标识相同则返回true；线程标识哈希碰撞也只会拒绝容量等待
+    @return 本线程仍持有活动记录时返回true，避免等待自身归还容量
     @note 活动拥有者不授予记录所有权，不访问其他线程的非原子字段
     */
     bool mayBeHeldByCurrentThread() const;
 
-    /** 多次凭据失效时请求有限次提交后退避，不保留请求者身份或资源所有权
+    /** 多次凭据失效后检查其他活动记录，只在存在重叠调用时请求有限次提交后退避
+    @param [in,out] record 当前独占的记录，失效次数和普通写入失败分别累计
     */
-    void requestConditional();
+    void conditionalMiss(LockFreeMapHazardRecord& record);
 
     /** 条件提交且守卫已释放后响应竞争提示；没有请求时直接返回
     @note 不等候请求者或计数归零，单次响应的本地工作量有固定上限
     */
     void finishConditional();
 
-    /** 外部静止期清空无资源的索引提示，禁止跨索引记录重置继续使用
+    /** 外部静止期在两池清空槽缓存后重置索引提示和登记高水位，保留重试统计及各记录版本段
     */
-    void clearIndexCaches();
+    void resetAfterRelease();
 
     /** 尝试转取空闲记录缓存的已析构槽，不等待活动调用
     @param [in] pool 请求的池身份，必须与缓存所有者一致
     @param [in] channel 键池为零，值池为一
+    @param [in,out] cursor 批量归还时传入下一条扫描位置，单次领取时为空并从头扫描
     @return 独占空槽地址，没有可转取槽时为 nullptr
     */
-    void* takeIdleCache(void* pool, size_t channel);
+    void* takeIdleCache(void* pool, size_t channel, size_t* cursor = nullptr);
 
     /** 外部静止期清空指定池的空槽提示，在释放块前调用
     @param [in] pool 即将释放内存的池身份
@@ -246,7 +272,7 @@ private:
     LockFreeMapHazardRecord* acquireSource(void* source, std::atomic<T*>* address);
 
     /** 取得不授予所有权的线程亲和提示，无需线程局部登记
-    @return 提示允许复用或碰撞，只有记录 CAS 才授予独占权
+    @return 使用当前活动线程的系统标识，线程退出后可复用，只有记录 CAS 才授予独占权
     */
     static size_t threadHint();
 
@@ -271,7 +297,7 @@ private:
     LockFreeMapHazardRecord* m_records;
     // 同时活动操作上限，包含重入调用
     size_t m_count;
-    // 曾登记的最高记录位置加一，在读取源指针前发布
+    // 当前保护扫描范围，整表释放后重新从至多一条开始，允许预读提示，须在登记后复核来源才能解引用
     std::atomic<size_t> m_span;
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
     // 有限的条件提交退避提示；没有线程拥有它，暂停请求者不会阻挡其他调用

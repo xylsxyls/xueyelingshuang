@@ -16,6 +16,8 @@ public:
     int m_value;
     // 在受保护读取中暂停此赋值目标
     bool m_pauseAssignment;
+    // 仅在暂停回收场景从输入复制到池中，输出赋值不传播，计数器寿命覆盖整个容器
+    std::atomic<int>* m_destructions;
     // 完整构造的载荷计数
     static std::atomic<int> m_live;
     // 注入载荷构造失败

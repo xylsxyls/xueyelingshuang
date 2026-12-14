@@ -22,8 +22,6 @@ public:
     std::atomic<size_t> m_tail;
     // 发布段所属块或辅助登记中的索引
     size_t m_poolIndex;
-    // 非回绕发布段代次，用于使旧位置提示失效
-    uint64_t m_generation;
     // 所属块地址；nullptr表示由辅助登记独立分配，生命周期由池管理
     void* m_owner;
     // 唯一消费者拥有的退役链链接
@@ -31,10 +29,10 @@ public:
     // 连续空闲起点，单调毫秒；重新使用或保护后重置
     uint64_t m_idleSince;
     // 块内发布段按完整缓存行步进，避免旧段尾部与新段首槽共用缓存行
-    unsigned char m_segmentPadding[sizeof(void*) == 8 ? 8 : (std::alignment_of<uint64_t>::value == 8 ? 24 : 28)];
+    unsigned char m_segmentPadding[sizeof(void*) == 8 ? 16 : (std::alignment_of<uint64_t>::value == 8 ? 32 : 36)];
 
 public:
-    /** 建立尚未发布的段元数据；首次使用槽位前必须在独占状态调用reset
+    /** 建立空段并初始化全部原子槽位，复用旧段时才需在独占状态调用 reset
     */
     LockFreeQueueChannelSegment();
 

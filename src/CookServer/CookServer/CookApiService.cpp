@@ -539,13 +539,16 @@ std::string CookApiService::buildFavoriteToggleJson(const std::string& userId, c
 std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, const std::string& userId, bool includePlanId, const std::string& planId, bool summaryOnly, bool includeTimeBlocks, bool lite, int32_t stoveCount)
 {
 	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
-	LOGINFO("CookApiService plan build begin userId=%s recipeCount=%d includePlanId=%d summaryOnly=%d includeTimeBlocks=%d lite=%d",
-	        userId.c_str(),
-	        static_cast<int32_t>(ids.size()),
-	        includePlanId ? 1 : 0,
-	        summaryOnly ? 1 : 0,
-	        includeTimeBlocks ? 1 : 0,
-	        lite ? 1 : 0);
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService plan build begin userId=%s recipeCount=%d includePlanId=%d summaryOnly=%d includeTimeBlocks=%d lite=%d",
+	            userId.c_str(),
+	            static_cast<int32_t>(ids.size()),
+	            includePlanId ? 1 : 0,
+	            summaryOnly ? 1 : 0,
+	            includeTimeBlocks ? 1 : 0,
+	            lite ? 1 : 0);
+	}
 
 	RapidJsonDocument document;
 	document.setObject();
@@ -564,25 +567,29 @@ std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, c
 
 	std::vector<Recipe> recipes;
 	recipes.reserve(ids.size());
-	for (size_t i = 0; i < ids.size(); ++i)
+    std::string message;
+    const bool loaded = m_accountStore.call([&](AccountStore& store) {
+        for (const std::string& id : ids)
+        {
+            Recipe recipe;
+            if (!store.getRecipeForUser(userId, id, true, recipe, message, !summaryOnly)) return false;
+            recipes.push_back(std::move(recipe));
+        }
+        return true;
+    });
+    if (!loaded)
 	{
-		Recipe recipe;
-		std::string message;
-		if (!m_accountStore.call([&](AccountStore& store) { return store.getRecipeForUser(userId, ids[i], true, recipe, message, !summaryOnly); }))
-		{
-			document.addBool("ok", false);
-			CookServerHelper::addString(document, "message", message);
-			LOGWARNING("CookApiService plan build failed userId=%s recipeId=%s message=%s summaryOnly=%d includeTimeBlocks=%d lite=%d costMs=%d",
-			           userId.c_str(),
-			           ids[i].c_str(),
-			           message.c_str(),
-			           summaryOnly ? 1 : 0,
-			           includeTimeBlocks ? 1 : 0,
-			           lite ? 1 : 0,
-			           CSystem::GetHighTickCountMilliRunTime(beginTime));
-			return document.toString();
-		}
-		recipes.push_back(recipe);
+		document.addBool("ok", false);
+		CookServerHelper::addString(document, "message", message);
+		LOGWARNING("CookApiService plan build failed userId=%s recipeId=%s message=%s summaryOnly=%d includeTimeBlocks=%d lite=%d costMs=%d",
+		           userId.c_str(),
+		           ids[recipes.size()].c_str(),
+		           message.c_str(),
+		           summaryOnly ? 1 : 0,
+		           includeTimeBlocks ? 1 : 0,
+		           lite ? 1 : 0,
+		           CSystem::GetHighTickCountMilliRunTime(beginTime));
+		return document.toString();
 	}
 
 	PlanResult plan = CookSchedule::buildPlanFromRecipes(recipes, stoveCount);
@@ -619,18 +626,21 @@ std::string CookApiService::buildPlanJson(const std::vector<std::string>& ids, c
 		root.addValue("clientConfig", clientConfig);
 	}
 	std::string responseBody = root.toString();
-	LOGINFO("CookApiService plan build success userId=%s recipeCount=%d totalSeconds=%d activeSeconds=%d taskCount=%d includePlanId=%d summaryOnly=%d includeTimeBlocks=%d lite=%d responseBytes=%d costMs=%d",
-	        userId.c_str(),
-	        static_cast<int32_t>(ids.size()),
-	        plan.m_totalSeconds,
-	        plan.m_activeSeconds,
-	        static_cast<int32_t>(plan.m_timeline.size()),
-	        includePlanId ? 1 : 0,
-	        summaryOnly ? 1 : 0,
-	        includeTimeBlocks ? 1 : 0,
-	        lite ? 1 : 0,
-	        static_cast<int32_t>(responseBody.size()),
-	        CSystem::GetHighTickCountMilliRunTime(beginTime));
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService plan build success userId=%s recipeCount=%d totalSeconds=%d activeSeconds=%d taskCount=%d includePlanId=%d summaryOnly=%d includeTimeBlocks=%d lite=%d responseBytes=%d costMs=%d",
+	            userId.c_str(),
+	            static_cast<int32_t>(ids.size()),
+	            plan.m_totalSeconds,
+	            plan.m_activeSeconds,
+	            static_cast<int32_t>(plan.m_timeline.size()),
+	            includePlanId ? 1 : 0,
+	            summaryOnly ? 1 : 0,
+	            includeTimeBlocks ? 1 : 0,
+	            lite ? 1 : 0,
+	            static_cast<int32_t>(responseBody.size()),
+	            CSystem::GetHighTickCountMilliRunTime(beginTime));
+	}
 	return responseBody;
 }
 
@@ -810,7 +820,7 @@ HttpResponse CookApiService::buildVideoPlaybackResponse(const HttpRequest& reque
         return errorResponse("视频不存在或无权访问", 404, "VIDEO_NOT_FOUND");
     std::string url, message;
     int32_t expiresIn = 0;
-    std::string version = videoContentVersion(video);
+    std::string version;
     RapidJsonDocument result;
     result.addBool("ok", true);
     if (g_config.m_videoOptimizeEnabled)
@@ -835,6 +845,7 @@ HttpResponse CookApiService::buildVideoPlaybackResponse(const HttpRequest& reque
     }
     else
     {
+        version = videoContentVersion(video);
         result.addBool("ready", true);
         result.addString("processingState", "ready");
         result.addBool("optimized", false);
@@ -1011,16 +1022,19 @@ HttpResponse CookApiService::buildVideoFileResponse(const HttpRequest& request)
 		response.setHeader("Content-Range",
 			"bytes " + CStringManager::toStringInt64(startByte) + "-" + CStringManager::toStringInt64(endByte) + "/" + CStringManager::toStringInt64(fileSize));
 	}
-	LOGINFO("CookApiService video response videoId=%s partial=%d range=%s start=%s end=%s fileSize=%s bodyBytes=%d contentType=%s costMs=%d",
-	        videoId.c_str(),
-	        partial ? 1 : 0,
-	        rangeHeader.c_str(),
-	        CStringManager::toStringInt64(startByte).c_str(),
-	        CStringManager::toStringInt64(endByte).c_str(),
-	        CStringManager::toStringInt64(fileSize).c_str(),
-	        static_cast<int32_t>(body.size()),
-	        contentType.c_str(),
-	        CSystem::GetHighTickCountMilliRunTime(beginTime));
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService video response videoId=%s partial=%d range=%s start=%s end=%s fileSize=%s bodyBytes=%d contentType=%s costMs=%d",
+	            videoId.c_str(),
+	            partial ? 1 : 0,
+	            rangeHeader.c_str(),
+	            CStringManager::toStringInt64(startByte).c_str(),
+	            CStringManager::toStringInt64(endByte).c_str(),
+	            CStringManager::toStringInt64(fileSize).c_str(),
+	            static_cast<int32_t>(body.size()),
+	            contentType.c_str(),
+	            CSystem::GetHighTickCountMilliRunTime(beginTime));
+	}
 	return response;
 }
 
@@ -1088,9 +1102,12 @@ HttpResponse CookApiService::buildVideoSegmentResponse(const HttpRequest& reques
 	response.setHeader("X-Video-Segment-Start-Ms", CStringManager::toStringInt32(actualStartMilliseconds));
 	response.setHeader("X-Video-Segment-Request-Start-Ms", CStringManager::toStringInt32(startMilliseconds));
 	response.setHeader("X-Video-Duration-Ms", CStringManager::toStringInt32(mediaDurationMilliseconds));
-	LOGINFO("CookApiService video segment videoId=%s requestStartMs=%d durationMs=%d actualStartMs=%d mediaDurationMs=%d bytes=%d",
-	        video.m_id.c_str(), startMilliseconds, durationMilliseconds, actualStartMilliseconds,
-	        mediaDurationMilliseconds, static_cast<int32_t>(response.m_body.size()));
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService video segment videoId=%s requestStartMs=%d durationMs=%d actualStartMs=%d mediaDurationMs=%d bytes=%d",
+	            video.m_id.c_str(), startMilliseconds, durationMilliseconds, actualStartMilliseconds,
+	            mediaDurationMilliseconds, static_cast<int32_t>(response.m_body.size()));
+	}
 	return response;
 }
 
@@ -1122,7 +1139,6 @@ void CookApiService::writeVideoPosterCache(const std::string& videoId, const std
 
 HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request)
 {
-	std::chrono::high_resolution_clock::time_point beginTime = CSystem::GetHighTickCount();
 	if (!g_config.m_videoPosterGenerateEnabled)
 	{
 		return errorResponse("video poster disabled", kHttpStatusNotFound, "VIDEO_POSTER_DISABLED");
@@ -1132,7 +1148,10 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 	std::string videoFilePath;
 	std::string videoContentType;
 	std::string videoId = CookHelper::queryValue(request, "videoId");
-	LOGINFO("CookApiService video poster request begin videoId=%s", videoId.c_str());
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService video poster request begin videoId=%s", videoId.c_str());
+	}
 	const std::string viewer = mediaViewer(request);
 	if (!m_accountStore.call([&](AccountStore& store) { return store.getVideoFile(videoId, video, videoFilePath, videoContentType, viewer); }))
 	{
@@ -1140,16 +1159,29 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 		return errorResponse("video file not found", kHttpStatusNotFound, "VIDEO_NOT_FOUND");
 	}
 
-	std::string cachedBody;
-	std::string cachedContentType;
-    const bool thumbnail = CookHelper::queryValue(request, "size") == "thumb";
+    const bool httpDelivery = CookHelper::queryValue(request, "delivery") == "http";
+    std::string posterPath, posterVersion;
+    HttpResponse prepared = prepareVideoPoster(video, videoFilePath, CookHelper::queryValue(request, "size") == "thumb",
+        httpDelivery, posterPath, posterVersion);
+    if (httpDelivery && prepared.m_statusCode == 200)
+        return buildImageLeaseResponse(CookServerHelper::textToJsonUtf8(posterPath), posterVersion, video.m_id, "image/jpeg");
+    return prepared;
+}
+
+HttpResponse CookApiService::prepareVideoPoster(const VideoInfo& video, const std::string& videoFilePath,
+    bool thumbnail, bool httpDelivery, std::string& posterPath, std::string& posterVersion)
+{
+    const auto beginTime = CSystem::GetHighTickCount();
+    const std::string& videoId = video.m_id;
+    std::string cachedBody, cachedContentType;
     const std::string posterKey = video.m_id + "_" + videoContentVersion(video) + (thumbnail ? "_thumb_240_426_70" :
         "_poster_" + std::to_string(g_config.m_videoPosterMaxWidth) + "_" + std::to_string(g_config.m_videoPosterMaxHeight) +
         "_" + std::to_string(g_config.m_videoPosterJpegQuality)) + (g_config.m_videoPosterApplyRotation ? "_r1" : "_r0");
-    const bool httpDelivery = CookHelper::queryValue(request, "delivery") == "http";
-    const std::string posterVersion = CookVideoOptimizationFiles::hash(posterKey);
+    posterVersion = CookVideoOptimizationFiles::hash(posterKey);
     const std::string posterDirectory = CookResourcePaths::path(g_config.m_videoSegmentCacheDirectoryName) + "/posters";
-    const std::string posterPath = posterDirectory + "/" + posterVersion + ".jpg";
+    posterPath = posterDirectory + "/" + posterVersion + ".jpg";
+    if (httpDelivery && !posterVersion.empty() && CSystem::plainFileUtf8(CookServerHelper::textToJsonUtf8(posterPath)))
+        return HttpResponse::text("");
     HttpResponse generatedResponse;
     const bool obtained = m_state->m_posterJobs.get(posterKey + (httpDelivery ? "_http" : "_bytes"),
         [&] { return m_requestCancelled && m_requestCancelled->load(); }, [&]() -> HttpResponse {
@@ -1163,10 +1195,13 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 		response.m_contentType = cachedContentType;
 		response.setHeader("Cache-Control", video.m_status == "published" ? "public, max-age=86400" : "private, no-store");
 		response.setHeader("Content-Disposition", "inline; filename=\"" + CookHelper::normalizeVideoId(videoId) + ".jpg\"");
-		LOGINFO("CookApiService video poster cache hit videoId=%s bytes=%d costMs=%d",
-		        CookHelper::normalizeVideoId(videoId).c_str(),
-		        static_cast<int32_t>(cachedBody.size()),
-		        CSystem::GetHighTickCountMilliRunTime(beginTime));
+		if (g_config.m_traceRequests)
+		{
+		    LOGINFO("CookApiService video poster cache hit videoId=%s bytes=%d costMs=%d",
+		            CookHelper::normalizeVideoId(videoId).c_str(),
+		            static_cast<int32_t>(cachedBody.size()),
+		            CSystem::GetHighTickCountMilliRunTime(beginTime));
+		}
 		return response;
 	}
 
@@ -1243,19 +1278,42 @@ HttpResponse CookApiService::buildVideoPosterResponse(const HttpRequest& request
 	response.setHeader("Cache-Control", video.m_status == "published" ? "public, max-age=86400" : "private, no-store");
 	response.setHeader("Content-Disposition", "inline; filename=\"" + video.m_id + ".jpg\"");
 	writeVideoPosterCache(posterKey, output, response.m_contentType);
-	LOGINFO("CookApiService video poster response videoId=%s bytes=%d width=%d height=%d costMs=%d",
-	        video.m_id.c_str(),
-	        static_cast<int32_t>(output.size()),
-	        imageData.width,
-	        imageData.height,
-	        CSystem::GetHighTickCountMilliRunTime(beginTime));
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService video poster response videoId=%s bytes=%d width=%d height=%d costMs=%d",
+	            video.m_id.c_str(),
+	            static_cast<int32_t>(output.size()),
+	            imageData.width,
+	            imageData.height,
+	            CSystem::GetHighTickCountMilliRunTime(beginTime));
+	}
 	return response;
     }, generatedResponse);
     if (!obtained) return errorResponse("Image request unavailable", 503, "IMAGE_CACHE_UNAVAILABLE");
-    if (httpDelivery && generatedResponse.m_statusCode == 200)
-        return buildImageLeaseResponse(CookServerHelper::textToJsonUtf8(posterPath), posterVersion, video.m_id, "image/jpeg");
     return generatedResponse;
+}
 
+void CookApiService::warmVideoMedia(const VideoInfo& video, const std::string& source, const std::string& optimized,
+    const std::atomic<bool>& cancelled)
+{
+    if (video.m_status != "published" || cancelled.load()) return;
+    if (g_config.m_videoPosterGenerateEnabled)
+    {
+        std::string path, version;
+        prepareVideoPoster(video, source, true, true, path, version);
+        if (!cancelled.load()) prepareVideoPoster(video, source, false, true, path, version);
+    }
+    if (optimized.empty() || cancelled.load()) return;
+    const int initial = g_config.m_videoWarmInitialSeconds;
+    const int next = g_config.m_videoWarmNextSeconds;
+    const std::string directory = CookResourcePaths::path(g_config.m_videoSegmentCacheDirectoryName);
+    std::string segment, error;
+    int32_t actual = 0, duration = 0;
+    if (initial && CookVideoSegmentService::createSegment(optimized, directory, video.m_id, video.m_createdAtSeconds,
+        g_config.m_videoSegmentMaxBytes, 0, initial * 1000, segment, actual, duration, error, &cancelled)
+        && next && duration > initial * 1000 && !cancelled.load())
+        CookVideoSegmentService::createSegment(optimized, directory, video.m_id, video.m_createdAtSeconds,
+            g_config.m_videoSegmentMaxBytes, initial * 1000, next * 1000, segment, actual, duration, error, &cancelled);
 }
 
 bool CookApiService::parsePersonalizationConfig(const std::string& body,
@@ -1608,19 +1666,22 @@ HttpResponse CookApiService::handleCore(const HttpRequest& request)
 	std::string clientBeginMs = headerValue(request, "X-Cook-Request-Begin-Ms");
 	std::string clientQueueWaitMs = headerValue(request, "X-Cook-Queue-Wait-Ms");
 	std::string clientPurpose = headerValue(request, "X-Cook-Purpose");
-	LOGINFO("CookApiService request begin method=%s uri=%s remoteIp=%s remotePort=%d bodyBytes=%d clientTraceId=%s clientRunId=%s clientRequestId=%s clientAttempt=%s clientBeginMs=%s clientQueueWaitMs=%s clientPurpose=%s",
-	        request.m_method.c_str(),
-	        request.m_uri.c_str(),
-	        request.m_remoteIp.c_str(),
-	        request.m_remotePort,
-	        static_cast<int32_t>(request.m_body.size()),
-	        clientTraceId.c_str(),
-	        clientRunId.c_str(),
-	        clientRequestId.c_str(),
-	        clientAttempt.c_str(),
-	        clientBeginMs.c_str(),
-	        clientQueueWaitMs.c_str(),
-	        clientPurpose.c_str());
+	if (g_config.m_traceRequests)
+	{
+	    LOGINFO("CookApiService request begin method=%s uri=%s remoteIp=%s remotePort=%d bodyBytes=%d clientTraceId=%s clientRunId=%s clientRequestId=%s clientAttempt=%s clientBeginMs=%s clientQueueWaitMs=%s clientPurpose=%s",
+	            request.m_method.c_str(),
+	            request.m_uri.c_str(),
+	            request.m_remoteIp.c_str(),
+	            request.m_remotePort,
+	            static_cast<int32_t>(request.m_body.size()),
+	            clientTraceId.c_str(),
+	            clientRunId.c_str(),
+	            clientRequestId.c_str(),
+	            clientAttempt.c_str(),
+	            clientBeginMs.c_str(),
+	            clientQueueWaitMs.c_str(),
+	            clientPurpose.c_str());
+	}
 
 	HttpResponse response;
 	if (request.m_method == "GET" && request.m_uri == "/api/health")
@@ -2199,17 +2260,20 @@ HttpResponse CookApiService::handleCore(const HttpRequest& request)
 	{
 		response.setHeader("X-Cook-Trace-Id", clientTraceId);
 	}
-	LOGINFO("CookApiService request finish method=%s uri=%s status=%d costMs=%d responseBytes=%d clientTraceId=%s clientRunId=%s clientRequestId=%s clientAttempt=%s clientQueueWaitMs=%s clientPurpose=%s",
-	        request.m_method.c_str(),
-	        request.m_uri.c_str(),
-	        response.m_statusCode,
-	        CSystem::GetHighTickCountMilliRunTime(beginTime),
-	        static_cast<int32_t>(response.m_body.size()),
-	        clientTraceId.c_str(),
-	        clientRunId.c_str(),
-	        clientRequestId.c_str(),
-	        clientAttempt.c_str(),
-	        clientQueueWaitMs.c_str(),
-	        clientPurpose.c_str());
+	if (g_config.m_traceRequests || response.m_statusCode >= 400 || (!m_gatewayActive && CSystem::GetHighTickCountMilliRunTime(beginTime) > 10))
+	{
+	    LOGINFO("CookApiService request finish method=%s uri=%s status=%d costMs=%d responseBytes=%d clientTraceId=%s clientRunId=%s clientRequestId=%s clientAttempt=%s clientQueueWaitMs=%s clientPurpose=%s",
+	            request.m_method.c_str(),
+	            request.m_uri.c_str(),
+	            response.m_statusCode,
+	            CSystem::GetHighTickCountMilliRunTime(beginTime),
+	            static_cast<int32_t>(response.m_body.size()),
+	            clientTraceId.c_str(),
+	            clientRunId.c_str(),
+	            clientRequestId.c_str(),
+	            clientAttempt.c_str(),
+	            clientQueueWaitMs.c_str(),
+	            clientPurpose.c_str());
+	}
 	return response;
 }

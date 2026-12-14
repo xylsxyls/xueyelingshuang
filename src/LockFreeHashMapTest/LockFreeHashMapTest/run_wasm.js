@@ -33,22 +33,80 @@ function run(program, args, directory, logName, env, timeout, report)
     return result.status === 0 && !result.error && !result.signal;
 }
 
-/** 检查有序且唯一的用例身份、资源行、终态及非零检查数，拒绝相互矛盾的结果 */
-function verifyCase(log, id)
+/** 单线程负例只允许指定诊断。跳过前可能有运行库预热记录，错误编号不会进入预热。 */
+function verifyNegative(log, skipped)
 {
+    const lines = log.split(/\r?\n/).filter(line => line.length);
+    if (!skipped) return lines.length === 1 && lines[0] === 'invalid test ID; choose 1..11 or omit for all';
+    return lines.pop() === 'NOT_RUN id=5 reason=single_thread_host' &&
+        lines.every(line => /^RUNTIME_CONTROL round=\d+ live_allocations=\d+$/.test(line));
+}
+
+/** 检查有序且唯一的用例身份、资源行、终态及非零检查数，拒绝相互矛盾的结果 */
+function verifyCase(log, id, threads = true, bits = 64)
+{
+    const expectedSkip = threads ? '' : ({ 10: 'parallel_boundaries', 11: 'retry_threads' }[id] || '');
+    let skipped = false;
     let stage = 0;
+    let smoke = 0;
+    let stress = 0;
+    let shared = false;
     for (const line of log.split(/\r?\n/))
     {
-        if (/^(NOT_RUN id=|FAIL |UNEXPECTED |MODULE_RESULT )/.test(line)) return false;
+        if (line.includes('\0') || /^(FAIL |UNEXPECTED |MODULE_RESULT )/.test(line)) return false;
+        if (line.startsWith('NOT_RUN '))
+        {
+            if (stage !== 1 || skipped || !expectedSkip ||
+                line !== 'NOT_RUN subcase=' + expectedSkip + ' reason=single_thread_host') return false;
+            skipped = true;
+        }
         if (line.startsWith('BEGIN '))
         {
             if (stage !== 0 || line !== 'BEGIN id=' + id) return false;
             stage = 1;
         }
+        else if (line.startsWith('SHARED_STRESS'))
+        {
+            if (stage !== 1 || id !== 10 || !threads || shared ||
+                line !== 'SHARED_STRESS workers=4 operations=80000 errors=0 all_expired=1') return false;
+            shared = true;
+        }
+        else if (/^(STRESS_DATA|STRESS_MAINTENANCE|STRESS )/.test(line))
+        {
+            if (stage !== 1 || id !== 8 || stress >= 8) return false;
+            if (stress < 6)
+            {
+                if (line !== 'STRESS_DATA thread=' + stress +
+                    ' missing=0 wrong=0 erase_failed=0 refused_changed=0 completed=10000') return false;
+            }
+            else if (stress === 6)
+            {
+                if (line !== 'STRESS_MAINTENANCE budget=0 range=0 status=0') return false;
+            }
+            else
+            {
+                const row = /^STRESS operations=60000 threads=6 collision=all capacity=(\d+) retained=0 bytes=(\d+) cas_retries=NOT_MEASURED$/.exec(line);
+                if (!row || Number(row[1]) < 512 || Number(row[1]) > 2048 ||
+                    !BigInt(row[2]) || BigInt(row[2]) >= (1n << BigInt(bits))) return false;
+            }
+            ++stress;
+        }
+        else if (line.startsWith('SMOKE '))
+        {
+            const row = /^SMOKE buckets=(\d+) pairs=10000 p50_us=([\d.eE+-]+) p95_us=([\d.eE+-]+) p99_us=([\d.eE+-]+) capacity=(\d+) retained=(\d+) bytes=(\d+) system_allocations=(\d+)$/.exec(line);
+            if (id !== 9 || stage !== 1 || !row || row[1] !== ['1024', '8', '1'][smoke]) return false;
+            const values = row.slice(2, 5).map(Number);
+            // 容量、占用和字节数是目标端的 size_t，系统分配次数为 uint64_t。
+            const counts = row.slice(5).map(BigInt);
+            const limit = 1n << BigInt(bits);
+            if (values.some(x => !Number.isFinite(x) || x < 0) || values[0] > values[1] || values[1] > values[2] ||
+                counts[0] < counts[1] || counts[1] < 64n || counts[2] === 0n || counts[3] === 0n ||
+                counts[0] >= limit || counts[2] >= limit || counts[3] >= (1n << 64n)) return false;
+            ++smoke;
+        }
         else if (line.startsWith('RESOURCES '))
         {
-            const deltas = line.split(/\s+/).filter(field => field.startsWith('allocation_delta='));
-            if (stage !== 1 || deltas.length !== 1 || deltas[0] !== 'allocation_delta=0') return false;
+            if (stage !== 1 || line !== 'RESOURCES process_metrics=NOT_MEASURED allocation_delta=0') return false;
             stage = 2;
         }
         else if (line.startsWith('END '))
@@ -62,47 +120,104 @@ function verifyCase(log, id)
             stage = 4;
         }
     }
-    return stage === 4;
+    return stage === 4 && (id !== 10 || !threads || shared) && (id !== 8 || stress === 8) && (id !== 9 || smoke === 3) && skipped === Boolean(expectedSkip);
 }
 
 /** 组合模块的每条汇总均须通过，指定资源计数只能出现一次并为零 */
-function verifyModule(log, mode)
+function verifyModule(log, mode, threads = true)
 {
     const lines = log.split(/\r?\n/);
-    if (lines.some(line => /^(EPOCH_FAILURE |POOL_FAILURE |REWRITE_FAILURE |REWRITE_EXCEPTION |ALIGNMENT_FAILURE |STD_CHECK_FAILED |NOT_RUN id=|BEGIN id=|RESULT )/.test(line))) return false;
-    const summaries = lines.filter(line => line.startsWith('MODULE_RESULT '));
+    if (!['epoch', 'pool', 'rewrite'].includes(mode)) return false;
+    if (lines.some(line => /^(PROGRESS |FIXTURE_SELFTEST |EPOCH_FAILURE |POOL_FAILURE |REWRITE_FAILURE |REWRITE_EXCEPTION |ALIGNMENT_FAILURE |STD_CHECK_FAILED |NOT_RUN id=|BEGIN id=|RESULT |END id=|FAIL |UNEXPECTED |RESOURCES )/.test(line))) return false;
     const expected = mode === 'rewrite' ? ['pool', 'rewrite'] : [mode];
-    if (summaries.length !== expected.length || summaries.some((line, index) =>
+    // 每个模块的并发子项必须实际完成，或由单线程宿主明确跳过，不能互相冒充。
+    // 资源记录、可选的共享存储跳过和汇总都必须归属于当前模块。
+    const rows = lines.filter(line => /^(THREADS_COMPLETE|NOT_RUN |MODULE_RESULT |POOL_ALLOCATION_DELTA|REWRITE_ALLOCATION_DELTA)/.test(line));
+    let index = 0;
+    for (const id of expected)
     {
-        const fields = /^MODULE_RESULT id=(\S+) checks=[1-9]\d* failed=0$/.exec(line);
-        return !fields || fields[1] !== expected[index];
-    })) return false;
-    const counters = mode === 'epoch' ? [] : mode === 'pool' ? ['POOL_ALLOCATION_DELTA'] : ['POOL_ALLOCATION_DELTA', 'REWRITE_ALLOCATION_DELTA'];
-    return ['POOL_ALLOCATION_DELTA', 'REWRITE_ALLOCATION_DELTA'].every(name =>
-    {
-        const values = lines.filter(line => line.startsWith(name + ' '));
-        return counters.includes(name) ? values.length === 1 && values[0] === name + ' 0' : values.length === 0;
-    });
+        if (id === 'rewrite')
+        {
+            for (const subcase of ['key_allocation_failure', 'string_assignment_failure'])
+            {
+                if (rows[index] === 'NOT_RUN subcase=' + subcase + ' reason=shared_storage') ++index;
+            }
+        }
+        if (rows[index++] !== (threads ? 'THREADS_COMPLETE id=' + id : 'NOT_RUN subcase=' + id + '_threads reason=single_thread_host')) return false;
+        if (id !== 'epoch' && rows[index++] !== id.toUpperCase() + '_ALLOCATION_DELTA 0') return false;
+        const fields = /^MODULE_RESULT id=(\S+) checks=[1-9]\d* failed=0$/.exec(rows[index++]);
+        if (!fields || fields[1] !== id) return false;
+    }
+    return index === rows.length;
 }
 
 /** 日志判定反例不启动被测库，证明失败、重复终态及缺少资源行不能误报通过 */
 function selftest()
 {
-    const valid = 'BEGIN id=1\nRESOURCES allocation_delta=0 cpu_seconds=0\nEND id=1 result=PASS\nRESULT checks=1 failed=0\n';
+    const skip = 'NOT_RUN id=5 reason=single_thread_host\n';
+    const invalidId = 'invalid test ID; choose 1..11 or omit for all\n';
+    if (!verifyNegative('RUNTIME_CONTROL round=0 live_allocations=0\n' + skip, true) ||
+        !verifyNegative(invalidId, false) || verifyNegative(skip + skip, true) || verifyNegative('FAIL error\n' + skip, true) ||
+        verifyNegative(skip + 'NOT_RUN id=6 reason=single_thread_host\n', true) ||
+        verifyNegative(invalidId + skip, false) || verifyNegative(invalidId + invalidId, false)) throw new Error('单线程负例自检失败');
+    const valid = 'BEGIN id=1\nRESOURCES process_metrics=NOT_MEASURED allocation_delta=0\nEND id=1 result=PASS\nRESULT checks=1 failed=0\n';
     if (!verifyCase(valid, 1) || verifyCase(valid, 2)) throw new Error('用例身份自检失败');
+    const rows = [1024, 8, 1].map(n => 'SMOKE buckets=' + n +
+        ' pairs=10000 p50_us=0 p95_us=1 p99_us=2 capacity=128 retained=64 bytes=8192 system_allocations=2\n').join('');
+    if (verifyCase(valid.replace(/id=1/g, 'id=8'), 8)) throw new Error('压力日志缺少线程明细');
+    const missingShared = valid.replace(/id=1/g, 'id=10');
+    const sharedCase = missingShared.replace('RESOURCES', 'SHARED_STRESS workers=4 operations=80000 errors=0 all_expired=1\nRESOURCES');
+    if (verifyCase(missingShared, 10) || !verifyCase(sharedCase, 10) ||
+        verifyCase(sharedCase.replace('all_expired=1', 'all_expired=0'), 10))
+        throw new Error('共享值压力记录自检失败');
+    const smoke = data => verifyCase(valid.replace(/id=1/g, 'id=9').replace('RESOURCES', data + 'RESOURCES'), 9);
+    if (!smoke(rows) || smoke('') || smoke(rows + rows) || smoke(rows.replace('p95_us=1', 'p95_us=3')) ||
+        smoke(rows.replace('bytes=8192', 'bytes=18446744073709551616')) ||
+        smoke(rows.replace('capacity=128 retained=64', 'capacity=9007199254740992 retained=9007199254740993')))
+        throw new Error('冒烟用例日志自检失败');
+    for (const [id, subcase] of [[10, 'parallel_boundaries'], [11, 'retry_threads']])
+    {
+        const threaded = valid.replace(/id=1/g, 'id=' + id);
+        const skip = 'NOT_RUN subcase=' + subcase + ' reason=single_thread_host\n';
+        const single = threaded.replace('RESOURCES', skip + 'RESOURCES');
+        if (!verifyCase(single, id, false) || verifyCase(threaded, id, false) ||
+            verifyCase(single, id, true) || verifyCase(single.replace(skip, skip + skip), id, false))
+            throw new Error('线程模式及跳过子项自检失败');
+    }
     for (const invalid of [valid + 'NOT_RUN id=1 reason=single_thread_host\n', valid + 'FAIL business check\n',
         valid + 'UNEXPECTED exception\n', valid + 'MODULE_RESULT id=epoch checks=2 failed=0\n', valid + 'END id=1 result=FAIL\n', valid + 'RESULT checks=1 failed=0\n',
+        valid.replace('process_metrics=NOT_MEASURED ', ''), valid.replace('process_metrics=NOT_MEASURED', 'process_metrics=1'),
         valid.replace('allocation_delta=0', 'allocation_delta=0 allocation_delta=1'), valid.replace('checks=1', 'checks=0'),
-        valid.replace('RESOURCES allocation_delta=0 cpu_seconds=0\n', '')])
+        valid.replace('RESOURCES process_metrics=NOT_MEASURED allocation_delta=0\n', '')])
     {
         if (verifyCase(invalid, 1)) throw new Error('错误用例日志被接受');
     }
-    const module = 'MODULE_RESULT id=pool checks=1 failed=0\nMODULE_RESULT id=rewrite checks=2 failed=0\nPOOL_ALLOCATION_DELTA 0\nREWRITE_ALLOCATION_DELTA 0\n';
-    if (verifyModule('POOL_FAILURE missing payload\n' + module, 'rewrite') ||
-        verifyModule(module + 'RESULT checks=2 failed=0\n', 'rewrite') || !verifyModule(module, 'rewrite') || verifyModule(module.slice(module.indexOf('\n') + 1), 'rewrite') || verifyModule('MODULE_RESULT id=pool checks=1 failed=1\n' + module, 'rewrite') ||
-        verifyModule(module + 'POOL_ALLOCATION_DELTA 1\n', 'rewrite') || verifyModule('MODULE_RESULT id=epoch checks=0 failed=0\n', 'epoch') ||
+    const module = 'THREADS_COMPLETE id=pool\nPOOL_ALLOCATION_DELTA 0\nMODULE_RESULT id=pool checks=1 failed=0\nTHREADS_COMPLETE id=rewrite\nREWRITE_ALLOCATION_DELTA 0\nMODULE_RESULT id=rewrite checks=2 failed=0\n';
+    if (verifyModule(module.replace('POOL_ALLOCATION_DELTA 0\n', '') + 'POOL_ALLOCATION_DELTA 0\n', 'rewrite'))
+        throw new Error('资源行顺序自检失败');
+    const skippedKey = 'NOT_RUN subcase=key_allocation_failure reason=shared_storage\n';
+    const skippedValue = 'NOT_RUN subcase=string_assignment_failure reason=shared_storage\n';
+    const serial = module.replace(/THREADS_COMPLETE id=(\w+)/g, 'NOT_RUN subcase=$1_threads reason=single_thread_host');
+    for (const threads of [true, false])
+    {
+        const text = threads ? module : serial;
+        const mark = threads ? 'THREADS_COMPLETE id=rewrite\n' : 'NOT_RUN subcase=rewrite_threads reason=single_thread_host\n';
+        const skipOrder = skipped => verifyModule(text.replace(mark, skipped + mark), 'rewrite', threads);
+        if (!skipOrder(skippedKey) || !skipOrder(skippedValue) || !skipOrder(skippedKey + skippedValue) ||
+            skipOrder(skippedValue + skippedKey) || skipOrder(skippedKey + skippedKey) || skipOrder(skippedValue + skippedValue) ||
+            verifyModule(skippedKey + text, 'rewrite', threads) || verifyModule(text + skippedKey, 'rewrite', threads) ||
+            verifyModule(text.replace(mark, mark + skippedValue), 'rewrite', threads) ||
+            verifyModule('PROGRESS passed=0\n' + text, 'rewrite', threads)) throw new Error('专项归属或跳过顺序错误');
+    }
+    if (!verifyModule(serial, 'rewrite', false) || verifyModule(serial, 'rewrite', true) ||
+        verifyModule(module, 'rewrite', false) || verifyModule('THREADS_COMPLETE id=pool\n' + module, 'rewrite', true))
+        throw new Error('专项线程模式或重复标记自检失败');
+    if (verifyModule('NOT_RUN subcase=retry_threads reason=single_thread_host\n' + module, 'rewrite') ||
+        verifyModule('POOL_FAILURE missing payload\n' + module, 'rewrite') ||
+        verifyModule(module + 'FAIL unexpected\n', 'rewrite') || verifyModule(module + 'RESULT checks=2 failed=0\n', 'rewrite') || !verifyModule(module, 'rewrite') || verifyModule(module.slice(module.indexOf('\n') + 1), 'rewrite') || verifyModule('MODULE_RESULT id=pool checks=1 failed=1\n' + module, 'rewrite') ||
+        verifyModule(module + 'POOL_ALLOCATION_DELTA 1\n', 'rewrite') || verifyModule('THREADS_COMPLETE id=epoch\nMODULE_RESULT id=epoch checks=0 failed=0\n', 'epoch') ||
         verifyModule('MODULE_RESULT id=pool checks=1 failed=0\nPOOL_ALLOCATION_DELTA 0\n', 'epoch') ||
-        verifyModule('MODULE_RESULT id=epoch checks=1 failed=0\nPOOL_ALLOCATION_DELTA 1\n', 'epoch'))
+        verifyModule('THREADS_COMPLETE id=epoch\nMODULE_RESULT id=epoch checks=1 failed=0\nPOOL_ALLOCATION_DELTA 1\n', 'epoch'))
     {
         throw new Error('模块日志自检失败');
     }
@@ -173,7 +288,8 @@ function main()
         }
     }
     const report = { output, mode, selection, cacheSeed, cache, reuseCache, compiler: fs.readFileSync(path.join(emscripten, 'emscripten-version.txt'), 'utf8').trim(),
-        node: process.version, hashes, runs: [], complete: false, passed: false };
+        node: child.execFileSync(node, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).trim(),
+        nodePath: node, launcherNode: process.version, hashes, runs: [], complete: false, passed: false };
     let passed = true;
     for (const bits of [32, 64])
     {
@@ -205,26 +321,26 @@ function main()
                     const name = 'skip-5.log';
                     run(node, [path.join(directory, 'tests.js'), '5'], directory, name, env, 120000, report);
                     const skipped = report.runs[report.runs.length - 1];
-                    const lines = fs.readFileSync(path.join(directory, name), 'utf8').split(/\r?\n/);
-                    skipped.verified = skipped.code === 77 && !skipped.error && !skipped.signal &&
-                        lines.filter(line => line === 'NOT_RUN id=5 reason=single_thread_host').length === 1 &&
-                        !lines.some(line => /^(BEGIN|END|RESULT) /.test(line));
+                    const skippedLog = fs.readFileSync(path.join(directory, name), 'utf8');
+                    skipped.verified = skipped.code === 77 && !skipped.error && !skipped.signal && verifyNegative(skippedLog, true);
                     passed = skipped.verified && passed;
                     const invalidName = 'invalid-id.log';
                     run(node, [path.join(directory, 'tests.js'), '+1'], directory, invalidName, env, 120000, report);
                     const invalid = report.runs[report.runs.length - 1];
                     const invalidLog = fs.readFileSync(path.join(directory, invalidName), 'utf8');
                     invalid.verified = invalid.code === 2 && !invalid.error && !invalid.signal &&
-                        invalidLog.includes('invalid test ID') && !/^(BEGIN|END|RESULT) /m.test(invalidLog);
+                        verifyNegative(invalidLog, false);
                     passed = invalid.verified && passed;
                 }
-                for (const id of mode === 'cases' ? (threads ? [1,2,3,4,5,6,7,8,9,10,11] : [1,2,3,4,9,11]) : [1])
+                // 先瞬时后压力，单线程只剔除必须有工作线程的编号。
+                const order = threads ? [1,3,4,6,9,2,5,7,8,10,11] : [1,3,4,9,2,10,11];
+                for (const id of mode === 'cases' ? order : [1])
                 {
                     if (selection === 'functional' && id === 9) continue;
                     const name = 'test-' + id + '.log';
                     const exited = run(node, [path.join(directory, 'tests.js'), String(id)], directory, name, env, 120000, report);
                     const log = fs.readFileSync(path.join(directory, name), 'utf8');
-                    const verified = mode === 'cases' ? verifyCase(log, id) : verifyModule(log, mode);
+                    const verified = mode === 'cases' ? verifyCase(log, id, threads, bits) : verifyModule(log, mode, threads);
                     report.runs[report.runs.length - 1].verified = verified;
                     passed = exited && verified && passed;
                     fs.writeFileSync(path.join(report.output, 'results.json'), JSON.stringify(report, null, 2));

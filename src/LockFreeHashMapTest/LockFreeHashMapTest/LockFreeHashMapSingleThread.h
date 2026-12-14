@@ -224,6 +224,16 @@ public:
     */
     static uint64_t marker(const V& value);
 
+    /** 核对读到的值
+    @param [in] actual 读回值
+    @param [in] expected 候选值
+    @return 两个整数是否相同
+    */
+    static bool matches(const V& actual, const V& expected)
+    {
+        return actual == expected;
+    }
+
     /** 检查夹具以外的拥有引用已释放
     @param [in] value 候选值
     @return 普通整数始终为 true
@@ -247,6 +257,16 @@ public:
     @return 标记，空指针返回零
     */
     static uint64_t marker(const std::shared_ptr<const int32_t>& value);
+
+    /** 同时验证地址与拥有关系，拒绝空控制块的别名指针
+    @param [in] actual 读回值
+    @param [in] expected 夹具拥有的候选值
+    @return 目标对象与所有权均相同时为 true
+    */
+    static bool matches(const std::shared_ptr<const int32_t>& actual, const std::shared_ptr<const int32_t>& expected)
+    {
+        return actual == expected && !actual.owner_before(expected) && !expected.owner_before(actual);
+    }
 
     /** 检查节点、输出及导出结果均已释放自己的引用
     @param [in] value 只应由候选数组持有的共享值
@@ -309,7 +329,7 @@ private:
     /** 执行一个批次，准备、结果核对及普通销毁不计时
     @param [in] order 确定性打乱的全部键
     @param [in] values 按键下标存放的候选
-    @param [in] loops 每轮扫描键表的次数；整表操作为调用次数
+    @param [in] loops 可重复负载的扫描次数或整表调用次数，新增、命中删除和清空由夹具确定批长
     @return 实际耗时、数量及验证结果
     */
     template <typename Map, typename V, int32_t Operation>

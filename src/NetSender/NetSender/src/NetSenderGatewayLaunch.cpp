@@ -13,17 +13,22 @@ std::string NetSenderGatewayLaunch::find(const std::string& businessExecutable)
     const std::string base = CSystem::parentDirectoryUtf8(businessExecutable);
     if (base.empty()) { return ""; }
 #ifdef _WIN32
-    const std::string name = "NetClientManagerGuard1.2.exe";
+    const char* names[] = { "NetClientManagerGuard1.2.exe" };
+#elif defined(__linux__) && defined(__aarch64__)
+    const char* names[] = { "NetClientManagerGuard1.2_arm64", "NetClientManagerGuard1.2" };
 #else
-    const std::string name = "NetClientManagerGuard1.2";
+    const char* names[] = { "NetClientManagerGuard1.2" };
 #endif
-    const std::string sibling = base + "../NetClientManager/" + name;
-    if (CSystem::fileExists(CStringManager::Utf8ToUnicode(sibling)))
+    const std::string directories[] = { base + "../NetClientManager/", base };
+    for (const char* name : names)
     {
-        return sibling;
+        for (const auto& directory : directories)
+        {
+            const std::string path = directory + name;
+            if (CSystem::fileExists(CStringManager::Utf8ToUnicode(path))) { return path; }
+        }
     }
-    const std::string flat = base + name;
-    return CSystem::fileExists(CStringManager::Utf8ToUnicode(flat)) ? flat : "";
+    return "";
 }
 
 int32_t NetSenderGatewayLaunch::ready(uint32_t& pid)

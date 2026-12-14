@@ -73,6 +73,10 @@ SplitViewerMediaManager::~SplitViewerMediaManager()
 
 QString SplitViewerMediaManager::playerPath()
 {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(__EMSCRIPTEN__)
+    // X11 can adopt a dragged window. Playback launched by file still needs process matching.
+    return QString();
+#else
     QString value = QProcessEnvironment::systemEnvironment().value(g_config.m_playerEnvironmentName).trimmed();
     if (value.size() >= 2 && value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
     {
@@ -80,6 +84,7 @@ QString SplitViewerMediaManager::playerPath()
     }
     const QFileInfo file(value);
     return !value.isEmpty() && file.isFile() ? file.absoluteFilePath() : QString();
+#endif
 }
 
 QString SplitViewerMediaManager::fileFilter() const
@@ -148,6 +153,9 @@ void SplitViewerMediaManager::load(SplitViewerCoreNode* leaf, const QString& pat
         restoring || g_config.m_videoExtensions.find(file.suffix().toLower()) != g_config.m_videoExtensions.end();
     if (video)
     {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(__EMSCRIPTEN__)
+        emit error(g_config.m_videoPlatformError);
+#else
         const QString program = playerPath();
         if (program.isEmpty() || !file.isFile())
         {
@@ -167,6 +175,7 @@ void SplitViewerMediaManager::load(SplitViewerCoreNode* leaf, const QString& pat
         m_targets.insert(id, SplitViewerVideoTarget(leaf, file.absoluteFilePath()));
         ++m_revision;
         emit changed();
+#endif
         return;
     }
     if (m_decoding)
@@ -389,6 +398,9 @@ void SplitViewerMediaManager::restoreVideos()
         {
             continue;
         }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(__EMSCRIPTEN__)
+        if (failures.isEmpty()) failures.append(g_config.m_videoPlatformError);
+#else
         const QString path = QString::fromStdWString(leaf->view.path);
         const bool missingPlayer = playerPath().isEmpty();
         if (missingPlayer || !QFileInfo(path).isFile())
@@ -398,6 +410,7 @@ void SplitViewerMediaManager::restoreVideos()
             continue;
         }
         load(leaf, path, true);
+#endif
     }
     if (!failures.isEmpty())
     {

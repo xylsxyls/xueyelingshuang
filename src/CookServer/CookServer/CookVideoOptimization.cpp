@@ -2,6 +2,8 @@
 #include "CookVideoOptimizationTask.h"
 #include "CookVideoOptimizationFiles.h"
 #include "CookApiService.h"
+#include "CookResourcePaths.h"
+#include "CStringManager/CStringManagerAPI.h"
 #include "CookStorageService.h"
 #include "CookServerHelper.h"
 #include "Config.h"
@@ -227,10 +229,15 @@ void CookVideoOptimization::dispatch()
 
 void CookVideoOptimization::scan(const std::atomic<bool>& exit)
 {
-    const std::vector<std::string> sources = m_api->videoOptimizationSources(m_scanCursor);
+    const std::vector<VideoInfo> sources = m_api->videoOptimizationSources(m_scanCursor);
     for (size_t index = 0; index < sources.size() && !exit.load() && !m_stopping.load(); ++index)
     {
-        request(sources[index], false);
+        const VideoInfo& video = sources[index];
+        const std::string path = CookResourcePaths::mediaPath(video.m_filePath);
+        const auto state = request(CookServerHelper::textToJsonUtf8(path), false);
+        if (CSystem::isPathWithin(path, CookResourcePaths::path(g_config.m_videoResourceDirectoryName)) ||
+            CSystem::isPathWithin(path, CookResourcePaths::path(g_config.m_videoStorageDirectoryName)))
+            m_api->warmVideoMedia(video, path, state.m_state == "ready" ? CStringManager::Utf8ToAnsi(state.m_output) : "", exit);
     }
 }
 
@@ -279,4 +286,5 @@ void CookVideoOptimization::finish(const std::shared_ptr<CookVideoOptimizationEn
         LOGERROR("Video optimization failure state could not be saved key=%s", entry->m_key.c_str());
     }
     m_owner.run([&] { m_active = false; dispatch(); });
+    if (state == "ready") m_wake.signal();
 }

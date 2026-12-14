@@ -4,13 +4,26 @@
 #include <thread>
 #include <vector>
 
-// Test-only cleanup for partial thread creation or main-thread exceptions.
-class LockFreeQueueThreadGroup
+// All test threads are joined even if checks/allocations throw.
+class LockFreeQueueTestThreads
 {
 public:
-    // Threads owned by this group, joined before destruction
+    // Owned worker threads joined before their borrowed state is destroyed
     std::vector<std::thread> m_threads;
 
+    /** Join any remaining threads
+    */
+    ~LockFreeQueueTestThreads();
+
+    /** Join each started thread once
+    */
+    void join();
+};
+
+// Test-only cleanup for partial thread creation or main-thread exceptions.
+class LockFreeQueueThreadGroup : public LockFreeQueueTestThreads
+{
+public:
     /** Stop/release flags outlive this group
     @param [in,out] stop Borrowed cancellation flag; must outlive this thread group
     @param [in,out] start Optional borrowed start gate, null if absent; must outlive this group
@@ -20,10 +33,6 @@ public:
     /** Signal cancellation and join every successfully created thread
     */
     ~LockFreeQueueThreadGroup();
-
-    /** Join without requesting cancellation on a normal completed run
-    */
-    void join();
 
     /** Cancel producers and keep the sole consumer returning capacity until every worker exits.
     @param [in,out] queue Queue with a nonthrowing discard path; caller is its only consumer

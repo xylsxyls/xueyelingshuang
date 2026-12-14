@@ -87,6 +87,11 @@ public:
     */
     bool configure(const ProcessWorkConfig& config);
 
+    /** 静止期在现有组件配置上应用低内存预算；保留接收、发送及线程模板。
+    @return 设置成功返回 true
+    */
+    bool configureLowMemory();
+
     // 独立原始发送通道也使用本进程启动时选定的内存策略。
     bool lowMemoryMode() const;
     bool initLowMemoryReceive(int32_t blockBytes);

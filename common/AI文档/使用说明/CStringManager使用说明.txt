@@ -1,5 +1,5 @@
 ﻿CStringManager 使用说明
-更新日期 2026-11-26
+更新日期 2026-12-12
 
 接入与生命周期
 使用与目标位宽、配置和 CRT 匹配的 SDK，包含 CStringManager/CStringManagerAPI.h 并链接 CStringManager。Windows 的 Debug 库名带 d。Wasm 使用对应位宽的静态归档和 include/wasm 下的公开头。
@@ -38,7 +38,9 @@ Linux 32 位 ARM 使用 BIT=arm32，64 位 AArch64 使用 BIT=arm64。原生构�
 cmake -S src/CStringManager/scripts -B build/cstring-arm64 -DBIT=arm64 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT=/work/sdk-arm64
 cmake --build build/cstring-arm64
 ARM32 请把命令中的 arm64 都换成 arm32。共享库使用独立构建目录并传 -DDLLLIB=dll，产物为 libCStringManager.so。头文件位于该 SDK 的 include/CStringManager，库位于 lib。两个架构分别使用独立的 SDK 和构建目录。
-从 x86 Linux 交叉构建时，默认选择 arm-linux-gnueabihf 或 aarch64-linux-gnu 前缀的 GCC/G++。自定义 ABI 或 sysroot 时传 -DCMAKE_TOOLCHAIN_FILE=<工具链文件>，工具链的目标系统应为 Linux；库、依赖和测试程序使用同一目标工具链。
+从 x86 Linux 交叉构建时，默认选择 arm-linux-gnueabihf 或 aarch64-linux-gnu 前缀的 GCC/G++。也可在首次配置前用 CC 和 CXX 指定目标编译器。自定义 ABI 或 sysroot 时传 -DCMAKE_TOOLCHAIN_FILE=<工具链文件>，库、依赖和测试程序均使用同一工具链和目标 SDK。Linux x86、x86-64 分别传 BIT=32、64。在 x86-64 主机上构建 32 位程序需要 32 位系统头、启动文件和运行库。库和测试工程均在配置时核对编译器的 CPU 架构和指针位宽。
+Linux 上调用 GbkToUtf8(source, output) 依赖目标系统 iconv 的 GBK 和 WCHAR_T 转换支持。在精简的 glibc 系统镜像中须随目标架构部署相应的 gconv 模块。该接口不要求设置进程区域或安装 zh_CN.GBK locale。空输入成功并清空输出，非法字节或系统转换不可用时返回 false 并保留原输出。
+2026-12-12 在 Windows 上为这四种 Linux 架构分别交叉编译了 Release 静态库、共享库和静态链接 CStringManager 的测试程序，并核对了 ELF 架构与动态加载器。Linux 设备运行情况尚未验证，缺少相应的性能实测数据。
 
 当前版本性能与使用成本
 本次不做性能测试。当前构建缺少与库、测试程序、输入和宿主配置对应的性能测试数据。以下列出可复测场景、单次调用的工作量和采样口径；各接口的耗时排名、吞吐量及两次独立运行的波动均待实测。

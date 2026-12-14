@@ -5,8 +5,6 @@
 #include "SemaphoreRetry.h"
 #include <system_error>
 #include <new>
-#include <algorithm>
-#include <limits.h>
 #include <stdexcept>
 #ifdef _WIN32
 #include <Windows.h>
@@ -16,9 +14,6 @@
 #include <cerrno>
 #include <time.h>
 #ifdef SEMAPHORE_SHARED_COUNTER
-#include <atomic>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #endif
@@ -44,13 +39,20 @@ Semaphore::Semaphore(const SemaphoreConfig& config) : Semaphore()
 {
     m_policy = config.waitPolicy();
     SemaphoreResult result = initializationResult();
-    if (result.status == SEMAPHORE_OK && config.eventPool() != nullptr)
+    const SemaphorePoolConfig* events = config.eventPool();
+    const SemaphorePoolConfig* counts = config.countPool();
+    // 两池都启用时优先检查第二池，不能因第一池的申请或回调复制掩盖第二池的非法参数。
+    if (result.status == SEMAPHORE_OK && events != nullptr && counts != nullptr && !counts->valid())
     {
-        result = configureEventPool(*config.eventPool());
+        result = SemaphoreResult(SEMAPHORE_INVALID);
     }
-    if (result.status == SEMAPHORE_OK && config.countPool() != nullptr)
+    if (result.status == SEMAPHORE_OK && events != nullptr)
     {
-        result = configureCountPool(*config.countPool());
+        result = configureEventPool(*events);
+    }
+    if (result.status == SEMAPHORE_OK && counts != nullptr)
+    {
+        result = configureCountPool(*counts);
     }
     if (result.status != SEMAPHORE_OK)
     {
@@ -108,32 +110,54 @@ bool Semaphore::signal()
 
 SemaphoreResult Semaphore::trySignal(bool retryContention, bool retryCapacity)
 {
+    return publishWithRetry(false, retryContention, retryCapacity);
+}
+
+/** 只在未提交时决定是否按调用方允许的原因重试，容量错误会打断连续竞争
+@param [in,out] result 当前发布结果，退避失败时改为退避错误
+@param [in] retryContention 是否允许重试竞争
+@param [in] capacityFailure 本入口是否允许为当前容量错误重试
+@param [in,out] contention 本阶段连续竞争轮次
+@param [in,out] capacity 本次发布累计容量轮次
+@param [in] policy 实例的只读退避参数
+@return 需要重新尝试发布时为真
+*/
+static bool RetryPublication(SemaphoreResult& result, bool retryContention, bool capacityFailure,
+    uint32_t& contention, uint32_t& capacity, const SemaphoreWaitPolicy& policy)
+{
+    if (result.status == SEMAPHORE_BUSY && retryContention)
+    {
+        SemaphoreRetry::contention(contention, policy);
+        return true;
+    }
+    if (!capacityFailure)
+    {
+        return false;
+    }
+    contention = 0;
+    const SemaphoreResult waited = SemaphoreRetry::capacity(capacity, policy.m_capacityAttempts, policy.m_capacitySleep);
+    if (waited.status != SEMAPHORE_OK)
+    {
+        result = waited;
+        return false;
+    }
+    return true;
+}
+
+SemaphoreResult Semaphore::publishWithRetry(bool process, bool retryContention, bool retryCapacity)
+{
     uint32_t contention = 0;
     uint32_t capacity = 0;
     for (;;)
     {
         // 每轮先离开计数池读者保护，再重试或休眠，允许退役记录回收。
-        const SemaphoreResult result = publishCount(true);
-        if (result.committed)
+        SemaphoreResult result = process ? publishProcess() : publishCount(true);
+        const bool capacityFailure = retryCapacity && (result.status == SEMAPHORE_OVERFLOW ||
+            (!process && (result.status == SEMAPHORE_CAPACITY || result.status == SEMAPHORE_RETRY)));
+        if (result.committed || !RetryPublication(result, retryContention, capacityFailure, contention, capacity, m_policy))
         {
             return result;
         }
-        if (result.status == SEMAPHORE_BUSY && retryContention)
-        {
-            SemaphoreRetry::contention(contention, m_policy);
-            continue;
-        }
-        if (retryCapacity && (result.status == SEMAPHORE_OVERFLOW ||
-            result.status == SEMAPHORE_CAPACITY || result.status == SEMAPHORE_RETRY))
-        {
-            const SemaphoreResult waited = SemaphoreRetry::capacity(capacity, m_policy.m_capacityAttempts, m_policy.m_capacitySleep);
-            if (waited.status != SEMAPHORE_OK)
-            {
-                return waited;
-            }
-            continue;
-        }
-        return result;
     }
 }
 
@@ -154,14 +178,12 @@ SemaphoreResult Semaphore::publishCount(bool notify)
             result.committed = true;
             return result;
         }
-        if (count < SemaphoreCount::directLimit())
-        {
-            return SemaphoreResult(SEMAPHORE_BUSY);
-        }
+        // 即使竞争者刚好把计数推到大计数或登记链，也必须先让外层核对重试开关和期限。
+        return SemaphoreResult(SEMAPHORE_BUSY);
     }
     SemaphoreCount* pool = nullptr;
     const SemaphoreResult prepared = prepareCountPool(pool);
-    return prepared.status == SEMAPHORE_OK ? pool->signal(m_count, m_wake, notify, false) : prepared;
+    return prepared.status == SEMAPHORE_OK ? pool->signal(m_count, m_wake, notify) : prepared;
 }
 
 SemaphoreResult Semaphore::publishForWait(const SemaphoreDeadline& deadline, bool process, bool notify)
@@ -193,6 +215,8 @@ bool Semaphore::signalSlow(bool committed)
 {
     if (committed)
     {
+        // 快路径只判是否需要进入此处。提示前复查人数，过滤期间已离开的等待者；
+        // 尤其在 Apple 共享提示后端，沿用较早的峰值会多发可积存的系统提示。
         m_wake.notify();
         return true; // 提示失败不能撤销已发布许可，也不能使调用方误判为可重发。
     }
@@ -205,9 +229,10 @@ __declspec(noinline)
 #elif defined(__GNUC__)
 __attribute__((noinline))
 #endif
-bool Semaphore::waitCountCommitted(bool infinite, uint32_t timeout)
+bool Semaphore::waitCountCommitted(bool infinite, uint32_t timeout, bool observedEmpty)
 {
-    return waitCount(infinite, timeout).committed;
+    const SemaphoreDeadline deadline(infinite, timeout);
+    return waitCountRegistered(deadline, observedEmpty).committed;
 }
 
 bool Semaphore::wait()
@@ -262,42 +287,34 @@ SemaphoreResult Semaphore::tryEvent(bool all, bool retryContention, bool retryCa
     {
         return m_wake.initializationResult();
     }
+    // 池的替换和等待后端的切换都要求外部静止，取得非空池后可在本次重试中复用。
+    SemaphoreEventPool* pool = m_eventPool.load();
+    if (pool == nullptr)
+    {
+        return SemaphoreResult();
+    }
+    const bool direct = m_wake.canWaitAddress();
     uint32_t contention = 0;
     uint32_t capacity = 0;
     for (;;)
     {
-        SemaphoreEventPool* pool = m_eventPool.load();
-        if (pool == nullptr)
-        {
-            return SemaphoreResult();
-        }
-        const bool direct = m_wake.canWaitAddress();
-        SemaphoreResult result = pool->notify(all, direct ? &m_wake : nullptr, false);
+        SemaphoreResult result = pool->notify(all, direct ? &m_wake : nullptr);
         if (result.committed)
         {
             if (!direct && result.status == SEMAPHORE_OK)
             {
+                // 共享提示无法选择具体接收者，单发也要让已交付的目标有机会立即重查。
                 const SemaphoreResult woke = m_wake.notify();
                 result.status = woke.status;
                 result.nativeError = woke.nativeError;
             }
             return result;
         }
-        if (result.status == SEMAPHORE_BUSY && retryContention)
+        const bool capacityFailure = retryCapacity && result.status == SEMAPHORE_CAPACITY;
+        if (!RetryPublication(result, retryContention, capacityFailure, contention, capacity, m_policy))
         {
-            SemaphoreRetry::contention(contention, m_policy);
-            continue;
+            return result;
         }
-        if (result.status == SEMAPHORE_CAPACITY && retryCapacity)
-        {
-            const SemaphoreResult waited = SemaphoreRetry::capacity(capacity, m_policy.m_capacityAttempts, m_policy.m_capacitySleep);
-            if (waited.status != SEMAPHORE_OK)
-            {
-                return waited;
-            }
-            continue;
-        }
-        return result;
     }
 }
 
@@ -308,8 +325,7 @@ bool Semaphore::eventWait()
 
 bool Semaphore::eventWait(int32_t timeout)
 {
-    const SemaphoreResult result = eventWaitResult(timeout);
-    return result.committed;
+    return eventWaitResult(timeout).committed;
 }
 
 SemaphoreResult Semaphore::eventWaitResult()
@@ -326,32 +342,26 @@ SemaphoreResult Semaphore::eventWaitResult(int32_t timeout)
     return waitEvent(false, static_cast<uint32_t>(timeout));
 }
 
-/** 静止期先完整构造候选池，成功后才替换实例拥有的指针
-@param [in,out] slot 当前实例的池指针
-@param [in] config 候选池的容量和策略
-@return 成功或具体的配置、分配、系统或回调错误
+/** 在私有候选上完成配置复制和初始分配。成功前不改变活动池。
+@param [out] candidate 由调用方持有，失败时自动清理
+@param [in] config 两种等待记录池共用的容量和策略
+@return 初始化状态，配置复制异常按参数、分配、系统和其他策略错误区分
 */
 template <typename Pool>
-static SemaphoreResult ReplacePool(std::atomic<Pool*>& slot, const SemaphorePoolConfig& config)
+static SemaphoreResult CreatePool(std::unique_ptr<Pool>& candidate, const SemaphorePoolConfig& config)
 {
     try
     {
-        std::unique_ptr<Pool> candidate(new Pool(config));
-        const SemaphoreResult prepared = candidate->initializationResult();
-        if (prepared.status != SEMAPHORE_OK)
-        {
-            return prepared;
-        }
-        delete slot.exchange(candidate.release());
-        return SemaphoreResult();
-    }
-    catch (const std::invalid_argument&)
-    {
-        return SemaphoreResult(SEMAPHORE_INVALID);
+        candidate.reset(new (std::nothrow) Pool(config));
+        return candidate ? candidate->initializationResult() : SemaphoreResult(SEMAPHORE_NO_MEMORY);
     }
     catch (const std::bad_alloc&)
     {
         return SemaphoreResult(SEMAPHORE_NO_MEMORY);
+    }
+    catch (const std::invalid_argument&)
+    {
+        return SemaphoreResult(SEMAPHORE_INVALID);
     }
     catch (const std::system_error& error)
     {
@@ -361,6 +371,59 @@ static SemaphoreResult ReplacePool(std::atomic<Pool*>& slot, const SemaphorePool
     {
         return SemaphoreResult(SEMAPHORE_POLICY);
     }
+}
+
+/** 外部静止时替换一个池。候选失败保留原池。
+@param [in,out] slot 实例持有的池指针
+@param [in] config 待应用的参数
+@return 本次配置结果
+*/
+template <typename Pool>
+static SemaphoreResult ReplacePool(std::atomic<Pool*>& slot, const SemaphorePoolConfig& config)
+{
+    // 在申请对象和复制策略之前校验，拒绝非法配置时不接触上层回调。
+    if (!config.valid())
+    {
+        return SemaphoreResult(SEMAPHORE_INVALID);
+    }
+    std::unique_ptr<Pool> candidate;
+    const SemaphoreResult result = CreatePool(candidate, config);
+    if (result.status == SEMAPHORE_OK)
+    {
+        delete slot.exchange(candidate.release());
+    }
+    return result;
+}
+
+/** 首次并发登记时按需创建默认池，竞争失败者回收自己的候选并借用胜出者。
+@param [in,out] slot 实例持有的池指针
+@param [out] pool 成功后取得的池，外部静止前保持有效
+@return 建池或复用已有池的结果
+*/
+template <typename Pool>
+static SemaphoreResult PreparePool(std::atomic<Pool*>& slot, Pool*& pool)
+{
+    pool = slot.load();
+    if (pool != nullptr)
+    {
+        return SemaphoreResult();
+    }
+    std::unique_ptr<Pool> candidate;
+    const SemaphoreResult result = CreatePool(candidate, SemaphorePoolConfig());
+    if (result.status == SEMAPHORE_OK && slot.compare_exchange_strong(pool, candidate.get()))
+    {
+        pool = candidate.release();
+    }
+    else if (result.status == SEMAPHORE_NO_MEMORY)
+    {
+        // 惰性建池的私有候选分配失败时，另一线程可能已经发布了可用池。
+        pool = slot.load();
+        if (pool != nullptr)
+        {
+            return SemaphoreResult();
+        }
+    }
+    return result;
 }
 
 SemaphoreResult Semaphore::configureEventPool(const SemaphorePoolConfig& config)
@@ -418,7 +481,7 @@ bool Semaphore::setProcessDirectory(const std::string& directory)
 #if defined(SEMAPHORE_SHARED_COUNTER) && !defined(_WIN32)
     if (SemaphoreProcessMemory::directorySealed().load())
     {
-        return directory == SemaphoreProcessMemory::directory();
+        return !directory.empty() && directory == SemaphoreProcessMemory::directory();
     }
     const int32_t descriptor = SemaphoreProcessMemory::openDirectory(directory);
     if (descriptor < 0)
@@ -481,14 +544,13 @@ void Semaphore::closeProcessSemaphore()
 
 SemaphoreResult Semaphore::closeProcessResult()
 {
-    SemaphoreResult closed;
 #ifdef SEMAPHORE_SHARED_COUNTER
     if (m_processMemory)
     {
         const SemaphoreResult result = m_processMemory->close();
-        m_processSemaphore = nullptr;
         if (result.status != SEMAPHORE_OK)
         {
+            m_processSemaphore = nullptr;
             return result;
         }
         m_processMemory.reset();
@@ -499,38 +561,40 @@ SemaphoreResult Semaphore::closeProcessResult()
         return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, static_cast<int32_t>(::GetLastError()));
     }
 #elif !defined(__EMSCRIPTEN__)
-    if (m_processCreated && !m_processName.empty())
+    SemaphoreResult closed;
+    if (m_processCreated && !m_processName.empty() && !unlinkProcessName())
     {
-        if (::sem_unlink(m_processName.c_str()) != 0 && errno != ENOENT)
-        {
-            closed = SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, errno);
-        }
-        else
-        {
-            m_processCreated = false;
-            m_processName.clear();
-        }
+        closed = SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, errno);
     }
     if (m_processSemaphore != nullptr && ::sem_close(static_cast<sem_t*>(m_processSemaphore)) != 0)
     {
         return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, errno);
     }
-#endif
-    m_processSemaphore = nullptr;
     if (closed.status != SEMAPHORE_OK)
     {
-        // 本地引用已释放，仍保留撤名责任供显式重试，不能漏掉sem_close。
+        // 本地引用已释放，保留撤名责任供显式重试。
+        m_processSemaphore = nullptr;
         return closed;
     }
-    m_processCreated = false;
     m_processName.clear();
+#endif
+    m_processSemaphore = nullptr;
     return SemaphoreResult();
 }
 
 bool Semaphore::unlinkProcessName()
 {
 #ifdef SEMAPHORE_SHARED_COUNTER
-    return m_processMemory && m_processMemory->unlinkName().status == SEMAPHORE_OK;
+    if (!m_processMemory)
+    {
+        return false;
+    }
+    const SemaphoreResult result = m_processMemory->unlinkName();
+    if (result.committed && result.status != SEMAPHORE_OK)
+    {
+        SemaphoreWake::recordCleanupFailure();
+    }
+    return result.status == SEMAPHORE_OK || result.committed;
 #elif defined(_WIN32) || defined(__EMSCRIPTEN__)
     return false;
 #else
@@ -569,31 +633,7 @@ SemaphoreResult Semaphore::processSignalResult()
 
 SemaphoreResult Semaphore::tryProcessSignalResult(bool retryContention, bool retryCapacity)
 {
-    uint32_t contention = 0;
-    uint32_t capacity = 0;
-    for (;;)
-    {
-        const SemaphoreResult result = publishProcess();
-        if (result.committed)
-        {
-            return result;
-        }
-        if (result.status == SEMAPHORE_BUSY && retryContention)
-        {
-            SemaphoreRetry::contention(contention, m_policy);
-            continue;
-        }
-        if (result.status == SEMAPHORE_OVERFLOW && retryCapacity)
-        {
-            const SemaphoreResult waited = SemaphoreRetry::capacity(capacity, m_policy.m_capacityAttempts, m_policy.m_capacitySleep);
-            if (waited.status != SEMAPHORE_OK)
-            {
-                return waited;
-            }
-            continue;
-        }
-        return result;
-    }
+    return publishWithRetry(true, retryContention, retryCapacity);
 }
 
 SemaphoreResult Semaphore::publishProcess()
@@ -615,7 +655,6 @@ SemaphoreResult Semaphore::publishProcess()
         {
             return SemaphoreResult(SEMAPHORE_OK, true);
         }
-        count = SemaphoreProcessMemory::load(words);
         if (count >= 0 && count < limit)
         {
             return SemaphoreResult(SEMAPHORE_BUSY);
@@ -758,6 +797,18 @@ SemaphoreResult Semaphore::connectProcess(const std::string& name, int32_t signa
     try
     {
 #ifdef SEMAPHORE_SHARED_COUNTER
+#ifndef _WIN32
+        // 仅首次合法建连封存有效目录。缺少目录允许补设，分配或打开失败均不得改换已有路径。
+        if (SemaphoreProcessMemory::directory().empty())
+        {
+            return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, EINVAL);
+        }
+        std::atomic<bool>& sealed = SemaphoreProcessMemory::directorySealed();
+        if (!sealed.load())
+        {
+            sealed.store(true);
+        }
+#endif
         std::unique_ptr<SemaphoreProcessMemory> candidate(new (std::nothrow) SemaphoreProcessMemory);
         if (!candidate)
         {
@@ -827,6 +878,7 @@ SemaphoreResult Semaphore::waitProcess(const SemaphoreDeadline& deadline, bool i
         {
             return SemaphoreResult(SEMAPHORE_INVALID);
         }
+        uint32_t contention = 0;
         while (count > 0)
         {
             if (SemaphoreProcessMemory::compareExchange(words, count, count - 1))
@@ -837,10 +889,19 @@ SemaphoreResult Semaphore::waitProcess(const SemaphoreDeadline& deadline, bool i
             {
                 return SemaphoreResult(SEMAPHORE_TIMEOUT);
             }
-            count = SemaphoreProcessMemory::load(words);
+            // 失败的比较已取得当前值。无许可时直接转入有界睡眠，仍有竞争才退让。
             if (count < 0 || count > maximum)
             {
                 return SemaphoreResult(SEMAPHORE_INVALID);
+            }
+            if (count == 0)
+            {
+                break;
+            }
+            SemaphoreRetry::contention(contention, m_policy);
+            if (!infinite && deadline.remaining() == 0)
+            {
+                return SemaphoreResult(SEMAPHORE_TIMEOUT);
             }
         }
 #else
@@ -883,64 +944,12 @@ SemaphoreResult Semaphore::waitProcess(const SemaphoreDeadline& deadline, bool i
 
 SemaphoreResult Semaphore::prepareCountPool(SemaphoreCount*& pool)
 {
-    pool = m_countPool.load();
-    if (pool != nullptr)
-    {
-        return SemaphoreResult();
-    }
-    try
-    {
-        std::unique_ptr<SemaphoreCount> candidate(new SemaphoreCount);
-        const SemaphoreResult prepared = candidate->initializationResult();
-        if (prepared.status != SEMAPHORE_OK)
-        {
-            return prepared;
-        }
-        if (m_countPool.compare_exchange_strong(pool, candidate.get()))
-        {
-            pool = candidate.release();
-        }
-        return SemaphoreResult();
-    }
-    catch (const std::bad_alloc&)
-    {
-        return SemaphoreResult(SEMAPHORE_NO_MEMORY);
-    }
-    catch (const std::system_error& error)
-    {
-        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, error.code().value());
-    }
+    return PreparePool(m_countPool, pool);
 }
 
 SemaphoreResult Semaphore::prepareEventPool(SemaphoreEventPool*& pool)
 {
-    pool = m_eventPool.load();
-    if (pool != nullptr)
-    {
-        return SemaphoreResult();
-    }
-    try
-    {
-        std::unique_ptr<SemaphoreEventPool> candidate(new SemaphoreEventPool(SemaphorePoolConfig()));
-        const SemaphoreResult prepared = candidate->initializationResult();
-        if (prepared.status != SEMAPHORE_OK)
-        {
-            return prepared;
-        }
-        if (m_eventPool.compare_exchange_strong(pool, candidate.get()))
-        {
-            pool = candidate.release();
-        }
-        return SemaphoreResult();
-    }
-    catch (const std::bad_alloc&)
-    {
-        return SemaphoreResult(SEMAPHORE_NO_MEMORY);
-    }
-    catch (const std::system_error& error)
-    {
-        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, error.code().value());
-    }
+    return PreparePool(m_eventPool, pool);
 }
 
 SemaphoreResult Semaphore::waitCount(bool infinite, uint32_t timeout)
@@ -949,36 +958,63 @@ SemaphoreResult Semaphore::waitCount(bool infinite, uint32_t timeout)
     {
         return m_wake.initializationResult();
     }
-    if (consumeCount())
+    // 正超时从登记路径的首次消费前开始计时，避免首次竞争失败后重新取得完整预算。
+    uint64_t observed = 0;
+    if (timeout == 0 && consumeCount(&observed))
     {
         return SemaphoreResult(SEMAPHORE_OK, true);
     }
     if (!infinite && timeout == 0)
     {
-        const uint64_t state = m_count.load();
-        if (state <= (UINT64_MAX >> 1) || (state & 1) == 0)
-        {
-            return consumeCount() ? SemaphoreResult(SEMAPHORE_OK, true) : SemaphoreResult(SEMAPHORE_TIMEOUT);
-        }
-        SemaphoreEventRecord* unused = nullptr;
-        const SemaphoreDeadline probeDeadline(false, 0);
-        return m_countPool.load()->begin(m_count, unused, true, &probeDeadline);
+        // Result 入口保留首次未取得许可后的最后一次探测，可消费两次观察之间到达的许可。
+        return probeCount();
     }
     const SemaphoreDeadline deadline(infinite, timeout);
-    return waitCountRegistered(deadline);
+    return waitCountRegistered(deadline, infinite && observed == 0);
 }
 
-SemaphoreResult Semaphore::waitCountRegistered(const SemaphoreDeadline& deadline)
+SemaphoreResult Semaphore::probeCount()
 {
-    if (consumeCount(&deadline))
+    uint64_t state = 0;
+    if (consumeCount(&state))
     {
         return SemaphoreResult(SEMAPHORE_OK, true);
     }
-    const uint64_t observed = m_count.load();
+    if (state <= (UINT64_MAX >> 1) || (state & 1) == 0)
+    {
+        return SemaphoreResult(SEMAPHORE_TIMEOUT);
+    }
+    SemaphoreEventRecord* unused = nullptr;
+    const SemaphoreDeadline probeDeadline(false, 0);
+    return m_countPool.load()->begin(m_count, unused, true, &probeDeadline);
+}
+
+SemaphoreResult Semaphore::waitCountRegistered(const SemaphoreDeadline& deadline, bool observedEmpty)
+{
+    // 无限等待刚观察到零时，直接进入登记路径。登记后仍复查许可，避免漏掉这段间隙内的发布。
+    // 若首次消费因竞争失败或看到记录编码，须在登记前重新核实计数和大计数状态。
+    uint64_t observed = 0;
+    if (!observedEmpty && consumeCount(&observed))
+    {
+        return SemaphoreResult(SEMAPHORE_OK, true);
+    }
+    // 不可睡眠的宿主也能立即消费许可。强 CAS 因另一次发布失败时，不能把仍为正的计数当成空。
+    // 只重试实际发生竞争的许可，不轮询零值或等待链，沿用调用者的总期限。
+    const bool canBlock = SemaphoreWake::canBlock();
+    uint32_t contention = 0;
+    while (!canBlock && observed != 0 && observed <= (UINT64_MAX >> 1) && deadline.remaining() != 0)
+    {
+        // 与大计数替换共用实例退让参数。让出执行机会后仍可作一次立即探测。
+        SemaphoreRetry::contention(contention, m_policy);
+        if (consumeCount(&observed))
+        {
+            return SemaphoreResult(SEMAPHORE_OK, true);
+        }
+    }
     if (observed > (UINT64_MAX >> 1) && (observed & 1) != 0)
     {
         SemaphoreEventRecord* unused = nullptr;
-        const SemaphoreResult result = m_countPool.load()->begin(m_count, unused, true, &deadline);
+        const SemaphoreResult result = m_countPool.load()->begin(m_count, unused, true, &deadline, &m_policy);
         if (result.status != SEMAPHORE_TIMEOUT)
         {
             return result;
@@ -986,21 +1022,24 @@ SemaphoreResult Semaphore::waitCountRegistered(const SemaphoreDeadline& deadline
     }
     if (deadline.remaining() == 0)
     {
-        return consumeCount(&deadline) ? SemaphoreResult(SEMAPHORE_OK, true) : SemaphoreResult(SEMAPHORE_TIMEOUT);
+        return consumeCount() ? SemaphoreResult(SEMAPHORE_OK, true) : SemaphoreResult(SEMAPHORE_TIMEOUT);
     }
-    if (!SemaphoreWake::canBlock())
+    if (!canBlock)
     {
         return SemaphoreResult(SEMAPHORE_UNSUPPORTED);
     }
-    bool priority = false;
-    const SemaphoreResult competitive = waitCountCompetitive(deadline, priority);
-    if (!priority)
+    if (m_policy.m_promotionMilliseconds != 0)
     {
-        return competitive;
-    }
-    if (deadline.remaining() == 0)
-    {
-        return consumeCount(&deadline) ? SemaphoreResult(SEMAPHORE_OK, true) : SemaphoreResult(SEMAPHORE_TIMEOUT);
+        bool priority = false;
+        const SemaphoreResult competitive = waitCountCompetitive(deadline, priority);
+        if (!priority)
+        {
+            return competitive;
+        }
+        if (deadline.remaining() == 0)
+        {
+            return consumeCount() ? SemaphoreResult(SEMAPHORE_OK, true) : SemaphoreResult(SEMAPHORE_TIMEOUT);
+        }
     }
     SemaphoreCount* pool = nullptr;
     SemaphoreResult result = prepareCountPool(pool);
@@ -1009,12 +1048,12 @@ SemaphoreResult Semaphore::waitCountRegistered(const SemaphoreDeadline& deadline
         return result;
     }
     SemaphoreEventRecord* record = nullptr;
-    result = pool->begin(m_count, record, deadline.remaining() == 0, &deadline);
+    result = pool->begin(m_count, record, false, &deadline, &m_policy);
     if (result.status != SEMAPHORE_OK || record == nullptr)
     {
         return result;
     }
-    return waitCountRecord(record, deadline);
+    return waitRecord(record, deadline, nullptr, pool);
 }
 
 SemaphoreResult Semaphore::waitCountCompetitive(const SemaphoreDeadline& deadline, bool& priority)
@@ -1028,30 +1067,37 @@ SemaphoreResult Semaphore::waitCountCompetitive(const SemaphoreDeadline& deadlin
     // 普通等待先复用共享系统提示；单次等待达到配置的升级时间仍未取得许可后再进入优先交付链。
     // 这是防止长期抢不到许可的升级时间，不是每个线程必须等待的时间或调度上限。
     const SemaphoreDeadline promotion(false, m_policy.m_promotionMilliseconds);
+    uint32_t contention = 0;
     for (;;)
     {
         const uint32_t expected = m_wake.snapshot();
-        if (consumeCount(&deadline))
+        uint64_t state = 0;
+        if (consumeCount(&state))
         {
             result = SemaphoreResult(SEMAPHORE_OK, true);
             break;
         }
-        const uint64_t state = m_count.load();
-        const uint32_t allowance = promotion.remaining(m_policy.m_localSlice);
-        if (allowance == 0 || (state > (UINT64_MAX >> 1) && (state & 1) != 0))
+        const uint32_t slice = deadline.competitiveSlice(promotion, m_policy.m_localSlice, priority);
+        if (priority || (state > (UINT64_MAX >> 1) && (state & 1) != 0))
         {
             // 大计数也交给受读者保护的路径处理，不能在这里解引用记录地址。
             priority = true;
             result = SemaphoreResult();
             break;
         }
-        const uint32_t slice = deadline.remaining(allowance);
         if (slice == 0)
         {
             result = SemaphoreResult(SEMAPHORE_TIMEOUT);
             break;
         }
-        result = m_wake.sleep(expected, slice);
+        // 竞争失败但仍有普通许可时，重查升级期限后再竞争，不能直接睡到下次提示。
+        if (state != 0 && state <= (UINT64_MAX >> 1))
+        {
+            SemaphoreRetry::contention(contention, m_policy);
+            continue;
+        }
+        contention = 0;
+        result = m_wake.sleep(expected, slice, nullptr, &deadline);
         if (result.status != SEMAPHORE_OK && result.status != SEMAPHORE_TIMEOUT)
         {
             break;
@@ -1069,14 +1115,14 @@ SemaphoreResult Semaphore::waitForDelivery(SemaphoreEventRecord& record, const S
         const uint32_t expected = direct ? 0 : m_wake.snapshot();
         if (record.m_state.load() == 1)
         {
-            return SemaphoreResult(SEMAPHORE_OK, true);
+            return SemaphoreResult();
         }
         const uint32_t slice = deadline.remaining(m_policy.m_localSlice);
         if (slice == 0)
         {
             return SemaphoreResult(SEMAPHORE_TIMEOUT);
         }
-        const SemaphoreResult slept = m_wake.sleep(expected, slice, direct ? &record.m_state : nullptr);
+        const SemaphoreResult slept = m_wake.sleep(expected, slice, direct ? &record.m_state : nullptr, &deadline);
         if (slept.status != SEMAPHORE_OK && slept.status != SEMAPHORE_TIMEOUT)
         {
             return slept;
@@ -1084,24 +1130,22 @@ SemaphoreResult Semaphore::waitForDelivery(SemaphoreEventRecord& record, const S
     }
 }
 
-SemaphoreResult Semaphore::waitCountRecord(
-    SemaphoreEventRecord* record, const SemaphoreDeadline& deadline, bool entered)
+SemaphoreResult Semaphore::waitRecord(
+    SemaphoreEventRecord* record, const SemaphoreDeadline& deadline, SemaphoreEventPool* eventPool, SemaphoreCount* countPool, bool entered)
 {
-    SemaphoreCount* pool = m_countPool.load();
-    SemaphoreResult result;
     const bool direct = m_wake.canWaitAddress();
+    SemaphoreResult result;
     if (!direct && !entered)
     {
         result = m_wake.enterWait();
-        if (result.status != SEMAPHORE_OK)
-        {
-            result.committed = pool->finish(m_count, record);
-            return result;
-        }
-        entered = true;
+        entered = result.status == SEMAPHORE_OK;
     }
-    result = waitForDelivery(*record, deadline, direct);
-    result.committed = pool->finish(m_count, record);
+    if (result.status == SEMAPHORE_OK)
+    {
+        result = waitForDelivery(*record, deadline, direct);
+    }
+    // 即使系统登记或等待失败，也必须结束记录并保留已经交付的事实。
+    result.committed = eventPool != nullptr ? eventPool->finish(record) : countPool->finish(m_count, record);
     if (result.committed && result.status == SEMAPHORE_TIMEOUT)
     {
         result.status = SEMAPHORE_OK;
@@ -1131,34 +1175,13 @@ SemaphoreResult Semaphore::waitEvent(bool infinite, uint32_t timeout)
         return result;
     }
     SemaphoreEventRecord* record = nullptr;
-    result = pool->begin(record);
+    result = pool->begin(record, &deadline);
     if (result.status != SEMAPHORE_OK)
     {
         return result;
     }
     // 地址等待直接使用已登记记录；其他后端还需登记公共系统提示。
-    const bool direct = m_wake.canWaitAddress();
-    if (!direct)
-    {
-        result = m_wake.enterWait();
-        if (result.status != SEMAPHORE_OK)
-        {
-            result.committed = pool->finish(record);
-            return result;
-        }
-    }
-    result = waitForDelivery(*record, deadline, direct);
-    // finish的CAS决定通知与超时谁先完成；发生系统错误仍如实保留已提交状态。
-    result.committed = pool->finish(record);
-    if (result.committed && result.status == SEMAPHORE_TIMEOUT)
-    {
-        result.status = SEMAPHORE_OK;
-    }
-    if (!direct)
-    {
-        m_wake.leaveWait();
-    }
-    return result;
+    return waitRecord(record, deadline, pool);
 }
 
 SemaphoreSignalWaitResult Semaphore::signalAndWaitLocal(Semaphore& waitOn, bool infinite, uint32_t timeout)
@@ -1184,53 +1207,55 @@ SemaphoreSignalWaitResult Semaphore::signalAndWaitLocal(Semaphore& waitOn, bool 
         return SemaphoreSignalWaitResult(received.status, SEMAPHORE_COMMIT_DONE,
             received.committed ? SEMAPHORE_COMMIT_DONE : SEMAPHORE_COMMIT_NONE, received.nativeError);
     }
-    // 系统等待先登记；业务许可仍在源发布之后才从目标消费。
-    const SemaphoreResult entered = waitOn.m_wake.enterWait();
-    if (entered.status != SEMAPHORE_OK)
-    {
-        return SemaphoreSignalWaitResult(
-            entered.status, SEMAPHORE_COMMIT_NONE, SEMAPHORE_COMMIT_NONE, entered.nativeError);
-    }
-    const uint32_t expected = waitOn.m_wake.snapshot();
+    // 先提交源许可，直取回执、零预算探测及发送失败都不需要系统等待登记。
     const SemaphoreResult sent = publishForWait(deadline, false, false);
     if (sent.status != SEMAPHORE_OK)
     {
-        waitOn.m_wake.leaveWait();
         return SemaphoreSignalWaitResult(sent.status,
             sent.committed ? SEMAPHORE_COMMIT_DONE : SEMAPHORE_COMMIT_NONE, SEMAPHORE_COMMIT_NONE, sent.nativeError);
     }
     SemaphoreCount* pool = nullptr;
     SemaphoreEventRecord* record = nullptr;
     SemaphoreResult received;
-    if (waitOn.consumeCount(&deadline))
+    if (waitOn.consumeCount())
     {
         received.committed = true;
     }
     else if (deadline.remaining() == 0)
     {
         // 探测已有大计数或普通许可，不为零预算的空目标创建登记池。
-        received = waitOn.waitResult(0);
+        received = waitOn.probeCount();
     }
     else
     {
         received = waitOn.prepareCountPool(pool);
         if (received.status == SEMAPHORE_OK)
         {
-            received = pool->begin(waitOn.m_count, record, deadline.remaining() == 0, &deadline);
+            received = pool->begin(waitOn.m_count, record, false, &deadline, &waitOn.m_policy);
+        }
+    }
+    if (record != nullptr)
+    {
+        // 入链后的交付保存在记录上。先登记系统提示，再读取代次并检查记录，覆盖登记前后两侧的发布。
+        received = waitOn.m_wake.enterWait();
+        if (received.status != SEMAPHORE_OK)
+        {
+            received.committed = pool->finish(waitOn.m_count, record);
+            record = nullptr;
         }
     }
     if (record == nullptr)
     {
-        // 已经发布的源许可必须提示，即使目标登记/分配失败也不能漏掉这一阶段。
+        // 目标登记或分配失败时仍须给源端其他等待者补提示。
         const SemaphoreResult woke = m_wake.notify();
-        waitOn.m_wake.leaveWait();
         return SemaphoreSignalWaitResult(woke.status != SEMAPHORE_OK ? woke.status : received.status,
             SEMAPHORE_COMMIT_DONE, received.committed ? SEMAPHORE_COMMIT_DONE : SEMAPHORE_COMMIT_NONE,
             woke.status != SEMAPHORE_OK ? woke.nativeError : received.nativeError);
     }
+    const uint32_t expected = waitOn.m_wake.snapshot();
     const uint32_t slice = deadline.remaining(waitOn.m_policy.m_localSlice);
     const SemaphoreResult slept = record->m_state.load() == 1 || slice == 0
-        ? m_wake.notify() : m_wake.signalAndSleep(waitOn.m_wake, expected, slice);
+        ? m_wake.notify() : m_wake.signalAndSleep(waitOn.m_wake, expected, slice, &deadline);
     if (slept.status != SEMAPHORE_OK && slept.status != SEMAPHORE_TIMEOUT)
     {
         const bool committed = pool->finish(waitOn.m_count, record);
@@ -1238,61 +1263,46 @@ SemaphoreSignalWaitResult Semaphore::signalAndWaitLocal(Semaphore& waitOn, bool 
         return SemaphoreSignalWaitResult(slept.status, SEMAPHORE_COMMIT_DONE,
             committed ? SEMAPHORE_COMMIT_DONE : SEMAPHORE_COMMIT_NONE, slept.nativeError);
     }
-    received = waitOn.waitCountRecord(record, deadline, true);
+    received = waitOn.waitRecord(record, deadline, nullptr, pool, true);
     return SemaphoreSignalWaitResult(received.status, SEMAPHORE_COMMIT_DONE,
         received.committed ? SEMAPHORE_COMMIT_DONE : SEMAPHORE_COMMIT_NONE, received.nativeError);
 }
 
 bool Semaphore::waitCountQuick(bool infinite, uint32_t timeout)
 {
-    if (m_wake.initializationStatus() == SEMAPHORE_OK)
-    {
-        uint64_t count = m_count.load();
-        const uint64_t next = count - 1;
-        if (static_cast<int64_t>(next) >= 0)
-        {
-            if (m_count.compare_exchange_strong(count, next))
-            {
-                return true;
-            }
-        }
-    }
-    return waitCountCommitted(infinite, timeout);
-}
-
-bool Semaphore::consumeCount(const SemaphoreDeadline* deadline)
-{
     if (m_wake.initializationStatus() != SEMAPHORE_OK)
     {
         return false;
     }
-    uint64_t count = m_count.load();
-    const uint64_t next = count - 1;
-    // 0减一和记录地址仍是负数；这两种状态必须进入原有系统等待/记录路径。
-    if (static_cast<int64_t>(next) < 0)
+    uint64_t observed = 0;
+    // 无限等待和零预算探测不读时钟，正超时沿用登记路径的同一份期限。
+    if (timeout == 0 && consumeCount(&observed))
+    {
+        return true;
+    }
+    if (!infinite && timeout == 0 &&
+        (observed == 0 || (observed > (UINT64_MAX >> 1) && (observed & 1) == 0)))
     {
         return false;
     }
-    return m_count.compare_exchange_strong(count, next) || (deadline != nullptr && consumeCountContended(*deadline));
+    return waitCountCommitted(infinite, timeout, infinite && observed == 0);
 }
 
-bool Semaphore::consumeCountContended(const SemaphoreDeadline& deadline)
+bool Semaphore::consumeCount(uint64_t* observed)
 {
-    uint32_t contention = 0;
-    while (deadline.remaining() != 0)
+    // 调用前已核实初始化状态，生命周期内不能并发重配。
+    uint64_t count = m_count.load();
+    const uint64_t next = count - 1;
+    // 0减一和记录地址仍是负数；这两种状态必须进入原有系统等待/记录路径。
+    if (static_cast<int64_t>(next) >= 0 &&
+        m_count.compare_exchange_strong(count, next))
     {
-        SemaphoreRetry::contention(contention, m_policy);
-        // 退避后读取最新状态，避免使用失败CAS带回的过时比较值。
-        uint64_t count = m_count.load();
-        const uint64_t next = count - 1;
-        if (static_cast<int64_t>(next) < 0)
-        {
-            return false;
-        }
-        if (m_count.compare_exchange_strong(count, next))
-        {
-            return true;
-        }
+        return true;
+    }
+    if (observed != nullptr)
+    {
+        // 失败的强CAS已带回当前值。空探测后新到达的许可由登记前后两次谓词检查和系统提示覆盖。
+        *observed = count;
     }
     return false;
 }
@@ -1313,8 +1323,9 @@ bool Semaphore::validProcessName(const std::string& name)
     return true;
 }
 
-// 使用示例：复制下面的头文件和 main 到独立调用程序，去掉行首注释即可运行。
-// #include "Semaphore.h"
+// 使用示例：将 SDK 对应的 Semaphore 头目录加入包含路径，复制以下代码并去掉一层行首注释。
+// 静态库消费者在工程中定义 STATIC_LIB，Windows DLL 消费者通过公开入口导入匹配的库。
+// #include "SemaphoreAPI.h"
 // #include <atomic>
 // #include <cstdio>
 // #include <cstdlib>
@@ -1390,14 +1401,17 @@ bool Semaphore::validProcessName(const std::string& name)
 //         // 一、本地任务计数：通知可提前到达，每次成功等待恰好消费一个许可
 //         {
 //             SemaphoreConfig startup;
-//             startup.configureEventPool().initialCapacity = 4;
+//             // 可选配置只影响这个实例，峰值未知时也可直接使用默认构造。
+//             startup.configureCountPool().initialCapacity = 4;
+//             startup.configureCountPool().maxCapacity = -1;
 //             SemaphoreWaitPolicy policy;
 //             policy.m_promotionMilliseconds = 16;
 //             showResult("configure wait policy", startup.setWaitPolicy(policy));
 //             Semaphore tasks(startup);
-//             expect(tasks.waitPolicy().m_promotionMilliseconds == 16, "instance wait policy");
 //             showResult("initialize count", tasks.initializationResult());
-//             // 可选：并发启动前、计数为空时预分配计数等待记录；不调用也会按需建立默认池
+//             expect(tasks.waitPolicy().m_promotionMilliseconds == 16, "instance wait policy");
+//             expect(tasks.countPoolStatistics().capacity == 4, "startup count capacity");
+//             // 也可以在所有线程静止且计数为零时，用新的容量限制替换计数池。
 //             SemaphorePoolConfig countConfig;
 //             countConfig.initialCapacity = 16;
 //             countConfig.maxCapacity = 64;
@@ -1458,12 +1472,18 @@ bool Semaphore::validProcessName(const std::string& name)
 //                     {
 //                         if (current % 3 == 1)
 //                         {
-//                             if (!changed.event()) publishFailed.store(true);
+//                             if (!changed.event())
+//                             {
+//                                 publishFailed.store(true);
+//                             }
 //                         }
 //                         else if (current % 3 == 2)
 //                         {
 //                             // 有多个订阅者时，eventAll提示本次已登记的全部等待者
-//                             if (!changed.eventAll()) publishFailed.store(true);
+//                             if (!changed.eventAll())
+//                             {
+//                                 publishFailed.store(true);
+//                             }
 //                         }
 //                         else
 //                         {
@@ -1560,7 +1580,20 @@ bool Semaphore::validProcessName(const std::string& name)
 //             showResult("initialize slots reader", slotsReader.initializationResult());
 //             showResult("initialize probe", probe.initializationResult());
 //
-//             // 旧void包装便于兼容；新调用方优先Result接口，以便观察失败原因
+//             // 调用方须保证本代名称独占。探测与创建并非原子操作，不能阻止其他创建者同时加入。
+//             // 只有系统明确报告名称不存在才继续，权限不足等失败不能当成名称可用。
+// #ifdef _WIN32
+//             const int32_t absent = ERROR_FILE_NOT_FOUND;
+// #else
+//             const int32_t absent = ENOENT;
+// #endif
+//             const SemaphoreResult jobsProbe = probe.openProcessResult(jobsName);
+//             expect(jobsProbe.status == SEMAPHORE_SYSTEM_ERROR && jobsProbe.nativeError == absent,
+//                 "choose unused jobs name for this example");
+//             const SemaphoreResult slotsProbe = probe.openProcessResult(slotsName);
+//             expect(slotsProbe.status == SEMAPHORE_SYSTEM_ERROR && slotsProbe.nativeError == absent,
+//                 "choose unused slots name for this example");
+//             // void包装忽略返回值；业务代码优先使用Result接口，以便观察失败原因
 //             jobsOwner.createProcessSemaphore(jobsName, 4);
 //             showResult("create named slots", slotsOwner.createProcessResult(slotsName, 4));
 //             expect(probe.tryOpenProcessSemaphore(jobsName), "probe existing named jobs");
@@ -1576,6 +1609,8 @@ bool Semaphore::validProcessName(const std::string& name)
 //             // 允许重试竞争，但满载立即交还调用方，避免无限等自己应释放的容量。
 //             showResult("named try result", jobsOwner.tryProcessSignalResult(true, false));
 //             jobsReader.processWait();
+//             const SemaphoreResult balance = jobsReader.processWaitResult(0);
+//             expect(balance.status == SEMAPHORE_TIMEOUT && !balance.committed, "no remaining named job");
 //             showResult("publish named job result", jobsOwner.processSignalResult());
 //             showResult("consume named job result", jobsReader.processWaitResult(1000));
 //

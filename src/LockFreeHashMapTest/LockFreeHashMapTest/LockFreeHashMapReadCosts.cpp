@@ -117,10 +117,15 @@ static bool ReadBatch(size_t threads, size_t stride, bool control)
     {
         errors += failures[i];
     }
+    if (!(elapsed > 0) || errors != 0 || LockFreeHashMapTestThread::failures() != 0)
+    {
+        std::cerr << "INVALID_READ_COST errors=" << errors << std::endl;
+        return false;
+    }
     std::cout << "READ_COST threads=" << threads << " stride=" << stride << " control=" << control
         << " seconds=" << elapsed << " ops=" << double(iterations * threads) / elapsed
         << " errors=" << errors << std::endl;
-    return elapsed > 0 && errors == 0 && LockFreeHashMapTestThread::failures() == 0;
+    return true;
 }
 
 /** 对照字符串输出缓冲区的缓存行相邻情况，不修改生产库或正式性能负载
@@ -233,11 +238,16 @@ static bool StringReadBatch(bool padded)
         std::cout << "STRING_OUTPUT thread=" << thread << " address=" << addresses[thread]
             << " final_address=" << finalAddresses[thread] << " capacity=" << capacities[thread] << std::endl;
     }
+    if (!(elapsed > 0) || errors != 0 || cancelled.load() ||
+        LockFreeHashMapTestThread::failures() != previousFailures)
+    {
+        std::cerr << "INVALID_STRING_READ_COST cancelled=" << cancelled.load() << " errors=" << errors << std::endl;
+        return false;
+    }
     std::cout << "STRING_READ_COST padded=" << padded << " seconds=" << elapsed
         << " ops=" << double(iterations * threads) / elapsed << " shared_line_pairs=" << sharedLines
         << " stable_addresses=" << stableAddresses << " errors=" << errors << std::endl;
-    return elapsed > 0 && errors == 0 && !cancelled.load() &&
-        LockFreeHashMapTestThread::failures() == previousFailures;
+    return true;
 }
 
 /** 拆分共享值导出的取得与销毁成本，校验始终在两段计时之外
@@ -266,6 +276,7 @@ static bool ExportCostBatch(const std::vector<K>& keys, const std::vector<std::s
     for (size_t round = 0; round <= repeats; ++round)
     {
         bool valid = true;
+        uint64_t batchChecksum = 0;
         double begin = ReadClock(), created = 0, cleanup = 0;
         {
             std::vector<Value> actual = map.values();
@@ -288,7 +299,7 @@ static bool ExportCostBatch(const std::vector<K>& keys, const std::vector<std::s
                 size_t key = size_t((marker - 1) / 2);
                 valid = !seen[key] && actual[index] == candidates[key * 2];
                 seen[key] = true;
-                checksum += marker;
+                batchChecksum += marker;
             }
             if (valid && sortedValidation)
             {
@@ -304,10 +315,16 @@ static bool ExportCostBatch(const std::vector<K>& keys, const std::vector<std::s
         // 第一次只预热，不能混入报告。每次都核对数量及唯一拥有值，不用校验和替代判定。
         if (round != 0)
         {
+            checksum += batchChecksum;
             creation += created - begin;
             validation += cleanup - created;
             destruction += done - cleanup;
         }
+    }
+    // 每批候选标记为前 count 个正奇数，其和为 count 的平方。
+    if (checksum != uint64_t(count) * count * repeats)
+    {
+        return false;
     }
     std::cout << "EXPORT_COST family=" << family << " sorted_validation=" << sortedValidation
         << " batches=" << repeats << " creation_us=" << creation * 1000000 / repeats
@@ -348,7 +365,7 @@ int main(int argc, char** argv)
                     return 1;
                 }
             }
-            return 0;
+            return std::cout.flush().good() ? 0 : 1;
         }
         if (argc == 2 && std::strcmp(argv[1], "string") == 0)
         {
@@ -364,7 +381,7 @@ int main(int argc, char** argv)
                     return 1;
                 }
             }
-            return 0;
+            return std::cout.flush().good() ? 0 : 1;
         }
         if (argc != 1)
         {
@@ -383,7 +400,7 @@ int main(int argc, char** argv)
                 }
             }
         }
-        return 0;
+        return std::cout.flush().good() ? 0 : 1;
     }
     catch (...)
     {

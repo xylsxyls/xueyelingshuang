@@ -95,6 +95,22 @@ bool ProcessWork::configure(const ProcessWorkConfig& config)
     }
 }
 
+bool ProcessWork::configureLowMemory()
+{
+    try
+    {
+        ProcessWorkConfig config(m_components);
+        config.useLowMemory();
+        // 线程管理器已应用过宿主配置，这里只重配本组件。
+        config.m_configureManager = false;
+        return configure(config);
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 bool ProcessWork::initLowMemoryReceive(int32_t blockBytes)
 {
     return initReceive(blockBytes, ProcessWorkMemory::LowMemoryBlocks, 0, ProcessWorkMemory::LowMemoryBlocks,

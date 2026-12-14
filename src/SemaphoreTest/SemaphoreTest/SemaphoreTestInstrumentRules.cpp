@@ -5,6 +5,116 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
     // 测试注入只生成到测试构建目录；完整上下文必须唯一匹配当前正式源码。
     static const SemaphoreTestInjection kRules[] =
     {
+        // 只在白盒副本记录清理扫描访问数，不在生产代码里增加计量分支。
+        {
+            "SemaphoreEventPool.cpp",
+            "            SemaphoreEventRecord* node = reinterpret_cast<SemaphoreEventRecord*>(current);\n            const uintptr_t next = node->m_next.load();",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            SemaphoreTestPoolHook(12, this);\n#endif\n"
+        },
+        {
+            "SemaphoreCount.cpp",
+            "            SemaphoreEventRecord* item = reinterpret_cast<SemaphoreEventRecord*>(current);\n            uintptr_t next = item->m_next.load();",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            SemaphoreTestPoolHook(12, this);\n#endif\n"
+        },
+        // 在已观察缺槽或命中阈值、尚未复查增长需求时让其他申请者补足空闲记录。
+        {
+            "SemaphoreEventPool.cpp",
+            "SemaphoreResult SemaphoreEventPool::requestGrowth(size_t& count, const SemaphoreDeadline* deadline)\n{\n",
+            102,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestPoolHook(11, this);\n#endif\n"
+        },
+        // 移动端撤名和解映射在调用前注入，描述符在真正关闭后才模拟错误，防止夹具自身泄漏。
+        {
+            "SemaphoreProcessMemory.cpp",
+            "        if (::unlinkat(m_directoryDescriptor, m_name.c_str(), 0) != 0 && errno != ENOENT)",
+            12,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            SemaphoreTestFault(42) != 0 ? (errno = EACCES, true) :\n#endif\n            "
+        },
+        {
+            "SemaphoreProcessMemory.cpp",
+            "        if (::munmap(m_words, 2 * sizeof(int32_t)) != 0)",
+            12,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            SemaphoreTestFault(43) != 0 ? (errno = EAGAIN, true) :\n#endif\n            "
+        },
+        {
+            "SemaphoreProcessMemory.cpp",
+            "        m_descriptor = -1;\n        if (::close(descriptor) != 0)",
+            63,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            || (SemaphoreTestFault(44) != 0 && (errno = EIO, true))\n#endif\n            "
+        },
+        // 模拟禁止睡眠的宿主、独占摘头后的暂停，以及 POSIX 计数到达系统上限。
+        {
+            "SemaphoreWake.cpp",
+            "bool SemaphoreWake::canBlock()\n{\n",
+            33,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    if (SemaphoreTestFault(39) != 0)\n    {\n        return false;\n    }\n#endif\n"
+        },
+        {
+            "SemaphoreEventPool.cpp",
+            "            recycleHead(record);\n            return notified;",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            SemaphoreTestPoolHook(13, this);\n#endif\n"
+        },
+        {
+            "Semaphore.cpp",
+            "    if (::sem_post(static_cast<sem_t*>(m_processSemaphore)) == 0)",
+            8,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestFault(40) != 0 ? (errno = EOVERFLOW, false) :\n#endif\n        "
+        },
+        // 首次观察计数后暂停，让另一线程先消费，检查正超时是否覆盖首次竞争。
+        {
+            "Semaphore.cpp",
+            "    if (static_cast<int64_t>(next) >= 0 &&\n        m_count.compare_exchange_strong(count, next))",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(39, this);\n#endif\n"
+        },
+        // 只替换竞争后探测者的本轮观察值，模拟等待期间许可耗尽，不改共享状态或候选的所有权。
+        {
+            "SemaphoreCount.cpp",
+            "        if (current != 0 && current <= directLimit())",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        if (probe && candidate != nullptr && SemaphoreTestFault(38) != 0)\n        {\n            current = 0;\n        }\n#endif\n"
+        },
+        // 延迟整批申请，并在登记、大计数替换和移动共享计数消费时构造可重复的竞争。
+        {
+            "SemaphoreEventPool.cpp",
+            "        SemaphoreEventRecord* node = new (std::nothrow) SemaphoreEventRecord;\n        if (node == nullptr)",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestPoolHook(10, this);\n#endif\n"
+        },
+        {
+            "SemaphoreCount.cpp",
+            "        if (state.compare_exchange_weak(current, encode(candidate)))",
+            12,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            !SemaphoreTestLostConsumption() &&\n#endif\n            "
+        },
+        {
+            "SemaphoreCount.cpp",
+            "    if (!state.compare_exchange_strong(expected, desired))",
+            8,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestLostConsumption() ||\n#endif\n        "
+        },
+        {
+            "Semaphore.cpp",
+            "            if (SemaphoreProcessMemory::compareExchange(words, count, count - 1))",
+            16,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n                !SemaphoreTestLostConsumption() &&\n#endif\n                "
+        },
+        {
+            "SemaphoreWake.cpp",
+            "    if (::syscall(SYS_futex, &word, FUTEX_WAIT_PRIVATE, expected, duration, nullptr, 0) == 0)",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestObserveFutex(duration[0], duration[1]);\n#endif\n"
+        },
+        // 仅在私有副本中模拟一次读者额度不足，另在选出最早等待者后安排真实竞争。
+        {
+            "SemaphoreEventPool.cpp",
+            "SemaphoreResult SemaphoreEventPool::notify(bool all, SemaphoreWake* wake)\n{\n",
+            76,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    const int32_t step = SemaphoreTestRetryStep();\n    if (step == 1 || step >= 3)\n    {\n        return SemaphoreResult(SEMAPHORE_BUSY);\n    }\n    if (step == 2 || SemaphoreTestFault(28) != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_CAPACITY);\n    }\n#endif\n"
+        },
         {
             "Semaphore.cpp",
             "    if (m_wake.hasWaiters())\n",
@@ -15,7 +125,7 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
             "Semaphore.cpp",
             "SemaphoreResult Semaphore::publishProcess()\n{\n",
             46,
-            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(10, this);\n    const int32_t injected = SemaphoreTestFault(11);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n#endif\n"
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(10, this);\n    const int32_t step = SemaphoreTestRetryStep();\n    if (step != 0)\n    {\n        return SemaphoreResult(step == 2 ? SEMAPHORE_OVERFLOW : SEMAPHORE_BUSY);\n    }\n    const int32_t injected = SemaphoreTestFault(11);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n#endif\n"
         },
         {
             "Semaphore.cpp",
@@ -25,8 +135,8 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "SemaphoreEventPool.cpp",
-            "    const uintptr_t next = record->markRemoved();\n",
-            50,
+            "        m_exiting.fetch_add(1, std::memory_order_release);\n",
+            59,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestPoolHook(9, this);\n#endif\n"
         },
         {
@@ -55,13 +165,13 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "SemaphoreEventPool.cpp",
-            "                const SemaphoreResult woke = wake->notify(&node->m_state);",
+            "            const SemaphoreResult woke = wake->notify(&node->m_state);",
             0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n                SemaphoreTestPoolHook(6, this);\n#endif\n"
         },
         {
             "Semaphore.cpp",
-            "    const bool direct = m_wake.canWaitAddress();\n    if (!direct)",
+            "    return waitRecord(record, deadline, pool);",
             0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(1, this);\n#endif\n"
         },
@@ -74,15 +184,51 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
 
         {
             "SemaphoreWake.cpp",
-            "SemaphoreResult SemaphoreWake::sleep(\n    uint32_t expected, uint32_t milliseconds, std::atomic<uint32_t>* address)\n{\n",
-            118,
+            "SemaphoreResult SemaphoreWake::sleep(\n    uint32_t expected, uint32_t milliseconds, std::atomic<uint32_t>* address, const SemaphoreDeadline* deadline)\n{\n",
+            153,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    const int32_t injected = SemaphoreTestFault(3);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n    SemaphoreTestObserveSlice(milliseconds);\n    SemaphoreTestWakeHook();\n    if (SemaphoreTestSpuriousWake())\n    {\n        return SemaphoreResult();\n    }\n#endif\n"
         },
         {
             "SemaphoreWake.cpp",
-            "SemaphoreResult SemaphoreWake::signalAndSleep(SemaphoreWake& waitOn, uint32_t expected, uint32_t milliseconds)\n{\n#ifdef _WIN32\n",
-            127,
-            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    const int32_t injected = SemaphoreTestFault(2);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n    SemaphoreTestWakeHook();\n    if (SemaphoreTestSpuriousWake())\n    {\n        return SemaphoreResult();\n    }\n#endif\n"
+            "    const DWORD result = ::WaitForSingleObject(m_handle, milliseconds);",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(34, nullptr);\n#endif\n"
+        },
+        {
+            "SemaphoreWake.cpp",
+            "    if (::ResetEvent(waitOn.m_handle))",
+            8,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        (SemaphoreTestFault(29) != 0 ? (::SetLastError(123), false) : true) &&\n#endif\n        "
+        },
+        {
+            "SemaphoreWake.cpp",
+            "    if (::ResetEvent(waitOn.m_handle))\n    {\n",
+            45,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestHook(30, nullptr);\n#endif\n"
+        },
+        {
+            "SemaphoreWake.cpp",
+            "    if (!::SetEvent(m_handle))\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, static_cast<int32_t>(::GetLastError()));\n    }\n",
+            146,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(33, nullptr);\n#endif\n"
+        },
+        {
+            "SemaphoreWake.cpp",
+            "        const DWORD waited = ::SignalObjectAndWait(m_handle, waitOn.m_handle, milliseconds, FALSE);",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestHook(32, nullptr);\n#endif\n"
+        },
+        {
+            "SemaphoreWake.cpp",
+            "        const DWORD waited = ::SignalObjectAndWait(m_handle, waitOn.m_handle, milliseconds, FALSE);",
+            29,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            SemaphoreTestFault(30) != 0 ? (::SetLastError(123), WAIT_FAILED) :\n#endif\n            "
+        },
+        {
+            "SemaphoreWake.cpp",
+            "SemaphoreResult SemaphoreWake::signalAndSleep(SemaphoreWake& waitOn, uint32_t expected, uint32_t milliseconds,\n    const SemaphoreDeadline* deadline)\n{\n#ifdef _WIN32\n",
+            166,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestObserveSlice(milliseconds);\n    const int32_t injected = SemaphoreTestFault(2);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n    SemaphoreTestWakeHook();\n    if (SemaphoreTestSpuriousWake())\n    {\n        return SemaphoreResult();\n    }\n#endif\n"
         },
         {
             "SemaphoreWake.cpp",
@@ -94,7 +240,7 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
             "SemaphoreWake.cpp",
             "SemaphoreResult SemaphoreWake::notify(std::atomic<uint32_t>* address)\n{\n",
             72,
-            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    const int32_t injected = SemaphoreTestFault(2);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n#endif\n"
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(31, nullptr);\n    const int32_t injected = SemaphoreTestFault(2);\n    if (injected != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_SYSTEM_ERROR, false, injected);\n    }\n#endif\n"
         },
         {
             "SemaphoreWake.cpp",
@@ -104,9 +250,9 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "SemaphoreWake.cpp",
-            "void SemaphoreWake::loadAddressFunctions()\n{\n",
-            45,
-            "#ifdef SEMAPHORE_TEST_LEGACY_WAKE\n    return;\n#endif\n"
+            "        m_waitAddress = reinterpret_cast<void*>(::GetProcAddress(kernel, \"WaitOnAddress\"));\n",
+            92,
+            "#ifdef SEMAPHORE_TEST_LEGACY_WAKE\n        m_waitAddress = nullptr;\n        ::SetLastError(ERROR_PROC_NOT_FOUND);\n#endif\n"
         },
         {
             "SemaphoreWake.cpp",
@@ -122,14 +268,14 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "SemaphoreEventPool.cpp",
-            "    do\n    {\n        record->m_next.store(head, std::memory_order_relaxed);\n    } while (!m_head.compare_exchange_weak(head, reinterpret_cast<uintptr_t>(record)));\n    leave();\n    return SemaphoreResult();",
+            "    do\n    {\n        record->m_next.store(head, std::memory_order_relaxed);\n",
             76,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestPoolHook(3, this);\n#endif\n"
         },
         {
             "SemaphoreEventPool.cpp",
-            "        }\n    }\n    m_freeCount.fetch_add(reserved);\n    putFree(first, last);\n    // \346\211\271\346\254\241\346\216\245\345\205\245\345\217\257\347\224\250\351\223\276\344\271\213\345\220\216\346\211\215\350\275\254\344\270\272\345\267\262\345\217\221\345\270\203\345\256\271\351\207\217\357\274\214\346\232\202\345\201\234\345\217\221\345\270\203\350\200\205\344\270\215\350\203\275\346\217\220\345\211\215\350\200\227\345\260\275\345\217\257\347\224\250\351\242\235\345\272\246\n    // \350\277\220\350\241\214\346\234\237\350\260\203\347\224\250\350\200\205\346\214\201\346\234\211\350\257\273\350\200\205\344\277\235\346\212\244\357\274\214\346\226\260\345\242\236\345\256\271\351\207\217\345\205\245\350\264\246\345\211\215\344\270\215\344\274\232\347\211\251\347\220\206\347\274\251\345\256\271",
-            53,
+            "    m_freeCount.fetch_add(reserved);\n    putFree(first, last);\n    // \346\211\271\346\254\241\346\216\245\345\205\245\345\217\257\347\224\250\351\223\276\344\271\213\345\220\216\346\211\215\350\275\254\344\270\272\345\267\262\345\217\221\345\270\203\345\256\271\351\207\217\357\274\214\346\232\202\345\201\234\345\217\221\345\270\203\350\200\205\344\270\215\350\203\275\346\217\220\345\211\215\350\200\227\345\260\275\345\217\257\347\224\250\351\242\235\345\272\246\n    // \350\277\220\350\241\214\346\234\237\350\260\203\347\224\250\350\200\205\346\214\201\346\234\211\350\257\273\350\200\205\344\277\235\346\212\244\357\274\214\346\226\260\345\242\236\345\256\271\351\207\217\345\205\245\350\264\246\345\211\215\344\270\215\344\274\232\347\211\251\347\220\206\347\274\251\345\256\271",
+            37,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestPoolHook(5, this);\n#endif\n"
         },
         {
@@ -140,8 +286,8 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "SemaphoreEventPool.cpp",
-            "        }\n        reserved = (std::min)(count, limit - allocated);\n    } while (!m_allocated.compare_exchange_weak(allocated, allocated + reserved));\n    SemaphoreEventRecord* first = nullptr;\n    SemaphoreEventRecord* last = nullptr;\n    const uint64_t timestamp = m_config.shrink ? SemaphoreDeadline::now() : 0;",
-            150,
+            "    SemaphoreEventRecord* first = nullptr;\n    SemaphoreEventRecord* last = nullptr;\n    for (size_t index = 0; index < reserved; ++index)",
+            0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestPoolHook(4, this);\n#endif\n"
         },
         {
@@ -160,12 +306,12 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
             "Semaphore.cpp",
             "SemaphoreResult Semaphore::waitCount(bool infinite, uint32_t timeout)\n{\n",
             72,
-            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(1, this);\n#endif\n"
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(40, this);\n#endif\n"
         },
         {
             "Semaphore.cpp",
-            "SemaphoreResult Semaphore::waitCount(bool infinite, uint32_t timeout)\n{\n    if (m_wake.initializationStatus() != SEMAPHORE_OK)\n    {\n        return m_wake.initializationResult();\n    }\n    if (consumeCount())\n    {\n        return SemaphoreResult(SEMAPHORE_OK, true);\n    }\n    if (!infinite && timeout == 0)\n    {\n",
-            314,
+            "        return probeCount();",
+            0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(5, this);\n#endif\n"
         },
         {
@@ -182,13 +328,13 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "Semaphore.cpp",
-            "        if (record.m_state.load() == 1)\n        {\n            return SemaphoreResult(SEMAPHORE_OK, true);\n        }\n",
-            116,
+            "        if (record.m_state.load() == 1)\n        {\n            return SemaphoreResult();\n        }\n",
+            98,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(2, this);\n#endif\n"
         },
         {
             "Semaphore.cpp",
-            "            return SemaphoreResult(SEMAPHORE_TIMEOUT);\n        }\n        const SemaphoreResult slept = m_wake.sleep(expected, slice, direct ? &record.m_state : nullptr);",
+            "            return SemaphoreResult(SEMAPHORE_TIMEOUT);\n        }\n        const SemaphoreResult slept = m_wake.sleep(expected, slice, direct ? &record.m_state : nullptr, &deadline);",
             65,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(9, this);\n    SemaphoreTestHook(3, this);\n#endif\n"
         },
@@ -206,51 +352,51 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
         },
         {
             "Semaphore.cpp",
-            "SemaphoreResult Semaphore::waitCountCompetitive(const SemaphoreDeadline& deadline, bool& priority)\n{\n    priority = false;\n    SemaphoreResult result = m_wake.enterWait();\n    if (result.status != SEMAPHORE_OK)\n    {\n        return result;\n    }\n    // \346\231\256\351\200\232\347\255\211\345\276\205\345\205\210\345\244\215\347\224\250\345\205\261\344\272\253\347\263\273\347\273\237\346\217\220\347\244\272\357\274\233\345\215\225\346\254\241\347\255\211\345\276\205\350\276\276\345\210\260\351\205\215\347\275\256\347\232\204\345\215\207\347\272\247\346\227\266\351\227\264\344\273\215\346\234\252\345\217\226\345\276\227\350\256\270\345\217\257\345\220\216\345\206\215\350\277\233\345\205\245\344\274\230\345\205\210\344\272\244\344\273\230\351\223\276\343\200\202\n    // \350\277\231\346\230\257\351\230\262\346\255\242\351\225\277\346\234\237\346\212\242\344\270\215\345\210\260\350\256\270\345\217\257\347\232\204\345\215\207\347\272\247\346\227\266\351\227\264\357\274\214\344\270\215\346\230\257\346\257\217\344\270\252\347\272\277\347\250\213\345\277\205\351\241\273\347\255\211\345\276\205\347\232\204\346\227\266\351\227\264\346\210\226\350\260\203\345\272\246\344\270\212\351\231\220\343\200\202\n    const SemaphoreDeadline promotion(false, m_policy.m_promotionMilliseconds);\n    for (;;)\n    {\n        const uint32_t expected = m_wake.snapshot();\n        if (consumeCount(&deadline))\n        {\n            result = SemaphoreResult(SEMAPHORE_OK, true);\n            break;\n        }\n",
-            785,
+            "    uint32_t contention = 0;\n    for (;;)\n    {\n        const uint32_t expected = m_wake.snapshot();\n        uint64_t state = 0;\n        if (consumeCount(&state))\n        {\n            result = SemaphoreResult(SEMAPHORE_OK, true);\n            break;\n        }\n",
+            260,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(2, this);\n#endif\n"
         },
         {
             "Semaphore.cpp",
-            "SemaphoreResult Semaphore::waitCountCompetitive(const SemaphoreDeadline& deadline, bool& priority)\n{\n    priority = false;\n    SemaphoreResult result = m_wake.enterWait();\n    if (result.status != SEMAPHORE_OK)\n    {\n        return result;\n    }\n    // \346\231\256\351\200\232\347\255\211\345\276\205\345\205\210\345\244\215\347\224\250\345\205\261\344\272\253\347\263\273\347\273\237\346\217\220\347\244\272\357\274\233\345\215\225\346\254\241\347\255\211\345\276\205\350\276\276\345\210\260\351\205\215\347\275\256\347\232\204\345\215\207\347\272\247\346\227\266\351\227\264\344\273\215\346\234\252\345\217\226\345\276\227\350\256\270\345\217\257\345\220\216\345\206\215\350\277\233\345\205\245\344\274\230\345\205\210\344\272\244\344\273\230\351\223\276\343\200\202\n    // \350\277\231\346\230\257\351\230\262\346\255\242\351\225\277\346\234\237\346\212\242\344\270\215\345\210\260\350\256\270\345\217\257\347\232\204\345\215\207\347\272\247\346\227\266\351\227\264\357\274\214\344\270\215\346\230\257\346\257\217\344\270\252\347\272\277\347\250\213\345\277\205\351\241\273\347\255\211\345\276\205\347\232\204\346\227\266\351\227\264\346\210\226\350\260\203\345\272\246\344\270\212\351\231\220\343\200\202\n    const SemaphoreDeadline promotion(false, m_policy.m_promotionMilliseconds);\n    for (;;)\n    {\n        const uint32_t expected = m_wake.snapshot();\n        if (consumeCount(&deadline))\n        {\n            result = SemaphoreResult(SEMAPHORE_OK, true);\n            break;\n        }\n        const uint64_t state = m_count.load();\n        const uint32_t allowance = promotion.remaining(m_policy.m_localSlice);\n        if (allowance == 0 || (state > (UINT64_MAX >> 1) && (state & 1) != 0))\n        {\n            // \345\244\247\350\256\241\346\225\260\344\271\237\344\272\244\347\273\231\345\217\227\350\257\273\350\200\205\344\277\235\346\212\244\347\232\204\350\267\257\345\276\204\345\244\204\347\220\206\357\274\214\344\270\215\350\203\275\345\234\250\350\277\231\351\207\214\350\247\243\345\274\225\347\224\250\350\256\260\345\275\225\345\234\260\345\235\200\343\200\202\n            priority = true;\n            result = SemaphoreResult();\n            break;\n        }\n        const uint32_t slice = deadline.remaining(allowance);\n        if (slice == 0)\n        {\n            result = SemaphoreResult(SEMAPHORE_TIMEOUT);\n            break;\n        }\n",
-            1386,
+            "            priority = true;\n            result = SemaphoreResult();\n            break;\n        }\n        if (slice == 0)\n        {\n            result = SemaphoreResult(SEMAPHORE_TIMEOUT);\n            break;\n        }\n",
+            218,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(3, this);\n#endif\n"
         },
         {
             "Semaphore.cpp",
-            "SemaphoreResult Semaphore::waitCountCompetitive(const SemaphoreDeadline& deadline, bool& priority)\n{\n    priority = false;\n    SemaphoreResult result = m_wake.enterWait();\n    if (result.status != SEMAPHORE_OK)\n    {\n        return result;\n    }\n    // \346\231\256\351\200\232\347\255\211\345\276\205\345\205\210\345\244\215\347\224\250\345\205\261\344\272\253\347\263\273\347\273\237\346\217\220\347\244\272\357\274\233\345\215\225\346\254\241\347\255\211\345\276\205\350\276\276\345\210\260\351\205\215\347\275\256\347\232\204\345\215\207\347\272\247\346\227\266\351\227\264\344\273\215\346\234\252\345\217\226\345\276\227\350\256\270\345\217\257\345\220\216\345\206\215\350\277\233\345\205\245\344\274\230\345\205\210\344\272\244\344\273\230\351\223\276\343\200\202\n    // \350\277\231\346\230\257\351\230\262\346\255\242\351\225\277\346\234\237\346\212\242\344\270\215\345\210\260\350\256\270\345\217\257\347\232\204\345\215\207\347\272\247\346\227\266\351\227\264\357\274\214\344\270\215\346\230\257\346\257\217\344\270\252\347\272\277\347\250\213\345\277\205\351\241\273\347\255\211\345\276\205\347\232\204\346\227\266\351\227\264\346\210\226\350\260\203\345\272\246\344\270\212\351\231\220\343\200\202\n    const SemaphoreDeadline promotion(false, m_policy.m_promotionMilliseconds);\n    for (;;)\n    {\n        const uint32_t expected = m_wake.snapshot();\n        if (consumeCount(&deadline))\n        {\n            result = SemaphoreResult(SEMAPHORE_OK, true);\n            break;\n        }\n        const uint64_t state = m_count.load();\n        const uint32_t allowance = promotion.remaining(m_policy.m_localSlice);\n        if (allowance == 0 || (state > (UINT64_MAX >> 1) && (state & 1) != 0))\n        {\n            // \345\244\247\350\256\241\346\225\260\344\271\237\344\272\244\347\273\231\345\217\227\350\257\273\350\200\205\344\277\235\346\212\244\347\232\204\350\267\257\345\276\204\345\244\204\347\220\206\357\274\214\344\270\215\350\203\275\345\234\250\350\277\231\351\207\214\350\247\243\345\274\225\347\224\250\350\256\260\345\275\225\345\234\260\345\235\200\343\200\202\n            priority = true;\n            result = SemaphoreResult();\n            break;\n        }\n        const uint32_t slice = deadline.remaining(allowance);\n        if (slice == 0)\n        {\n",
-            1300,
+            "            priority = true;\n            result = SemaphoreResult();\n            break;\n        }\n        if (slice == 0)\n        {\n",
+            132,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(5, this);\n#endif\n"
         },
         {
             "SemaphoreEventPool.cpp",
-            "SemaphoreResult SemaphoreEventPool::notify(bool all, SemaphoreWake* wake, bool retryContention)\n{\n    if (!enter())\n    {\n        return SemaphoreResult(SEMAPHORE_CAPACITY);\n    }\n    // \350\277\231\344\270\200head\345\277\253\347\205\247\345\233\272\345\256\232\345\271\277\346\222\255\351\233\206\345\220\210\357\274\233\345\271\266\345\217\221\346\226\260\347\231\273\350\256\260\350\200\205\345\217\252\350\203\275\351\223\276\346\216\245\345\234\250\345\256\203\344\271\213\345\211\215\343\200\202\n    uintptr_t current = m_head.load();\n    bool delivered = false;\n    SemaphoreResult result;\n    while (current != 0)\n    {\n        SemaphoreEventRecord* node = all ? reinterpret_cast<SemaphoreEventRecord*>(current) : oldest(current);\n        if (node == nullptr)\n        {\n            break;\n        }\n",
-            575,
+            "        SemaphoreEventRecord* node = all ? reinterpret_cast<SemaphoreEventRecord*>(current) : oldest(current, &previous);\n",
+            122,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestPoolHook(2, this);\n#endif\n"
         },
         {
             "SemaphoreCount.cpp",
-            "SemaphoreResult SemaphoreCount::signalProtected(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify, bool retryContention)\n{\n    for (;;)\n    {\n        uint64_t current = state.load();\n        if (current < directLimit())\n        {\n            if (state.compare_exchange_weak(current, current + 1))\n            {\n                // \347\231\273\350\256\260\351\223\276\345\217\257\350\203\275\345\210\232\350\242\253\345\205\266\344\273\226\347\272\277\347\250\213\346\270\205\347\251\272\357\274\214\346\231\256\351\200\232\347\253\236\344\272\211\347\255\211\345\276\205\350\200\205\344\273\215\351\234\200\346\224\266\345\210\260\345\205\254\345\205\261\346\217\220\347\244\272\343\200\202\n                SemaphoreResult result = notify ? wake.notify() : SemaphoreResult();\n                result.committed = true;\n                return result;\n            }\n            if (!retryContention)\n            {\n                return SemaphoreResult(SEMAPHORE_BUSY);\n            }\n            continue;\n        }\n        if (current == directLimit() || (current & 1) != 0)\n        {\n            const uint64_t count = current == directLimit() ? current : node(current)->m_idleSince;\n            if (count == UINT64_MAX)\n            {\n                return SemaphoreResult(SEMAPHORE_OVERFLOW);\n            }\n            const SemaphoreResult result = replaceLarge(state, current, count + 1);\n            if (result.status != SEMAPHORE_BUSY)\n            {\n                if (result.committed && notify)\n                {\n                    SemaphoreResult woke = wake.notify();\n                    woke.committed = true;\n                    return woke;\n                }\n                return result;\n            }\n            if (!retryContention)\n            {\n                return SemaphoreResult(SEMAPHORE_BUSY);\n            }\n            continue;\n        }\n        SemaphoreEventRecord* selected = SemaphoreEventPool::oldest(reinterpret_cast<uintptr_t>(node(current)));\n        if (selected == nullptr)\n        {\n            sweep(state, retryContention);\n            if (!retryContention)\n            {\n                // \346\270\205\345\256\214\345\217\226\346\266\210\351\223\276\345\220\216\344\273\215\345\217\257\347\233\264\346\216\245\347\247\257\345\255\230\357\274\233\346\234\237\351\227\264\346\234\211\345\205\266\344\273\226\345\217\221\345\270\203\346\210\226\347\231\273\350\256\260\345\210\231\344\272\244\345\233\236\345\244\226\345\261\202\346\240\270\345\257\271\346\234\237\351\231\220\343\200\202\n                uint64_t empty = 0;\n                if (!state.compare_exchange_strong(empty, 1))\n                {\n                    return SemaphoreResult(SEMAPHORE_BUSY);\n                }\n                SemaphoreResult result = notify ? wake.notify() : SemaphoreResult();\n                result.committed = true;\n                return result;\n            }\n            continue;\n        }\n        uint32_t waiting = 0;\n        if (!selected->m_state.compare_exchange_strong(waiting, 1))\n        {\n            if (!retryContention)\n            {\n                return SemaphoreResult(SEMAPHORE_BUSY);\n            }\n            continue;\n        }\n        // \346\255\244CAS\345\267\262\347\273\217\344\272\244\344\273\230\346\234\254\346\254\241\350\256\270\345\217\257\343\200\202\345\215\263\344\275\277\346\216\245\346\224\266\350\200\205\346\232\202\345\201\234\346\210\226\347\263\273\347\273\237\346\217\220\347\244\272\345\244\261\350\264\245\357\274\214\345\220\216\346\235\245\350\200\205\344\271\237\344\270\215\350\203\275\345\244\272\350\265\260\343\200\202\n",
-            2748,
+            "            SemaphoreResult result = notify ? wake.notify(wake.canWaitAddress() ? &selected->m_state : nullptr) : SemaphoreResult();\n            result.committed = true;\n",
+            0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(4, nullptr);\n#endif\n"
         },
         {
             "SemaphoreCount.cpp",
-            "SemaphoreResult SemaphoreCount::beginProtected(\n    std::atomic<uint64_t>& state, SemaphoreEventRecord*& record, bool probe,\n    const SemaphoreDeadline* deadline)\n{\n    SemaphoreEventRecord* candidate = nullptr;\n    do\n    {\n        uint64_t current = state.load();\n        if (current != 0 && current <= directLimit())\n        {\n            if (!state.compare_exchange_weak(current, current - 1))\n            {\n                continue;\n            }\n            if (candidate != nullptr)\n            {\n                discard(candidate);\n            }\n            return SemaphoreResult(SEMAPHORE_OK, true);\n        }\n        if (current > directLimit() && (current & 1) != 0)\n        {\n            const SemaphoreResult result = replaceLarge(state, current, node(current)->m_idleSince - 1);\n            if (result.status == SEMAPHORE_BUSY)\n            {\n                continue;\n            }\n            if (candidate != nullptr)\n            {\n                discard(candidate);\n            }\n            return result;\n        }\n        if (probe)\n        {\n            return SemaphoreResult(SEMAPHORE_TIMEOUT);\n        }\n        if (candidate == nullptr)\n        {\n            const SemaphoreResult result = acquire(candidate);\n            if (result.status != SEMAPHORE_OK)\n            {\n                return result;\n            }\n        }\n        candidate->m_next.store(current == 0 ? 0 : reinterpret_cast<uintptr_t>(node(current)), std::memory_order_relaxed);\n        if (state.compare_exchange_weak(current, encode(candidate)))\n        {\n            record = candidate;\n",
-            1588,
+            "        candidate->m_next.store(current == 0 ? 0 : reinterpret_cast<uintptr_t>(node(current)), std::memory_order_relaxed);\n        if (state.compare_exchange_weak(current, encode(candidate)))\n        {\n            record = candidate;\n",
+            234,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestHook(8, nullptr);\n#endif\n"
         },
         {
             "Semaphore.cpp",
             "void Semaphore::reset()\n{\n    // \345\244\226\351\203\250\351\235\231\346\255\242\357\274\233\347\263\273\347\273\237\344\270\255\345\215\263\344\275\277\346\234\211\346\227\247\346\217\220\347\244\272\357\274\214\344\271\237\344\270\215\345\206\215\344\273\243\350\241\250\350\256\270\345\217\257\346\210\226\344\272\213\344\273\266\343\200\202\n    SemaphoreCount* pool = m_countPool.load();\n    if (pool != nullptr)\n    {\n        pool->clear(m_count);\n    }\n    else\n    {\n        m_count.store(0);\n    }\n",
             273,
-            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    uint64_t seed = 0;\n    if (SemaphoreTestCountSeed(this, seed))\n    {\n        if (seed <= (UINT64_MAX >> 1))\n        {\n            m_count.store(seed);\n        }\n        else\n        {\n            SemaphoreCount* prepared = nullptr;\n            if (prepareCountPool(prepared).status != SEMAPHORE_OK)\n            {\n                throw std::runtime_error(\"test seed pool preparation failed\");\n            }\n            m_count.store(UINT64_MAX >> 1);\n            if (!prepared->signal(m_count, m_wake).committed)\n            {\n                throw std::runtime_error(\"test seed count publication failed\");\n            }\n            SemaphoreEventRecord* large = reinterpret_cast<SemaphoreEventRecord*>(\n                static_cast<uintptr_t>(m_count.load() & (UINT64_MAX >> 1) & ~uint64_t(1)));\n            large->m_idleSince = seed;\n        }\n    }\n#endif\n"
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    uint64_t seed = 0;\n    if (SemaphoreTestCountSeed(this, seed))\n    {\n        if (seed <= (UINT64_MAX >> 1))\n        {\n            m_count.store(seed);\n        }\n        else\n        {\n            SemaphoreCount* prepared = nullptr;\n            if (prepareCountPool(prepared).status != SEMAPHORE_OK)\n            {\n                throw std::runtime_error(\"test seed pool preparation failed\");\n            }\n            m_count.store(UINT64_MAX >> 1);\n            if (!prepared->signal(m_count, m_wake).committed)\n            {\n                throw std::runtime_error(\"test seed count publication failed\");\n            }\n        }\n    }\n#endif\n"
         },
         {
             "SemaphoreCount.cpp",
-            "        if (current != 0 && current <= directLimit())\n        {\n            if (!state.compare_exchange_weak(current, current - 1))",
-            64,
-            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n            if (SemaphoreTestFault(22) != 0)\n            {\n                continue;\n            }\n#endif\n"
+            "            if (!state.compare_exchange_strong(current, current - 1))",
+            16,
+            "\n#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n                SemaphoreTestFault(22) != 0 || SemaphoreTestLostConsumption() ||\n#endif\n                "
         },
         {
             "Semaphore.cpp",
@@ -265,16 +411,54 @@ const SemaphoreTestInjection* SemaphoreTestInstrument::rules(size_t& count)
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestObserveSlice(slice);\n#endif\n"
         },
         {
+            "Semaphore.cpp",
+            "    if (result.status == SEMAPHORE_OK && slot.compare_exchange_strong(pool, candidate.get()))\n    {\n",
+            100,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestHook(27, nullptr);\n#endif\n"
+        },
+        {
+            "Semaphore.cpp",
+            "SemaphoreResult Semaphore::publishCount(bool notify)\n{\n",
+            55,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    if (SemaphoreTestFault(37) != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_BUSY);\n    }\n    if (SemaphoreTestFault(36) != 0)\n    {\n        return SemaphoreResult(SEMAPHORE_RETRY);\n    }\n#endif\n"
+        },
+        {
             "SemaphoreRetry.cpp",
             "        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMilliseconds));",
             0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestObserveCapacitySleep(sleepMilliseconds);\n#endif\n"
+        },
+        // 让通知从接近上限的比较字开始，避免执行数十亿轮。
+        {
+            "SemaphoreWake.cpp",
+            "    static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t), \"Native wait word must be 32 bits\");\n",
+            106,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    if (SemaphoreTestFault(26) != 0)\n    {\n        m_word.store(UINT32_MAX - 1);\n    }\n#endif\n"
+        },
+        // 只对模拟地址执行编码和解码，不解引用。实际计数值在真实记录发布之前写入。
+        {
+            "SemaphoreCount.cpp",
+            "        replacement->m_idleSince = value;",
+            0,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        if (SemaphoreTestFault(25) != 0)\n        {\n            const uintptr_t bits = reinterpret_cast<uintptr_t>(replacement) |\n                (uintptr_t(1) << (sizeof(uintptr_t) * 8 - 1));\n            SemaphoreEventRecord* tagged = reinterpret_cast<SemaphoreEventRecord*>(bits);\n            if (node(encode(tagged, true)) != tagged || node(encode(tagged)) != tagged ||\n                (encode(tagged, true) & 1) == 0 || (encode(tagged) & 1) != 0)\n            {\n                return SemaphoreResult(SEMAPHORE_INVALID);\n            }\n        }\n        value = SemaphoreTestLargeCount(value);\n#endif\n"
+        },
+        {
+            "SemaphoreRetry.cpp",
+            "        std::this_thread::yield();\n",
+            35,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        SemaphoreTestObserveYield();\n#endif\n"
         },
         {
             "SemaphoreRetry.cpp",
             "    for (uint32_t i = 0; i < pauses; ++i)",
             0,
             "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n    SemaphoreTestObservePauses(pauses);\n#endif\n"
+        },
+        {
+            "Semaphore.cpp",
+            "    if (static_cast<int64_t>(next) >= 0 &&\n        m_count.compare_exchange_strong(count, next))",
+            43,
+            "#ifdef SEMAPHORE_TEST_INSTRUMENTATION\n        !SemaphoreTestLostConsumption() &&\n#endif\n"
         }
     };
     count = sizeof(kRules) / sizeof(kRules[0]);

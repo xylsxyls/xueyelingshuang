@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "LockFreeHashMapContention.h"
+#include "LockFreeHashMapTypes.h"
 #include "LockFreeHashMapMacro.h"
 #include <atomic>
 #include <type_traits>
@@ -8,8 +9,8 @@
 #include <memory>
 
 class LockFreeHashMapEpoch;
+class LockFreeHashMapEpochGuard;
 class LockFreeHashMapReadGuard;
-struct LockFreeHashMapIdentity;
 
 /** 固定登记记录，由一次操作独占，代际为零表示空闲
 批次提示仅用于选择扫描起点，不拥有块或节点
@@ -21,19 +22,23 @@ public:
     LOCKFREEHASHMAP_ALIGN_64 std::atomic<uint64_t> m_epoch;
     // 上次成功申请的批次下标，不截断 size_t
     size_t m_blockHint;
-    // 上次成功申请的位图字下标
-    size_t m_wordHint;
+    // 上次成功申请的位图字下标，每块至多 65535 槽，字下标最大为 1023
+    uint32_t m_wordHint;
+    // 仅低六位决定常规回收时机，无符号回绕不参与身份判断
+    uint32_t m_operations;
+    // 由记录创建模块绑定的线程链入口，同一张表跨动态库访问时仍指向同一份线程局部状态
+    LockFreeHashMapEpochGuard*& (*const m_accessThreadHead)();
     // 当前记录已发出的最后一个条目版本，记录独占期间访问
     uint64_t m_versionNext;
     // 当前记录已经预留的版本上界，池重新配置时未使用区间直接丢弃
     uint64_t m_versionEnd;
-    // 当前记录累计写操作数，仅决定分摊回收时机，不作身份
-    uint64_t m_operations;
     // 分片条目计数所属的逻辑代次，零为尚未使用
     LOCKFREEHASHMAP_ALIGN_64 std::atomic<uint64_t> m_countGeneration;
+    // 只由当前借用者推进，跨次保留版本和游标，不保存旧节点地址
+    LockFreeHashMapSweep m_sweep;
     // 当前代次内由本记录提交的插入减删除，可为负数
     LOCKFREEHASHMAP_ALIGN_64 std::atomic<int64_t> m_countDelta;
-    // 固定四槽申请缓存，只有当前记录所有者可以读写地址；槽位始终占用所属块
+    // 固定四槽缓存，只有计数内的地址已写入且可读，当前记录所有者独占，槽位始终占用所属块
     uintptr_t m_cachedSlots[4];
     // 已构造载荷为零的缓存槽数，统计只读取这个原子数，不读取地址数组
     std::atomic<size_t> m_cachedCount;
@@ -41,11 +46,18 @@ public:
     std::shared_ptr<const LockFreeHashMapIdentity> m_snapshotIdentity;
     // 已建立身份拥有者的载荷字节估算，供并发统计读取，不读取上面的非原子句柄
     std::atomic<size_t> m_snapshotBytes;
+    // 建域时按记录下标设置的固定偏移，跨线程借用时仍从同一位置续扫
+    size_t m_sweepOffset;
 
 public:
     /** 构造空闲记录，不申请线程资源
     */
     LockFreeHashMapEpochRecord();
+private:
+    /** 返回创建模块内当前线程的活动保护链，不保存其他线程的地址
+    @return 线程局部链头槽的引用
+    */
+    static LockFreeHashMapEpochGuard*& threadHead();
 };
 
 /** 表实例拥有的固定保护域，不保存线程指针，不依赖线程退出回调
@@ -129,6 +141,12 @@ public:
     bool owns(const LockFreeHashMapEpochRecord* candidate) const;
 
 private:
+    /** 由记录区的原始地址取得已在该处构造的记录
+    @param [in] index 已确认小于保护记录数的下标
+    @return 保护域存活期间有效的记录地址，访问可变字段仍需遵守接纳协议
+    */
+    LockFreeHashMapEpochRecord* liveRecord(size_t index) const;
+
     /** 首选记录被占用后扫描其余记录，隔离不常执行的循环，避免扩大每个调用点
     @param [in] index 已经尝试过的合法首选下标
     @param [in] epoch 本次接纳开始时读取的非零保护代际
@@ -214,11 +232,6 @@ public:
     static bool heldByCurrentThread(const LockFreeHashMapEpoch* domain);
 
 private:
-    /** 当前线程活动保护链，只有本线程访问且不分配内存
-    @return 当前线程链头的引用
-    */
-    static LockFreeHashMapEpochGuard*& current();
-
     /** 禁止复制保护所有权
     @param [in] other 不可复制的保护对象
     */

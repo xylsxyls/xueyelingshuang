@@ -8,6 +8,7 @@
 #include "CookVoiceProcessManager.h"
 #include "CookGatewayHost.h"
 #include "CookVideoHttp.h"
+#include "CookMediaTickets.h"
 #include "CookProcessMemory.h"
 #include "CookVideoOptimization.h"
 #include "CookServerHelper.h"
@@ -318,6 +319,7 @@ int32_t main(int32_t argc, char** argv)
     uint64_t announced = 0;
 	while (!IsStopRequested() && !gateway.failed() && videoHttp.alive())
 	{
+        CookMediaTickets::collectExpired();
         if (gatewayConfiguration.m_enabled && gateway.endpoint() && gateway.endpoint() != announced)
         {
             announced = gateway.endpoint();

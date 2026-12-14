@@ -1,0 +1,111 @@
+﻿测试环境搭建手册
+版本 1.0    2026-12-12    Windows x64 主机
+
+一、先选测试目标
+
+本机入口为 D:\BuildTools\QEMU\verify.cmd，双击即可编译并自检。自动化调用用 python -B verify.py，便于取得退出码。日常复用不需要联网、安装 WSL、打开 Hyper-V 或重装系统。
+
+这套环境供 C/C++ 库及原生命令行测试程序使用。三个通用 QEMU 可执行文件启动四种 CPU 架构。每种架构有 Linux 和 Android 两套用户空间。每次启动都使用独立内存文件系统，来宾关机后修改消失。系统文件保留在宿主目录，下次仍可使用。
+
+目标名                 CPU / ABI                   运行时
+linux-i386             x86 32 位                   Debian 12 glibc
+linux-amd64            x86-64                      Debian 12 glibc
+linux-armhf            ARMv7-A hard-float          Debian 12 glibc
+linux-arm64            AArch64                     Debian 12 glibc
+android-x86            x86 32 位                   Android API 24 Bionic
+android-x86_64         x86-64                      Android API 24 Bionic
+android-armeabi-v7a    ARMv7-A Android ABI         Android API 24 Bionic
+android-arm64-v8a      AArch64 Android ABI         Android API 24 Bionic
+
+Android 目标直接在对应 CPU 上运行 NDK 生成的动态链接 ELF 和 .so。系统链接器、Bionic 和 liblog 来自同 ABI 的 Android 7.0 系统镜像。内核使用 Debian Linux，启动脚本使用静态 BusyBox。可测范围包括 C/C++ 逻辑、动态加载、线程、原子操作、匿名共享内存、进程和回环通信。
+此环境没有启动完整 Android Framework、ART、Binder 服务、应用安装器和桌面。不能用来断言 APK、JNI 与 Java 联调、系统权限、相机、音视频硬解或其他 Android 版本已通过。Android 11 官方模拟器不在安装范围内。安装 NDK 时自带的多个级别 API 头文件及链接存根属于交叉编译工具链。
+QEMU 使用 TCG 模拟 CPU，能复查目标架构的功能，不能据此给出真机耗时、吞吐量或内存序正确性的最终结论。
+
+二、日常使用
+
+1. 在 PowerShell 进入工具目录，任选一种命令。
+
+Set-Location -LiteralPath 'D:\BuildTools\QEMU'
+python -B verify.py
+python -B verify.py linux-arm64 android-arm64-v8a
+python -B verify.py --jobs 1 --no-build
+
+默认并行两台，每台使用两个虚拟 CPU、1024 MiB 内存。--jobs 1 串行运行。--no-build 只复用已经编译的 probe 和 libprobe.so，修改过源码或编译选项后先重新构建。自检日志保存在 verify\<目标>\console.log，下一次运行会覆盖同目标的探针日志。以命令退出码 0 和 Passed 8 of 8 确认全部通过。
+
+2. 运行自己的测试程序。
+
+先按工程现有构建入口准备目标架构的测试可执行文件和依赖。run.py 只装入文件并执行程序，不替工程重编依赖。下列两条直接使用环境自带的可执行样例，替换为实际文件时保留参数顺序。
+
+python -B run.py --file .\verify\linux-amd64\libprobe.so linux-amd64 .\verify\linux-amd64\probe "two words" linux-amd64
+python -B run.py --file .\verify\android-arm64-v8a\libprobe.so android-arm64-v8a .\verify\android-arm64-v8a\probe "two words" android-arm64-v8a
+
+业务测试示例，先确认 D:\Tests\arm64-v8a\VariantTest 已存在。
+python -B run.py --timeout 300 --memory 1024 --cpus 2 --log .\variant-arm64.log android-arm64-v8a D:\Tests\arm64-v8a\VariantTest --cases 1,2,3,4
+$LASTEXITCODE
+
+--file、--timeout、--log、--cpus、--memory 放在目标名前面。程序路径后的内容全部传给来宾程序。--file 可重复使用，单个文件按文件名复制，目录按原目录名及子目录复制。避免同名文件、链接、包含宿主机凭据的目录以及与程序无关的大文件。动态库须按 DT_NEEDED 所用名称放入工作目录。单独的 .so 需要一个有 main 的测试程序调用它。
+Linux 来宾当前目录为 /work，Android 为 /data/local/tmp。未挂载宿主盘，不开放外部网络，来宾内部可以通过 127.0.0.1 通信。需要文件结果时由程序打印至标准输出并用 --log 保存。数据库、Redis 和其他业务服务需要另行准备。
+执行成功时带有本次启动标记和 TEST_EXIT=0。非零业务码透传。超时返回 124。架构不符、系统运行时不符、启动失败或没有结束标记通常返回 125。若程序自身也使用 124、125，结合日志判断。不要仅看 QEMU 进程退出码。遇到启动超时先保留输出，再检查目标名、依赖和超时设置。
+
+三、从空目录搭建与迁移
+
+1. 备份搭建工具。
+
+本机 D:\BuildTools\QEMU\QemuNativeKit.zip 收录安装脚本、运行器和探针源文件。该包独立于 Git 仓库，换机前把它另行备份。仅有这篇文档不会自动产生脚本。若要离线复原，同时保留 setup 目录的完整缓存。不要把 NDK、系统镜像、交叉编译器或来宾运行日志提交进工程。
+本版 QemuNativeKit.zip 的 SHA-256 为
+61f0a35397642d3683f6695fe12571df509b51605f93aaac97261b46a64e0856
+
+2. 准备 Windows x64、64 位 Python 3.11 以上、curl.exe、安装在 C:\Program Files\7-Zip 的 7-Zip。实测 Python 3.13.2 和 7-Zip 23.01。建议选择较短的本地路径，搭建时留出至少 15 GiB 空间供解压中间镜像。工具不需要 pip 包。下列示例假设工具包位于 D:\Backup，目标目录为空。
+
+Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\Backup\QemuNativeKit.zip'
+Expand-Archive -LiteralPath 'D:\Backup\QemuNativeKit.zip' -DestinationPath 'D:\BuildTools\QEMU'
+Set-Location -LiteralPath 'D:\BuildTools\QEMU'
+python --version
+curl.exe --version
+
+离线搭建时，在下一步前将完整 setup 复制到 D:\BuildTools\QEMU\setup。若已有完整环境且只想换位置，先关掉正在运行的测试，再复制整个 QEMU 文件夹，进入新路径运行 python -B verify.py。不要复用旧路径的工作缓存来判断是否成功。
+
+3. 安装并验收。
+
+python -B -u install.py
+
+先阅读 https://developer.android.com/studio/terms ，接受协议后按提示输入 YES。仅搭建 Linux 时执行 python -B -u install.py --linux-only。安装脚本按所在目录定位，先校验已有包，缺少时从官方源补齐。首次在线下载所需时间取决于网络。结束时应看到 Installed and verified 8 targets。安装完成后无需重复执行 install.py。
+
+四、搭建过程与文件位置
+
+1. 通用 QEMU。
+fetch.py 根据文件长度分段续传，完成后校验整包。linux_setup.py 用 7-Zip 解出 QEMU 10.2.0 的三个 Windows 程序、配套 DLL、固件和许可文件至 bin。x86 两种目标共用 qemu-system-x86_64.exe，32 位目标启动 i386 内核。ARM32 使用 qemu-system-arm.exe、virt 和 Cortex-A15。ARM64 使用 qemu-system-aarch64.exe、virt 和 Cortex-A72。单独复制 exe 会丢失依赖和 BIOS。
+本版安装包和校验文件位于 https://qemu.weilnetz.de/w64/2025/ ，文件名为 qemu-w64-setup-20251224.exe 和 qemu-w64-setup-20251224.sha512。
+直接启动内核的参数说明见 https://www.qemu.org/docs/master/system/linuxboot.html 。
+
+2. Linux。
+以 https://deb.debian.org/debian/dists/bookworm/ 为源。按 i386、amd64、armhf、arm64 取各自的内核、SHA256SUMS 和 Packages.xz，按 Release 和包索引逐级校验。armhf 的内核在 main/installer-armhf/current/images/netboot/vmlinuz，其余三种为各自的 netboot/debian-installer/<架构>/linux。选用 busybox-static、libc6、libgcc-s1、libstdc++6、libatomic1、libgomp1、libssl3、libunwind8、zlib1g。已测试版本为 Debian 12.15 的 6.1.0-50 系列内核。
+Zig 0.13.0 Windows x64 工具链按 https://ziglang.org/download/index.json 核对 SHA-256。Linux 的四个编译目标依次为 x86-linux-gnu.2.36、x86_64-linux-gnu.2.36、arm-linux-gnueabihf.2.36、aarch64-linux-gnu.2.36。ARM32 另加 -mcpu=cortex_a15。用到 C++ 标准库时使用 zig c++。
+
+3. Android。
+选用四种 ABI 都有独立系统镜像的 API 24。Google 的系统镜像索引为 https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml 。此版固定采用 x86-24_r08.zip、x86_64-24_r08.zip、armeabi-v7a-24_r07.zip、arm64-v8a-24_r09.zip。各包来自该索引同级目录。NDK r27c 安装包是 https://dl.google.com/android/repository/android-ndk-r27c-windows.zip 。包长度和官方清单校验值见 fetch.py。
+android_files.py 使用 7-Zip 从各自的 system.img 提取系统链接器、对应位数的 .so、证书和 build.prop，放入 android24\<ABI>\system。images.py 同时加入该 ABI 的 NDK libc++_shared.so。编译器为 android-ndk-r27c\toolchains\llvm\prebuilt\windows-x86_64\bin\clang++.exe。四个 --target 值依次为 i686-linux-android24、x86_64-linux-android24、armv7a-linux-androideabi24、aarch64-linux-android24。测试可执行文件保留 PIE 和系统解释器。仅静态链接 C++ 标准库时仍可动态使用 Bionic。
+
+4. 镜像与启动。
+images.py 为每个目标生成 images\<目标>\kernel 和 base.cpio.gz。run.py 另生成只含本轮入口、程序、库和素材的内存盘，拼接后通过 -kernel 和 -initrd 启动。QEMU 参数包含 -accel tcg、-display none、-nic none、-no-reboot 和 -serial stdio。脚本通过串口收集日志和本轮退出码，完成后自动结束该实例。不同测试不共享可写磁盘。
+bin、images 和运行脚本供日常执行。verify 中的探针可重复运行。setup 是离线恢复缓存，android24 是制作镜像的原始文件，两个编译器目录供重新构建。work 是运行和编译过程目录，不要在运行中清理。工程源码、项目正式 SDK 和 Git 仓库与这套工具分开维护。
+
+五、本次遇到的问题与排查顺序
+
+1. 以前有 QEMU 测试记录，本机却找不到安装目录。
+先前使用临时解压的 Windows QEMU，测试完就清理。WSL 的注册状态与此无关。当前只需保留 D:\BuildTools\QEMU，避免把环境放进 src\temp。
+
+2. 官方包下载出现 0 字节、传输中途停滞。
+本机部分直连慢，Windows 已有代理，命令行 curl.exe 未自动采用它。先检查当前网络，确需代理时只给当前安装进程使用本人确认可用的 HTTPS_PROXY。地址、端口、认证信息不写入仓库。在直连适合的站点恢复直连。程序遇到失败可重跑，保留 .chunks 可续传。代理应支持 HTTP 206。整包校验不通过时，检查下载来源和索引版本，不跳过校验。Debian 的 current 和 Packages 会更新，已有缓存与上游不一致时，在新目录重新获取同批索引和包。旧环境先保留至新环境通过。
+
+3. 能启动 Linux 不代表能加载同 CPU 的 Android 库。
+运行器检查 ELF 位数、机器号及动态解释器。Android 应看到 /system/bin/linker 或 /system/bin/linker64，以及 /system/lib/libc.so 或 /system/lib64/libc.so。Linux 动态探针应看到 glibc 的 libc.so.6。同为 ARM32，Debian armhf 和 Android armeabi-v7a 的调用约定、链接器和系统库均要分别匹配。禁止用改名方式混用。Android 目标仅接受有 Android 解释器的动态 ELF。
+依赖缺失时，先用 NDK 的 llvm-readelf.exe -l 查看解释器，再用 -d 检查 NEEDED。缺少自有依赖时用 --file 传入。若缺的是 API 24 没有的系统符号，需用适配的 NDK API 重新编译，或另行准备更高版本运行时。
+
+4. Android 7.0 链接器打印 unsupported flags DT_FLAGS_1=0x8000001。
+本次用 llvm-readelf.exe -d 核对为 NOW 和 PIE 标记的组合。四个 Android 目标均继续加载了系统库、自编动态库并返回 0。保留原始警告，未改写测试 ELF 或关闭 PIE。不要按警告文字直接判定成功。若出现 CANNOT LINK EXECUTABLE、找不到符号、位数不符、断言或超时，分别按实际错误处理。
+
+六、已验证范围
+
+2026-12-12 在 Windows x64 上验证了八个目标的探针。每个都核对实际 CPU 宏、指针宽度和 libc 路径，执行 .so 加载、四线程原子累加、fork 共享映射、TCP 回环。Android 另从 liblog.so 解析 __android_log_write。错误 CPU、Linux 与 Android 互传程序、超时、故意返回非零、缺少动态库均未误判为成功。以独立空目录解压工具包，复制 setup 缓存后重建，八项均再次通过。
+另将仓库 Variant、PlatformTest、VariantTest 源码在隔离目录交叉编译，执行 --cases 1,2,3,4。每个目标均完成 28206 项所有权检查、41157 项场景检查，四组用例退出码均为 0。32 位 sizeof(Variant) 为 24，64 位为 32。记录在 verify\<目标>\VariantTest-20261212.log。这轮验证针对环境和原生程序，没有运行完整工程发布流程，也没有验证完整手机系统或真实硬件性能。

@@ -11,57 +11,63 @@ typename LockFreeQueueArena<T>::Segment* LockFreeQueueArena<T>::acquireSegment(
     {
         *result = LockFreeQueueCapacityLimit;
     }
-    bool interrupted = false;
-    Block* block = initialOnly ? m_initial : protectedFirst(record, interrupted);
+    // 固定池没有可摘除的后继块，生产者用尽本块后仍可按原条件申请辅助段。
+    const bool initialBlockOnly = initialOnly || m_fixedBlock != nullptr;
+    Block* block = initialBlockOnly ? m_initial : protectedFirst(record);
     while (block != nullptr)
     {
         if (block->m_state.load() == 1 && block->m_freeSegments.load(std::memory_order_relaxed) != 0)
         {
-            for (size_t word = 0; word < block->m_segmentWords; ++word)
+            // 大池顺序填充时避免每次重扫已用尽的前缀，回绕仍检查所有位图字。
+            const size_t start = block->m_segmentWordHint.load(std::memory_order_relaxed);
+            size_t word = start;
+            for (size_t visited = 0; visited < block->m_segmentWords; ++visited)
             {
                 uint32_t bits = block->m_segmentBits[word].load(std::memory_order_relaxed);
-                while (bits != 0)
+                while (bits != 0 && !block->m_segmentBits[word].compare_exchange_strong(
+                    bits, bits & (bits - 1), std::memory_order_acquire, std::memory_order_relaxed))
                 {
-                    const uint32_t bit = bits & (uint32_t(0) - bits);
-                    if (block->m_segmentBits[word].compare_exchange_weak(
-                            bits, bits ^ bit, std::memory_order_acquire, std::memory_order_relaxed))
-                    {
-                        block->m_freeSegments.fetch_sub(1, std::memory_order_relaxed);
-                        if (block->m_state.load() != 1)
-                        {
-                            block->m_freeSegments.fetch_add(1, std::memory_order_release);
-                            block->m_segmentBits[word].fetch_or(bit, std::memory_order_release);
-                            if (result != nullptr)
-                            {
-                                *result = unavailableResult();
-                            }
-                            return nullptr;
-                        }
-                        const size_t index = word * 32 + lowBit(bit);
-                        Segment* segment = new (&block->m_segments[index]) Segment();
-                        segment->m_poolIndex = index;
-                        segment->m_owner = block;
-                        if (!assignGeneration(segment, result, record))
-                        {
-                            releaseSegment(segment, initialOnly ? nullptr : &record);
-                            return nullptr;
-                        }
-                        return segment;
-                    }
                     if (!record.m_progress.retry())
                     {
                         return nullptr;
                     }
                 }
+                if (bits != 0)
+                {
+                    const uint32_t bit = bits & (uint32_t(0) - bits);
+                    block->m_freeSegments.fetch_sub(1, std::memory_order_relaxed);
+                    if (block->m_state.load() != 1)
+                    {
+                        block->m_freeSegments.fetch_add(1, std::memory_order_release);
+                        block->m_segmentBits[word].fetch_or(bit, std::memory_order_release);
+                        // 缩容关闭了当前块。归还段位后沿保护链继续查找，不能据此判定整个池已满。
+                        break;
+                    }
+                    if (start != word)
+                    {
+                        block->m_segmentWordHint.store(word, std::memory_order_relaxed);
+                    }
+                    const size_t index = word * 32 + lowBit(bit);
+                    Segment* segment = new (&block->m_segments[index]) Segment();
+                    segment->m_poolIndex = index;
+                    segment->m_owner = block;
+                    if (!reserveGeneration(result, record))
+                    {
+                        releaseSegment(segment, initialOnly ? nullptr : &record);
+                        return nullptr;
+                    }
+                    return segment;
+                }
+                word = word + 1 == block->m_segmentWords ? 0 : word + 1;
             }
         }
-        if (initialOnly)
+        if (initialBlockOnly)
         {
             break;
         }
-        block = protectedNext(block, record, interrupted);
+        block = protectedNext(block, record);
     }
-    return initialOnly || interrupted || record.m_progress.interrupted() ? nullptr : acquireAuxiliary(record, result);
+    return initialOnly || record.m_progress.interrupted() ? nullptr : acquireAuxiliary(record, result);
 }
 
 template <class T>
@@ -75,7 +81,7 @@ void LockFreeQueueArena<T>::releaseSegment(Segment* segment, Record* producer)
         slot.m_bits.store(reinterpret_cast<uintptr_t>(segment), std::memory_order_release);
         return;
     }
-    if (producer != nullptr)
+    if (producer != nullptr && m_fixedBlock == nullptr)
     {
         producer->m_block.store(block);
     }
@@ -161,9 +167,12 @@ template <class T>
 size_t LockFreeQueueArena<T>::collectSegments(size_t budget)
 {
     size_t reclaimed = 0;
+    Segment* const last = m_retiredSegmentTail;
     while (budget-- != 0 && m_retiredSegments != nullptr)
     {
         Segment* segment = m_retiredSegments;
+        // 受保护的段会重新排到尾部，本次最多检查一遍原来的链表。
+        const bool reachedEnd = segment == last;
         m_retiredSegments = segment->m_retiredNext;
         if (m_retiredSegments == nullptr)
         {
@@ -178,6 +187,10 @@ size_t LockFreeQueueArena<T>::collectSegments(size_t budget)
             releaseSegment(segment);
             ++reclaimed;
         }
+        if (reachedEnd)
+        {
+            break;
+        }
     }
     return reclaimed;
 }
@@ -186,6 +199,21 @@ template <class T>
 bool LockFreeQueueArena<T>::hasRetiredSegments() const
 {
     return m_retiredSegments != nullptr;
+}
+
+template <class T>
+void LockFreeQueueArena<T>::appendRetiredBlock(Block* block)
+{
+    block->m_retiredNext = nullptr;
+    if (m_retiredBlockTail != nullptr)
+    {
+        m_retiredBlockTail->m_retiredNext = block;
+    }
+    else
+    {
+        m_retiredBlocks = block;
+    }
+    m_retiredBlockTail = block;
 }
 
 template <class T>
@@ -214,7 +242,7 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
             context.reusableFreeCapacity = available();
             const uint64_t last = m_lastGrow.load();
             context.hasLastSuccessfulGrow = last != 0;
-            context.millisecondsSinceLastSuccessfulGrow = time >= last ? time - last : 0;
+            context.millisecondsSinceLastSuccessfulGrow = last != 0 && time >= last ? time - last : 0;
             try
             {
                 decision = m_shrinkPolicy(context);
@@ -237,8 +265,11 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
     // visit counts: concurrent arrivals remain eligible on the next call. The
     // sole consumer owns both retired lists and all persistent scan cursors.
     Segment* segmentEnd = m_retiredSegmentTail;
-    const size_t blocks = m_blockCount.load();
-    size_t remaining[5] = {segmentEnd != nullptr ? budget : 0, m_high.load(), blocks, blocks,
+    // 成功初始化后初始块始终在链尾，不可摘除。只给在线增长块分配扫描预算。
+    const size_t online = m_fixedBlock == nullptr ? m_blockCount.load() - 1 - m_retiredBlockCount : 0;
+    const size_t high = m_high.load();
+    size_t remaining[5] = {segmentEnd != nullptr ? budget : 0, high,
+        m_retiredBlockCount, online,
         decision.shrinkCount != 0 && decision.idleMilliseconds != 0 && time != 0 ? m_auxiliaryCount : 0};
     while (budget-- != 0 && (remaining[0] | remaining[1] | remaining[2] | remaining[3] | remaining[4]) != 0)
     {
@@ -263,19 +294,18 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
         }
         if (phase == 1)
         {
-            const size_t high = m_high.load();
-            if (high != 0)
+            Record& record = m_records[m_recordScan++ % high];
+            // 仅用快照筛除空登记。若此后出现新缓存，下次维护仍会访问。
+            // 非空时必须先取得登记，不能清除活跃生产者的保护。
+            uint32_t expected = 0;
+            if (record.m_active.load(std::memory_order_relaxed) == 0 &&
+                (record.m_cachedMask.load(std::memory_order_relaxed) != 0 ||
+                    record.m_hazard.load(std::memory_order_relaxed) != nullptr) &&
+                record.m_active.compare_exchange_strong(
+                    expected, 1, std::memory_order_acquire, std::memory_order_relaxed))
             {
-                Record& record = m_records[m_recordScan++ % high];
-                uint32_t expected = 0;
-                if (record.m_active.compare_exchange_strong(
-                        expected, 1, std::memory_order_acquire, std::memory_order_relaxed))
-                {
-                    const uint32_t cached = record.m_cachedMask.load(std::memory_order_relaxed);
-                    result.reclaimedNodes += m_entryOnly ? static_cast<size_t>(cached) : bitCount(cached);
-                    releaseCache(record);
-                    leave(record, true);
-                }
+                result.reclaimedNodes += releaseCache(record);
+                leave(record, true);
             }
             continue;
         }
@@ -284,68 +314,56 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
             // A pinned first block rotates to the end; it cannot starve older
             // safe blocks. This runs even when policy/clock evaluation failed.
             Block* block = m_retiredBlocks;
-            if (block == nullptr)
+            m_retiredBlocks = block->m_retiredNext;
+            if (m_retiredBlocks == nullptr)
             {
-                remaining[2] = 0;
+                m_retiredBlockTail = nullptr;
             }
-            if (block != nullptr)
+            if (!protectedBlock(block) && completelyFree(block))
             {
-                m_retiredBlocks = block->m_retiredNext;
-                if (m_retiredBlocks == nullptr)
-                {
-                    m_retiredBlockTail = nullptr;
-                }
-                if (!protectedBlock(block) && completelyFree(block))
-                {
-                    const size_t amount = block->m_capacity;
-                    const size_t bytes = block->m_bytes;
-                    deleteBlock(block, true);
-                    m_capacity.fetch_sub(amount);
-                    m_budget.fetch_sub(amount);
-                    m_retiringCapacity.fetch_sub(amount);
-                    m_bytes.fetch_sub(bytes);
-                    m_blockCount.fetch_sub(1);
-                    result.releasedCapacity += amount;
-                }
-                else
-                {
-                    block->m_retiredNext = nullptr;
-                    if (m_retiredBlockTail != nullptr)
-                    {
-                        m_retiredBlockTail->m_retiredNext = block;
-                    }
-                    else
-                    {
-                        m_retiredBlocks = block;
-                    }
-                    m_retiredBlockTail = block;
-                }
+                const size_t amount = block->m_capacity;
+                const size_t bytes = block->m_bytes;
+                deleteBlock(block, true);
+                m_capacity.fetch_sub(amount);
+                m_budget.fetch_sub(amount);
+                m_retiringCapacity.fetch_sub(amount);
+                m_bytes.fetch_sub(bytes);
+                --m_retiredBlockCount;
+                m_blockCount.fetch_sub(1);
+                result.releasedCapacity += amount;
+            }
+            else
+            {
+                appendRetiredBlock(block);
             }
             continue;
         }
         if (phase == 4)
         {
-            if (decision.shrinkCount != 0 && decision.idleMilliseconds != 0 && time != 0)
+            // remaining[4] 仅在缩容参数和时钟均有效时分配扫描额度。
+            Auxiliary& slot = m_auxiliary[m_auxiliaryScan++ % m_auxiliaryCount];
+            uintptr_t cached = slot.m_bits.load(std::memory_order_relaxed);
+            if (cached > 1 && (cached & 1) == 0 &&
+                slot.m_bits.compare_exchange_strong(
+                    cached, cached | 1, std::memory_order_acquire, std::memory_order_relaxed))
             {
-                Auxiliary& slot = m_auxiliary[m_auxiliaryScan++ % m_auxiliaryCount];
-                uintptr_t cached = slot.m_bits.load(std::memory_order_relaxed);
-                if (cached > 1 && (cached & 1) == 0 &&
-                    slot.m_bits.compare_exchange_strong(
-                        cached, cached | 1, std::memory_order_acquire, std::memory_order_relaxed))
+                Segment* segment = reinterpret_cast<Segment*>(cached);
+                if (segment->m_idleSince == 0 || time < segment->m_idleSince)
                 {
-                    Segment* segment = reinterpret_cast<Segment*>(cached);
-                    if (segment->m_idleSince == 0 || time < segment->m_idleSince)
+                    // 轮次开始后可能经历策略执行或调度停顿，首次独占空闲段时才开始计时。
+                    segment->m_idleSince = now();
+                    if (segment->m_idleSince == 0)
                     {
-                        segment->m_idleSince = time;
+                        result.result = LockFreeQueueClockUnavailable;
                     }
-                    else if (time - segment->m_idleSince >= decision.idleMilliseconds)
-                    {
-                        delete segment;
-                        cached = 0;
-                        m_bytes.fetch_sub(sizeof(Segment));
-                    }
-                    slot.m_bits.store(cached, std::memory_order_release);
                 }
+                else if (time - segment->m_idleSince >= decision.idleMilliseconds)
+                {
+                    delete segment;
+                    cached = 0;
+                    m_bytes.fetch_sub(sizeof(Segment));
+                }
+                slot.m_bits.store(cached, std::memory_order_release);
             }
             continue;
         }
@@ -355,28 +373,26 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
             m_previous = nullptr;
         }
         Block* block = m_scan;
-        if (block == nullptr)
-        {
-            continue;
-        }
         Block* next = block->m_next.load();
+        // 多登记时先排除明显占用的块，避免为它遍历全部保护槽。预筛不能作为回收依据。
+        // 仍须在保护检查后复核空闲，避免把领取前的空闲与领取完成后的保护清除拼成一次观察。
         const uint64_t activity = block->m_activity.load();
         bool detached = false;
-        if (!block->m_initial && block->m_state.load() == 1 && activity != UINT64_MAX && completelyFree(block) &&
-            !protectedBlock(block))
+        if (block->m_state.load() == 1 && activity != UINT64_MAX &&
+            (high <= 1 || completelyFree(block)) && !protectedBlock(block) && completelyFree(block))
         {
-            const uint64_t observedTime = time != 0 ? time : now();
-            if (observedTime == 0)
+            if (!block->m_idleObserved || block->m_seenActivity != activity || (time != 0 && time < block->m_idleSince))
             {
-                block->m_idleObserved = false;
-            }
-            else if (!block->m_idleObserved || block->m_seenActivity != activity || observedTime < block->m_idleSince)
-            {
-                block->m_idleObserved = true;
+                // 本轮前半段可能刚刚归还私有缓存，不能用进入 maintain 的时刻回填空闲起点。
+                block->m_idleSince = now();
+                block->m_idleObserved = block->m_idleSince != 0;
                 block->m_seenActivity = activity;
-                block->m_idleSince = observedTime;
+                if (!block->m_idleObserved && m_shrinkPolicy && result.result == LockFreeQueueSuccess)
+                {
+                    result.result = LockFreeQueueClockUnavailable;
+                }
             }
-            else if (allowance != 0 && observedTime - block->m_idleSince >= decision.idleMilliseconds &&
+            else if (allowance != 0 && time - block->m_idleSince >= decision.idleMilliseconds &&
                      block->m_capacity <= allowance)
             {
                 uint32_t open = 1;
@@ -394,22 +410,10 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
                         // any successor. A traversal can skip a closing-but-linked
                         // block; it cannot validate an obsolete detached chain.
                         block->m_state.store(3);
-                        block->m_retiredNext = nullptr;
-                        if (m_retiredBlockTail != nullptr)
-                        {
-                            m_retiredBlockTail->m_retiredNext = block;
-                        }
-                        else
-                        {
-                            m_retiredBlocks = block;
-                        }
-                        m_retiredBlockTail = block;
-                        // Newly detached blocks get a reclaim opportunity even
-                        // when the retired list was empty earlier in this call.
-                        if (remaining[2] == 0)
-                        {
-                            remaining[2] = 1;
-                        }
+                        appendRetiredBlock(block);
+                        ++m_retiredBlockCount;
+                        // 每个新摘除的块增加一次回收机会，轮转的旧块不增加额度。
+                        ++remaining[2];
                         m_retiringCapacity.fetch_add(block->m_capacity);
                         m_availableBase.fetch_sub(block->m_capacity, std::memory_order_relaxed);
                         allowance -= block->m_capacity;
@@ -426,7 +430,8 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
         {
             block->m_idleObserved = false;
         }
-        m_scan = next;
+        // 初始块仍作为末个增长块的真实后继参与摘链，游标直接回到下一轮。
+        m_scan = next == m_initial ? nullptr : next;
         if (!detached)
         {
             m_previous = block;
@@ -438,6 +443,10 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
 template <class T>
 size_t LockFreeQueueArena<T>::available() const
 {
+    if (m_fixedBlock != nullptr)
+    {
+        return m_fixedBlock->freeNodes();
+    }
     const size_t returned = consumed();
     const size_t count = m_availableBase.load(std::memory_order_acquire) + returned;
     const size_t capacity = m_capacity.load();
@@ -501,9 +510,10 @@ inline
 #endif
 size_t LockFreeQueueArena<T>::consumed() const
 {
-    if (m_fixedEntryBlock != nullptr)
+    if (m_fixedBlock != nullptr)
     {
-        return static_cast<size_t>(m_fixedEntryBlock->m_externalReturns.load(std::memory_order_acquire));
+        return m_entryOnly ? static_cast<size_t>(m_fixedBlock->m_externalReturns.load(std::memory_order_acquire)) :
+            m_fixedBlock->m_returnedNodes.load(std::memory_order_acquire);
     }
     return m_returned.load(std::memory_order_acquire);
 }

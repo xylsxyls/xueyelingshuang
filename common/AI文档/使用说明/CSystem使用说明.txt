@@ -9,13 +9,14 @@ Linux ARM 构建与接入
 在仓库根目录构建 AArch64（64 位）Release 静态库：
 cmake -S src/CSystem/scripts -B build/csystem-arm64 -DBIT=arm64 -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$PWD/sdk-linux-arm64"
 cmake --build build/csystem-arm64
-32 位 ARM 使用 BIT=arm32，构建目录和 SDK 目录也改用 arm32。Linux ARM 主机可用与本机用户空间 ABI 匹配的编译器；从 x86 Linux 交叉构建时，默认使用 arm-linux-gnueabihf-gcc/g++（32 位硬浮点）或 aarch64-linux-gnu-gcc/g++（64 位）。自定义工具链和 sysroot 用 -DCMAKE_TOOLCHAIN_FILE 指定。
+32 位 ARM 使用 BIT=arm32，对应小端硬浮点 ABI；BIT=arm64 对应小端 AArch64。各自使用独立构建目录及 SDK。从 x86 Linux 交叉构建时，默认使用 arm-linux-gnueabihf-gcc/g++ 或 aarch64-linux-gnu-gcc/g++。可用 CC、CXX 指定编译器；需要指定 sysroot 等配置时传 -DCMAKE_TOOLCHAIN_FILE。库与测试工程均核对实际编译目标和指针宽度，ARM32 还核对浮点参数传递约定。
 DLLLIB=lib 生成 libCSystem.a，DLLLIB=dll 生成 libCSystem.so；不同架构、配置和链接方式各用独立的构建目录与 SDK_ROOT。应用使用同一目标 ABI 和兼容的 C++ 标准库，链接 SDK 的 lib 目录下对应产物。直接使用静态归档时，按目标运行库链接线程、dl、rt（例如在归档后加 -pthread -ldl -lrt）；部署共享库时确保目标动态加载器能找到 libCSystem.so。Linux ARM 提供头文件中标注支持 Linux 的接口。Linux ARM 的性能数据目前缺失。
 
 路径、时间和通用工具
 GetName(path, flag) 按字节切分最后一段。1 取带扩展名的文件名，2 取最后一点后的扩展名，3 去掉最后的点和扩展名，4 取带末端分隔符的目录。斜杠和反斜杠都视为分隔符，单独的 .config 用模式 3 返回空串。joinPath 的第二个参数传相对名。目录末尾是斜杠或反斜杠时保留该字符，否则插入正斜杠。它不解析 ..，也不检查拼接结果是否仍在目录内；ensureFileExtension 按 ASCII 忽略大小写匹配末尾扩展名，再按传入的拼写返回。在 Windows 中文等双字节代码页下，字符尾字节也可能是反斜杠。GetName 和 joinPath 适合约定分隔符的文本或 UTF-8 路径；处理实际系统窄路径时可直接使用 canonicalPath、createDirectories、findFilePath 和 migrateDirectory，它们按本机字符边界定位分隔符。POSIX 文件名中的反斜杠也是普通字节。
 commandArguments 返回程序名之后的参数，成功替换输出，失败保留原值。通常传 main 的 argc/argv，个数支持 1 至 4096。Windows 读取系统宽字符命令行并转为 UTF-8，GUI 入口可传 0 和 nullptr。原生端的 exeParam 包含程序名，Windows 返回 CRT 窄字符参数。
 原生端（Windows、Linux 含 ARM、macOS、Android、iOS）可用 monotonicMilliseconds() 计算同一次启动期间的 64 位单调毫秒差。queryMemoryAvailability(total, available, virtualBytes) 使用三个互不重叠的输出变量接收字节快照，输出重叠或系统查询失败时返回 false 并清零。Windows 的 available 取可用物理内存与可提交余量中的较小值，virtualBytes 是本进程的剩余虚拟地址空间。其他原生端的 virtualBytes 为 UINT64_MAX。这些读数不预留内存。
+四参数重载 queryMemoryAvailability(total, available, virtualBytes, commitBytes) 要求四个输出互不重叠。available 单独报告可用物理内存。Windows 从系统读取可提交字节数。Linux（含 ARM）和 Android 优先读取 /proc/meminfo 的 MemAvailable，字段缺失时退回空闲页；仅四参数查询额外读取 overcommit_memory。当策略为 2 时，提交余量按同一份 meminfo 中的 CommitLimit 减 Committed_AS 计算，已用达到或超过限额时为零。已知策略为 2 却读不到提交计数时调用失败，所有输出清零。其他策略、策略不可读及 Apple 平台用 UINT64_MAX 表示没有可报告的独立提交余量。Linux 系统级快照不计入进程地址空间、cgroup 限制和内核预留；分配仍须处理失败。该查询缺少性能测试数据。
 GetTickCount 是会回绕的 32 位毫秒计数，短区间用 uint32_t 的终值减起值。POSIX 和 Wasm 时钟读取失败时返回 0，正常起点及回绕也可能得到 0。GetHighTickCount 取得 high_resolution_clock 的时间点；GetHighTickCountMilliRunTime、GetHighTickCountMicroRunTime、GetHighTickCountNanoRunTime 计算从起点至今的差值；GetMilliRunTime、GetMicroRunTime、GetNanoRunTime 接受终点、起点两个参数。毫秒和微秒结果是 int32_t，长区间选择 int64_t 的纳秒接口，并注意所用时钟的平台语义。timetToStr 返回本地时间或 UTC（第二参数 false），转换失败或文本超出 19 字节时返回空串。
 CreateDyadicArray<T>(rows, cols) 逐行分配，行列必须为正；元素构造抛异常时回收已构造的部分并向外传播。DestroyDyadicArray 必须传原行数，一次释放。rectValid 和 qrectValid 返回副本，把四边的负坐标分别钳到零，分别适配字段和访问器。
 setThreadPriority 使用仍可 join 的 std::thread，调用期由宿主保证无人 join、detach 或析构。相对等级为 -2 至 2；先检查返回枚举，Failed 时读取 nativeError。Windows 支持五档；其余原生端支持普通档和需系统许可的实时档；Wasm 对合法线程请求返回 Unsupported。

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #if defined(_WIN32)
 #define NOMINMAX
 #include <Windows.h>
@@ -170,7 +171,9 @@ void LockFreeHashMapPerfModels::add(std::vector<LockFreeHashMapPerfSpec>& result
     {
         spec.m_iterations = 32768;
     }
-    if (threads <= 0 || keys == 0 || (!sharedKeys && keys % threads != 0) || spec.m_iterations % threads != 0)
+    const bool hasRatio = operation == LockFreeHashMapPerfMixed || operation == LockFreeHashMapPerfMiss;
+    if ((hasRatio ? (readPercent < 0 || readPercent > 100) : readPercent != -1) ||
+        threads <= 0 || keys == 0 || (!sharedKeys && keys % threads != 0) || spec.m_iterations % threads != 0)
     {
         throw std::runtime_error("invalid performance catalogue");
     }
@@ -214,7 +217,7 @@ std::vector<LockFreeHashMapPerfSpec> LockFreeHashMapPerfModels::catalogue()
             "size", "visit", "keys", "values", "pairs", "clear", "clear_refill" };
         for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i)
         {
-            add(result, std::string(families[family]) + "_" + names[i], family, 4096, 1, 95, operations[i]);
+            add(result, std::string(families[family]) + "_" + names[i], family, 4096, 1, -1, operations[i]);
         }
     }
     for (int32_t family = 0; family < 2; ++family)
@@ -231,7 +234,7 @@ std::vector<LockFreeHashMapPerfSpec> LockFreeHashMapPerfModels::catalogue()
         const char* names[] = { "new_find", "new_insert_exists", "new_find_compare", "new_find_erase_insert" };
         for (size_t i = 0; i < 4; ++i)
         {
-            add(result, std::string(families[family]) + "_" + names[i], family, 256, 4, 95, operations[i]);
+            add(result, std::string(families[family]) + "_" + names[i], family, 256, 4, -1, operations[i]);
         }
     }
     for (int32_t family = 3; family < 6; ++family)
@@ -246,6 +249,16 @@ std::vector<LockFreeHashMapPerfSpec> LockFreeHashMapPerfModels::catalogue()
     add(result, "int_read_load1", 0, 32768, 4, 100, LockFreeHashMapPerfMixed, 32768);
     add(result, "int_read_k255", 0, 255, 1, 100);
     add(result, "int_read_k257", 0, 257, 1, 100);
+    // 追加独立对照，既有编号和默认缓存负载保持不变。
+    add(result, "int_hash0_read_uncached", 0, 64, 4, 100, LockFreeHashMapPerfMixed, 1024, true);
+    result.back().m_disableCache = true;
+    add(result, "int_bucket1_r95_uncached", 0, 64, 4, 95, LockFreeHashMapPerfMixed, 1);
+    result.back().m_disableCache = true;
+    add(result, "int_history10000_hot_uncached", 0, 64, 1, 100, LockFreeHashMapPerfMixed, 1, false, false, 10000);
+    result.back().m_disableCache = true;
+    result.back().m_readHistoryKey = true;
+    add(result, "shared_history10000_hot", 1, 64, 1, 100, LockFreeHashMapPerfMixed, 1, false, false, 10000);
+    result.back().m_readHistoryKey = true;
     return result;
 }
 
@@ -259,7 +272,7 @@ std::vector<LockFreeHashMapPerfSpec> LockFreeHashMapPerfModels::memoryCatalogue(
             for (int32_t churn = 0; churn < 2; ++churn)
             {
                 add(result, "memory_f" + std::to_string(family) + "_k" + std::to_string(keys) + (churn ? "_churn" : "_update"),
-                    family, keys, 1, 0, churn ? LockFreeHashMapPerfChurn : LockFreeHashMapPerfMixed);
+                    family, keys, 1, -1, churn ? LockFreeHashMapPerfChurn : LockFreeHashMapPerfMemoryUpdate);
                 result.back().m_iterations = 10000;
             }
         }
@@ -286,16 +299,28 @@ uint64_t LockFreeHashMapPerfModels::callsPerIteration(const LockFreeHashMapPerfS
     {
         return 3;
     }
-    if (spec.m_operation == LockFreeHashMapPerfCompare)
+    if (spec.m_operation == LockFreeHashMapPerfCompare || spec.m_operation == LockFreeHashMapPerfMemoryUpdate)
     {
         return 2;
     }
     return spec.m_operation == LockFreeHashMapPerfRefill ? spec.m_keys + 1 : 1;
 }
 
+std::string LockFreeHashMapPerfModels::describe(const LockFreeHashMapPerfSpec& spec)
+{
+    std::ostringstream row;
+    row << spec.m_id << ',' << spec.m_name << ',' << spec.m_family << ',' << spec.m_keys << ',' << spec.m_buckets
+        << ',' << spec.m_threads << ',' << spec.m_readPercent << ',' << spec.m_iterations << ',' << spec.m_operation
+        << ',' << spec.m_collision << ',' << spec.m_sharedKeys << ',' << spec.m_history << ','
+        << callsPerIteration(spec) << ',' << currentOnly(spec) << ',' << spec.m_iterationMultiplier
+        << ',' << spec.m_disableCache << ',' << spec.m_readHistoryKey;
+    return row.str();
+}
+
 bool LockFreeHashMapPerfModels::currentOnly(const LockFreeHashMapPerfSpec& spec)
 {
-    return spec.m_operation >= LockFreeHashMapPerfFind;
+    return (spec.m_operation >= LockFreeHashMapPerfFind && spec.m_operation <= LockFreeHashMapPerfConditionalErase) ||
+        spec.m_disableCache;
 }
 
 double LockFreeHashMapPerfModels::percentile(std::vector<double>& samples, size_t percentile)

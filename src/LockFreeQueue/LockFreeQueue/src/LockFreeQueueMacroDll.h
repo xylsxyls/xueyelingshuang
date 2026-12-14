@@ -10,6 +10,6 @@
     #if defined(__GNUC__) && __GNUC__ >= 4
         #define LockFreeQueueAPI __attribute__ ((visibility("default")))
     #else
-        #define LockFreeQueueAPI
+        #define LockFreeQueueAPI 
     #endif
 #endif

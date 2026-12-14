@@ -1,5 +1,5 @@
 #设置CMAKE最低版本
-CMAKE_MINIMUM_REQUIRED(VERSION 3.1.1)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.15)
 SET(CMAKE_CXX_STANDARD 11)
 
 #SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -finput-charset='gb2312'")
@@ -8,48 +8,34 @@ SET(CMAKE_CXX_STANDARD 11)
 if(${DEBUGRELEASE} STREQUAL "debug")
 #设置项目名称
 SET(PROJECT_NAME PdfReaderServerTestd)
-SET(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
 SET(CMAKE_BUILD_TYPE "Debug")
 elseif(${DEBUGRELEASE} STREQUAL "release")
 #设置项目名称
 SET(PROJECT_NAME PdfReaderServerTest)
-SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O0")
 SET(CMAKE_BUILD_TYPE "Release")
 endif()
 
-if(${BIT} STREQUAL "32")
-    MESSAGE(STATUS "using 32bits (x86)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
-elseif(${BIT} STREQUAL "64")
-    MESSAGE(STATUS "using 64bits (x86_64)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m64")
-elseif(${BIT} STREQUAL "arm32")
-    MESSAGE(STATUS "using arm32 (armhf)")
-    SET(CMAKE_C_COMPILER "arm-linux-gnueabihf-gcc")
-    SET(CMAKE_CXX_COMPILER "arm-linux-gnueabihf-g++")
-elseif(${BIT} STREQUAL "arm64")
-    MESSAGE(STATUS "using arm64 (aarch64)")
-    SET(CMAKE_C_COMPILER "aarch64-linux-gnu-gcc")
-    SET(CMAKE_CXX_COMPILER "aarch64-linux-gnu-g++")
-else()
-    MESSAGE(FATAL_ERROR "Unknown BIT value: ${BIT}. Please set BIT to '32', '64', 'arm32', or 'arm64'")
+include("${CMAKE_CURRENT_LIST_DIR}/../../PdfReaderCore/scripts/PdfReaderLinux.cmake")
+if(NOT BIT MATCHES "^(32|64|arm32|arm64)$")
+    message(FATAL_ERROR "Set BIT to 32, 64, arm32 or arm64")
 endif()
+netserver_select_desktop_abi()
 
 #建立项目
 PROJECT(${PROJECT_NAME} VERSION 1.1)
+pdfreader_check_linux_abi()
 
-#MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
-#${PROJECT_SOURCE_DIR}="xueyelingshuang/src/PdfReaderServerTest/PdfReaderServerTest"
-SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-#SET(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-
-#添加包含目录
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../include/)
-
-#添加库目录
-LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
+get_filename_component(default_sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+if(DEFINED ENV{CLOUD_REBUILD_SDK_ROOT} AND NOT "$ENV{CLOUD_REBUILD_SDK_ROOT}" STREQUAL "")
+    set(default_sdk "$ENV{CLOUD_REBUILD_SDK_ROOT}")
+endif()
+if(NET_INTERFACE_SDK_ROOT AND NOT SDK_ROOT)
+    set(default_sdk "${NET_INTERFACE_SDK_ROOT}")
+endif()
+set(SDK_ROOT "${default_sdk}" CACHE PATH "Prepared target SDK")
+set(EXECUTABLE_OUTPUT_PATH "${SDK_ROOT}/lib")
+include_directories("${SDK_ROOT}/include" "${SDK_ROOT}/include/protobuf")
+link_directories("${SDK_ROOT}/lib")
 
 #获取代码，在项目中，将所有代码都放在src文件夹中
 AUX_SOURCE_DIRECTORY(${PROJECT_SOURCE_DIR}/ DIR_SRCS)
@@ -64,10 +50,14 @@ SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${P
 #添加库
 list(APPEND LIBRARYLIST ${LIBRARIESRELY})
 foreach (EVERYLIBRARY ${LIBRARYLIST})
-IF(NOT WIN32 AND DEBUGRELEASE STREQUAL "release" AND EVERYLIBRARY MATCHES "[.](so([.][0-9]+)*|dylib)$")
+IF(NOT WIN32 AND DEBUGRELEASE STREQUAL "release" AND NOT EVERYLIBRARY MATCHES "(^|/)libpdfium[.]so$" AND EVERYLIBRARY MATCHES "[.](so([.][0-9]+)*|dylib)$")
     MESSAGE(FATAL_ERROR "Prepare the Release static SDK before building PdfReaderServerTest")
 ENDIF()
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
+if(IS_ABSOLUTE "${EVERYLIBRARY}")
+    target_link_libraries(${PROJECT_NAME} PRIVATE "${EVERYLIBRARY}")
+else()
+    target_link_libraries(${PROJECT_NAME} PRIVATE "${SDK_ROOT}/lib/${EVERYLIBRARY}")
+endif()
 endforeach ()
 
 TARGET_SOURCES(${PROJECT_NAME} PRIVATE
@@ -83,40 +73,44 @@ TARGET_SOURCES(${PROJECT_NAME} PRIVATE
 )
 TARGET_INCLUDE_DIRECTORIES(${PROJECT_NAME} PRIVATE ../../PdfReaderCore/PdfReaderCore/src)
 IF(DEBUGRELEASE STREQUAL "debug")
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME} PdfReaderCored Accountd)
+    target_link_libraries(${PROJECT_NAME} PRIVATE PdfReaderCored Accountd)
 ELSEIF(NOT WIN32)
     # Release archives are linked together below; never prefer a same-name .so.
 ELSE()
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME} PdfReaderCore Account)
+    target_link_libraries(${PROJECT_NAME} PRIVATE PdfReaderCore Account)
 ENDIF()
 
 # Service registration proof stays in the server application, never in the client.
 TARGET_SOURCES(${PROJECT_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/../../NetServerManager/NetServerManager/NetServerEnrollment.cpp")
 TARGET_INCLUDE_DIRECTORIES(${PROJECT_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/../../NetServerManager/NetServerManager")
-get_filename_component(netinterface_default_sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
-set(NET_INTERFACE_SDK_ROOT "${netinterface_default_sdk}" CACHE PATH "Native SDK prepared by before scripts")
-target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${NET_INTERFACE_SDK_ROOT}/include/mbedtls" "${NET_INTERFACE_SDK_ROOT}/include")
-target_compile_definitions(${PROJECT_NAME} PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_sdk_config.h")
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${NET_INTERFACE_SDK_ROOT}/lib/libmbedtlsstatic${BIT}.a")
-
 # Gateway transport dependencies.
 IF(DEBUGRELEASE STREQUAL "debug")
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME} NetSenderd NetInterfaced CorrespondParamd CSystemd CStringManagerd CTaskThreadManagerd Semaphored)
+    target_link_libraries(${PROJECT_NAME} PRIVATE NetSenderd NetInterfaced CorrespondParamd CSystemd CStringManagerd CTaskThreadManagerd Semaphored)
 ELSEIF(NOT WIN32)
     TARGET_COMPILE_DEFINITIONS(${PROJECT_NAME} PRIVATE STATIC_LIB)
     IF(NOT APPLE)
-        TARGET_LINK_LIBRARIES(${PROJECT_NAME} "-Wl,--start-group")
+        target_link_libraries(${PROJECT_NAME} PRIVATE "-Wl,--start-group")
     ENDIF()
-    FOREACH(PDFREADER_STATIC_LIBRARY PdfReaderCore Account LogManager IntDateTime NetSender NetInterface NetChannel ProtoMessageManager Variant ProcessWork SharedMemory LockFreeMap LockFreeHashMap LockFreeQueue CTaskThreadManager Semaphore CorrespondParam CEncodeDecode CStringManager CSystem Compress CDump)
-        TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${NET_INTERFACE_SDK_ROOT}/lib/lib${PDFREADER_STATIC_LIBRARY}.a")
+    FOREACH(PDFREADER_STATIC_LIBRARY PdfReaderCore PdfEngine Account LogManager IntDateTime NetSender NetInterface NetChannel ProtoMessageManager Variant ProcessWork SharedMemory LockFreeMap LockFreeHashMap LockFreeQueue CTaskThreadManager Semaphore CorrespondParam CEncodeDecode CStringManager CSystem Compress CDump)
+        target_link_libraries(${PROJECT_NAME} PRIVATE "${SDK_ROOT}/lib/lib${PDFREADER_STATIC_LIBRARY}.a")
     ENDFOREACH()
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME}
-        "${NET_INTERFACE_SDK_ROOT}/lib/libprotobuf-litestatic${BIT}.a"
-        "${NET_INTERFACE_SDK_ROOT}/lib/libmbedtlsstatic${BIT}.a"
-        "${NET_INTERFACE_SDK_ROOT}/lib/libzstdstatic${BIT}.a")
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        "${SDK_ROOT}/lib/libprotobuf-lite.a"
+        "${SDK_ROOT}/lib/libmbedtls.a"
+        "${SDK_ROOT}/lib/libzstd.a")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(${PROJECT_NAME} PRIVATE "${SDK_ROOT}/lib/libpdfium.so")
+    endif()
     IF(NOT APPLE)
-        TARGET_LINK_LIBRARIES(${PROJECT_NAME} "-Wl,--end-group" pthread ${CMAKE_DL_LIBS} rt)
+        target_link_libraries(${PROJECT_NAME} PRIVATE "-Wl,--end-group" pthread ${CMAKE_DL_LIBS} rt)
     ENDIF()
 ELSE()
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME} NetSender NetInterface CorrespondParam CSystem CStringManager CTaskThreadManager Semaphore)
+    target_link_libraries(${PROJECT_NAME} PRIVATE NetSender NetInterface CorrespondParam CSystem CStringManager CTaskThreadManager Semaphore)
 ENDIF()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(DEBUGRELEASE STREQUAL "debug")
+        target_link_libraries(${PROJECT_NAME} PRIVATE ProcessWorkd CEncodeDecoded LockFreeQueued)
+    endif()
+    set_target_properties(${PROJECT_NAME} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+    netsender_link_arm_atomics(${PROJECT_NAME} PRIVATE)
+endif()

@@ -18,7 +18,7 @@ inline void LockFreeQueueProgress::begin(bool wait)
     m_state = wait ? kWaiting : 0;
 }
 
-inline bool LockFreeQueueProgress::retry(uint8_t attemptBudget)
+inline bool LockFreeQueueProgress::retry(uint8_t attemptBudget, bool publisherPause)
 {
     uint16_t failures = m_state & kFailureMask;
     if ((m_state & kWaiting) == 0 && failures >= attemptBudget)
@@ -28,21 +28,14 @@ inline bool LockFreeQueueProgress::retry(uint8_t attemptBudget)
     }
     failures = (failures + 1) & kFailureMask;
     m_state = static_cast<uint16_t>((m_state & ~kFailureMask) | failures);
-    if ((failures & 15) == 0)
+    // 发布路径和计数回绕可能同时要求退避。每次失败至多休眠或让步一次。
+    if (publisherPause || failures == 0)
     {
-#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
-        if (failures == 0)
-        {
-            // yield 是调度提示；正时长休眠使持续竞争者真正暂离就绪队列。
-            // Reuse the exception-isolated sleep path: scheduler failure must
-            // not escape an enqueue or leave a partially acquired resource.
-            pausePublisher();
-        }
-        else
-#endif
-        {
-            std::this_thread::yield();
-        }
+        pausePublisher();
+    }
+    else if ((failures & 15) == 0)
+    {
+        std::this_thread::yield();
     }
     return true;
 }
@@ -65,7 +58,14 @@ inline bool LockFreeQueueProgress::waitCapacity(uint32_t& retries, uint32_t retr
 #else
     try
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMilliseconds));
+        // 旧版 Windows 运行库把毫秒数转为 long，UINT32_MAX 也会被系统视为无限等待。
+        // 分段保持总请求时长，任何一段失败都按本次等待失败处理。
+        while (sleepMilliseconds != 0)
+        {
+            const uint32_t slice = sleepMilliseconds > uint32_t(INT32_MAX) ? uint32_t(INT32_MAX) : sleepMilliseconds;
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            sleepMilliseconds -= slice;
+        }
         return true;
     }
     catch (...)

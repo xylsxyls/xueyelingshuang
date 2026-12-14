@@ -152,5 +152,5 @@ int main(int argc, char** argv)
         std::cerr << "THREAD_CONTROL unexpected exception" << std::endl;
         return 4;
     }
-    return LockFreeHashMapTestThread::failures() == 0 ? 0 : 4;
+    return LockFreeHashMapTestThread::failures() == 0 && std::cout.flush().good() ? 0 : 4;
 }

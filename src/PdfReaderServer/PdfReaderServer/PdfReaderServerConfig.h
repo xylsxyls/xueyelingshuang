@@ -19,6 +19,7 @@ struct PdfReaderServerConfig
     static int32_t configureGateway(void* context, NetEndpointRouter& router, NetSenderServiceGateway& gateway);
     // 本机IPC初始块数，也作为一次扩容的块数；块大小由NetSender协议决定。
     int32_t m_ipcBlocks;
+    // 按整机内存选择共享内存队列、在途任务数和每通道 RPC 的限额。
     bool m_lowMemory;
     // 最多同时保留的扩容批数，达到上限后使用传输层背压。
     int32_t m_ipcGrowthRounds;

@@ -38,6 +38,12 @@ public:
     */
     static void latency(const char* operation, std::vector<uint64_t>& samples);
 
+    /** 计时结束后合并各生产者独立采集的延迟样本
+    @param [in] operation 日志中的操作名称
+    @param [in] lanes 按生产者分组的纳秒读数，不修改原样本
+    */
+    static void latency(const char* operation, const std::vector<std::vector<uint64_t>>& lanes);
+
     /** Sequential burst workload, independent FIFO verification
     @param [in] width Items in each sequential fill/drain batch
     @param [in] rounds Number of complete fill/drain batches
@@ -75,13 +81,15 @@ public:
     */
     static bool preparePool(LockFreeQueue<uint64_t>& queue, size_t itemCount, uint64_t& allocationCalls);
 
-    /** Verify no pool growth or new allocation occurred in the measured window
+    /** Verify prepared capacity, allowed growth and allocations after timing
     @param [in] queue Queue after all measurement workers have joined
     @param [in] itemCount Maximum simultaneous payload count used for preparation
     @param [in] allocationCalls Pool allocation baseline captured before timing
+    @param [in] backlog Expected undrained ID 35 items, zero for concurrent delivery, SIZE_MAX for other workloads
     @return Whether capacity, growth and allocation invariants hold
     */
-    static bool verifyPool(const LockFreeQueue<uint64_t>& queue, size_t itemCount, uint64_t allocationCalls);
+    static bool verifyPool(const LockFreeQueue<uint64_t>& queue, size_t itemCount, uint64_t allocationCalls,
+        size_t backlog = SIZE_MAX);
 
     /** Preloaded queue: time pop individually at several backlog sizes
     @param [in] count Number of items in the requested workload
@@ -98,4 +106,11 @@ public:
     @return Whether every stated invariant passed
     */
     static bool payloadCost();
+
+    /** 输出同一套延迟分位与最大值
+    @param [in] operation 借用的操作名称
+    @param [in,out] samples 纳秒样本，允许重排
+    @param [in] sortAll 单向量调用要求全排序，合并副本只选择所需下标
+    */
+    static void printLatency(const char* operation, std::vector<uint64_t>& samples, bool sortAll);
 };

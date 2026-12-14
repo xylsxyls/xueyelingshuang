@@ -5,6 +5,15 @@
 CookServerTest 测试文档
 当前 Windows x64 Release 测试程序由 CookServerTest.sln 生成至 lib/CookServerTest1.1.exe。以下按批次保留当时的测试记录和产物路径。
 
+2026-12-12　Windows x64 静态媒体与数据库客户端
+以 version_release.sh 准备 SDK，VS2013 Release|x64 构建两服务与测试程序。分别检查 PE 导入表和启动就绪时的实际模块。startup_dependency_test.js 从仅有服务 EXE 的目录启动，验证数据库端口错误、HTTP 端口冲突、子进程重新就绪及主进程正常退出。MySQL 5.7.44 静态客户端使用 caching_sha2_password 账号与隔离的 MySQL 8.4.13 建立 TLS 会话并执行查询。
+本批原生功能 88 项通过，另执行并发压力、17 项独立媒体 HTTP 检查和 11 项后台转码检查。video_optimization_test.js 使用旧 HTTP 接口验证真实 H.264/AAC 转码、12 次跳转、JPEG 缩略图、重启复用及取消清理。此接口使用本地测试账号，只能查询处理状态；正式播放授权与完整文件哈希比对位于 gateway_v3_smoke.js --http-video。测试 MySQL 均在批次结束后退出。
+
+2026-12-12　Windows 静态链接与媒体请求计时
+Release|x64 在没有 MysqlCpp.dll、HiRedis.dll 的隔离目录连接 MySQL 8.4.13 和 Redis 8.10.3。CookServer 自动启动和回收 CookHttpServer，另以 --verify-playback、--verify-poster-cache、--verify-ipc-memory 核验解码、缓存、IPC 容量及回收。
+gateway_v3_smoke.js --http-video --performance 使用实际网关、AccountServer 和 CookWx Wasm。每种媒体地址连续访问 32 次，校验地址复用和核验耗时加工作线程排队耗时等于总排队耗时。另用 4 个业务客户端任务发送 80 个请求，同时 8 个下载任务读取并逐字节核对 96 个 HTTP Range。测试报告分别保存业务处理时间、排队时间和客户端往返时间。
+同机原发布包与最终包对照中，分段地址和缩略图地址的热缓存业务 P95 从 7、9 毫秒均降至 2 毫秒。视频详情的新版 P95 为 1 毫秒。首次缩略图从 42 毫秒降至 4 毫秒。混合业务 P95 从 34 毫秒降至 1 毫秒，本次新版 80 个样本的最大值为 1 毫秒。该对照复用同一已转码视频，生产公网和真机时延需要现场采样。最终包通过 88 项原生功能用例、160 次并发压力请求和 24 项真实网关与媒体联调检查。
+
 2026-12-08　MySQL 8.4.13 与 Redis 8.10.3 启动回归
 2 GiB 配置回归：CookServerTest1.1.exe --verify-ipc-memory 使用正式 ProcessWork 配置，在真实本地通道校验 128 条 128 KiB 正文的顺序及字节，拒绝超长 1 字节，制造积压确认背压并恢复，峰值 64 块，空闲后回收至 8 块。--verify-poster-cache 校验图片替换、双限淘汰、超大图片及禁用。
 同机隔离测试在网关就绪后采样 Windows PrivateMemorySize64：CookServer 从 57131008 降至 53641216 字节，CookHttpServer 从 23187456 降至 18681856 字节。该采样未包含外部服务和实际视频转码峰值。video_http_test.js 的 17 项媒体测试包含 16 客户端并发 Range 校验。

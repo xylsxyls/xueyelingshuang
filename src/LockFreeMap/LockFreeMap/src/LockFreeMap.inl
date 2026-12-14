@@ -43,20 +43,30 @@ LockFreeMap<K, V, Less, Levels>::~LockFreeMap()
 template <typename K, typename V, typename Less, size_t Levels>
 bool LockFreeMap<K, V, Less, Levels>::lockFreeMapAtomicsSupported() const
 {
-    std::atomic<void*> pointer;
-    std::atomic<size_t> size;
-    std::atomic<uint64_t> wide;
-    std::atomic<uint32_t> word;
-    return pointer.is_lock_free() && size.is_lock_free() && wide.is_lock_free() && word.is_lock_free();
+    // 单独核对各实例化指针类型，不能只凭指针宽度推断目标提供无锁实现。
+    std::atomic<void*> pointer(nullptr);
+    std::atomic<LockFreeMapIndex<K, V>*> root(nullptr);
+    std::atomic<LockFreeMapPoolSlot<V>*> value(nullptr);
+    std::atomic<LockFreeMapPoolBlock<LockFreeMapKey<K, V>>*> nodes(nullptr);
+    std::atomic<LockFreeMapPoolBlock<V>*> values(nullptr);
+    std::atomic<size_t> size(0);
+    std::atomic<uint64_t> wide(0);
+    std::atomic<uint32_t> word(0);
+    return pointer.is_lock_free() && root.is_lock_free() && value.is_lock_free() && nodes.is_lock_free() &&
+        values.is_lock_free() && size.is_lock_free() && wide.is_lock_free() && word.is_lock_free();
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
 bool LockFreeMap<K, V, Less, Levels>::lockFreeMapCanAdd(size_t additional) const
 {
     const size_t current = size();
-    if (!m_store || additional > (std::numeric_limits<size_t>::max)() - current) { return false; }
+    if (!m_store || additional > (std::numeric_limits<size_t>::max)() - current)
+    {
+        return false;
+    }
     const size_t required = current + additional;
-    return m_store->m_nodes.canReachCapacity(required) && m_store->m_values.canReachCapacity(required);
+    return required <= m_store->m_entryLimit && m_store->m_nodes.canReachCapacity(required) &&
+        m_store->m_values.canReachCapacity(required);
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -115,6 +125,20 @@ LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapConfigure(const Lo
     m_store = replacement;
     m_initialStatus = LOCK_FREE_MAP_OK;
     return LOCK_FREE_MAP_OK;
+}
+
+template <typename K, typename V, typename Less, size_t Levels>
+template <typename T>
+void LockFreeMap<K, V, Less, Levels>::copyOutput(T* output, const T& input, std::true_type)
+{
+    *output = input;
+}
+
+template <typename K, typename V, typename Less, size_t Levels>
+template <typename T>
+void LockFreeMap<K, V, Less, Levels>::copyOutput(T*, const T&, std::false_type)
+{
+
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -195,16 +219,18 @@ noexcept try
             }
             if (Mode != 0 && (current == nullptr || root != store->m_root.load()))
             {
+                // 放弃本轮观察；下一轮比较器可能长时间停留，不能继续占用旧版本。
+                guard.m_record->m_pointer[1].m_value.store(nullptr, std::memory_order_release);
                 guard.conflict();
                 continue;
             }
             if ((Outputs & 1) != 0)
             {
-                *outputKey = node->value().m_key;
+                copyOutput(outputKey, node->value().m_key, std::integral_constant<bool, (Outputs & 1) != 0>());
             }
             if ((Outputs & 2) != 0)
             {
-                *outputValue = current->value();
+                copyOutput(outputValue, current->value(), std::integral_constant<bool, (Outputs & 2) != 0>());
             }
             if ((Outputs & 4) != 0)
             {
@@ -234,6 +260,20 @@ catch (...)
 }
 
 #endif
+
+template <typename K, typename V, typename Less, size_t Levels>
+template <typename Function>
+bool LockFreeMap<K, V, Less, Levels>::nullCallback(const Function& function, std::true_type)
+{
+    return function == nullptr;
+}
+
+template <typename K, typename V, typename Less, size_t Levels>
+template <typename Function>
+bool LockFreeMap<K, V, Less, Levels>::nullCallback(const Function&, std::false_type)
+{
+    return false;
+}
 
 template <typename K, typename V, typename Less, size_t Levels>
 template <typename FunctionType>
@@ -273,6 +313,11 @@ LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapVisit(const K& key
         {
             return LOCK_FREE_MAP_NOT_FOUND;
         }
+        // 比较器可重入，紧邻实际调用检查指针，防止查找期间指针被置空。
+        if (nullCallback(function, std::is_pointer<FunctionType>()))
+        {
+            return LOCK_FREE_MAP_INVALID;
+        }
         // 所有重试发生在回调之前；回调一旦开始就不能因并发更新再次执行
         function(static_cast<const V&>(current->value()));
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -293,7 +338,8 @@ template <uint32_t Mode, bool RetryContention, uint32_t Outputs>
 __attribute__((always_inline)) inline
 #endif
 LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::write(const K* key, const V* value,
-    const LockFreeMapToken* token, K* outputKey, V* outputValue, LockFreeMapToken* outputToken)
+    uint64_t expectedVersion, K* outputKey, V* outputValue, LockFreeMapToken* outputToken,
+    LockFreeMapSavedInput<K>* savedKey, LockFreeMapSavedInput<V>* savedValue)
 #ifdef __EMSCRIPTEN__
 noexcept try
 #endif
@@ -301,10 +347,6 @@ noexcept try
     if (m_store == nullptr)
     {
         return m_initialStatus;
-    }
-    if (Mode >= 3 && token != nullptr && (token->m_identity != m_store->m_identity || token->m_version == 0))
-    {
-        return LOCK_FREE_MAP_CONFLICT;
     }
     LockFreeMapIndexStore<K, V, Less>* const store = m_store;
     // 维护期间根已变化时，下一次重新保护后跳过一次重复维护
@@ -321,10 +363,11 @@ noexcept try
         }
         LockFreeMapIndex<K, V>* root = store->protect(guard);
         const size_t count = root == nullptr ? 0 : root->count();
-        const bool maintenanceDue = ++guard.m_record->m_maintenanceTick == store->m_maintenanceInterval;
-        if (maintenanceDue)
+        // 到期操作若因重复键、旧凭据等提前返回，下一次写入仍须承担维护。先比较避免最大间隔回绕。
+        const bool maintenanceDue = guard.m_record->m_maintenanceTick == store->m_maintenanceInterval - 1;
+        if (!maintenanceDue)
         {
-            guard.m_record->m_maintenanceTick = 0;
+            ++guard.m_record->m_maintenanceTick;
         }
         LockFreeMapPoolSlot<LockFreeMapKey<K, V>>* ownedKey = nullptr;
         LockFreeMapPoolSlot<V>* ownedValue = nullptr;
@@ -347,8 +390,9 @@ noexcept try
                     // 单项逻辑视图直接核对真实键；entry仍处理省略项及未合并的覆盖项。
                     // 根保护覆盖键的生命期，不把历史位置提示作为排序或存在性的依据。
                     const K& candidate = root->entry(0).m_key->value().m_key;
-                    position = store->m_less(candidate, *key) ? 1 : 0;
-                    found = position == 0 && !store->m_less(*key, candidate);
+                    const Less& less = store->m_less;
+                    position = less(candidate, *key) ? 1 : 0;
+                    found = position == 0 && !less(*key, candidate);
                 }
                 else
                 {
@@ -369,7 +413,6 @@ noexcept try
             LockFreeMapPoolSlot<V>* previous = nullptr;
             if (found && !logicalOnly && Mode != 0)
             {
-                // 条件及输出路径需要借用旧版本；无条件覆盖在提交前才读取一次旧地址
                 // 条件操作及输出复制必须保护旧版本；无输出插入仅观察入口是否关闭，不解引用旧值。
                 previous = Mode == 1 && Outputs == 0 ? node->value().m_value.load() : store->protectValue(node, guard);
                 if (previous == nullptr)
@@ -382,15 +425,9 @@ noexcept try
                     continue;
                 }
             }
-            if (Mode >= 3 && token != nullptr && (!found || previous->m_version != token->m_version))
+            if (Mode >= 3 && (!found || previous->m_version != expectedVersion))
             {
-#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
-                if (guard.m_record->m_writeFailures == 31)
-                {
-                    store->m_domain.requestConditional();
-                }
-#endif
-                guard.conflict(true);
+                store->m_domain.conditionalMiss(*guard.m_record);
                 return LOCK_FREE_MAP_CONFLICT;
             }
             if (Mode >= 2 && !found)
@@ -410,7 +447,7 @@ noexcept try
                 }
                 if ((Outputs & 2) != 0)
                 {
-                    *outputValue = previous->value();
+                    copyOutput(outputValue, previous->value(), std::integral_constant<bool, (Outputs & 2) != 0>());
                 }
                 if ((Outputs & 4) != 0)
                 {
@@ -422,18 +459,25 @@ noexcept try
             // 结构写入先回收旧索引，再判断满池是否需要扩容
             // 已有键覆盖只按固定操作次数分摊策略维护
             const bool maintenanceNeeded = maintenanceDue || ((!found || deleting) && store->m_domain.multipleRecords()) ||
-                (!found && (root == nullptr || store->m_nodeMaximum >= 0 || store->m_boundedValues));
-            const bool skippedMaintenance = maintainedBeforeRetry;
-            const bool performMaintenance = maintenanceNeeded && !skippedMaintenance;
-            maintainedBeforeRetry = false;
-            if (performMaintenance)
+                (!found && (root == nullptr || store->m_boundedPools));
+            if (maintainedBeforeRetry)
             {
+                // 上一轮回调改变了根，旧保护刚刚解除。先归还旧索引持有的槽，
+                // 再尝试申请或询问增长策略；不要在此重复调用缩容回调。
+                maintainedBeforeRetry = false;
+                store->collectForWrite(count, guard.m_record);
+            }
+            else if (maintenanceNeeded)
+            {
+                if (maintenanceDue)
+                {
+                    guard.m_record->m_maintenanceTick = 0;
+                }
                 store->collectForWrite(count, guard.m_record);
                 size_t released = 0;
                 // 自动维护保留已析构的有界槽缓存；容量压力和显式维护才归还空闲缓存，退役对象仍照常回收。
-                const bool releaseIdleCaches = false;
-                store->m_nodes.maintain(store->m_maintenanceBudget, released, releaseIdleCaches);
-                store->m_values.maintain(store->m_maintenanceBudget, released, releaseIdleCaches);
+                store->m_nodes.maintain(store->m_maintenanceBudget, released, false);
+                store->m_values.maintain(store->m_maintenanceBudget, released, false);
                 if (root != store->m_root.load())
                 {
                     // 回收可能较慢，不能让旧快照继续构造必败候选；守卫先清理旧借用
@@ -447,29 +491,71 @@ noexcept try
                     continue;
                 }
             }
+            if ((Mode == 1 || Mode == 2) && (Outputs & 2) != 0)
+            {
+                // 输出可能通过自己管理的存储改写甚至释放传入的引用，地址区间无法识别这种关系。
+                // 插入位置、发布的键和值、后续冲突或容量重试必须始终使用同一份输入。
+                if (root != store->m_root.load())
+                {
+                    guard.conflict(true);
+                    if (!RetryContention)
+                    {
+                        return LOCK_FREE_MAP_BUSY;
+                    }
+                    continue;
+                }
+                key = savedKey->save(*key);
+                if (key == nullptr)
+                {
+                    return LOCK_FREE_MAP_ALLOCATION_FAILURE;
+                }
+                if (Mode == 1)
+                {
+                    value = savedValue->save(*value);
+                    if (value == nullptr)
+                    {
+                        return LOCK_FREE_MAP_ALLOCATION_FAILURE;
+                    }
+                }
+            }
             if (Mode == 5 && (Outputs & 1) != 0)
             {
-                *outputKey = node->value().m_key;
+                copyOutput(outputKey, node->value().m_key, std::integral_constant<bool, (Outputs & 1) != 0>());
             }
             if ((Mode == 1 || Mode == 2 || Mode == 5) && (Outputs & 2) != 0)
             {
-                *outputValue = deleting ? previous->value() : *value;
+                copyOutput(outputValue, deleting ? previous->value() : *value, std::integral_constant<bool, (Outputs & 2) != 0>());
             }
             if (!deleting)
             {
+                // 新键同时受索引和两个池限制，覆盖仅需独立的候选值槽。
+                // 复核根后再返回容量不足，避免使用重入比较或输出赋值前的旧计数。
+                if (found ? (store->m_boundedValues && count >= store->m_values.capacityLimit()) :
+                    count >= store->m_entryLimit)
+                {
+                    if (root == store->m_root.load())
+                    {
+                        return LOCK_FREE_MAP_CAPACITY;
+                    }
+                    guard.conflict(true);
+                    if (!RetryContention)
+                    {
+                        return LOCK_FREE_MAP_BUSY;
+                    }
+                    continue;
+                }
                 if (!store->nextVersion(version, guard))
                 {
                     return LOCK_FREE_MAP_VERSION_EXHAUSTED;
                 }
-                ownedValue = store->m_values.create(*value, version, guard, status);
-                if (ownedValue == nullptr && skippedMaintenance &&
-                    (status == LOCK_FREE_MAP_CAPACITY || status == LOCK_FREE_MAP_RESERVED ||
-                    status == LOCK_FREE_MAP_RECORD_LIMIT))
+                /** 两池缺槽时先推进受保护索引的回收，不能只等周期维护或到达硬上限
+                @return 已归还条目或计划引用时为真
+                */
+                const auto reclaim = [store, count, &guard]() -> bool
                 {
-                    // 旧根在上轮维护后才解除保护；报告资源不足前补回这次索引回收
-                    store->collectForWrite(count, guard.m_record);
-                    ownedValue = store->m_values.create(*value, version, guard, status);
-                }
+                    return store->collectForWrite(count, guard.m_record);
+                };
+                ownedValue = store->m_values.emplace(version, guard, status, reclaim, *value);
                 if (ownedValue == nullptr)
                 {
                     guard.conflict(true);
@@ -486,14 +572,7 @@ noexcept try
                 if (!found)
                 {
                     // 候选仍是私有对象，直接构造最终指针，根 CAS 才负责发布
-                    ownedKey = store->m_nodes.emplace(0, guard, status, *key, store->m_values, ownedValue);
-                    if (ownedKey == nullptr && skippedMaintenance &&
-                        (status == LOCK_FREE_MAP_CAPACITY || status == LOCK_FREE_MAP_RESERVED ||
-                        status == LOCK_FREE_MAP_RECORD_LIMIT))
-                    {
-                        store->collectForWrite(count, guard.m_record);
-                        ownedKey = store->m_nodes.emplace(0, guard, status, *key, store->m_values, ownedValue);
-                    }
+                    ownedKey = store->m_nodes.emplace(0, guard, status, reclaim, *key, store->m_values, ownedValue);
                     if (ownedKey == nullptr)
                     {
                         store->m_values.release(ownedValue);
@@ -509,6 +588,16 @@ noexcept try
                         return status;
                     }
                     ownedValue = nullptr;
+                    // 查找后策略及用户构造代码可能改写外部输入。仅按私有新键复核两侧严格顺序，
+                    // 避免按旧位置发布乱序或等价的键。比较异常由外层统一归还私有键及其值。
+                    const Less& less = store->m_less;
+                    const K& actual = ownedKey->value().m_key;
+                    if ((position > 0 && !less(root->entry(position - 1).m_key->value().m_key, actual)) ||
+                        (position < count && !less(actual, root->entry(position).m_key->value().m_key)))
+                    {
+                        store->m_nodes.release(ownedKey);
+                        return LOCK_FREE_MAP_INVALID;
+                    }
                 }
             }
             if (found && !deleting)
@@ -532,6 +621,7 @@ noexcept try
                     }
                     if (Mode != 0 || !RetryContention)
                     {
+                        guard.m_record->addValueRetries(1);
                         break;
                     }
                     guard.conflict(true);
@@ -608,6 +698,11 @@ noexcept try
                         store->discard(candidate);
                         guard.structuralConflict();
                     }
+                    // 只计根发布失败或删除计划实际遇到不同值的冲突。构造和预检不计入。
+                    if (status == LOCK_FREE_MAP_CONFLICT)
+                    {
+                        LockFreeMapPool<V>::increment(store->m_retries);
+                    }
                 }
             }
             if (Mode == 1 && status == LOCK_FREE_MAP_COMMITTED && (Outputs & 4) != 0)
@@ -617,7 +712,6 @@ noexcept try
             }
             if (status == LOCK_FREE_MAP_COMMITTED)
             {
-                // 提交分支已经转交全部候选所有权，成功返回前结束剩余根保护
                 // 候选已转交，辅助保护已在提交分支解除；结束根保护后不再访问记录
                 guard.finishWrite();
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -629,20 +723,13 @@ noexcept try
 #endif
                 return LOCK_FREE_MAP_COMMITTED;
             }
-            if (status == LOCK_FREE_MAP_CONFLICT)
-            {
-                guard.conflict(true);
-                LockFreeMapPool<V>::increment(store->m_retries);
-            }
-            else if (status == LOCK_FREE_MAP_RECORD_LIMIT || status == LOCK_FREE_MAP_RESERVED || status == LOCK_FREE_MAP_CAPACITY)
+            if (status == LOCK_FREE_MAP_CONFLICT || status == LOCK_FREE_MAP_RECORD_LIMIT ||
+                status == LOCK_FREE_MAP_RESERVED || status == LOCK_FREE_MAP_CAPACITY)
             {
                 guard.conflict(true);
             }
         }
-        catch (const std::bad_alloc&)
-        {
-            status = LOCK_FREE_MAP_ALLOCATION_FAILURE;
-        }
+        // 内部申请失败由索引和池单独报告。比较器及输出赋值抛出的异常均属于用户操作。
         catch (...)
         {
             status = LOCK_FREE_MAP_USER_EXCEPTION;
@@ -680,16 +767,38 @@ catch (...)
 
 #endif
 
-template <typename K, typename V, typename Less, size_t Levels>
-bool LockFreeMap<K, V, Less, Levels>::overlaps(const void* input, size_t inputSize, const void* output, size_t outputSize)
+template <typename T>
+LockFreeMapSavedInput<T>::LockFreeMapSavedInput() :
+m_copy(nullptr)
 {
-    if (input == nullptr || output == nullptr)
+
+}
+
+template <typename T>
+LockFreeMapSavedInput<T>::~LockFreeMapSavedInput()
+{
+    if (m_copy != nullptr)
     {
-        return false;
+        if (sizeof(T) <= 128)
+        {
+            m_copy->~T();
+        }
+        else
+        {
+            ::delete m_copy;
+        }
     }
-    const uintptr_t first = reinterpret_cast<uintptr_t>(input);
-    const uintptr_t second = reinterpret_cast<uintptr_t>(output);
-    return first <= second ? second - first < inputSize : first - second < outputSize;
+}
+
+template <typename T>
+const T* LockFreeMapSavedInput<T>::save(const T& source)
+{
+    if (m_copy == nullptr)
+    {
+        void* storage = &m_storage;
+        m_copy = sizeof(T) <= 128 ? ::new (storage) T(source) : ::new (std::nothrow) T(source);
+    }
+    return m_copy;
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -698,41 +807,41 @@ LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::writeRetry(const K* key, cons
     const LockFreeMapToken* token, K* outputKey, V* outputValue, LockFreeMapToken* outputToken,
     bool retryContention, bool retryCapacity)
 {
-    // 输出赋值可发生在发布前并触发重试；仅在会覆盖输入时保存原对象。
-    // 副本跨越全部重试，使用独立存储避免大键值占用调用栈。
-    if (Outputs != 0 && m_store != nullptr)
+    // 比较器和输出赋值可重入并改写调用方凭据。身份与版本必须来自入口处的同一次观察。
+    uint64_t expectedVersion = 0;
+    if (Mode >= 3)
     {
-        const bool saveKey = overlaps(key, sizeof(K), outputValue, sizeof(V));
-        const bool saveValue = overlaps(value, sizeof(V), outputValue, sizeof(V));
-        const bool saveToken = overlaps(token, sizeof(LockFreeMapToken), outputKey, sizeof(K)) ||
-            overlaps(token, sizeof(LockFreeMapToken), outputValue, sizeof(V));
-        if (saveKey || saveValue || saveToken)
+        if (m_store == nullptr)
         {
-            try
-            {
-                const auto stableKey = saveKey ? std::make_shared<K>(*key) : std::shared_ptr<K>();
-                const auto stableValue = saveValue ? std::make_shared<V>(*value) : std::shared_ptr<V>();
-                const LockFreeMapToken stableToken = saveToken ? *token : LockFreeMapToken();
-                return writeRetry<Mode, Outputs>(saveKey ? stableKey.get() : key, saveValue ? stableValue.get() : value,
-                    saveToken ? std::addressof(stableToken) : token, outputKey, outputValue, outputToken, retryContention, retryCapacity);
-            }
-            catch (const std::bad_alloc&)
-            {
-                return LOCK_FREE_MAP_ALLOCATION_FAILURE;
-            }
-            catch (...)
-            {
-                return LOCK_FREE_MAP_USER_EXCEPTION;
-            }
+            return m_initialStatus;
         }
+        if (token == nullptr || token->m_identity != m_store->m_identity || token->m_version == 0)
+        {
+            return LOCK_FREE_MAP_CONFLICT;
+        }
+        expectedVersion = token->m_version;
     }
+    LockFreeMapSavedInput<K> savedKey;
+    LockFreeMapSavedInput<V> savedValue;
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
     uint32_t capacityRetries = 0;
 #endif
     for (;;)
     {
-        const LockFreeMapStatus status = retryContention ? write<Mode, true, Outputs>(key, value, token, outputKey, outputValue, outputToken) :
-            write<Mode, false, Outputs>(key, value, token, outputKey, outputValue, outputToken);
+        const bool save = (Mode == 1 || Mode == 2) && (Outputs & 2) != 0;
+        if (save && savedKey.m_copy != nullptr)
+        {
+            key = savedKey.m_copy;
+        }
+        if (save && savedValue.m_copy != nullptr)
+        {
+            value = savedValue.m_copy;
+        }
+        const LockFreeMapStatus status = retryContention ?
+            write<Mode, true, Outputs>(key, value, expectedVersion, outputKey, outputValue, outputToken,
+                save ? &savedKey : nullptr, save && Mode == 1 ? &savedValue : nullptr) :
+            write<Mode, false, Outputs>(key, value, expectedVersion, outputKey, outputValue, outputToken,
+                save ? &savedKey : nullptr, save && Mode == 1 ? &savedValue : nullptr);
         if (!retryCapacity || (status != LOCK_FREE_MAP_CAPACITY && status != LOCK_FREE_MAP_RESERVED &&
             status != LOCK_FREE_MAP_RECORD_LIMIT))
         {
@@ -818,13 +927,13 @@ LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapGetOrInsert(const 
 template <typename K, typename V, typename Less, size_t Levels>
 LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapUpdate(const K& key, const LockFreeMapToken& token, const V& value)
 {
-    return write<3, true>(std::addressof(key), std::addressof(value), std::addressof(token), nullptr, nullptr, nullptr);
+    return tryUpdate(key, token, value, true, false);
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
 LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapErase(const K& key, const LockFreeMapToken& token)
 {
-    return write<4, true>(std::addressof(key), nullptr, std::addressof(token), nullptr, nullptr, nullptr);
+    return tryEraseIf(key, token, true, false);
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -848,7 +957,7 @@ LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapExtractLast(const 
 template <typename K, typename V, typename Less, size_t Levels>
 LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapSet(const K& key, const V& value)
 {
-    return write<0, true>(std::addressof(key), std::addressof(value), nullptr, nullptr, nullptr, nullptr);
+    return write<0, true>(std::addressof(key), std::addressof(value), 0, nullptr, nullptr, nullptr);
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -860,13 +969,13 @@ bool LockFreeMap<K, V, Less, Levels>::set(const K& key, const V& value)
 template <typename K, typename V, typename Less, size_t Levels>
 bool LockFreeMap<K, V, Less, Levels>::insert(const K& key, const V& value)
 {
-    return write<1, true>(std::addressof(key), std::addressof(value), nullptr, nullptr, nullptr, nullptr) == LOCK_FREE_MAP_COMMITTED;
+    return write<1, true>(std::addressof(key), std::addressof(value), 0, nullptr, nullptr, nullptr) == LOCK_FREE_MAP_COMMITTED;
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
 bool LockFreeMap<K, V, Less, Levels>::erase(const K& key)
 {
-    return write<2, true>(std::addressof(key), nullptr, nullptr, nullptr, nullptr, nullptr) == LOCK_FREE_MAP_COMMITTED;
+    return write<2, true>(std::addressof(key), nullptr, 0, nullptr, nullptr, nullptr) == LOCK_FREE_MAP_COMMITTED;
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -908,10 +1017,21 @@ size_t LockFreeMap<K, V, Less, Levels>::count() const
     {
         return 0;
     }
-    // 索引记录存活至静止期析构，此处只读取原子计数
-    // 旧统计接口为弱一致观察，无需取得保护槽
-    LockFreeMapIndex<K, V>* root = m_store->m_root.load();
-    return root == nullptr ? 0 : root->count();
+    // 目录记录在实例内常驻，但旧根退出后可能清零或复用。只读取原子字段，换根时重新观察。
+    for (;;)
+    {
+        LockFreeMapIndex<K, V>* root = m_store->m_root.load();
+        if (root == nullptr)
+        {
+            return 0;
+        }
+        const uint64_t generation = root->m_generation.load(std::memory_order_acquire);
+        const size_t visible = root->count();
+        if (root == m_store->m_root.load() && generation == root->m_generation.load(std::memory_order_acquire))
+        {
+            return visible;
+        }
+    }
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -952,7 +1072,7 @@ void LockFreeMap<K, V, Less, Levels>::clearAndFreeMemory()
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
-template <bool Plain, typename Function>
+template <bool Plain, bool KeysOnly, typename Function>
 void LockFreeMap<K, V, Less, Levels>::visitView(LockFreeMapIndexStore<K, V, Less>* store,
     LockFreeMapIndex<K, V>* root, LockFreeMapGuard& guard, Function& function, size_t& completed)
 {
@@ -972,18 +1092,19 @@ void LockFreeMap<K, V, Less, Levels>::visitView(LockFreeMapIndexStore<K, V, Less
             continue;
         }
         LockFreeMapPoolSlot<LockFreeMapKey<K, V>>* node = !Plain && position == overridden ? overrideKey : entries[position].m_key;
-        LockFreeMapPoolSlot<V>* value = store->protectValue(node, guard);
+        // 键已由根保护。纯键导出只确认条目仍有值，绝不解引用未受保护的值槽。
+        LockFreeMapPoolSlot<V>* value = KeysOnly ? node->value().m_value.load() : store->protectValue(node, guard);
         if (value != nullptr)
         {
-            function(node->value().m_key, value->value());
+            function(node->value().m_key, KeysOnly ? nullptr : std::addressof(value->value()));
             ++completed;
         }
     }
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
-template <typename Function>
-void LockFreeMap<K, V, Less, Levels>::visitAll(Function& function, size_t& completed) const
+template <bool KeysOnly, typename Function, typename Element>
+void LockFreeMap<K, V, Less, Levels>::visitAll(Function& function, size_t& completed, std::vector<Element>* output) const
 {
     LockFreeMapIndexStore<K, V, Less>* const store = m_store;
     if (store == nullptr)
@@ -998,14 +1119,18 @@ void LockFreeMap<K, V, Less, Levels>::visitAll(Function& function, size_t& compl
     LockFreeMapIndex<K, V>* root = store->protect(guard);
     if (root != nullptr)
     {
+        if (output != nullptr)
+        {
+            output->reserve(root->count());
+        }
         // 根保护固定键视图；只有已合并且无省略项时才直接遍历连续数组。
         if (root->m_decision.load() != 2 && root->m_merged.load(std::memory_order_acquire) != 0)
         {
-            visitView<true>(store, root, guard, function, completed);
+            visitView<true, KeysOnly>(store, root, guard, function, completed);
         }
         else
         {
-            visitView<false>(store, root, guard, function, completed);
+            visitView<false, KeysOnly>(store, root, guard, function, completed);
         }
     }
 }
@@ -1014,10 +1139,22 @@ template <typename K, typename V, typename Less, size_t Levels>
 template <typename Function>
 size_t LockFreeMap<K, V, Less, Levels>::forEach(Function function) const
 {
+    if (nullCallback(function, std::is_pointer<Function>()))
+    {
+        return 0;
+    }
     size_t completed = 0;
     try
     {
-        visitAll(function, completed);
+        /** 将受保护的非空值指针转换为公开接口约定的只读引用
+        @param [in] key 当前借用键
+        @param [in] value 本次回调期间有效的借用值
+        */
+        const auto visit = [&function](const K& key, const V* value)
+        {
+            function(key, *value);
+        };
+        visitAll<false>(visit, completed, static_cast<std::vector<K>*>(nullptr));
     }
     catch (...)
     {
@@ -1027,15 +1164,13 @@ size_t LockFreeMap<K, V, Less, Levels>::forEach(Function function) const
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
-template <typename Element, typename Append>
+template <bool KeysOnly, typename Element, typename Append>
 void LockFreeMap<K, V, Less, Levels>::copyAll(std::vector<Element>& result, Append append) const
 {
     try
     {
-        // 弱一致的数量只用于预留；实际导出项由读保护中的视图决定。
-        result.reserve(count());
         size_t completed = 0;
-        visitAll(append, completed);
+        visitAll<KeysOnly>(append, completed, &result);
     }
     catch (...)
     {
@@ -1050,9 +1185,9 @@ std::vector<K> LockFreeMap<K, V, Less, Levels>::keys() const
     std::vector<K> result;
     /** 复制当前借用键
     @param [in] key 本项键
-    @param [in] value 本项值，导出键时忽略
+    @param [in] value 纯键导出时为空
     */
-    copyAll(result, [&result](const K& key, const V& value)
+    copyAll<true>(result, [&result](const K& key, const V* value)
     {
         (void)value;
         result.push_back(key);
@@ -1068,10 +1203,10 @@ std::vector<V> LockFreeMap<K, V, Less, Levels>::values() const
     @param [in] key 本项键，导出值时忽略
     @param [in] value 本项值
     */
-    copyAll(result, [&result](const K& key, const V& value)
+    copyAll<false>(result, [&result](const K& key, const V* value)
     {
         (void)key;
-        result.push_back(value);
+        result.push_back(*value);
     });
     return result;
 }
@@ -1084,9 +1219,9 @@ std::vector<std::pair<K, V>> LockFreeMap<K, V, Less, Levels>::toVector() const
     @param [in] key 本项键
     @param [in] value 本项值
     */
-    copyAll(result, [&result](const K& key, const V& value)
+    copyAll<false>(result, [&result](const K& key, const V* value)
     {
-        result.emplace_back(key, value);
+        result.emplace_back(key, *value);
     });
     return result;
 }
@@ -1124,13 +1259,13 @@ size_t LockFreeMap<K, V, Less, Levels>::maxLevel() const
 template <typename K, typename V, typename Less, size_t Levels>
 size_t LockFreeMap<K, V, Less, Levels>::retainedNodeCount() const
 {
-    return m_store == nullptr ? 0 : m_store->m_nodes.stats().retained;
+    return m_store == nullptr ? 0 : m_store->m_nodes.retained();
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
 size_t LockFreeMap<K, V, Less, Levels>::retainedValueCount() const
 {
-    return m_store == nullptr ? 0 : m_store->m_values.stats().retained;
+    return m_store == nullptr ? 0 : m_store->m_values.retained();
 }
 
 template <typename K, typename V, typename Less, size_t Levels>
@@ -1160,8 +1295,8 @@ LockFreeMapStatus LockFreeMap<K, V, Less, Levels>::lockFreeMapMaintain(size_t bu
     m_store->collect(budget, nullptr, true);
     size_t nodes = 0;
     size_t values = 0;
-    LockFreeMapStatus first = m_store->m_nodes.maintain(budget, nodes);
-    LockFreeMapStatus second = m_store->m_values.maintain(budget, values);
+    LockFreeMapStatus first = m_store->m_nodes.maintain(budget, nodes, true, guard.m_record);
+    LockFreeMapStatus second = m_store->m_values.maintain(budget, values, true, guard.m_record);
     releasedCapacity = nodes > (std::numeric_limits<size_t>::max)() - values ? (std::numeric_limits<size_t>::max)() : nodes + values;
     return first != LOCK_FREE_MAP_OK ? first : second;
 }
@@ -1180,13 +1315,13 @@ LockFreeMapStats LockFreeMap<K, V, Less, Levels>::lockFreeMapStats() const
             m_store->m_indexCount * sizeof(LockFreeMapIndex<K, V>),
             m_store->m_indexCount * sizeof(LockFreeMapIndexBuffer<K, V>) };
         const size_t limit = (std::numeric_limits<size_t>::max)();
-        for (size_t index = 0; index < 8; ++index)
+        for (size_t index = 0; index < sizeof(metadata) / sizeof(metadata[0]); ++index)
         {
             result.metadataBytes = result.metadataBytes > limit - metadata[index] ? limit : result.metadataBytes + metadata[index];
         }
         // 合计字节超过 size_t 时饱和，避免统计回绕
         const size_t parts[] = { result.nodes.bytes, result.values.bytes, result.indexBytes, result.metadataBytes };
-        for (size_t index = 0; index < 4; ++index)
+        for (size_t index = 0; index < sizeof(parts) / sizeof(parts[0]); ++index)
         {
             result.totalBytes = result.totalBytes > limit - parts[index] ? limit : result.totalBytes + parts[index];
         }

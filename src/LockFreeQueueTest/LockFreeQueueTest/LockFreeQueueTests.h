@@ -1,10 +1,12 @@
 ﻿#pragma once
 
 #include "LockFreeQueueInterfaceContract.h"
+#include "LockFreeQueueThreadGroup.h"
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
-#include <map>
+#include "LockFreeQueueTestEnvironment.h"
 #include <string>
 #include <cstdint>
 
@@ -14,111 +16,6 @@ extern __declspec(thread) int32_t g_lockFreeQueueTestLane;
 #else
 extern thread_local int32_t g_lockFreeQueueTestLane;
 #endif
-
-// Stable registry; external IDs are dispatched by the C++ LockFreeQueueTestTool runner.
-enum LockFreeQueueTestId
-{
-    // 单生产者及丢弃输出的FIFO
-    LockFreeQueueTestFifo = 1,
-    // 多生产者集合与每线程顺序
-    LockFreeQueueTestMpsc = 2,
-    // 初始化销毁和多实例隔离
-    LockFreeQueueTestLifecycle = 3,
-    // 有限小池分级并发压力
-    LockFreeQueueTestScale = 4,
-    // 通用吞吐及载荷成本
-    LockFreeQueueTestPerformance = 5,
-    // 共享载荷及裸指针所有权
-    LockFreeQueueTestOwnership = 6,
-    // 唯一消费者clear与生产并发
-    LockFreeQueueTestClear = 7,
-    // 排空复用无新增分配
-    LockFreeQueueTestReuse = 8,
-    // 真实通知组件接入冒烟
-    LockFreeQueueTestNotification = 9,
-    // 非默认构造及64字节对齐
-    LockFreeQueueTestAlignment = 10,
-    // 复制和赋值异常回滚
-    LockFreeQueueTestExceptions = 11,
-    // 非法容量和未初始化结果
-    LockFreeQueueTestBoundaries = 12,
-    // 增长阈值与物理上限
-    LockFreeQueueTestThresholds = 13,
-    // 策略上下文及饱和计数
-    LockFreeQueueTestPolicies = 14,
-    // 各分配点失败后的恢复
-    LockFreeQueueTestAllocation = 15,
-    // 发布前暂停不阻塞其它线程
-    LockFreeQueueTestBeforePublish = 16,
-    // 发布后暂停不依赖补链
-    LockFreeQueueTestAfterPublish = 17,
-    // 受保护发布段及初始批次
-    LockFreeQueueTestProtectedNode = 18,
-    // 并发扩容预留和发布竞争
-    LockFreeQueueTestReservation = 19,
-    // 空闲时长及物理缩容下限
-    LockFreeQueueTestShrink = 20,
-    // 池保护转交与回收交错
-    LockFreeQueueTestInterleavings = 21,
-    // 不同积压量的逐项消费
-    LockFreeQueueTestBacklog = 22,
-    // 四库头文件同编译单元
-    LockFreeQueueTestFourHeaders = 23,
-    // 停用编号，禁止复用
-    LockFreeQueueTestRetired24 = 24,
-    // 持续有界多生产压力
-    LockFreeQueueTestSteady = 25,
-    // 私有空闲批次及共享组
-    LockFreeQueueTestCache = 26,
-    // 缓存转交与小预算维护
-    LockFreeQueueTestCachePause = 27,
-    // 模计数和回绕观察
-    LockFreeQueueTestCounters = 28,
-    // 恢复发布者后的实际发布顺序
-    LockFreeQueueTestPublicationOrder = 29,
-    // Fixed ring generations, reuse and structural exhaustion.
-    LockFreeQueueTestRingReuse = 30,
-    // Bounded private batches and stealing unused cached nodes.
-    LockFreeQueueTestRingCachedBatches = 31,
-    // Payload contracts and policy continuity across capacity modes.
-    LockFreeQueueTestRingContracts = 32,
-    // Producer-only throughput; drain and independent oracle outside timing.
-    LockFreeQueueTestProducerPerformance = 33,
-    // Bound producer lifetime and serial handoff
-    LockFreeQueueTestProducerLease = 34,
-    // Sufficient-capacity producer-only and simultaneous throughput
-    LockFreeQueueTestRegisteredPerformance = 35,
-    // Bound producer sustained finite-capacity pressure
-    LockFreeQueueTestBoundSteady = 36,
-    // Initial block and dynamic growth transitions
-    LockFreeQueueTestGrowthTransitions = 37,
-    // Pool growth/reuse, shrink-regrow and bounded-backpressure measurements
-    LockFreeQueueTestPoolPerformance = 38,
-    // Bounded maintenance visits, including zero and very large budgets
-    LockFreeQueueTestMaintenanceBounds = 39,
-    // 750 initial nodes with 1000/500 backlog waves
-    LockFreeQueueTestWavePerformance = 40,
-    // Ordinary enqueue retries arbitrary uncommitted contention
-    LockFreeQueueTestRetryContention = 41,
-    // Exhausted producer records return a resource error
-    LockFreeQueueTestRegistrationProgress = 42,
-    // Cached physical capacity cannot force an indefinite retry
-    LockFreeQueueTestCacheResourceProgress = 43,
-    // Producer/consumer bounded cooperative scheduling
-    LockFreeQueueTestCooperativeProgress = 44,
-    // Busy is distinct from physical capacity and state errors
-    LockFreeQueueTestBusyContract = 45,
-    // Precreated shared_ptr values, separate and simultaneous phases
-    LockFreeQueueTestSharedPtrPerformance = 46,
-    // Independent contention/capacity retry controls and growth notification
-    LockFreeQueueTestRetryContract = 47,
-    // Consumer scheduling interval and batch accounting
-    LockFreeQueueTestConsumerYield = 48,
-    // Entry spans across publication segments and reuse boundaries
-    LockFreeQueueTestEntrySpan = 49,
-    // 初始化前设置的实际执行效果和拒绝边界
-    LockFreeQueueTestConfiguration = 50
-};
 
 // Test-only control, never part of the production ABI.
 class LockFreeQueueTestControl
@@ -142,10 +39,12 @@ public:
     static std::atomic<bool> m_secondRelease;
     // Injected monotonic milliseconds, UINT64_MAX selects the real clock
     static std::atomic<uint64_t> m_clock;
-    // Instrumented retired-node visits
-    static std::atomic<size_t> m_reclaimVisits;
+    // 节点领取时读取的位图字数，SIZE_MAX 表示此用例不计数
+    static std::atomic<size_t> m_bitmapVisits;
     // Instrumented pool-maintenance visits
     static std::atomic<size_t> m_maintenanceVisits;
+    // 空队列轮询时实际触发的退役段回收次数
+    static std::atomic<size_t> m_emptyCollections;
     // 仅隔离白盒副本消费的未提交失败次数
     static std::atomic<int32_t> m_transientFailures;
     // Observed calls to the cooperative yield branch
@@ -227,6 +126,17 @@ public:
     // Quiescent-test accumulation of real payload-address alignment checks
     static bool m_valid;
 
+    /** 禁止独立分配，验证队列原位构造不依赖载荷的类级 operator new
+    @param [in] bytes 请求分配的字节数
+    @return 禁用此入口，不返回地址
+    */
+    static void* operator new(size_t bytes) = delete;
+
+    /** 禁用普通取址，验证批量出队按数组元素定位
+    @return 禁用此入口，不返回地址
+    */
+    LockFreeQueueTestAligned* operator&() = delete;
+
     /** No default construction; check every constructed payload address
     @param [in] value Independent test payload value
     */
@@ -244,12 +154,39 @@ public:
     LockFreeQueueTestAligned& operator=(const LockFreeQueueTestAligned& other);
 };
 
+// 地址前缀专用载荷，不允许赋值，按调用方计数器检查构造后的额外复制
+class LockFreeQueueAddressOnly
+{
+public:
+    /** 关联借用的复制计数
+    @param [in,out] copies 静止用例中的计数器，须活到所有副本析构后
+    */
+    explicit LockFreeQueueAddressOnly(size_t& copies);
+
+    /** 记录一次真实复制
+    @param [in] other 借用源对象，副本共享原计数器
+    */
+    LockFreeQueueAddressOnly(const LockFreeQueueAddressOnly& other);
+
+    /** 禁止经赋值转交载荷
+    @param [in] other 不允许赋值的源对象
+    @return 禁用此入口，不返回引用
+    */
+    LockFreeQueueAddressOnly& operator=(const LockFreeQueueAddressOnly& other) = delete;
+
+private:
+    // 借用至本对象析构，测试在同一线程执行
+    size_t* m_copies;
+};
+
 // A deliberately non-default-constructible throwing payload.
 class LockFreeQueueTestValue
 {
 public:
     // Independent payload identity checked after delivery
     int32_t m_value;
+    // Optional destination-side effect run during output assignment, never copied into the queue
+    std::function<void()> m_onAssign;
     // Number of successfully constructed payloads not yet destroyed
     static std::atomic<int32_t> m_live;
     // Quiescent-test switch for copy-construction failure
@@ -344,22 +281,6 @@ public:
     LockFreeQueueTestThrowMove& operator=(LockFreeQueueTestThrowMove&& other);
 };
 
-// All test threads are joined even if checks/allocations throw.
-class LockFreeQueueTestThreads
-{
-public:
-    // Owned worker threads joined before their borrowed state is destroyed
-    std::vector<std::thread> m_threads;
-
-    /** Join any remaining threads
-    */
-    ~LockFreeQueueTestThreads();
-
-    /** Join each started thread once
-    */
-    void join();
-};
-
 // Callable whose copy can fail while configuring std::function.
 class LockFreeQueueTestPolicy
 {
@@ -381,6 +302,28 @@ public:
     @return Two additional nodes
     */
     size_t operator()(const LockFreeQueueGrowContext& context) const;
+};
+
+// 以策略自身的计数验证跨配置切换的状态延续。
+class LockFreeQueueCountingPolicy
+{
+public:
+    /** 建立仅在静止测试线程使用的计数策略
+    @param [out] observed 每次回调写入当前副本的调用次数，须比队列存活更久
+    */
+    explicit LockFreeQueueCountingPolicy(int32_t& observed);
+
+    /** 记录一次增长请求并拒绝本次扩容
+    @param [in] context 队列提供的增长上下文，仅在回调内有效
+    @return 固定返回零
+    */
+    size_t operator()(const LockFreeQueueGrowContext& context);
+
+private:
+    // 测试方接收计数的变量。
+    int32_t& m_observed;
+    // 此策略副本累计收到的增长请求数。
+    int32_t m_count;
 };
 
 // Stable IDs and independent test implementations, shared by all CLI selections.
@@ -466,6 +409,12 @@ public:
     @return Whether every stated invariant passed
     */
     static bool counters();
+
+    /** 在队列静止时设置接近回绕的计数起点，再核对生产、消费及并发观察
+    @param [in] distributed true 使用各登记槽的发布计数，false 使用统一计数
+    @return 数量、提交顺序和排空状态均正确时返回 true
+    */
+    static bool counterMode(bool distributed);
 
     /** Repeat lifecycle transitions and independent instances
     @return Whether every stated invariant passed
@@ -553,6 +502,11 @@ public:
     */
     static bool reservedProducer();
 
+    /** 固定池只归还两项时，两个仍绑定的上下文应能各自补回一项
+    @return 值、外部项及两种发布顺序均满足额度复用和 FIFO 时返回 true
+    */
+    static bool scarceCredits();
+
     /** Concurrent reservation collisions and post-publication pause
     @return Whether every stated invariant passed
     */
@@ -577,10 +531,12 @@ public:
     @param [in] seconds Active workload duration in seconds
     @param [in] producerSession Bind one producer context per worker
     @param [in] dynamicPool Use threshold one on the finite 256-node pool; no growth is permitted
-    @param [in] prefixPool Use an 8192-node initial block with unlimited configured capacity but a policy declining growth; consumption remains single-item pop
+    @param [in] prefixPool Use an 8192-node initial block with unlimited configured capacity but a policy declining growth
+    @param [in] prefixPop Consume through popReadyPrefix with a 64-value budget
     @return Whether every stated invariant passed
     */
-    static bool steady(uint32_t seconds, bool producerSession = false, bool dynamicPool = false, bool prefixPool = false);
+    static bool steady(uint32_t seconds, bool producerSession = false, bool dynamicPool = false, bool prefixPool = false,
+        bool prefixPop = false);
 
     /** Set a small isolated pool; lifecycle is quiescent
     @param [in,out] queue Externally quiescent queue whose pool configuration is replaced

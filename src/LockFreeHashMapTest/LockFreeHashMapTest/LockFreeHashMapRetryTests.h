@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "LockFreeHashMapTests.h"
+#include <functional>
 
 /** 增长回调的复制故障夹具，捕获区超过 v120 小对象优化范围
 */
@@ -36,6 +37,17 @@ public:
     void operator()(size_t count, uint64_t total) const;
 };
 
+/** 使用同一回调对象的地址作为键，在条件操作的首次哈希中触发同线程更新
+*/
+struct LockFreeHashMapVersionHash
+{
+    /** 调用键对应的回调，始终返回相同哈希值
+    @param [in] key 表存活期间由夹具持有的回调地址
+    @return 固定桶编号
+    */
+    size_t operator()(const std::function<void()>* key) const;
+};
+
 /** 重试合同及增长通知的黑盒回归，所有注入均留在测试工程
 */
 class LockFreeHashMapRetryTests
@@ -46,6 +58,11 @@ public:
     */
     static bool run();
 private:
+    /** 读取退避时间核验用的单调时钟
+    @return 整数纳秒，避免先把绝对时间转成浮点秒再相减
+    */
+    static int64_t nanoseconds();
+
     /** 普通接口不等待真实容量；两项 try 开关分别生效
     */
     static void capacity();
@@ -58,6 +75,10 @@ private:
     /** 检查条件版本及嵌套回调自等待防护
     */
     static void versions();
+
+    /** 检查回调改写外部快照时四个条件入口仍只使用调用开始时的版本
+    */
+    static void reentrantVersions();
 
     /** 验证通知计账、回调复制异常及配置共享目标
     */

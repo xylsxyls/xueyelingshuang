@@ -2,6 +2,35 @@
 cmake_minimum_required(VERSION 3.15)
 SET(CMAKE_CXX_STANDARD 11)
 
+# 一个库只有一个翻译单元，未被直接包含的宏头也属于发布内容。
+# 头集合或内容变化时更新私有构建标记，确保各生成器重新链接并执行发布步骤。
+function(lock_free_map_track_headers source published)
+    # 不自动删除 SDK 文件。配置时拒绝将已从源码移除的头文件混入本库的发布目录。
+    if(published AND IS_DIRECTORY "${published}")
+        file(GLOB_RECURSE installed RELATIVE "${published}" "${published}/*.h" "${published}/*.hpp"
+            "${published}/*.hh" "${published}/*.inl" "${published}/*.inc")
+        foreach(entry IN LISTS installed)
+            if(NOT EXISTS "${source}/${entry}")
+                message(FATAL_ERROR "Unexpected LockFreeMap SDK header ${entry}. Use a clean SDK root.")
+            endif()
+        endforeach()
+    endif()
+    file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${source}/*.h" "${source}/*.hpp"
+        "${source}/*.hh" "${source}/*.inl" "${source}/*.inc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${headers})
+    set(content "")
+    foreach(header IN LISTS headers)
+        file(SHA256 "${header}" digest)
+        file(RELATIVE_PATH name "${source}" "${header}")
+        string(APPEND content "${name}=${digest}\n")
+    endforeach()
+    string(SHA256 fingerprint "${content}")
+    target_compile_definitions(LockFreeMap PRIVATE "LOCK_FREE_MAP_HEADERS_${fingerprint}=1")
+    if(ARGC GREATER 2)
+        set(${ARGV2} "${headers}" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # Wasm: prepare dependencies, compile, then publish. Native CMake follows below.
 if(BIT MATCHES "^wasm" OR DLLLIB STREQUAL "wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
     cmake_minimum_required(VERSION 3.15)
@@ -35,6 +64,10 @@ if(BIT MATCHES "^wasm" OR DLLLIB STREQUAL "wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAI
     endif()
     if(NOT DLLLIB MATCHES "^(dll|lib)$" OR NOT DEBUGRELEASE MATCHES "^(debug|release)$" OR NOT ALLSAME MATCHES "^(same|only|librely)$")
         message(FATAL_ERROR "Use DLLLIB=dll/lib, DEBUGRELEASE=debug/release and ALLSAME=same/only/librely")
+    endif()
+    option(LOCK_FREE_MAP_WASM_PTHREADS "静态 Wasm 库及其使用者启用共享内存" OFF)
+    if(LOCK_FREE_MAP_WASM_PTHREADS AND DLLLIB STREQUAL "dll")
+        message(FATAL_ERROR "Wasm 模块发布只支持单线程，请使用 DLLLIB=lib 构建共享内存版本")
     endif()
     if(DEBUGRELEASE STREQUAL "debug")
         set(wasm_configuration Debug)
@@ -475,6 +508,8 @@ def validate(library, bit, mode, active=None, linkage=None):
         if (data['library'] != library or data['bits'] != bit or data['configuration'] != mode or
             data['archive'] != expected or not isinstance(data['dependencies'], dict)):
             raise ValueError('Static SDK target/configuration mismatch: ' + str(metadata))
+        if library == 'LockFreeMap' and data.get('pthreads', False) is not options.pthreads:
+            raise ValueError('Static SDK thread model mismatch: ' + str(metadata))
         archive = SDK_ROOT / 'lib' / expected
         payload = archive.read_bytes()
         if archive_bits(payload) != bit or hashlib.sha256(payload).hexdigest() != data['archiveSha256']:
@@ -881,7 +916,7 @@ def publish_static(library, build, bit, mode, compiler, sdk, vendors):
     archive = build / (library + ('d' if mode == 'debug' else '') + '.a')
     payload = archive.read_bytes()
     if archive_bits(payload) != bit: raise ValueError('Compiler produced the wrong static Wasm target')
-    data = dict(kind='static', library=library, bits=bit, configuration=mode, compiler=compiler,
+    data = dict(kind='static', library=library, bits=bit, configuration=mode, compiler=compiler, pthreads=options.pthreads,
                 archive=archive.name, archiveSha256=hashlib.sha256(payload).hexdigest(), vendorSha256=vendors, preparedInputs=prepared_inputs(library),
                 dependencies={dep: artifact_digest(validate(dep, bit, mode)) for dep in dependencies(library)},
                 dependencyLinkages={dep: BUILD_LINKAGES[dep] for dep in dependencies(library)})
@@ -985,8 +1020,11 @@ def stage_sdk(destination, libraries=None):
     for header in sdk_header_files(include / 'wasm'): copy(header)
     for name in selected:
         source = SDK_ROOT / 'include' / name
+        # 首次发布也要登记不存在的目标，防止空 SDK 被另一构建提前填充。
+        for suffix in ('WasmSDK.json', 'API.js', 'WasmLICENSE.txt'):
+            copy(source / (name + suffix))
         for file in source.rglob('*'):
-            if file.is_file() and (file.suffix == '.js' or file.name.endswith('WasmSDK.json')): copy(file)
+            if file.is_file() and file.suffix == '.js' and file.name != name + 'API.js': copy(file)
         entry = source / (name + 'API.js')
         if entry.is_file() and MARKER in entry.read_text(encoding='utf-8'):
             alias = identity(entry).get('entryAlias')
@@ -1001,6 +1039,12 @@ def stage_sdk(destination, libraries=None):
         for header in (SDK_ROOT / 'include' / vendor).rglob('*'):
             if header.is_file(): copy(header)
     destination.mkdir(parents=True, exist_ok=True)
+    # 不能把上批已经删除或未发布的文件当成本批输入，也不能擅自清理用户目录。
+    for file in destination.rglob('*'):
+        if file.is_file() and file != destination / '.wasm-baseline.json':
+            relative = file.relative_to(destination).as_posix()
+            if baseline.get(relative) is None:
+                raise ValueError('Stale SDK mirror entry, use a fresh build directory: ' + relative)
     (destination / '.wasm-baseline.json').write_text(json.dumps(baseline), encoding='utf-8')
 
 
@@ -1043,6 +1087,12 @@ def publish_tree(destination, libraries, bit, mode):
             for adapter in identity(previous_js).get('adapters', {}):
                 if Path(adapter).name != adapter or not adapter.endswith('.js'): raise ValueError('Invalid previous SDK adapter')
                 if adapter not in current.get('adapters', {}): updates[previous_js.parent / adapter] = None
+    # 新头文件和适配器可能在配置时还不存在。发布锁内拒绝覆盖并发新增文件。
+    baseline = json.loads((SDK_ROOT / '.wasm-baseline.json').read_text(encoding='utf-8'))
+    for path in updates:
+        relative = path.relative_to(destination).as_posix()
+        if relative not in baseline and path.exists():
+            raise ValueError('New SDK path created during CMake build: ' + relative)
     previous = {path: path.read_bytes() if path.is_file() else None for path in updates}
     try:
         for path, content in updates.items():
@@ -1088,6 +1138,7 @@ if __name__ == '__main__':
     phase = parser.add_mutually_exclusive_group(required=True)
     phase.add_argument('--prepare-only', type=Path, help=argparse.SUPPRESS)
     phase.add_argument('--publish-only', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--pthreads', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--session', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--commit-to', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--emscripten-root', type=Path, help=argparse.SUPPRESS)
@@ -1124,13 +1175,20 @@ if __name__ == '__main__':
         if inherited:
             session = Path(inherited).resolve()
             state = json.loads(session.read_text(encoding='utf-8'))
+            if state.get('mapPthreads', False) is not options.pthreads:
+                raise ValueError('The Wasm session requires a matching thread model')
             SDK_ROOT = Path(state['sdk']).resolve()
         else:
             lockfile = destination / 'lib/WasmBuild.lock'
             lockfile.parent.mkdir(parents=True, exist_ok=True)
             lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            stage_sdk(directory / 'sdk')
-            SDK_ROOT = directory / 'sdk'
+            # 一个 CMake 构建目录对应一个会话。重新配置时复用镜像，避免逐次复制整套 SDK。
+            staged = directory / 'map-sdk'
+            staged.mkdir(parents=True, exist_ok=True)
+            if staged.resolve() == SDK_ROOT:
+                raise ValueError('Choose an SDK root outside the private map-sdk directory')
+            stage_sdk(staged, [library])
+            SDK_ROOT = staged
             marker = lockfile
             if options.prepare_only:
                 # Configure exits before CMake builds. Publication locks and checks the snapshot again.
@@ -1140,7 +1198,7 @@ if __name__ == '__main__':
                 marker = directory / 'batch.lock'
                 marker.write_text(library, encoding='utf-8')
             session = directory / 'session.json'
-            state = dict(sdk=str(SDK_ROOT), origin=str(destination.resolve()), bits=bits, mode=options.mode, nodes={}, active=[], lock=str(marker))
+            state = dict(sdk=str(SDK_ROOT), origin=str(destination.resolve()), bits=bits, mode=options.mode, mapPthreads=options.pthreads, nodes={}, active=[], lock=str(marker))
             session.write_text(json.dumps(state), encoding='utf-8')
         os.environ['CLOUD_WASM_SESSION'] = str(session)
         environment.update(CLOUD_WASM_SESSION=str(session), CLOUD_WASM_PARENT=library,
@@ -1195,6 +1253,9 @@ if __name__ == '__main__':
     set(wasm_prepare "${CMAKE_COMMAND}" -E env "CMAKE_WASM_REPOSITORY_ROOT=${wasm_root}"
         "${wasm_python}" "${wasm_driver}"
         "${BIT}" "${DLLLIB}" "${DEBUGRELEASE}" "${ALLSAME}" --emscripten-root "${EMSCRIPTEN_ROOT_PATH}")
+    if(LOCK_FREE_MAP_WASM_PTHREADS)
+        list(APPEND wasm_prepare "--pthreads")
+    endif()
     if(DEFINED LIBRARIESRELY)
         string(REPLACE ";" "\\;" wasm_librariesrely "${LIBRARIESRELY}")
         list(APPEND wasm_prepare "--librariesrely=${wasm_librariesrely}")
@@ -1231,14 +1292,19 @@ if __name__ == '__main__':
     target_compile_definitions(LockFreeMap PUBLIC STATIC_LIB PRIVATE ${wasm_definitions})
     # Keep local quoted headers separate from system <...> lookup on Windows hosts.
     set(wasm_local_source "${wasm_root}/src/LockFreeMap/LockFreeMap/src")
+    set(wasm_map_headers "")
+    if(WASM_SDK_PUBLISH)
+        set(wasm_map_headers "${WASM_SDK_ROOT}/include/wasm/LockFreeMap")
+    endif()
+    lock_free_map_track_headers("${wasm_local_source}" "${wasm_map_headers}")
     list(REMOVE_ITEM wasm_includes "${wasm_local_source}")
     target_include_directories(LockFreeMap PUBLIC ${wasm_includes})
     target_compile_options(LockFreeMap PRIVATE "-iquote${wasm_local_source}")
     # The implementation is in headers: exception support belongs to consumers too.
     target_compile_options(LockFreeMap PUBLIC -fexceptions)
     target_link_options(LockFreeMap INTERFACE -fexceptions -sABORTING_MALLOC=0)
-    target_compile_options(LockFreeMap PRIVATE -fPIC "-sMEMORY64=${wasm_memory64}" ${wasm_optimization})
-    option(LOCK_FREE_MAP_WASM_PTHREADS "Build and consume with Wasm shared-memory atomics" OFF)
+    target_compile_options(LockFreeMap PUBLIC "-sMEMORY64=${wasm_memory64}" PRIVATE -fPIC ${wasm_optimization})
+    target_link_options(LockFreeMap INTERFACE "-sMEMORY64=${wasm_memory64}")
     if(LOCK_FREE_MAP_WASM_PTHREADS)
         target_compile_options(LockFreeMap PUBLIC -pthread)
         target_link_options(LockFreeMap INTERFACE -pthread)
@@ -1413,6 +1479,11 @@ if(BIT STREQUAL "32")
     set(native_arch_condition "defined(__i386__) || defined(_M_IX86)")
 elseif(BIT STREQUAL "64")
     set(native_arch_condition "defined(__x86_64__) || defined(_M_X64)")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BIT STREQUAL "arm32")
+    # 与测试及依赖库统一采用小端 ARMv7 及以上的硬浮点 ABI，Android 由 NDK 独立选择。
+    set(native_arch_condition "defined(__arm__) && defined(__ARM_PCS_VFP) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && !defined(__ARMEB__)")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BIT STREQUAL "arm64")
+    set(native_arch_condition "defined(__aarch64__) && !defined(__AARCH64EB__)")
 elseif(BIT STREQUAL "arm32")
     set(native_arch_condition "defined(__arm__) || defined(_M_ARM)")
 else()
@@ -1493,7 +1564,8 @@ if(native_prepared_libraries)
 endif()
 
 # Publish this library's headers only; before/CloudRebuild remains responsible for dependencies.
-file(GLOB native_headers CONFIGURE_DEPENDS "${native_source}/*.h" "${native_source}/*.hpp" "${native_source}/*.inl")
+set(native_public "${SDK_ROOT}/include/LockFreeMap")
+lock_free_map_track_headers("${native_source}" "${native_public}" native_headers)
 if(DLLLIB STREQUAL "lib")
     set(native_macro "${native_source}/LockFreeMapMacroLib.h")
 else()
@@ -1502,11 +1574,18 @@ endif()
 if(NOT EXISTS "${native_macro}")
     set(native_macro "${native_source}/LockFreeMapMacro.h")
 endif()
-add_custom_command(TARGET LockFreeMap POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SDK_ROOT}/include/LockFreeMap"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_headers} "${SDK_ROOT}/include/LockFreeMap"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/LockFreeMap/LockFreeMapMacro.h"
-    VERBATIM)
+# 追踪和发布共用同一份递归清单，保留子目录；公共宏头直接使用所选链接方式。
+foreach(native_header IN LISTS native_headers)
+    file(RELATIVE_PATH native_name "${native_source}" "${native_header}")
+    get_filename_component(native_parent "${native_public}/${native_name}" DIRECTORY)
+    if(native_name STREQUAL "LockFreeMapMacro.h")
+        set(native_header "${native_macro}")
+    endif()
+    add_custom_command(TARGET LockFreeMap POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${native_parent}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_header}" "${native_public}/${native_name}"
+        VERBATIM)
+endforeach()
 
 # 保留工具链的优化参数，只向消费者传递异常及线程依赖
 target_compile_options(LockFreeMap PUBLIC -fexceptions)

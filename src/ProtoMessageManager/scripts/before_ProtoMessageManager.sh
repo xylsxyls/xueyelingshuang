@@ -34,9 +34,15 @@ while IFS= read -r record; do
 done <<< "$records"
 
 src="${XUEYELINGSHUANG}src/ProtoMessageManager/ProtoMessageManager/src"
-tool=$(bash "$thirdparty" --pause-missing --host-tool "$vendor" protoc) || exit 1
-if [[ -n $tool ]]; then
-    "${XUEYELINGSHUANG}tools/$vendor/$tool" -I="$src" --cpp_out="$src" "$src/ProtoMessage.proto" || exit 1
+if [[ ${OSTYPE:-} == linux* && -n ${PROTOC:-} ]]; then
+    compiler=$PROTOC
+    [[ $("$compiler" --version) == "libprotoc $version" ]] || { echo "Expected host protoc $version" >&2; exit 1; }
+else
+    tool=$(bash "$thirdparty" --pause-missing --host-tool "$vendor" protoc) || exit 1
+    compiler=${tool:+"${XUEYELINGSHUANG}tools/$vendor/$tool"}
+fi
+if [[ -n $compiler ]]; then
+    "$compiler" -I="$src" --cpp_out="$src" "$src/ProtoMessage.proto" || exit 1
 fi
 
 printf 'CLOUD_REBUILD_LIBRARIESRELY\t%s\n' "${librariesrely[@]}" return

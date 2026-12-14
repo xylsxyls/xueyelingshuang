@@ -14,9 +14,9 @@ struct alignas(alignof(T) > 8 ? alignof(T) : 8) LockFreeQueueEntry
 public:
     // 调用方构造和析构；值输出接口复制临时对象，地址输出接口不访问 T；队列不移动或析构本值
     T m_value;
-    // 在队列内由队列独占，用于归还节点池额度；未入队或消费返回后可由 owner 复用
+    // 队列独占的归还额度标识。EntryOnly 成功路径不读写它，队外不得按当前额度解释
     uint64_t m_cookie;
-    // 在队列内由队列独占的额度所属块；与 cookie 一起避免消费时读取额度节点
+    // 队列独占的额度所属块，固定 EntryOnly 直接使用唯一块，其他模式读取此字段
     void* m_owner;
 
     /** 创建未入队的外部载荷；复制构造异常由创建者处理

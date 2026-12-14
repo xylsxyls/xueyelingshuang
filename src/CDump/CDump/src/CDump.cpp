@@ -119,11 +119,11 @@ static uintptr_t FaultPC(void* context)
     return 0;
 }
 
-/** 区分内核故障码与用户态投递
+/** 判断是否为内核报告的同步故障，排除用户投递和 ARM64 异步标记故障
 @param [in] info 内核提供的信号信息，可为空
-@return 是否有内核故障码，可据此解释访存信号的地址
+@return 是否按同步故障解释上下文和访存地址
 */
-static bool HasKernelCode(const siginfo_t* info)
+static bool HasFaultCode(const siginfo_t* info)
 {
     if (!info || info->si_code <= 0)
     {
@@ -132,6 +132,10 @@ static bool HasKernelCode(const siginfo_t* info)
 #ifdef __APPLE__
     // Darwin 的用户态投递代码从 SI_USER 起，机器异常代码较小。
     return info->si_code < SI_USER;
+#elif defined(CDUMP_LINUX_BACKEND) && defined(__aarch64__)
+    // Linux UAPI 固定为 8；旧 glibc 头可能还未声明 SEGV_MTEAERR。
+    const int kAsyncTagFault = 8;
+    return info->si_signo != SIGSEGV || info->si_code != kAsyncTagFault;
 #else
     return true;
 #endif
@@ -156,7 +160,7 @@ static void WriteSignalHeader(int fd, int number, siginfo_t* info, void* context
         *p++ = '-';
     }
     p = AppendNumber(p, code < 0 ? 0u - static_cast<unsigned>(code) : static_cast<unsigned>(code), 10);
-    if ((number == SIGSEGV || number == SIGBUS) && HasKernelCode(info))
+    if ((number == SIGSEGV || number == SIGBUS) && HasFaultCode(info))
     {
         const char addrLabel[] = "\nfault_address = 0x";
         memcpy(p, addrLabel, sizeof(addrLabel) - 1);
@@ -179,9 +183,8 @@ static void WriteSignalHeader(int fd, int number, siginfo_t* info, void* context
 @param [in] info 内核提供的信号原因及故障地址
 @param [in] context 内核保存的故障线程上下文
 */
-static void DumpSignal(int number, siginfo_t* info, void* context)
+static void WriteLinuxReport(int number, siginfo_t* info, void* context)
 {
-    const int savedError = errno;
     char path[PATH_MAX];
     s_prefixReaders.fetch_add(1);
     if (s_registration.load() == kPreparing)
@@ -244,12 +247,23 @@ static void DumpSignal(int number, siginfo_t* info, void* context)
         }
         close(fd);
     }
-    errno = savedError;
-    // SA_RESETHAND 已复位。软件投递只发生一次，补投到本线程才能继续系统的终止与 core 流程。
-    if (number == SIGABRT || !HasKernelCode(info))
+}
+
+/** 尝试写报告，再继续当前线程的默认信号处置，包括目录暂不可读或写盘失败时
+@param [in] number SIGSEGV 或 SIGABRT
+@param [in] info 内核交付的信号信息
+@param [in] context 内核保存的故障线程上下文
+*/
+static void DumpSignal(int number, siginfo_t* info, void* context)
+{
+    const int savedError = errno;
+    WriteLinuxReport(number, info, context);
+    // SA_RESETHAND 已复位。异步事件没有可重新执行的故障指令，须补投到本线程。
+    if (number == SIGABRT || !HasFaultCode(info))
     {
         raise(number);
     }
+    errno = savedError;
 }
 
 /** 冻结输出目录、预热回溯并安装两个一次性信号处理器
@@ -411,7 +425,7 @@ static void ReportDefault(int number, siginfo_t* info, void* context)
     }
     bool repeats = info && ((number == SIGSEGV && (info->si_code == SEGV_MAPERR || info->si_code == SEGV_ACCERR)) ||
         (number == SIGBUS && (info->si_code == BUS_ADRALN || info->si_code == BUS_ADRERR || info->si_code == BUS_OBJERR)) ||
-        ((number == SIGILL || number == SIGFPE) && HasKernelCode(info)));
+        ((number == SIGILL || number == SIGFPE) && HasFaultCode(info)));
 #ifdef SEGV_MTESERR
     if (number == SIGSEGV && info && info->si_code == SEGV_MTESERR)
     {

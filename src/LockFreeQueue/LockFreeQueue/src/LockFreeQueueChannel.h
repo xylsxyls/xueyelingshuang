@@ -4,7 +4,6 @@
 #include "LockFreeQueueProgress.h"
 #include <stddef.h>
 #include <stdint.h>
-#include <algorithm>
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <intrin.h>
 #endif
@@ -62,21 +61,15 @@ public:
     */
     bool possiblyReady() const;
 
-    /** 观察当前发布段中连续就绪的前缀，不移动消费位置
-    @param [out] nodes 可空；非空时至少容纳min(maximum,256)个指针
-    @param [in] maximum 本次最多观察数量
-    @return 就绪前缀长度；仅唯一消费者调用，调用前 front 已处理段边界
-    */
-    size_t readyPrefix(Node** nodes, size_t maximum) const;
-
-    /** 读取前缀时直接清除地址标记并写入目标指针数组，省去中间数组复制
-    @param [out] nodes 可为空；非空时至少容纳min(maximum,256)个Output指针
+    /** 复用 front 已读取的首槽，读取同段连续就绪的前缀，不移动消费位置
+    @param [in] firstNode 当前消费位置上刚由 front 返回的地址，空指针表示无可用项
+    @param [out] nodes 可为空，非空时至少容纳 min(maximum,256) 个 Output 指针
     @param [in] maximum 本次最多观察数量
     @param [in] clearMask 只可包含发布地址携带的标记位，调用方保证清除后为 Output 地址
-    @return 当前段的就绪前缀长度；仅唯一消费者调用，调用前 front 已处理段边界
+    @return 当前段的就绪前缀长度，仅唯一消费者调用
     */
     template <class Output>
-    size_t readyPrefixAs(Output** nodes, size_t maximum, uintptr_t clearMask) const;
+    size_t readyPrefix(Node* firstNode, Output** nodes, size_t maximum, uintptr_t clearMask = 0) const;
 
     /** 输出赋值成功后推进唯一消费者游标；仅消费当前段已经观察到的就绪前缀
     @param [in] count 已经成功赋值的连续项数，不越过当前段边界；零表示未消费
@@ -130,6 +123,20 @@ private:
     */
     Node* advance(SegmentPool& pool);
 
+    /** 唯一消费者从非空头段切换到已链接的下一段并退役旧段
+    @param [in,out] pool 发布段回收适配器
+    @return 已切换返回 true，尚无后继时不改游标并返回 false
+    */
+    bool advanceSegment(SegmentPool& pool);
+
+    /** 接续已满尾段，或由唯一消费者封闭空闲头段；不提交任何载荷
+    @param [in,out] segment 生产者持续保护的尾段，或消费者持有的头段
+    @param [in,out] pool 段申请与未发布候选段归还接口
+    @param [in,out] record 生产者独占登记，传 nullptr 表示消费者封段并只从初始池取段
+    @return 后继已链接时返回 true，申请失败返回 false，尾提示允许被其他线程先推进
+    */
+    bool advanceTail(Segment* segment, SegmentPool& pool, Record* record);
+
     /** Publish by slot CAS; Reserved selects the sole-reservation transition checks
     @param [in,out] node This producer's fully constructed, still-private node
     @param [in,out] record Exclusively held producer record
@@ -139,7 +146,7 @@ private:
     template <bool Reserved>
     bool publishSequential(Node* node, Record& record, SegmentPool& pool);
 
-    /** 保护并验证尾段；保护对象变化或旧保护被清除后重新取得代次及位置提示
+    /** 保护并验证尾段。保护对象变化或旧保护被清除时重置位置提示，发布保护并复查尾指针
     @param [in,out] record 本次操作独占的登记槽；借用至返回
     @return 通过尾段验证并由record保护的段；try竞争中断返回nullptr，保护随本操作或租约管理
     */
@@ -153,7 +160,7 @@ private:
 
     /** 发布段结束标记；任何生产者均可帮助，不能等待原关闭者
     @param [in,out] segment 受保护或独占的发布段；借用至返回
-    @param [in] position 已验证的逻辑槽位下标
+    @param [in] position 预约模式为实际读取的尾游标，普通模式为已确认的发布前缀长度
     */
     void close(Segment* segment, size_t position);
 
@@ -171,12 +178,11 @@ private:
     */
     Node* frontReserved(SegmentPool& pool);
 
-    /** 唯一消费者检查冻结范围内是否有已提交载荷，避免取消所有仅在途预约
-    @param [in] boundary 仍由消费者可达链保持存活的末段
-    @param [in] boundaryIndex 末段内观察上界，不超过段容量
-    @return 范围内是否存在载荷；不消费，不反转节点
+    /** 唯一消费者在冻结的末段内寻找已提交项，用于判断能否取消前面的预约
+    @param [in] boundaryIndex 此段内观察上界，不超过段容量
+    @return 当前游标到上界之前是否存在已发布的项，不移动消费游标
     */
-    bool publishedBefore(Segment* boundary, size_t boundaryIndex);
+    bool publishedBefore(size_t boundaryIndex);
 
     /** 禁止复制或移动；所有权、登记与原子状态不能按位转移
     @param [in] other 禁止复制或移动的源对象

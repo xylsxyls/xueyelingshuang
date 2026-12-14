@@ -62,12 +62,22 @@
     <ClCompile Include="..\src\SemaphoreCount.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\src\SemaphoreRetry.h" />
-    <ClInclude Include="..\src\SemaphoreConfig.h" />
-    <ClCompile Include="..\src\SemaphoreRetry.cpp" />
-    <ClCompile Include="..\src\SemaphoreConfig.cpp" />
+    <ClInclude Include="..\src\SemaphoreRetry.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\SemaphoreConfig.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="..\src\SemaphoreRetry.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\SemaphoreConfig.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\src\SemaphoreWake.inl" />
+    <ClInclude Include="..\src\SemaphoreWake.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

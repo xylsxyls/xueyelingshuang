@@ -27,6 +27,15 @@ public:
     */
     void prepare();
 
+    /** 等待起跑或下一轮放行，析构时也唤醒以完成取消
+    @return 允许执行返回true，收到取消返回false，等待错误抛出异常
+    */
+    bool waitForStart() const;
+
+    /** 全员进入本轮后关门，阻止提前进入下一轮
+    */
+    void resetStart();
+
     /** 释放全部已经就绪的工作线程
     */
     void start();
@@ -47,8 +56,6 @@ private:
     std::vector<std::thread> m_threads;
     // 有限循环使用的协作取消标记
     std::atomic<bool> m_cancelled;
-    // 在线程入口捕获的异常数
-    std::atomic<int32_t> m_errors;
     // 工作线程到达起跑门的数量，独立于被测Semaphore
     std::atomic<size_t> m_ready;
 };
@@ -58,6 +65,13 @@ private:
 class SemaphorePerformance
 {
 public:
+    /** 验证所有接收时刻均未早于发布，按最晚观测计算延迟
+    @param [in] values 本代所有接收时刻，单位微秒
+    @param [in] start 紧邻发布的开始时刻，单位微秒
+    @return 观测为空、任一接收早于发布、时刻或差值非有限时返回负数，否则返回整组耗时
+    */
+    static double eventDelay(const std::vector<double>& values, double start);
+
     /** 执行指定性能组
     @param [in] id 55完整组，66冷唤醒与IPC组，71对齐，72事件，73计数，74命名IPC，79记录池
     @param [in] combined 是否使用组合接口执行往返负载
@@ -118,15 +132,16 @@ private:
 
     /** 测量请求回复或发布到观察的延迟
     @param [in] cold 是否在计时前先空闲5毫秒
+    @param [in] prepared 两端是否显式准备系统事件后端，发起方调用方式由本次运行参数决定
     */
-    static void handoff(bool cold);
+    static void handoff(bool cold, bool prepared);
 
     /** 使用外部代次谓词测量非积存事件
     @param [in] count 等待者数，1或8
-    @param [in] prepared 是否在启动线程前准备系统事件后端，仅用于72号诊断
-    @param [in] dropNotification 负向自检是否故意漏发，正式测量始终为false
+    @param [in] prepared 55或72号是否在启动线程前准备系统事件后端
+    @param [in] expectedMisses 正式测量为0，负例故意漏发全部或八人中只发一人，核对实际超时数
     */
-    static void events(int32_t count, bool prepared = false, bool dropNotification = false);
+    static void events(int32_t count, bool prepared = false, int32_t expectedMisses = 0);
 
     /** 测量两秒空等待及进程CPU消耗
     */
@@ -143,8 +158,9 @@ private:
     /** 测量预分配事件记录完整循环，每个原始样本包含若干完整批次并换算为每条记录的平均微秒
     仅静态消费配置启用内部类型，避免把测试符号导出到生产DLL
     @param [in] count 同时登记记录数，1、8或64
+    @param [in] single 为真时按登记顺序逐条单发，为假时整批广播
     */
-    static void poolCycles(size_t count);
+    static void poolCycles(size_t count, bool single = false);
 
     /** 测量真实独立进程的通知往返
     */

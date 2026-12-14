@@ -1,5 +1,5 @@
 #设置CMAKE最低版本
-CMAKE_MINIMUM_REQUIRED(VERSION 3.10.1)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.15)
 SET(CMAKE_CXX_STANDARD 11)
 
 SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
@@ -11,51 +11,32 @@ SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
 if(${DEBUGRELEASE} STREQUAL "debug")
 #设置项目名称
 SET(PROJECT_NAME PdfReaderTestd)
-SET(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
 SET(CMAKE_BUILD_TYPE "Debug")
 elseif(${DEBUGRELEASE} STREQUAL "release")
 #设置项目名称
 SET(PROJECT_NAME PdfReaderTest)
-SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O0")
 SET(CMAKE_BUILD_TYPE "Release")
 endif()
 
-if(${BIT} STREQUAL "32")
-    MESSAGE(STATUS "using 32bits (x86)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
-    SET(QT5_GCC "$ENV{QT5GCC32}")
-elseif(${BIT} STREQUAL "64")
-    MESSAGE(STATUS "using 64bits (x86_64)")
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m64")
-    SET(QT5_GCC "$ENV{QT5GCC64}")
-elseif(${BIT} STREQUAL "arm32")
-    MESSAGE(STATUS "using arm32 (armhf)")
-    SET(CMAKE_C_COMPILER "arm-linux-gnueabihf-gcc")
-    SET(CMAKE_CXX_COMPILER "arm-linux-gnueabihf-g++")
-elseif(${BIT} STREQUAL "arm64")
-    MESSAGE(STATUS "using arm64 (aarch64)")
-    SET(CMAKE_C_COMPILER "aarch64-linux-gnu-gcc")
-    SET(CMAKE_CXX_COMPILER "aarch64-linux-gnu-g++")
-else()
-    MESSAGE(FATAL_ERROR "Unknown BIT value: ${BIT}. Please set BIT to '32', '64', 'arm32', or 'arm64'")
+include("${CMAKE_CURRENT_LIST_DIR}/../../PdfReaderCore/scripts/PdfReaderLinux.cmake")
+if(NOT BIT MATCHES "^(32|64|arm32|arm64)$")
+    message(FATAL_ERROR "Set BIT to 32, 64, arm32 or arm64")
 endif()
+netserver_select_desktop_abi()
 
 #建立项目
 PROJECT(${PROJECT_NAME} VERSION 1.1)
+pdfreader_check_linux_abi()
 
-#MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
-#${PROJECT_SOURCE_DIR}="xueyelingshuang/src/PdfReaderTest/PdfReaderTest"
-SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-#SET(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/../../../lib/)
-
-#添加包含目录
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../include/)
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../PdfReaderCore/PdfReaderCore/src/)
-
-#添加库目录
-LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/../../../lib/)
+get_filename_component(default_sdk "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+if(DEFINED ENV{CLOUD_REBUILD_SDK_ROOT} AND NOT "$ENV{CLOUD_REBUILD_SDK_ROOT}" STREQUAL "")
+    set(default_sdk "$ENV{CLOUD_REBUILD_SDK_ROOT}")
+endif()
+set(SDK_ROOT "${default_sdk}" CACHE PATH "Prepared target SDK")
+set(EXECUTABLE_OUTPUT_PATH "${SDK_ROOT}/lib")
+include_directories("${SDK_ROOT}/include")
+link_directories("${SDK_ROOT}/lib")
+include_directories("${PROJECT_SOURCE_DIR}/../../PdfReaderCore/PdfReaderCore/src")
 
 SET(CMAKE_INCLUDE_CURRENT_DIR ON)
 
@@ -64,19 +45,11 @@ SET(CMAKE_AUTOMOC ON)
 SET(CMAKE_AUTORCC ON)
 SET(CMAKE_AUTOUIC ON)
 
-SET(Qt5_DIR "${QT5_GCC}/lib/cmake/Qt5")
-
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
-
-#添加Qt依赖库
-SET(QTRELY Widgets;Core;Gui;Qml;Quick)
-
-list(APPEND QTRELYLIST ${QTRELY})
-foreach (EVERYQTRELY ${QTRELYLIST})
-SET(Qt5${EVERYQTRELY}_DIR "${QT5_GCC}/lib/cmake/Qt5${EVERYQTRELY}")
-FIND_PACKAGE(Qt5${EVERYQTRELY})
-INCLUDE_DIRECTORIES("${QT5_GCC}/include/Qt${EVERYQTRELY}/")
-endforeach ()
+if(NOT Qt5_DIR)
+    string(TOUPPER "${BIT}" kit_arch)
+    list(PREPEND CMAKE_PREFIX_PATH "$ENV{QT5GCC${kit_arch}}")
+endif()
+find_package(Qt5 5.5.1 EXACT REQUIRED COMPONENTS Widgets Xml)
 
 #查找当前文件夹中的所有源代码文件，也可以通过Set命令将所有文件设置为一个变量
 AUX_SOURCE_DIRECTORY("${PROJECT_SOURCE_DIR}/" DIR_SRCS)
@@ -115,23 +88,25 @@ SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}${P
 ##ADD_LIBRARY(${PROJECT_NAME} STATIC ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
 ##如果要生成动态链接库
 ##ADD_LIBRARY(${PROJECT_NAME} SHARED ${DIR_SRCS} ${RCC_FILES} ${WRAP_FILES)
-foreach (EVERYQTRELY ${QTRELYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} Qt5::${EVERYQTRELY})
-endforeach ()
+target_link_libraries(${PROJECT_NAME} Qt5::Widgets Qt5::Xml)
 
 #添加库
 list(APPEND LIBRARYLIST ${LIBRARIESRELY})
 foreach (EVERYLIBRARY ${LIBRARYLIST})
-TARGET_LINK_LIBRARIES(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/../../../lib/${EVERYLIBRARY})
+if(IS_ABSOLUTE "${EVERYLIBRARY}")
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${EVERYLIBRARY}")
+else()
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} "${SDK_ROOT}/lib/${EVERYLIBRARY}")
+endif()
 endforeach ()
 IF(WIN32)
     TARGET_LINK_LIBRARIES(${PROJECT_NAME} ole32 gdi32 uuid shell32)
 ENDIF()
 # Desktop UI uses the shared control and dialog libraries.
 IF(DEBUGRELEASE STREQUAL "debug")
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME} QtControlsd DialogManagerd QssStringd CStringManagerd CSystemd LogManagerd CTaskThreadManagerd Semaphored)
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} PdfReaderCored QtControlsd DialogManagerd QssStringd CStringManagerd CSystemd LogManagerd CTaskThreadManagerd Semaphored)
 ELSE()
-    TARGET_LINK_LIBRARIES(${PROJECT_NAME} QtControls DialogManager QssString CStringManager CSystem LogManager CTaskThreadManager Semaphore)
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} PdfReaderCore QtControls DialogManager QssString CStringManager CSystem LogManager CTaskThreadManager Semaphore)
 ENDIF()
 
 TARGET_SOURCES(${PROJECT_NAME} PRIVATE PdfReaderTestConfigGuard.cpp PdfReaderTestConfigGuard.h)

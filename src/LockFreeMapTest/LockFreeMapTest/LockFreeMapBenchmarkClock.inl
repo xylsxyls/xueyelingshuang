@@ -26,4 +26,43 @@ inline uint64_t LockFreeMapBenchmarkClock::nanoseconds()
 #endif
 }
 
+inline uint64_t LockFreeMapBenchmarkClock::cpuNanoseconds()
+{
+#ifdef _WIN32
+    FILETIME created, ended, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user))
+    {
+        const uint64_t kernelTime = (static_cast<uint64_t>(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime;
+        const uint64_t userTime = (static_cast<uint64_t>(user.dwHighDateTime) << 32) | user.dwLowDateTime;
+        const uint64_t limit = (std::numeric_limits<uint64_t>::max)() / 100;
+        if (kernelTime <= limit && userTime <= limit - kernelTime)
+        {
+            return (kernelTime + userTime) * 100;
+        }
+    }
+#elif !defined(__EMSCRIPTEN__) && defined(CLOCK_THREAD_CPUTIME_ID) && \
+    (!defined(__APPLE__) || __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 101200 || \
+    __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 100000)
+    // 仅在部署目标支持线程 CPU 时钟时调用，其他目标保留缺样。
+    struct timespec sample = {};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &sample) == 0 && sample.tv_sec >= 0 &&
+        sample.tv_nsec >= 0 && sample.tv_nsec < 1000000000)
+    {
+        const uint64_t seconds = static_cast<uint64_t>(sample.tv_sec);
+        const uint64_t nanos = static_cast<uint64_t>(sample.tv_nsec);
+        if (seconds <= (UINT64_MAX - nanos) / 1000000000)
+        {
+            return seconds * 1000000000 + nanos;
+        }
+    }
+#endif
+    return (std::numeric_limits<uint64_t>::max)();
+}
+
+inline uint64_t LockFreeMapBenchmarkClock::cpuElapsed(uint64_t start)
+{
+    const uint64_t end = cpuNanoseconds();
+    return end != UINT64_MAX && end >= start ? end - start : UINT64_MAX;
+}
+
 #endif

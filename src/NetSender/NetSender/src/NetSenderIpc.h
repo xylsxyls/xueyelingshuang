@@ -38,9 +38,10 @@ public:
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用
     外部接收器仅通过桌面后端在启动前声明，不在共同业务方法中传入进程细节。
     @param [in] client 本提供方创建的有效客户端；使用期间不得销毁
+    @param [in] useMemoryProfile 首次自管启动时按可用内存选择配置
     @return NI_OK或负数；可重复调用
     */
-    int32_t prepareGateway(NetSenderGatewayState* client);
+    int32_t prepareGateway(NetSenderGatewayState* client, bool useMemoryProfile = false);
 
     /** 连接安全网关；桌面IPC经已配置后端接本机网关，进程内接远端数值IP
     线程：三种提供方均由唯一生命周期owner串行调用，不与本客户端其他接口并发；禁止在协议回调中调用

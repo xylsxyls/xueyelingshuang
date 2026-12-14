@@ -14,7 +14,7 @@ public:
     uint64_t m_entered;
     // 状态为 Ok 的实际完成数
     uint64_t m_completed;
-    // 公共 1.2 秒窗口截止前返回 Ok 的次数，截止后的成功不补算通过
+    // 公共 1.2 秒窗口内返回 Ok 的次数，不含独占首键和截止后的成功
     uint64_t m_windowCompleted;
     // Exists 或 NotFound 的正常逻辑结果数
     uint64_t m_logicalMisses;
@@ -34,8 +34,13 @@ public:
     uint64_t m_cpuCycles;
     // 实测 Windows 线程优先级
     int32_t m_priority;
-    // take 取得的独立值，用于收拢后检查重复
-    std::vector<uint64_t> m_taken;
+    // 共享区每键成功变更次数和本线程最后一次写入，独占首键另行检查
+    uint64_t m_changes[64];
+    uint64_t m_latest[64];
+    // take 交付值或 insert 观察到的胜者，连接后核对归属和真实提交
+    std::vector<uint64_t> m_observed;
+    // 每次 insert 的提交位，序号从 1 开始，对应下标从 0 开始
+    std::vector<bool> m_inserted;
 public:
     /** 初始化单线程观测，不申请取值数组
     */

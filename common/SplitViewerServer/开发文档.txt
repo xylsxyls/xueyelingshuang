@@ -45,3 +45,7 @@ SplitViewerServerRequest.cpp 保留帧头、可信来源、代次、单调时钟
 正式程序位于 common/SplitViewerServer/SplitViewerServer1.1.exe。该目录保留最新的 symbols-SplitViewerServer-1.1-x64.7z，内含本批服务及测试程序匹配的 PDB。Test EXE 在本地构建目录运行，第三方声明从仓库 tools 在打包阶段收集。
 
 本地服务测试入口为 SplitViewerServerTest1.1.exe --all。完整跨进程验证使用 SplitViewerTest1.1.exe --verify-gateway。2026-12-08 小内存版本通过服务端 11 项测试，并在本机网关完成 96 次产品 102 的请求转发与回显。模拟内存边界及测量条件见 SplitViewerServerTest.h。
+
+Linux 部署和编译（2026-12-12）
+common/SplitViewerServer/SplitViewerServer1.1 是 x86-64 程序，SplitViewerServer1.1_arm64 是 AArch64 程序。两份已发布 ELF 的动态符号均要求 GLIBC_2.38 和 GLIBCXX_3.4.32，Ubuntu 20.04、22.04 的标准运行库无法直接运行这两份文件。
+兼容旧系统时，应在最低目标版本的构建环境或等效 sysroot 中重新准备全部依赖并链接服务端。以原生构建为例，进入 src/SplitViewerServer 运行 sh version_release.sh，再以工程子目录作 CMake 源目录，分别传 -DDEBUGRELEASE=release 和 -DBIT=64（x86-64）或 -DBIT=arm64（AArch64）。交叉构建时，version_release.sh 可传 arm64 等目标参数；给 CMake 指定配套的 CMAKE_TOOLCHAIN_FILE，并令 NETWORK_NATIVE_SDK_ROOT 指向同架构、同系统基线的已准备 SDK。部署前可用 readelf -hW 确认 Machine，用 readelf -VW 核对所需符号版本。

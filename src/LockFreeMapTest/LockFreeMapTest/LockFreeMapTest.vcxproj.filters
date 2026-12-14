@@ -45,6 +45,7 @@
     <None Include="LockFreeMapSingleBenchmark.cpp" />
     <None Include="LockFreeMapLayoutProbe.cpp" />
     <None Include="LockFreeMapWasmInvokes.js" />
+    <None Include="LockFreeMapWasmSyntax.js" />
     <None Include="LockFreeMapWasmRuntime.cpp" />
     <None Include="LockFreeMapWasmHeapViews.js" />
   </ItemGroup>

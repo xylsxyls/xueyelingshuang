@@ -6,11 +6,11 @@
 template <class T>
 LockFreeQueueArena<T>::LockFreeQueueArena() :
 m_entryOnly(false), m_records(nullptr), m_traversal(nullptr), m_recordStorage(nullptr), m_recordBytes(0), m_auxiliary(nullptr),
-m_auxiliaryCount(0), m_auxiliaryBytes(0), m_auxiliaryScan(0), m_high(0), m_blocks(nullptr), m_initial(nullptr), m_fixedEntryBlock(nullptr),
+m_auxiliaryCount(0), m_auxiliaryScan(0), m_high(0), m_blocks(nullptr), m_initial(nullptr), m_fixedBlock(nullptr),
 m_capacity(0), m_availableBase(0), m_returned(0), m_budget(0), m_peak(0), m_retiringCapacity(0), m_bytes(0),
 m_blockCount(0), m_grows(0), m_allocations(0), m_lastGrow(0), m_segmentSequence(0), m_limit(0),
 m_retiredSegments(nullptr), m_retiredSegmentTail(nullptr), m_retiredBlocks(nullptr), m_retiredBlockTail(nullptr),
-m_scan(nullptr), m_previous(nullptr), m_recordScan(0), m_maintenanceTurn(0)
+m_retiredBlockCount(0), m_scan(nullptr), m_previous(nullptr), m_recordScan(0), m_maintenanceTurn(0)
 {
     static_assert(sizeof(Record) % 64 == 0, "Record stride must isolate producer cache lines");
     static_assert(std::alignment_of<Segment>::value >= 2, "Auxiliary owner bit requires aligned segments");
@@ -23,7 +23,7 @@ LockFreeQueueArena<T>::~LockFreeQueueArena()
 }
 
 template <class T>
-bool LockFreeQueueArena<T>::validate(const LockFreeQueuePoolConfig& config, size_t& limit)
+bool LockFreeQueueArena<T>::validate(const LockFreeQueuePoolConfig& config, bool entryOnly, size_t& limit)
 {
     const size_t maximum = (std::numeric_limits<size_t>::max)();
     if (config.initialCapacity == 0 || config.maximumProducers == 0 || config.maximumCapacity < -1 ||
@@ -36,7 +36,9 @@ bool LockFreeQueueArena<T>::validate(const LockFreeQueuePoolConfig& config, size
     const size_t fixed =
         config.maximumProducers * (sizeof(Record) + sizeof(LockFreeQueueAtomic<Block*>) + 4 * sizeof(Auxiliary)) +
         sizeof(LockFreeQueueArena) + 4096 + 4 * sizeof(Auxiliary);
-    limit = (maximum - fixed) / (sizeof(Node) + 2 * sizeof(uintptr_t) + sizeof(uint32_t));
+    // 外部池仅为额度预留发布段和元数据，地址空间上限不再随载荷尺寸缩小。
+    const size_t payload = entryOnly ? 0 : sizeof(Node);
+    limit = (maximum - fixed) / (payload + 2 * sizeof(uintptr_t) + sizeof(uint32_t));
     if (config.maximumCapacity != -1)
     {
         if (static_cast<uint64_t>(config.maximumCapacity) > static_cast<uint64_t>(limit))
@@ -56,7 +58,7 @@ LockFreeQueueResult LockFreeQueueArena<T>::configure(const LockFreeQueuePoolConf
         return LockFreeQueueInvalidState;
     }
     size_t limit = 0;
-    if (!validate(config, limit))
+    if (!validate(config, m_entryOnly, limit))
     {
         return LockFreeQueueInvalidConfiguration;
     }
@@ -70,7 +72,6 @@ LockFreeQueueResult LockFreeQueueArena<T>::configure(const LockFreeQueuePoolConf
         m_config.maximumProducers = candidate.maximumProducers;
         m_config.producerYieldInterval = candidate.producerYieldInterval;
         m_config.m_onGrowth.swap(candidate.m_onGrowth);
-        m_limit = limit;
         return LockFreeQueueSuccess;
     }
     catch (...)
@@ -85,6 +86,12 @@ LockFreeQueueResult LockFreeQueueArena<T>::configureEntryOnly(bool enabled)
     if (initialized())
     {
         return LockFreeQueueInvalidState;
+    }
+    // 切回值模式会收紧可寻址上限。失败时保留已接受的配置及原模式。
+    size_t limit = 0;
+    if (m_entryOnly && !enabled && !validate(m_config, false, limit))
+    {
+        return LockFreeQueueInvalidConfiguration;
     }
     m_entryOnly = enabled;
     return LockFreeQueueSuccess;
@@ -164,10 +171,9 @@ typename LockFreeQueueArena<T>::Block* LockFreeQueueArena<T>::createBlock(size_t
         return nullptr;
     }
     uintptr_t cursor = (reinterpret_cast<uintptr_t>(storage) + 63) & ~uintptr_t(63);
-    Block* block = new (reinterpret_cast<void*>(cursor)) Block(amount, initial);
+    Block* block = new (reinterpret_cast<void*>(cursor)) Block(amount, initial, nodeWords, segments, segmentWords);
     block->m_storage = storage;
     block->m_bytes = bytes;
-    block->m_nodeWords = nodeWords;
     cursor = (cursor + sizeof(Block) + 63) & ~uintptr_t(63);
     block->m_nodes = m_entryOnly ? nullptr : reinterpret_cast<Node*>(cursor);
     cursor = (cursor + nodeCount * sizeof(Node) + 63) & ~uintptr_t(63);
@@ -203,10 +209,11 @@ void LockFreeQueueArena<T>::deleteBlock(Block* block, bool empty)
 {
     // Maintenance proved there are no live payloads before releasing storage.
     // Ending those empty node lifetimes needs no per-node destructor loop.
-    // Under external quiescence, every claimed payload bit names a constructed
+    // For nontrivial T, each claimed payload bit at quiescence names a constructed
     // Node (including unused private caches). Free bits may be unconstructed;
     // their former payload, if any, was already destroyed before bit publication.
-    if (!empty)
+    // 平凡析构的载荷没有释放动作，整块结束存储期时不必逐字查找占用节点。
+    if (!empty && !std::is_trivially_destructible<T>::value)
     {
         for (size_t word = 0; word < block->m_nodeWords; ++word)
         {
@@ -219,10 +226,12 @@ void LockFreeQueueArena<T>::deleteBlock(Block* block, bool empty)
             {
                 const uint32_t bit = claimed & (uint32_t(0) - claimed);
                 const size_t index = word * 32 + lowBit(bit);
-                if (index < block->m_capacity)
+                // 按位号递增，首个越界位及后续位均是末字补齐位。
+                if (index >= block->m_capacity)
                 {
-                    block->m_nodes[index].~Node();
+                    break;
                 }
+                block->m_nodes[index].~Node();
                 claimed ^= bit;
             }
         }
@@ -236,17 +245,17 @@ template <class T>
 LockFreeQueueResult LockFreeQueueArena<T>::initialize()
 {
     destroy();
-    if (!validate(m_config, m_limit))
+    if (!validate(m_config, m_entryOnly, m_limit))
     {
         return LockFreeQueueInvalidConfiguration;
     }
     m_recordBytes = m_config.maximumProducers * (sizeof(Record) + sizeof(LockFreeQueueAtomic<Block*>)) + 70;
     m_auxiliaryCount = m_config.maximumProducers * 4 + 4;
-    m_auxiliaryBytes = m_auxiliaryCount * sizeof(Auxiliary);
+    const size_t auxiliaryBytes = m_auxiliaryCount * sizeof(Auxiliary);
     increment(m_allocations);
     try
     {
-        m_recordStorage = new unsigned char[m_recordBytes + m_auxiliaryBytes];
+        m_recordStorage = new unsigned char[m_recordBytes + auxiliaryBytes];
     }
     catch (...)
     {
@@ -273,14 +282,21 @@ LockFreeQueueResult LockFreeQueueArena<T>::initialize()
     m_initial = createBlock(m_config.initialCapacity, true);
     if (m_initial == nullptr)
     {
+        // 回滚存储，保留本次初始化的申请次数，供失败诊断。下次初始化重新计数。
+        const uint64_t attempts = m_allocations.load();
         destroy();
+        m_allocations.store(attempts);
         return LockFreeQueueAllocationFailure;
     }
     m_capacity.store(m_config.initialCapacity);
-    m_availableBase.store(m_config.initialCapacity - 1);
+    m_fixedBlock = m_limit == m_config.initialCapacity ? m_initial : nullptr;
+    if (m_fixedBlock == nullptr)
+    {
+        m_availableBase.store(m_config.initialCapacity - 1);
+    }
     m_budget.store(m_config.initialCapacity);
     m_peak.store(m_config.initialCapacity);
-    m_bytes.store(m_recordBytes + m_auxiliaryBytes + m_initial->m_bytes);
+    m_bytes.store(m_recordBytes + auxiliaryBytes + m_initial->m_bytes);
     m_blockCount.store(1);
     m_blocks.store(m_initial);
     m_initial->m_state.store(1);
@@ -289,8 +305,6 @@ LockFreeQueueResult LockFreeQueueArena<T>::initialize()
         destroy();
         return LockFreeQueueAtomicUnavailable;
     }
-    m_fixedEntryBlock = m_entryOnly && m_config.maximumCapacity != -1 &&
-        static_cast<uint64_t>(m_config.maximumCapacity) == m_config.initialCapacity ? m_initial : nullptr;
     return LockFreeQueueSuccess;
 }
 
@@ -334,32 +348,33 @@ void LockFreeQueueArena<T>::destroy()
     m_recordBytes = 0;
     m_auxiliary = nullptr;
     m_auxiliaryCount = 0;
-    m_auxiliaryBytes = 0;
     m_auxiliaryScan = 0;
-    m_blocks.store(nullptr);
+    // 销毁与重新初始化均要求外部静止，无需在各计数器之间建立同步顺序。
+    m_blocks.store(nullptr, std::memory_order_relaxed);
     m_initial = nullptr;
-    m_fixedEntryBlock = nullptr;
+    m_fixedBlock = nullptr;
     m_retiredSegments = nullptr;
     m_retiredSegmentTail = nullptr;
     m_retiredBlocks = nullptr;
     m_retiredBlockTail = nullptr;
+    m_retiredBlockCount = 0;
     m_scan = nullptr;
     m_previous = nullptr;
     m_recordScan = 0;
     m_maintenanceTurn = 0;
-    m_availableBase.store(0);
-    m_returned.store(0);
-    m_high.store(0);
-    m_capacity.store(0);
-    m_budget.store(0);
-    m_peak.store(0);
-    m_retiringCapacity.store(0);
-    m_bytes.store(0);
-    m_blockCount.store(0);
-    m_grows.store(0);
-    m_allocations.store(0);
-    m_lastGrow.store(0);
-    m_segmentSequence.store(0);
+    m_availableBase.store(0, std::memory_order_relaxed);
+    m_returned.store(0, std::memory_order_relaxed);
+    m_high.store(0, std::memory_order_relaxed);
+    m_capacity.store(0, std::memory_order_relaxed);
+    m_budget.store(0, std::memory_order_relaxed);
+    m_peak.store(0, std::memory_order_relaxed);
+    m_retiringCapacity.store(0, std::memory_order_relaxed);
+    m_bytes.store(0, std::memory_order_relaxed);
+    m_blockCount.store(0, std::memory_order_relaxed);
+    m_grows.store(0, std::memory_order_relaxed);
+    m_allocations.store(0, std::memory_order_relaxed);
+    m_lastGrow.store(0, std::memory_order_relaxed);
+    m_segmentSequence.store(0, std::memory_order_relaxed);
 }
 
 template <class T>
@@ -486,6 +501,10 @@ bool LockFreeQueueArena<T>::amplePublisherCapacity() const
     // Constant division avoids overflow and a variable divide. The frozen
     // limit also rejects impossible cases without reading consumer counters.
     const size_t kParkingCapacityPerParticipant = 1048576;
+    if (m_limit < kParkingCapacityPerParticipant)
+    {
+        return false;
+    }
     const size_t participants = (std::max)(size_t(1), m_high.load(std::memory_order_relaxed));
     return m_limit / kParkingCapacityPerParticipant >= participants &&
         available() / kParkingCapacityPerParticipant >= participants;
@@ -494,7 +513,10 @@ bool LockFreeQueueArena<T>::amplePublisherCapacity() const
 template <class T>
 void LockFreeQueueArena<T>::leave(Record& record, bool releaseLease, bool retainPublication)
 {
-    record.m_block.store(nullptr, std::memory_order_release);
+    if (m_fixedBlock == nullptr)
+    {
+        record.m_block.store(nullptr, std::memory_order_release);
+    }
     if (!retainPublication)
     {
         record.m_hazard.store(nullptr, std::memory_order_release);
@@ -525,7 +547,8 @@ bool LockFreeQueueArena<T>::atomicsLockFree() const
     return publicationBits.is_lock_free() && m_blocks.is_lock_free() && m_returned.is_lock_free() &&
            m_capacity.is_lock_free() && m_grows.is_lock_free() &&
            (m_records == nullptr || (m_records[0].m_active.is_lock_free() && m_records[0].m_hazard.is_lock_free())) &&
-           (m_initial == nullptr || ((m_initial->m_nodeWords == 0 || m_initial->m_nodeBits[0].is_lock_free()) && m_initial->m_activity.is_lock_free() &&
+           (m_initial == nullptr || (m_initial->m_segmentBits[0].is_lock_free() && m_initial->m_activity.is_lock_free() &&
+               (m_initial->m_nodeWords == 0 || m_initial->m_nodeBits[0].is_lock_free()) &&
                m_initial->m_externalClaims.is_lock_free() && m_initial->m_externalRefunds.is_lock_free() &&
                m_initial->m_externalReturns.is_lock_free()));
 }
@@ -547,7 +570,13 @@ bool LockFreeQueueArena<T>::automaticMaintenanceNeeded() const
 template <class T>
 typename LockFreeQueueArena<T>::Block* LockFreeQueueArena<T>::fixedEntryBlock() const
 {
-    return m_fixedEntryBlock;
+    return m_entryOnly ? m_fixedBlock : nullptr;
+}
+
+template <class T>
+bool LockFreeQueueArena<T>::fixedCapacity() const
+{
+    return m_fixedBlock != nullptr;
 }
 
 template <class T>

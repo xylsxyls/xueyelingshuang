@@ -36,8 +36,8 @@ private:
     */
     static uint32_t processor();
 
-    /** Current thread kernel plus user CPU time in 100 ns units; zero if unavailable
-    @return Current thread CPU time in 100 ns units, or zero when unavailable
+    /** Current thread kernel plus user CPU time in 100 ns units, UINT64_MAX if unavailable
+    @return Current thread CPU time in 100 ns units, or UINT64_MAX when unavailable
     */
     static uint64_t cpuTicks();
 };

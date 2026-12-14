@@ -136,7 +136,7 @@ MysqlSqlString::importString / exportString 只生成含密码的命令展示文
 
 CloudRebuild 的 MysqlCpp before 会构建匹配位宽、配置及链接方式的 CStringManager 和 Semaphore。Windows 静态接入的 SDK/lib 需要对应的 Semaphore.lib（Debug 为 Semaphored.lib）；使用 MysqlCpp DLL 时将同配置的 Semaphore.dll 或 Semaphored.dll 一同部署。业务头文件搜索路径仍只需 SDK/include。Linux 静态链接时将 Semaphore 归档置于 MysqlCpp 之后，并链接线程库、rt 及工具链需要的 atomic。Linux 动态部署同时提供匹配的 libSemaphore.so。
 
-Windows 封装使用 Oracle Connector/C++ 1.1.13（VS2013）和独立运行时加载的 Oracle C 客户端 libmysql.dll 5.7.44。验收服务端仅为 MySQL 8.4.13 LTS，使用 caching_sha2_password 与有密码的测试用户。5.7.44 是已结束常规支持的 5.7 最终版，选用它以兼容本工程的 Windows x86/x64 与 VS2013。Linux SDK 待补，before 遇到缺包会报错。
+Windows 封装使用 Oracle Connector/C++ 1.1.13（VS2013）和 Oracle C 客户端 5.7.44。验收服务端仅为 MySQL 8.4.13 LTS，使用 caching_sha2_password 与有密码的测试用户。5.7.44 是已结束常规支持的 5.7 最终版，选用它以兼容本工程的 Windows x86/x64 与 VS2013。
 
 tools/mysqlcpp 放置 C++ 静态库和头；tools/mysqlclient 放置 C 运行库、导入库、公开头。CloudRebuild 的 before 按目标准备两套驱动头和库，after 从 SDK/include 清理这两套驱动头。链接库和运行库保存在 SDK/lib。MysqlCppTest 的 version 脚本将白盒测试需要的驱动头单独准备在仓库的 src/temp/MysqlCppTest/driver，按目标和配置隔离。部署时将此 DLL 放到使用方 EXE 所在目录，已携带私有副本的业务需独立更新。x86 文件 SHA-256 为 9e3238d94b43a0f90e98f7db0e1fad85e0ff27d261fa9f4939f991708de31273，x64 为 f861eec380c8d76e24df6565981b24db1845a732d60d4090eaf316a8ac4b72b4。
 
@@ -144,12 +144,17 @@ tools/mysqlcpp 放置 C++ 静态库和头；tools/mysqlclient 放置 C 运行库
 tools/mysqlcpp/mysql-connector-cpp-1.1.13.tar.xz（包内目录 mysql-mysql-connector-cpp-7de1cd4）  9ebee0e7cfb61127b52416a8698cf16af59abdfa9d3bc75983544a0328e399e3
 tools/mysqlclient/mysql-5.7.44.tar.xz  6e7704c896681abd9a8c8c44de695a47d43b9055fee07da5670c2cf6ecd858af
 以上摘要针对仓内 tar.xz。上游原始下载件的摘要、签名校验记录及本地补丁清单在本工程中缺失，无法据此确认源码与上游逐字节一致。
-Windows 静态封装以 STATIC_LIB 和 CPPCONN_LIB_BUILD 编译，按位宽取对应归档，Debug 使用 /MDd 与 mysqlcppconnstaticd.lib，Release 使用 /MT 与 mysqlcppconnstatic.lib。两者在运行时均使用同位宽的独立 libmysql.dll。
+Windows x64 Release 的静态 MysqlCpp.lib 用 VS2013 v120 /MT 编译并包含 mysqlcppconn-direct.lib。连接器从 1.1.13 源码以 STATIC_MSVCRT=ON、MYSQLCLIENT_STATIC_BINDING=1 和 Boost 1.58 头构建。用 VS lib.exe 仅归档 mysqlcppconn-static 目标生成的 .obj。上游 CMake 的 STATIC_LIBRARY_FLAGS 会把探测时的 MySQL 库并入连接器，若并入 libmysql.lib 就会把 DLL 导入记录带回最终 EXE。用 lib /list 核查 direct 归档中的成员均为目标对象。最终链接器从 SDK/lib 取 mysqlclient.lib、libssl.lib、libcrypto.lib 和 zlibstatic.lib。Windows DLL 封装、Win32 和 Debug 沿用原连接器和同位宽的 libmysql.dll。
+mysqlclient.lib 来自仓内 MySQL 5.7.44，CMake 选用 NMake Makefiles、Release、WITHOUT_SERVER=ON、LINK_STATIC_RUNTIME_LIBRARIES=ON、WITH_ZLIB=system、WITH_SSL=system，显式传入对应静态库和头目录。仅编译 mysqlclient 目标。顶层 CMake 中 INCLUDE(cmake/boost.cmake) 仅在 NOT WITHOUT_SERVER 时执行，跳过仅服务器空间几何算法需要的 Boost 1.59 检查。Zlib 与网关使用的压缩库可在同一可执行文件中链接。
+OpenSSL 3.5.10 取自 https://openssl-library.org/source/ 。官方 .tar.gz SHA-256 为 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03，仓内 tools/openssl 的 .tar.xz 为 1ad7300bf8ffa7f196044f641dc6661b182c1253864636eef2c227325afe896d。两个包仅压缩格式不同。使用 Windows 原生 Perl 在 v120 x64 环境执行 Configure VC-WIN64A no-shared no-asm no-tests no-module no-apps no-makedepend 后构建 build_libs，使用 /Z7 在对象内保存调试信息。OpenSSL、zlib 的源码和许可分别随对应 tools 包提供。
 
 重新分发时须携带 tools/mysqlcpp 和 tools/mysqlclient 对应的许可证。Windows 客户端 DLL、Connector/C++ 归档、MysqlCpp 和业务程序应来自同一套目标 SDK，并匹配位宽与 CRT。Linux 构建使用目标 ABI 的原生库。
 
-Linux x86、Linux ARM 需分别准备目标位宽的 Connector/C++ 静态归档、libmysqlclient.so 以及本库、CStringManager、Semaphore 和
-PlatformTest（仅测试）。准备测试依赖时给 version_debug.sh 或 version_release.sh 传入目标（如 arm64），随后用相同的 BIT 和 SDK_ROOT 配置 MysqlCppTest 的 CMake 工程。仓内缺少这两端的匹配三方二进制。Linux x86、x86-64、ARMv7 hard-float、AArch64 均已交叉编译 MysqlCpp 全部源文件和功能测试目标文件；本次未在 Linux 链接或运行测试。功能用例和实测配置见 MysqlCppTest.h。
+Linux x86-64 与 AArch64 分别使用 CloudRebuild 目标 64 和 arm64，每个目标及配置使用独立 SDK。在 Linux 构建机上执行 "$CLOUD_REBUILD" MysqlCpp 64 lib release same；ARM64 将 64 改为 arm64，并准备对应工具链与 sysroot。构建共享库将 lib 改为 dll。Debug 将 release 改为 debug，缺少第三方 Debug 包时使用同架构 Release 归档。
+两个 64 位目标均使用 libmysqlcppconn-static.a 和 libmysqlclient.a。归档引用 OpenSSL 3、zlib 及 glibc 的 __isoc23_sscanf 等符号。工具链和目标系统须提供兼容的 glibc（这些符号自 2.38 提供）与 GNU libstdc++ ABI。较旧系统应使用其 sysroot 重建第三方归档。
+静态接入的最终链接顺序为 libMysqlCpp.a、libCStringManager.a、libSemaphore.a、libmysqlcppconn-static.a、libmysqlclient.a，随后链接 -lssl -lcrypto -lz -pthread -ldl -lrt，工具链需要时加 -latomic。共享库也使用上述两个 MySQL 归档，部署时携带匹配的 libMysqlCpp.so、libCStringManager.so、libSemaphore.so，并满足最终 ELF 声明的运行库依赖。调用方只需 SDK/include 中的公开头文件。
+Linux 32 位 x86 和 ARMv7 hard-float 的第三方制品尚缺，构建前须补齐相同 ABI 的 Connector/C++ 静态归档和 libmysqlclient.so。通用 32 与 arm32 的 SDK 不可混用。
+测试另需同配置的 PlatformTest。给 MysqlCppTest 的 version_debug.sh 或 version_release.sh 传入目标，再用相同的 BIT、SDK_ROOT 和配置构建测试工程。此次对 Linux 两端做代码及归档检查，功能测试实跑记录见 MysqlCppTest.h。
 
 七、macOS 11 及以上的构建与部署
 

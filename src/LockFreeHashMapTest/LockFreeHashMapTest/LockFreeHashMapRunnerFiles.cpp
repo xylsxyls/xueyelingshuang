@@ -7,6 +7,21 @@
 #include <unistd.h>
 #endif
 
+std::string LockFreeHashMapRunner::csvPath(const std::string& path)
+{
+    std::string field(1, '"');
+    for (size_t i = 0; i < path.size(); ++i)
+    {
+        if (path[i] == '"')
+        {
+            field += '"';
+        }
+        field += path[i];
+    }
+    field += '"';
+    return field;
+}
+
 bool LockFreeHashMapRunner::openReport(const std::string& path, std::ofstream& output)
 {
     if (output.is_open())

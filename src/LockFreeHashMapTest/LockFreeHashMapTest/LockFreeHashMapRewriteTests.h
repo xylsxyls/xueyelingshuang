@@ -140,12 +140,12 @@ public:
     LockFreeHashMapImmutableValue& operator=(const LockFreeHashMapImmutableValue& other) = delete;
 };
 
-/** 超出基础分配器对齐保证的键值夹具，只用于初始化拒绝检查
+/** 扩展对齐夹具，验证键值拒绝和策略对象的独立存储
 */
 struct LockFreeHashMapOverAlignedValue
 {
 public:
-    // 扩展对齐超出当前六端C++11标准分配器的基础保证，不构造实际错位对象
+    // 扩展对齐超出当前七端C++11标准分配器的基础保证，不构造实际错位对象
 #if defined(_MSC_VER)
     __declspec(align(64)) int m_value;
 #else
@@ -157,6 +157,15 @@ public:
     @return 业务标记相同为true
     */
     bool operator==(const LockFreeHashMapOverAlignedValue& other) const;
+
+    // 独立记录构造副本实际使用的地址，避免直接对已知对齐的 this 比较取模
+    static volatile uintptr_t s_address;
+
+    /** 在策略实际持有的副本上核对地址和复制内容
+    @param [in] context 本次增长前的观测
+    @return 地址正确且复制完整时返回请求槽数，否则拒绝增长
+    */
+    size_t operator()(const LockFreeHashMapGrowContext& context) const;
 };
 
 /** 超对齐键的无状态哈希夹具，初始化拒绝时不会调用
@@ -177,7 +186,7 @@ class LockFreeHashMapRewriteTests
 {
 public:
     /** 运行模块、模型、版本、暂停及高碰撞交错测试
-    @param [in] alignmentOnly 为 true 时仅执行原子对齐回归，用于修复前后独立对照
+    @param [in] alignmentOnly 为 true 时仅执行原子对齐回归，用于独立排查布局问题
     @return 零为通过，非零为失败
     */
     static int run(bool alignmentOnly = false);

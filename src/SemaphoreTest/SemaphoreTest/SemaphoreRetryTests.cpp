@@ -1,5 +1,5 @@
 ﻿#include "SemaphoreRetryTests.h"
-#include "Semaphore.h"
+#include "SemaphoreTests.h"
 #ifdef SEMAPHORE_TEST_INSTRUMENTATION
 #include "SemaphoreRetry.h"
 #include "SemaphoreEventPool.h"
@@ -8,22 +8,22 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <sstream>
-#include <vector>
-#ifdef _WIN32
-#include <Windows.h>
-#else
+#include <thread>
+#ifndef _WIN32
 #include "SemaphoreProcessMemory.h"
-#include <unistd.h>
 #endif
 
 #ifdef SEMAPHORE_TEST_INSTRUMENTATION
 // 发布者记录首次退避的发布序号，再用休眠时间通知观察线程。
 static std::atomic<uint32_t> s_firstSleepAttempt(0);
 static std::atomic<uint32_t> s_firstSleepMilliseconds(0);
+// 按调用计数，避免将系统调度延迟当作进入休眠的证据。
+static std::atomic<uint32_t> s_capacitySleeps(0);
 
 void SemaphoreTestObserveCapacitySleep(uint32_t milliseconds)
 {
+    ++s_capacitySleeps;
+    SemaphoreTestHook(24, nullptr);
     if (s_firstSleepMilliseconds.load() == 0)
     {
         s_firstSleepAttempt.store(SemaphoreTestPublishAttempts());
@@ -32,37 +32,10 @@ void SemaphoreTestObserveCapacitySleep(uint32_t milliseconds)
 }
 #endif
 
-SemaphoreRetryJoin::SemaphoreRetryJoin(std::thread& thread) :
-m_thread(&thread)
-{
-
-}
-
-SemaphoreRetryJoin::~SemaphoreRetryJoin()
-{
-    if (m_thread->joinable())
-    {
-        try
-        {
-            m_thread->join();
-        }
-        catch (...)
-        {
-            // 测试调用方只能拥有一次join；保留错误给外层看门狗报告。
-        }
-    }
-}
-
 bool SemaphoreRetryTests::capacity(int32_t mode)
 {
 #if (defined(_WIN32) && !defined(SEMAPHORE_TEST_POSIX_NAME)) || defined(SEMAPHORE_SHARED_COUNTER)
-    std::ostringstream name;
-#ifdef _WIN32
-    const unsigned long pid = ::GetCurrentProcessId();
-#else
-    const unsigned long pid = static_cast<unsigned long>(::getpid());
-#endif
-    name << "sem-retry-" << pid << '-' << mode;
+    const std::string name = SemaphoreTests::name(880 + mode);
     SemaphoreConfig config;
     if (mode == 4)
     {
@@ -75,8 +48,23 @@ bool SemaphoreRetryTests::capacity(int32_t mode)
         }
     }
     Semaphore semaphore(config);
-    if (semaphore.createProcessResult(name.str(), 1).status != SEMAPHORE_OK ||
-        !semaphore.tryProcessSignalResult().committed)
+    if (!SemaphoreTests::processMissing(semaphore, name))
+    {
+        return false;
+    }
+#ifndef _WIN32
+    // 创建与撤名之间若宿主中断，留下候选供核对，不能仅凭名称判断归属。
+    if (std::printf("IPC_CANDIDATES id=88 mode=%d name=%s\n", mode, name.c_str()) <= 0 || std::fflush(stdout) != 0)
+    {
+        return false;
+    }
+#endif
+    if (semaphore.createProcessResult(name, 1).status != SEMAPHORE_OK)
+    {
+        return false;
+    }
+    const SemaphoreResult initial = semaphore.tryProcessSignalResult();
+    if (initial.status != SEMAPHORE_OK || !initial.committed)
     {
         return false;
     }
@@ -84,9 +72,26 @@ bool SemaphoreRetryTests::capacity(int32_t mode)
     if (!waitCapacity)
     {
         const SemaphoreResult full = semaphore.tryProcessSignalResult((mode & 1) != 0, false);
-        return full.status == SEMAPHORE_OVERFLOW && !full.committed &&
-            semaphore.processWait(0) && !semaphore.processWait(0);
+        if (full.status != SEMAPHORE_OVERFLOW || full.committed || !semaphore.processWait(0))
+        {
+            return false;
+        }
+        const SemaphoreResult empty = semaphore.processWaitResult(0);
+        return empty.status == SEMAPHORE_TIMEOUT && !empty.committed;
     }
+    // 提前打开另一引用，主端释放失败时可从另一端应急消费，不能把补救算成本次测试成功。
+    Semaphore recovery;
+    if (recovery.openProcessResult(name).status != SEMAPHORE_OK)
+    {
+        return false;
+    }
+#ifndef _WIN32
+    // 引用齐备后不再依赖名称，无限容量重试即使被看门狗终止也不会留下共享文件。
+    if (!semaphore.unlinkProcessName())
+    {
+        return false;
+    }
+#endif
     // 普通发布还须穿过实例配置的快速重试次数，进入首次休眠后才释放容量。
     std::atomic<bool> started(false);
     std::atomic<bool> done(false);
@@ -97,9 +102,10 @@ bool SemaphoreRetryTests::capacity(int32_t mode)
     s_firstSleepAttempt.store(0);
 #endif
     SemaphoreResult result(SEMAPHORE_INVALID);
+    SemaphoreTestThreads producer;
     /** 在满载时按当前模式发布，记录正常结果或异常并最终发布完成标记
     */
-    std::thread producer([&]()
+    producer.start([&]()
     {
         started.store(true);
         try
@@ -113,7 +119,6 @@ bool SemaphoreRetryTests::capacity(int32_t mode)
         }
         done.store(true);
     });
-    SemaphoreRetryJoin join(producer);
     while (!started.load())
     {
         std::this_thread::yield();
@@ -129,39 +134,105 @@ bool SemaphoreRetryTests::capacity(int32_t mode)
     const bool retried = mode == 4 ? s_firstSleepMilliseconds.load() == 7 && s_firstSleepAttempt.load() == 4 :
         SemaphoreTestPublishAttempts() >= 2;
 #else
-    const bool retried = true; // DLL只验证公开入口完成；内部重试次数由单元构建验证。
+    // 宿主调度可能使生产者还没进入发布调用。此处只判定公开行为，重试次数由白盒单独验证。
+    std::printf("SCOPE capacity mode=%d: public delivery only, retry attempts not observed\n", mode);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
 #endif
     const bool early = done.load();
-    const bool consumed = semaphore.processWait(0);
+    const SemaphoreResult consumed = semaphore.processWaitResult(0);
+    if (consumed.status != SEMAPHORE_OK || !consumed.committed)
+    {
+        std::fprintf(stderr, "capacity release failed mode=%d status=%d native=%d committed=%d\n",
+            mode, static_cast<int32_t>(consumed.status), consumed.nativeError, consumed.committed ? 1 : 0);
+        if (!consumed.committed && !done.load())
+        {
+            const SemaphoreResult rescued = recovery.processWaitResult(250);
+            std::fprintf(stderr, "capacity recovery status=%d native=%d committed=%d\n",
+                static_cast<int32_t>(rescued.status), rescued.nativeError, rescued.committed ? 1 : 0);
+        }
+        std::fflush(stderr);
+        // 两个入口都永久故障时，满载发布按合同不能取消，只能由外层进程看门狗收尾。
+        return false;
+    }
     producer.join();
-    return !threw.load() && retried && consumed && !early && result.status == SEMAPHORE_OK && result.committed &&
-        semaphore.processWait(0) && !semaphore.processWait(0);
+#ifdef SEMAPHORE_TEST_INSTRUMENTATION
+    if (!retried)
+    {
+        return false;
+    }
+#endif
+    if (threw.load() || early || result.status != SEMAPHORE_OK || !result.committed ||
+        !semaphore.processWait(0))
+    {
+        return false;
+    }
+    const SemaphoreResult empty = semaphore.processWaitResult(0);
+    return empty.status == SEMAPHORE_TIMEOUT && !empty.committed;
 #else
-    (void)mode;
+    if (mode == 0)
+    {
+        std::printf("SCOPE named capacity NOT_RUN: this platform uses its system maximum\n");
+    }
     return true;
 #endif
 }
 
+#ifdef SEMAPHORE_TEST_INSTRUMENTATION
+bool SemaphoreRetryTests::immediateCapacity(uint32_t attempts, uint32_t milliseconds)
+{
+    if (attempts != 0 || milliseconds != 2)
+    {
+        return false;
+    }
+    s_firstSleepMilliseconds.store(0);
+    s_capacitySleeps.store(0);
+    uint32_t current = 0;
+    const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+    const SemaphoreResult result = SemaphoreRetry::capacity(current, attempts, milliseconds);
+    return result.status == SEMAPHORE_OK && current == 0 && s_capacitySleeps.load() == 1 &&
+        s_firstSleepMilliseconds.load() == 2 && std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(2);
+}
+#endif
+
 bool SemaphoreRetryTests::run()
 {
 #ifdef SEMAPHORE_TEST_INSTRUMENTATION
+    s_capacitySleeps.store(0);
+    s_firstSleepMilliseconds.store(0);
     uint32_t attempts = 0;
     for (uint32_t i = 0; i < 4096; ++i)
     {
-        if (SemaphoreRetry::capacity(attempts, 4096, 1).status != SEMAPHORE_OK || attempts != i + 1)
+        if (SemaphoreRetry::capacity(attempts, 4096, 1).status != SEMAPHORE_OK || attempts != i + 1 ||
+            s_capacitySleeps.load() != 0)
         {
             return false;
         }
     }
-    for (int32_t i = 0; i < 8; ++i)
+    for (uint32_t i = 0; i < 8; ++i)
     {
         const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
         if (SemaphoreRetry::capacity(attempts, 4096, 1).status != SEMAPHORE_OK || attempts != 4096 ||
+            s_capacitySleeps.load() != i + 1 || s_firstSleepMilliseconds.load() != 1 ||
             std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(1))
         {
             return false;
         }
     }
+    // 直接从最后一次快速重试起步，确认到达类型上限后不回绕。
+    attempts = UINT32_MAX - 1;
+    s_capacitySleeps.store(0);
+    if (SemaphoreRetry::capacity(attempts, UINT32_MAX, 1).status != SEMAPHORE_OK ||
+        attempts != UINT32_MAX || s_capacitySleeps.load() != 0)
+    {
+        return false;
+    }
+    if (SemaphoreRetry::capacity(attempts, UINT32_MAX, 1).status != SEMAPHORE_OK ||
+        attempts != UINT32_MAX || s_capacitySleeps.load() != 1)
+    {
+        return false;
+    }
+#else
+    std::printf("SCOPE internal backoff and growth NOT_RUN: requires instrumentation\n");
 #endif
     for (int32_t mode = 0; mode < 5; ++mode)
     {
@@ -183,21 +254,20 @@ bool SemaphoreRetryTests::run()
         (void)context;
         return 0;
     };
-    SemaphoreEventPool pool(poolConfig);
+    SemaphoreTestEventPool pool(poolConfig);
+    SemaphoreTests::checkPool(pool, poolConfig.initialCapacity);
     SemaphoreEventRecord* held = nullptr;
     SemaphoreEventRecord* next = nullptr;
-    if (pool.begin(held).status != SEMAPHORE_OK)
+    if (pool.begin(held).status != SEMAPHORE_OK || held == nullptr)
     {
         return false;
     }
     const SemaphoreResult full = pool.begin(next);
-    pool.finish(held);
-    if (full.status != SEMAPHORE_CAPACITY || next != nullptr ||
-        pool.begin(next).status != SEMAPHORE_OK)
+    if (pool.finish(held) || full.status != SEMAPHORE_CAPACITY || full.committed || next != nullptr ||
+        pool.begin(next).status != SEMAPHORE_OK || next == nullptr || pool.finish(next))
     {
         return false;
     }
-    pool.finish(next);
 #endif
     Semaphore closed;
     if (closed.tryProcessSignalResult(true, true).status != SEMAPHORE_NOT_OPEN)
@@ -206,21 +276,21 @@ bool SemaphoreRetryTests::run()
     }
     Semaphore count;
     std::atomic<bool> failed(false);
-    std::vector<std::thread> producers;
+    SemaphoreTestThreads producers;
     try
     {
-        producers.reserve(4);
         for (int32_t p = 0; p < 4; ++p)
         {
             /** 发布一万个许可，任何失败都记录到共享标记；捕获对象活到线程回收
             */
-            producers.push_back(std::thread([&]()
+            producers.start([&]()
             {
                 try
                 {
                     for (int32_t i = 0; i < 10000; ++i)
                     {
-                        if (!count.trySignal(true, true).committed)
+                        const SemaphoreResult published = count.trySignal(true, true);
+                        if (published.status != SEMAPHORE_OK || !published.committed)
                         {
                             failed.store(true);
                             return;
@@ -231,11 +301,12 @@ bool SemaphoreRetryTests::run()
                 {
                     failed.store(true);
                 }
-            }));
+            });
         }
         for (int32_t i = 0; i < 40000; ++i)
         {
-            if (!count.wait(5000))
+            const SemaphoreResult received = count.waitResult(5000);
+            if (received.status != SEMAPHORE_OK || !received.committed)
             {
                 failed.store(true);
                 break;
@@ -246,12 +317,7 @@ bool SemaphoreRetryTests::run()
     {
         failed.store(true);
     }
-    for (size_t i = 0; i < producers.size(); ++i)
-    {
-        if (producers[i].joinable())
-        {
-            producers[i].join();
-        }
-    }
-    return !failed.load() && !count.wait(0);
+    producers.join();
+    const SemaphoreResult remaining = count.waitResult(0);
+    return !failed.load() && remaining.status == SEMAPHORE_TIMEOUT && !remaining.committed;
 }

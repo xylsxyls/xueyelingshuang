@@ -3,9 +3,10 @@
 
 class SemaphoreWake;
 class SemaphoreDeadline;
+struct SemaphoreWaitPolicy;
 
 /** 本地计数的慢路径：同一原子字表示积存数或等待链，避免登记与直接交付之间的空隙
-    低于2^63的积存计数直接存储；最高位为1时保存受读者保护的记录地址
+    低于2^63的积存计数直接存储；最高位为1时保存受读者保护的记录地址右移一位后的值
     地址至少4字节对齐且非空，最低位区分等待链和不可变大计数记录；大计数仍支持完整UINT64_MAX范围
     私有继承仅复用记录分配、读者保护和回收，不使用事件登记链
     本类只管理内部记录，不是业务接入接口；析构和clear要求外部静止
@@ -24,23 +25,23 @@ public:
     using SemaphoreEventPool::initializationResult;
 
     /** 取得许可或登记等待；probe不登记，已有等待者时不能插队
-    @param [in] deadline 空指针表示无竞争期限，否则CAS失败后扣除本次总预算
     @param [in,out] state Semaphore持有的原子状态
     @param [out] record 非空表示已登记，调用者必须finish
     @param [in] probe 是否仅立即探测
+    @param [in] deadline 原等待预算，空指针表示不限制登记期限
+    @param [in] policy 调用方用于消费和登记竞争的退避策略，空指针表示不退避
     @return OK且committed表示立即消费，否则OK表示已登记；失败不消费
     */
     SemaphoreResult begin(std::atomic<uint64_t>& state, SemaphoreEventRecord*& record, bool probe,
-        const SemaphoreDeadline* deadline = nullptr);
+        const SemaphoreDeadline* deadline = nullptr, const SemaphoreWaitPolicy* policy = nullptr);
 
-    /** 优先直接交付最早等待者；没有合格等待者时才积存
+    /** 优先直接交付最早等待者。没有合格等待者时才积存，竞争失败返回BUSY交由调用方处理
     @param [in,out] state Semaphore持有的原子状态
     @param [in,out] wake 本地系统等待后端
     @param [in] notify 是否立即提示，false仅供组合系统调用随后统一提示
-    @param [in] retryContention 发布CAS竞争失败是否内部重试
     @return committed表示许可已交付或积存，提示失败不能重复发布
     */
-    SemaphoreResult signal(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify = true, bool retryContention = true);
+    SemaphoreResult signal(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify = true);
 
     /** 与直接交付竞争取消，已交付许可不被后来线程夺走
     @param [in,out] state Semaphore持有的原子状态
@@ -73,9 +74,12 @@ public:
 private:
     /** 在读者保护内取得未发布记录，失败不改变计数
     @param [out] record 取得后须发布或discard
-    @return OK或分配/地址表示错误
+    @param [in] deadline 限制等待登记的增长，发布与大计数即时替换不传期限
+    @param [in,out] admissionBudget 登记时传剩余预算，失败则同时释放读者保护；大计数替换传空以始终保留保护
+    @return OK、登记超时或分配、地址表示错误
     */
-    SemaphoreResult acquire(SemaphoreEventRecord*& record);
+    SemaphoreResult acquire(SemaphoreEventRecord*& record, const SemaphoreDeadline* deadline = nullptr,
+        size_t* admissionBudget = nullptr);
 
     /** 把独占记录交给延迟回收，当前调用仍须持有读者保护或处于静止期
     @param [in] record 不再由等待者访问的记录
@@ -83,38 +87,47 @@ private:
     */
     void discard(SemaphoreEventRecord* record, bool large = false);
 
-    /** 读者保护内的等待入口，退出由外层统一释放保护
-    @param [in,out] state 计数或等待链
-    @param [out] record 已登记记录，立即消费时为空
-    @param [in] probe 是否仅探测
-    @param [in] deadline 原调用期限，空指针表示无竞争期限
-    @return 本次登记或消费结果
-    */
-    SemaphoreResult beginProtected(std::atomic<uint64_t>& state, SemaphoreEventRecord*& record, bool probe,
-        const SemaphoreDeadline* deadline);
-
     /** 读者保护内的发布入口
     @param [in,out] state 计数或等待链
     @param [in,out] wake 提示后端
     @param [in] notify 是否立即系统提示
-    @param [in] retryContention 发布CAS竞争失败是否内部重试
     @return 本次提交及提示结果
     */
-    SemaphoreResult signalProtected(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify, bool retryContention);
+    SemaphoreResult signalProtected(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify);
 
-    /** 替换不可变大计数记录，CAS失败时回收候选并返回BUSY
+    /** 替换不可变大计数记录，CAS失败时保留未发布的候选并返回BUSY
     @param [in,out] state 共享状态
     @param [in] expected 受保护的旧状态
     @param [in] value 期望积存数
+    @param [in,out] replacement 当前调用独占的候选，可为空；发布后置空，返回非空时仍由调用者回收或复用
     @return OK且committed表示替换成功，其余不改变共享状态
     */
-    SemaphoreResult replaceLarge(std::atomic<uint64_t>& state, uint64_t expected, uint64_t value);
+    SemaphoreResult replaceLarge(std::atomic<uint64_t>& state, uint64_t expected, uint64_t value,
+        SemaphoreEventRecord*& replacement);
+
+    /** 从计数等待链头摘除记录，成功后由调用者负责归还
+    @param [in,out] state 编码计数或等待链头
+    @param [in] item 预期链头
+    @param [in] successor 已清除标记的后继地址
+    @return 是否取得唯一摘链权
+    */
+    static bool detachHead(std::atomic<uint64_t>& state, SemaphoreEventRecord* item, uintptr_t successor);
+
+    /** 使用受读者保护的前驱链接尝试摘除已标记记录，不等待其他删除者
+    @param [in,out] state 计数或等待链
+    @param [in] previous 前驱链接，为空时更新链头
+    @param [in] item 待摘记录
+    @param [in] successor 已清除标记的后继地址
+    @return 取得唯一摘链权并交还记录时返回true
+    */
+    bool detach(std::atomic<uint64_t>& state, std::atomic<uintptr_t>* previous,
+        SemaphoreEventRecord* item, uintptr_t successor);
 
     /** 帮助摘除已交付或取消记录，暂停等待者不会阻止后续许可发布
-    @param [in] retry 摘链竞争后是否重新扫描；false允许后续线程继续帮助
     @param [in,out] state 计数或等待链
+    @param [in] target 摘到指定地址即可结束，竞争后重新扫描，只比较数值，不依赖其原有代次
     */
-    void sweep(std::atomic<uint64_t>& state, bool retry = true);
+    void sweep(std::atomic<uint64_t>& state, uintptr_t target);
 
     /** 解码已验证的记录地址；调用者须有读者保护
     @param [in] state 带最高位标记的状态

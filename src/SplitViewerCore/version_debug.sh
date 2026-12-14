@@ -1,1 +1,4 @@
-"$CLOUD_REBUILD" SplitViewerCore 32 dll debug same
+#!/bin/sh
+splitviewer_bit=32
+if [ "$(uname -s)" = Linux ]; then . "$(dirname "$0")/../../props/SplitViewerLinux.sh" || exit $?; fi
+"$CLOUD_REBUILD" SplitViewerCore "$splitviewer_bit" dll debug same

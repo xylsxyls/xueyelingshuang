@@ -240,7 +240,7 @@ async function main() {
       console.log('CookServer finite CTask concurrency cases 89-93: PASS')
       return
     }
-    if (httpVideo) await require('../lib/gatewayHttpVideo').checkGatewayHttpVideo(client, report)
+    if (httpVideo) await require('../lib/gatewayHttpVideo').checkGatewayHttpVideo(client, report, environment.resourcePath)
     if (performanceReview) {
       assert.ok(httpVideo, 'Performance review requires the actual HTTP media process')
       await require('../../CookServerTest/CookServerTest/gateway_performance_test').run(client, reporter)

@@ -100,10 +100,12 @@ void ProcessWorkMemoryConfig::useLowMemory()
     const int64_t queueBytes = 2 * 1024 * 1024;
     m_growthBytes = (std::min)(m_growthBytes, uint64_t(1024 * 1024));
     m_localQueueBytes = m_localQueueBytes < 0 ? queueBytes : (std::min)(m_localQueueBytes, queueBytes);
-    m_localQueueInitialCapacity = static_cast<uint32_t>((std::min)(
-        size_t((std::min)(m_localQueueInitialCapacity, uint32_t(8))),
-        (std::min)(m_queuePool.initialCapacity, m_freeQueuePool.initialCapacity)));
-    m_queuePool.initialCapacity = m_freeQueuePool.initialCapacity = m_localQueueInitialCapacity;
+    const size_t initialLimit = (std::min)(m_localQueueInitialCapacity, uint32_t(8));
+    m_queuePool.initialCapacity = (std::min)(m_queuePool.initialCapacity, initialLimit);
+    m_freeQueuePool.initialCapacity = (std::min)(m_freeQueuePool.initialCapacity, initialLimit);
+    // 两个池独立配置时保留默认兼容值，使 queueConfig 采用各池自己的初始容量。
+    m_localQueueInitialCapacity = m_queuePool.initialCapacity == m_freeQueuePool.initialCapacity ?
+        static_cast<uint32_t>(m_queuePool.initialCapacity) : 64;
     m_receiveBatchReserve = 0;
     m_receiveBatchBytes = (std::min)(m_receiveBatchBytes, uint32_t(65536 + 32));
     m_receiveBatchMaximumBytes = m_receiveBatchMaximumBytes < 0 ? queueBytes : (std::min)(m_receiveBatchMaximumBytes, queueBytes);

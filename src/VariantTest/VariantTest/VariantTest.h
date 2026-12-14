@@ -1,4 +1,11 @@
 ﻿#pragma once
+
+/** Linux 目标回归（2026-12-12）
+在 Debian 12 用户空间、QEMU 无网络虚拟机中运行 i386、x86-64、ARMv7-A hard-float、AArch64 四种目标。
+通过正式 CMake 入口分别构建 Debug、Release 静态库和测试程序，各运行 --cases 1,2,3,4，均返回 0。
+每个配置的所有权组检查 28206 项，场景组检查 41157 项、0 失败。32 位目标的 sizeof(Variant) 为 24，64 位为 32。
+四种目标的 Release 共享库还通过了 ProtoMessageManager.cpp 中的公开示例。此次只验证功能和 ABI，未采集性能数据。
+*/
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
 #endif

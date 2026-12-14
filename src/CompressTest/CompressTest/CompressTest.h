@@ -31,8 +31,8 @@ Linux ARM 测试需要同架构、同配置的 Compress 和 PlatformTest。例�
     "$CLOUD_REBUILD" PlatformTest arm32 lib release same
 ARM64 将两条命令中的 arm32 改为 arm64。Debug 动态库将 lib release 改为 dll debug。使用独立 SDK 时先设置 CLOUD_REBUILD_SDK_ROOT，切换架构、配置或链接方式时使用新目录。
 从本测试工程目录执行 cmake -S . -B build -DSDK_ROOT=<目标SDK> -DBIT=<目标> -DCMAKE_BUILD_TYPE=Release，再执行 cmake --build build。
-Linux ARM 目标为 arm32（小端 ARMv7-A、VFPv3-D16、hard-float）或 arm64（小端 AArch64 LP64）。桌面 x86-64 用 64，Apple Silicon 用 arm64。
-交叉编译时另传与 SDK 相同的 -DCMAKE_TOOLCHAIN_FILE。测试在目标机直接运行 ./CompressTest，或在可运行该目标的构建环境内用 ctest --test-dir build --output-on-failure（旧版 CTest 先进入 build 目录）。
+Linux ARM 目标为 arm32（小端 ARMv7-A、VFPv3-D16、hard-float）或 arm64（小端 AArch64 LP64）。Linux x86 用 32（x86-64 宿主需安装 multilib），x86-64 用 64，Apple Silicon 用 arm64。
+Linux x86-64 宿主交叉测试 ARM 时，BIT 会选择 arm-linux-gnueabihf 或 aarch64-linux-gnu 工具链。自定义工具链传与 SDK 相同的 -DCMAKE_TOOLCHAIN_FILE。测试在目标机直接运行 ./CompressTest，或在可运行该目标的构建环境内用 ctest --test-dir build --output-on-failure（旧版 CTest 先进入 build 目录）。
 动态链接时同时部署同配置的 Compress、PlatformTest 共享库，并设置加载器搜索路径。全量运行预期返回 0，输出 checks=383 和实际位宽。
 */
 
@@ -103,6 +103,7 @@ Windows VS2013 分别使用 x86、x64 Debug DLL（/MDd）和 x86、x64 Release �
 每个配置核对 14 种 CLI 调用，包括默认、列名、按名称选择三个单组、全量、瞬时、压力、重复数字范围和五个非法选择。--all 按 2、3、1 执行，--cases 3,1-2,2 按 1、2、3 各执行一次。非法选择在原生 CLI 返回 2；Node 宿主将 C++ 非零退出转换为宿主失败。Wasm32 和 Wasm64 均使用 Windows 反斜杠 SDK 路径成功链接并通过 CTest。
 测试设施反例（Windows x64 Release）：在独立的测试副本模拟跳过两次原地操作，原地压缩中间结果检查检出错误。第 3 组返回 1，第 1 组随后正常执行，全量退出码为 1。
 直接从 Compress.cpp 末尾逐行注释提取 demo，在 Windows x64 Release、Node wasm32/wasm64 上分别编译、链接和运行。三个消费者均将 13 字节含 NUL 原文压为 30 字节封装帧并完整还原，退出码为 0。
+Windows 回归（2026-12-12）：VS2013 以 Win32、x64 分别构建 Debug DLL 和 Release 静态库，四种配置的 CompressTest 均通过 383 项功能检查。Win32 Debug 另通过 NMake、CMake 和 CTest 入口完成相同检查。
 Linux ARM 功能实测（2026-11-22）：从各自独立的 SDK 交叉构建后，在 QEMU 10.2.0 的两台 virt 模拟机上启动 Debian Linux 6.1.0-50，使用 Debian 12 glibc 2.36。ARM32 为 Cortex-A15 / armv7l，ARM64 为 Cortex-A72 / aarch64。每一行是三个功能组的全量运行，单元格为通过的检查数，六次退出码均为 0。
                              Release 静态库     Release 动态库     Debug 动态库
     arm32（ELF32）                 383               383               383

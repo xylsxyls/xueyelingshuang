@@ -178,12 +178,12 @@
     <ItemGroup>
       <CookPreparedLibrary Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
       <CookPreparedHeader Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
-      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" />
-      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
+      <CookPreparedRuntime Condition="'$(Configuration)'=='Debug'" Include="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" />
+      <CookPreparedRuntime Condition="'$(Configuration)'=='Debug'" Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
     </ItemGroup>
     <Error Condition="!Exists('$(StandaloneHeaderDir)%(CookPreparedHeader.Identity)\%(CookPreparedHeader.Identity)API.h')" Text="Cook headers missing. Run the existing version script before building this project; VS does not build dependencies." />
     <Error Condition="!Exists('$(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="Cook dependency missing: $(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib. Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
-    <Error Condition="!Exists('%(CookPreparedRuntime.Identity)')" Text="Cook runtime missing: %(CookPreparedRuntime.Identity). Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
+    <Error Condition="'$(Configuration)'=='Debug' and !Exists('%(CookPreparedRuntime.Identity)')" Text="Cook runtime missing: %(CookPreparedRuntime.Identity). Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
@@ -258,6 +258,6 @@
     <Link><AdditionalDependencies>Cini$(StandaloneSuffix).lib;IntDateTime$(StandaloneSuffix).lib;LogManager$(StandaloneSuffix).lib;RapidJsonCpp$(StandaloneSuffix).lib;HttpService$(StandaloneSuffix).lib;MysqlCpp$(StandaloneSuffix).lib;FFmpegCpp$(StandaloneSuffix).lib;HiRedis$(StandaloneSuffix).lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <Target Name="CopyPreparedCookRuntime" AfterTargets="Build">
-    <Copy SourceFiles="$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll;$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(Configuration)'=='Debug'" SourceFiles="$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll;$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 </Project>

@@ -178,10 +178,6 @@
     <None Include="..\src\LockFreeQueuePolicy.inl" />
   </ItemGroup>
   <ItemGroup>
-  </ItemGroup>
-  <ItemGroup>
-  </ItemGroup>
-  <ItemGroup>
     <ClInclude Include="..\src\LockFreeQueueEntry.h" />
     <ClInclude Include="..\src\LockFreeQueueProducer.h" />
     <None Include="..\src\LockFreeQueueEntry.inl" />

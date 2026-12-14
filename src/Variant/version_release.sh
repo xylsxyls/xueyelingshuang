@@ -1,1 +1,1 @@
-"$CLOUD_REBUILD" Variant 32 dll release same
+"$CLOUD_REBUILD" Variant "${1:-32}" dll release same

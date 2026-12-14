@@ -22,7 +22,7 @@ enum LockFreeMapStatus
     LOCK_FREE_MAP_CONFLICT = 4,
     // 已无可复用槽位，且保留容量已达到上限
     LOCK_FREE_MAP_CAPACITY = 5,
-    // 已无可复用槽位，且剩余容量额度已由其他并发申请预留
+    // 已无可复用槽位，且额度被在途扩容或尚未退款的缩容占用
     LOCK_FREE_MAP_RESERVED = 6,
     // 扩容策略返回零，拒绝本次增长
     LOCK_FREE_MAP_GROW_DENIED = 7,
@@ -232,7 +232,7 @@ public:
     size_t operationRecordLimit;
     // 每次池维护预算；结构写入另计索引大小的回收工作
     size_t maintenanceBudget;
-    // 每条操作记录触发周期维护的写入尝试间隔，首次写入计为一
+    // 每条操作记录的周期维护间隔，首次写入计为一；提前返回保留到期状态
     uint32_t maintenanceInterval;
     // 显式等待容量时，首次休眠前允许的快速重试数
     uint32_t capacityFastRetries;
@@ -240,7 +240,7 @@ public:
     int32_t capacitySleepMilliseconds;
 
 public:
-    /** 默认 64 个并发调用，每条记录每 64 次写入尝试触发周期维护，每次预算 64 项
+    /** 默认 64 条并发记录，每条记录尝试写入 64 次后周期维护到期，每次预算 64 项
     */
     LockFreeMapConfig();
 
@@ -257,13 +257,14 @@ public:
     LockFreeMapStatus setMaintenanceBudget(size_t count);
 
     /** 设置周期维护间隔；结构变更和容量压力仍可提前触发维护
+    @note 到期后若因重复键、未找到或版本冲突提前返回，保留到期状态至该记录下一次进入周期维护分支
     @param [in] attempts 每条操作记录的写入尝试次数，重新领取记录的重试计数，同一记录内的值 CAS 重试不另计，必须为正
     @return OK 表示已保存，零返回 INVALID 并保留原设置
     */
     LockFreeMapStatus setMaintenanceInterval(uint32_t attempts);
 
     /** 设置启用容量等待时的重试节奏，默认快速重试 4096 次，之后每次休眠 1 毫秒
-    @param [in] fastRetries 首次休眠前的重试次数，零表示直接休眠
+    @param [in] fastRetries 首次休眠前的重试次数，零表示直接休眠，不限制等待总次数
     @param [in] sleepMilliseconds 每次休眠的正毫秒数
     @return OK 表示已保存，休眠时间非正时返回 INVALID 并保留两个原设置
     */
@@ -276,17 +277,17 @@ struct LockFreeMapPoolStats
 {
     // 已发布保留槽位，包含等待释放的关闭块
     size_t capacity;
-    // 尚未计入已发布容量观察值的预留额度
+    // 总额度超出已发布容量的部分，包括扩容预留和缩容在途退款
     size_t reserved;
-    // 已构造且尚未析构的对象数，不是业务元素数
+    // 保留载荷数，含待回收、正在析构和析构后尚未更新槽状态或计数的对象
     size_t retained;
-    // 开放容量减去占用槽数，观察不一致时最低取零
+    // 开放容量减去占用槽数，记录缓存的空槽也算占用，观察不一致时最低取零
     size_t reusable;
     // 块和槽申请字节，不包含分配器及用户对象内部堆开销
     size_t bytes;
     // 初始化后成功发布批次的饱和累计数
     uint64_t successfulGrowCount;
-    // 成功块及槽数组申请次数，测试另计索引数组申请
+    // 成功申请块头与槽数组的累计次数，分开计数，不含索引数组
     uint64_t systemAllocations;
 };
 
@@ -300,13 +301,13 @@ struct LockFreeMapStats
     LockFreeMapPoolStats values;
     // 全部保留引用数组的申请字节
     size_t indexBytes;
-    // 固定结构及登记表字节，不含分配器和 shared_ptr 控制块开销
+    // 固定结构及登记表字节，不含分配器、控制块、比较器及策略对象的额外堆分配
     size_t metadataBytes;
-    // 本库观测组件字节的饱和合计，不是进程内存
+    // 本库观测组件字节的饱和合计，另不含键和值持有的额外堆分配，不能代表进程内存
     size_t totalBytes;
     // 当前占用保护记录数的观察值
     size_t activeOperations;
-    // 根或值 CAS 冲突次数的饱和累计值
+    // 写入根发布或值 CAS 冲突的饱和累计次数，删除计划按最终冲突计一次，不计预检重试
     uint64_t casRetries;
 };
 

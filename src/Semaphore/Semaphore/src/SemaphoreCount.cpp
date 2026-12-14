@@ -1,6 +1,7 @@
 ﻿#include "SemaphoreCount.h"
 #include "SemaphoreDeadline.h"
 #include "SemaphoreWake.h"
+#include "SemaphoreRetry.h"
 
 SemaphoreCount::SemaphoreCount(const SemaphorePoolConfig& config) :
 SemaphoreEventPool(config)
@@ -9,54 +10,132 @@ SemaphoreEventPool(config)
 }
 
 SemaphoreResult SemaphoreCount::begin(std::atomic<uint64_t>& state, SemaphoreEventRecord*& record, bool probe,
-    const SemaphoreDeadline* deadline)
+    const SemaphoreDeadline* deadline, const SemaphoreWaitPolicy* policy)
 {
     record = nullptr;
     size_t budget = m_config.m_maintenanceBudget;
-    SemaphoreEventPool::reclaim(budget);
+    SemaphoreEventPool::reclaim(budget, SemaphoreReclaimMode::Admission);
     if (!SemaphoreEventPool::enter())
     {
         return SemaphoreResult(SEMAPHORE_CAPACITY);
     }
-    const SemaphoreResult result = beginProtected(state, record, probe, deadline);
+    SemaphoreResult result(SEMAPHORE_TIMEOUT);
+    SemaphoreEventRecord* candidate = nullptr;
+    uint32_t contention = 0;
+    bool retry = false;
+    do
+    {
+        // 三种竞争共用本次调用的策略和预算，零预算探测不进行退让。
+        if (retry && policy != nullptr)
+        {
+            SemaphoreRetry::contention(contention, *policy);
+            if (deadline != nullptr && deadline->remaining() == 0)
+            {
+                break;
+            }
+        }
+        retry = true;
+        uint64_t current = state.load();
+        if (current != 0 && current <= directLimit())
+        {
+            if (!state.compare_exchange_strong(current, current - 1))
+            {
+                continue;
+            }
+            result = SemaphoreResult(SEMAPHORE_OK, true);
+            break;
+        }
+        if (current > directLimit() && (current & 1) != 0)
+        {
+            const SemaphoreResult replaced = replaceLarge(state, current, node(current)->m_idleSince - 1, candidate);
+            if (replaced.status == SEMAPHORE_BUSY)
+            {
+                continue;
+            }
+            result = replaced;
+            break;
+        }
+        if (probe)
+        {
+            // 上一次大计数替换可能保留了未发布的候选，探测落空也走统一归还路径。
+            break;
+        }
+        if (candidate == nullptr)
+        {
+            // 已过期的等待不能将可用槽位带入退役链，尤其在还有其他读者时。
+            if (deadline != nullptr && deadline->remaining() == 0)
+            {
+                break;
+            }
+            const SemaphoreResult acquired = acquire(candidate, deadline, &budget);
+            if (acquired.status != SEMAPHORE_OK)
+            {
+                // 登记取位失败已交还读者保护，大计数替换的取位由外层持有保护。
+                return acquired;
+            }
+        }
+        // 扩容策略可能已经用尽预算，超时的候选不能参与后续许可交付。
+        if (deadline != nullptr && deadline->remaining() == 0)
+        {
+            break;
+        }
+        // 增长回调期间链头可变化。这里只暂存整数，不访问旧节点；下方 CAS 核实当前链头后才发布。
+        // 即使地址已复用，接入的也是此刻的实际链头，不依赖旧代次的字段。
+        candidate->m_next.store(current == 0 ? 0 : reinterpret_cast<uintptr_t>(node(current)), std::memory_order_relaxed);
+        if (state.compare_exchange_weak(current, encode(candidate)))
+        {
+            record = candidate;
+            candidate = nullptr;
+            result = SemaphoreResult();
+            break;
+        }
+    } while (deadline == nullptr || deadline->remaining() != 0);
+    if (candidate != nullptr)
+    {
+        discard(candidate);
+    }
     SemaphoreEventPool::leave();
     return result;
 }
 
-SemaphoreResult SemaphoreCount::signal(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify, bool retryContention)
+SemaphoreResult SemaphoreCount::signal(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify)
 {
     size_t budget = m_config.m_maintenanceBudget;
-    SemaphoreEventPool::reclaim(budget);
+    SemaphoreEventPool::reclaim(budget, SemaphoreReclaimMode::Optional);
     if (!SemaphoreEventPool::enter())
     {
         return SemaphoreResult(SEMAPHORE_CAPACITY);
     }
-    const SemaphoreResult result = signalProtected(state, wake, notify, retryContention);
+    const SemaphoreResult result = signalProtected(state, wake, notify);
     SemaphoreEventPool::leave();
     return result;
 }
 
 bool SemaphoreCount::finish(std::atomic<uint64_t>& state, SemaphoreEventRecord* record)
 {
-    uint32_t waiting = record->m_state.load();
-    if (waiting == 0)
+    const bool notified = confirmDelivery(record);
+    if (!notified)
     {
-        record->m_state.compare_exchange_strong(waiting, 2);
+        // 取消时先固定后继，再尝试直接摘头。交付时由发布者标记，未完成的摘链由下方扫描接手。
+        const uintptr_t next = record->markRemoved();
+        if (state.load() == encode(record) && detachHead(state, record, next))
+        {
+            recycleHead(record);
+            return false;
+        }
     }
-    // 状态1的交付不可撤销，唯一等待者用原子读取即可确认，避免额外写争用。
-    const bool notified = waiting == 1;
-    record->markRemoved();
-    if (SemaphoreEventPool::enter())
+    record->m_state.store(3, std::memory_order_release);
+    const uintptr_t target = reinterpret_cast<uintptr_t>(record);
+    const bool detached = releaseRegistration(record, false);
+    size_t budget = m_config.m_maintenanceBudget;
+    if (detached)
     {
-        sweep(state);
-        record->m_state.store(3, std::memory_order_release);
-        size_t budget = m_config.m_maintenanceBudget;
-        SemaphoreEventPool::reclaim(budget, true);
+        SemaphoreEventPool::reclaim(budget, SemaphoreReclaimMode::Optional);
     }
-    else
+    else if (SemaphoreEventPool::enter())
     {
-        // 最后一次访问后其他通知者仍可帮助摘除；不等待一个暂停的读者。
-        record->m_state.store(3, std::memory_order_release);
+        sweep(state, target);
+        SemaphoreEventPool::reclaim(budget, SemaphoreReclaimMode::Protected);
     }
     return notified;
 }
@@ -71,7 +150,8 @@ void SemaphoreCount::clear(std::atomic<uint64_t>& state)
     SemaphoreEventRecord* record = node(current);
     if ((current & 1) != 0)
     {
-        discard(record, true);
+        // clear 只允许在外部静止时调用。大计数独占该条记录，可直接恢复空闲元数据。
+        returnIdle(record);
         return;
     }
     while (record != nullptr)
@@ -87,35 +167,26 @@ uint64_t SemaphoreCount::directLimit()
     return UINT64_MAX >> 1;
 }
 
-SemaphoreResult SemaphoreCount::acquire(SemaphoreEventRecord*& record)
+SemaphoreResult SemaphoreCount::acquire(
+    SemaphoreEventRecord*& record, const SemaphoreDeadline* deadline, size_t* admissionBudget)
 {
-    record = SemaphoreEventPool::takeFree();
-    bool evaluated = false;
-    if (record == nullptr)
+    record = takeFree();
+    const SemaphoreResult prepared = prepareRecord(record, deadline, admissionBudget);
+    if (prepared.status != SEMAPHORE_OK)
     {
-        evaluated = true;
-        const SemaphoreResult grown = SemaphoreEventPool::grow();
-        record = SemaphoreEventPool::takeFree();
-        if (record == nullptr)
-        {
-            return grown.status == SEMAPHORE_OK ? SemaphoreResult(SEMAPHORE_RETRY) : grown;
-        }
+        return prepared;
     }
     const uint64_t address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(record));
-    if (address > directLimit() || (address & 3) != 0)
+    if ((address & 3) != 0)
     {
         discard(record);
         record = nullptr;
+        if (admissionBudget != nullptr)
+        {
+            SemaphoreEventPool::leave();
+        }
         return SemaphoreResult(SEMAPHORE_UNSUPPORTED);
     }
-    if (!evaluated && SemaphoreEventPool::m_config.freeThreshold > 0 &&
-        SemaphoreEventPool::m_freeCount.load() <= SemaphoreEventPool::m_config.freeThreshold)
-    {
-        // 与事件池遵守同一阈值合同；提前扩容失败不撤销已经取得的记录。
-        SemaphoreEventPool::grow();
-    }
-    record->m_state.store(0, std::memory_order_relaxed);
-    record->m_idleSince = 0;
     return SemaphoreResult();
 }
 
@@ -125,176 +196,149 @@ void SemaphoreCount::discard(SemaphoreEventRecord* record, bool large)
     SemaphoreEventPool::retire(record);
 }
 
-SemaphoreResult SemaphoreCount::beginProtected(
-    std::atomic<uint64_t>& state, SemaphoreEventRecord*& record, bool probe,
-    const SemaphoreDeadline* deadline)
+SemaphoreResult SemaphoreCount::signalProtected(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify)
 {
-    SemaphoreEventRecord* candidate = nullptr;
-    do
+    uint64_t current = state.load();
+    if (current > directLimit() && (current & 1) == 0)
     {
-        uint64_t current = state.load();
-        if (current != 0 && current <= directLimit())
+        // 先帮助摘掉已经退出的前缀。全链都已结束时一次走完，不再从头重复扫描。
+        SemaphoreEventRecord* first = node(current);
+        while (first != nullptr && first->m_state.load() != 0)
         {
-            if (!state.compare_exchange_weak(current, current - 1))
+            const uintptr_t next = first->markRemoved();
+            if (!detach(state, nullptr, first, next))
             {
-                continue;
+                return SemaphoreResult(SEMAPHORE_BUSY);
             }
-            if (candidate != nullptr)
-            {
-                discard(candidate);
-            }
-            return SemaphoreResult(SEMAPHORE_OK, true);
+            first = reinterpret_cast<SemaphoreEventRecord*>(next);
         }
-        if (current > directLimit() && (current & 1) != 0)
+        if (first != nullptr)
         {
-            const SemaphoreResult result = replaceLarge(state, current, node(current)->m_idleSince - 1);
-            if (result.status == SEMAPHORE_BUSY)
+            // 首位仍在等待。只有还有后继时才向链尾查找更早的等待者。
+            std::atomic<uintptr_t>* previous = nullptr;
+            const uintptr_t tail = first->m_next.load() & ~uintptr_t(1);
+            SemaphoreEventRecord* selected = tail == 0 ? nullptr : oldest(tail, &previous);
+            if (selected == nullptr)
             {
-                continue;
+                selected = first;
             }
-            if (candidate != nullptr)
+            else if (previous == nullptr)
             {
-                discard(candidate);
+                previous = &first->m_next;
             }
+            uint32_t waiting = 0;
+            if (!selected->m_state.compare_exchange_strong(waiting, 1))
+            {
+                return SemaphoreResult(SEMAPHORE_BUSY);
+            }
+            // 交付不可撤销。利用选取时的前驱尝试摘链，前驱已变时交由等待者或后续发布者清理。
+            // 先尝试摘链，避免正常被唤醒的等待者再次扫描同一段链。读者保护保持到系统提示完成。
+            detach(state, previous, selected, selected->markRemoved());
+            SemaphoreResult result = notify ? wake.notify(wake.canWaitAddress() ? &selected->m_state : nullptr) : SemaphoreResult();
+            result.committed = true;
             return result;
         }
-        if (probe)
+        // 清完取消链后只允许从零积存，期间发生其他发布或登记则交回外层处理竞争和期限。
+        current = 0;
+    }
+    if (current < directLimit())
+    {
+        if (!state.compare_exchange_strong(current, current + 1))
         {
-            return SemaphoreResult(SEMAPHORE_TIMEOUT);
+            return SemaphoreResult(SEMAPHORE_BUSY);
         }
-        if (candidate == nullptr)
+    }
+    else
+    {
+        const uint64_t count = current == directLimit() ? current : node(current)->m_idleSince;
+        if (count == UINT64_MAX)
         {
-            const SemaphoreResult result = acquire(candidate);
+            return SemaphoreResult(SEMAPHORE_OVERFLOW);
+        }
+        SemaphoreEventRecord* candidate = nullptr;
+        const SemaphoreResult result = replaceLarge(state, current, count + 1, candidate);
+        if (candidate != nullptr)
+        {
+            discard(candidate);
+        }
+        if (!result.committed)
+        {
+            return result;
+        }
+    }
+    SemaphoreResult result = notify ? wake.notify() : SemaphoreResult();
+    result.committed = true;
+    return result;
+}
+
+SemaphoreResult SemaphoreCount::replaceLarge(std::atomic<uint64_t>& state, uint64_t expected, uint64_t value,
+    SemaphoreEventRecord*& replacement)
+{
+    uint64_t desired = value;
+    if (value > directLimit())
+    {
+        if (replacement == nullptr)
+        {
+            const SemaphoreResult result = acquire(replacement);
             if (result.status != SEMAPHORE_OK)
             {
                 return result;
             }
         }
-        candidate->m_next.store(current == 0 ? 0 : reinterpret_cast<uintptr_t>(node(current)), std::memory_order_relaxed);
-        if (state.compare_exchange_weak(current, encode(candidate)))
-        {
-            record = candidate;
-            return SemaphoreResult();
-        }
-    } while (deadline == nullptr || deadline->remaining() != 0);
-    if (candidate != nullptr)
-    {
-        discard(candidate);
-    }
-    return SemaphoreResult(SEMAPHORE_TIMEOUT);
-}
-
-SemaphoreResult SemaphoreCount::signalProtected(std::atomic<uint64_t>& state, SemaphoreWake& wake, bool notify, bool retryContention)
-{
-    for (;;)
-    {
-        uint64_t current = state.load();
-        if (current < directLimit())
-        {
-            if (state.compare_exchange_weak(current, current + 1))
-            {
-                // 登记链可能刚被其他线程清空，普通竞争等待者仍需收到公共提示。
-                SemaphoreResult result = notify ? wake.notify() : SemaphoreResult();
-                result.committed = true;
-                return result;
-            }
-            if (!retryContention)
-            {
-                return SemaphoreResult(SEMAPHORE_BUSY);
-            }
-            continue;
-        }
-        if (current == directLimit() || (current & 1) != 0)
-        {
-            const uint64_t count = current == directLimit() ? current : node(current)->m_idleSince;
-            if (count == UINT64_MAX)
-            {
-                return SemaphoreResult(SEMAPHORE_OVERFLOW);
-            }
-            const SemaphoreResult result = replaceLarge(state, current, count + 1);
-            if (result.status != SEMAPHORE_BUSY)
-            {
-                if (result.committed && notify)
-                {
-                    SemaphoreResult woke = wake.notify();
-                    woke.committed = true;
-                    return woke;
-                }
-                return result;
-            }
-            if (!retryContention)
-            {
-                return SemaphoreResult(SEMAPHORE_BUSY);
-            }
-            continue;
-        }
-        SemaphoreEventRecord* selected = SemaphoreEventPool::oldest(reinterpret_cast<uintptr_t>(node(current)));
-        if (selected == nullptr)
-        {
-            sweep(state, retryContention);
-            if (!retryContention)
-            {
-                // 清完取消链后仍可直接积存；期间有其他发布或登记则交回外层核对期限。
-                uint64_t empty = 0;
-                if (!state.compare_exchange_strong(empty, 1))
-                {
-                    return SemaphoreResult(SEMAPHORE_BUSY);
-                }
-                SemaphoreResult result = notify ? wake.notify() : SemaphoreResult();
-                result.committed = true;
-                return result;
-            }
-            continue;
-        }
-        uint32_t waiting = 0;
-        if (!selected->m_state.compare_exchange_strong(waiting, 1))
-        {
-            if (!retryContention)
-            {
-                return SemaphoreResult(SEMAPHORE_BUSY);
-            }
-            continue;
-        }
-        // 此CAS已经交付本次许可。即使接收者暂停或系统提示失败，后来者也不能夺走。
-        SemaphoreResult result = notify ? wake.notify(wake.canWaitAddress() ? &selected->m_state : nullptr) : SemaphoreResult();
-        result.committed = true;
-        sweep(state, false);
-        return result;
-    }
-}
-
-SemaphoreResult SemaphoreCount::replaceLarge(std::atomic<uint64_t>& state, uint64_t expected, uint64_t value)
-{
-    SemaphoreEventRecord* replacement = nullptr;
-    uint64_t desired = value;
-    if (value > directLimit())
-    {
-        const SemaphoreResult result = acquire(replacement);
-        if (result.status != SEMAPHORE_OK)
-        {
-            return result;
-        }
         // 大计数记录发布后不再修改正文；CAS替换后再由读者静止协议回收。
         replacement->m_idleSince = value;
         desired = encode(replacement, true);
     }
-    const uint64_t previous = expected;
     if (!state.compare_exchange_strong(expected, desired))
     {
         if (replacement != nullptr)
         {
-            discard(replacement, true);
+            // 失败的候选未被任何其他线程观察，可继续用于替换或登记。先清掉复用字段中的许可数。
+            replacement->m_idleSince = 0;
         }
         return SemaphoreResult(SEMAPHORE_BUSY);
     }
-    if (previous > directLimit())
+    if (value > directLimit())
     {
-        discard(node(previous), true);
+        replacement = nullptr;
+    }
+    if (expected > directLimit())
+    {
+        discard(node(expected), true);
     }
     return SemaphoreResult(SEMAPHORE_OK, true);
 }
 
-void SemaphoreCount::sweep(std::atomic<uint64_t>& state, bool retry)
+bool SemaphoreCount::detachHead(std::atomic<uint64_t>& state, SemaphoreEventRecord* item, uintptr_t successor)
+{
+    uint64_t expected = encode(item);
+    return state.compare_exchange_strong(expected,
+        successor == 0 ? 0 : encode(reinterpret_cast<SemaphoreEventRecord*>(successor)));
+}
+
+bool SemaphoreCount::detach(std::atomic<uint64_t>& state, std::atomic<uintptr_t>* previous,
+    SemaphoreEventRecord* item, uintptr_t successor)
+{
+    if (previous == nullptr)
+    {
+        if (!detachHead(state, item, successor))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        uintptr_t expected = reinterpret_cast<uintptr_t>(item);
+        if (!previous->compare_exchange_strong(expected, successor))
+        {
+            return false;
+        }
+    }
+    releaseRegistration(item, true);
+    return true;
+}
+
+void SemaphoreCount::sweep(std::atomic<uint64_t>& state, uintptr_t target)
 {
     for (;;)
     {
@@ -310,30 +354,22 @@ void SemaphoreCount::sweep(std::atomic<uint64_t>& state, bool retry)
         {
             SemaphoreEventRecord* item = reinterpret_cast<SemaphoreEventRecord*>(current);
             uintptr_t next = item->m_next.load();
-            if (item->m_state.load() != 0)
+            if ((next & 1) == 0 && item->m_state.load() != 0)
             {
                 next = item->markRemoved() | uintptr_t(1);
             }
             if ((next & 1) != 0)
             {
                 const uintptr_t successor = next & ~uintptr_t(1);
-                bool removed = false;
-                if (previous == nullptr)
-                {
-                    uint64_t expected = encode(item);
-                    removed = state.compare_exchange_strong(expected,
-                        successor == 0 ? 0 : encode(reinterpret_cast<SemaphoreEventRecord*>(successor)));
-                }
-                else
-                {
-                    removed = previous->compare_exchange_strong(current, successor);
-                }
-                if (!removed)
+                if (!detach(state, previous, item, successor))
                 {
                     restart = true;
                     break;
                 }
-                SemaphoreEventPool::retire(item);
+                if (current == target)
+                {
+                    return;
+                }
                 current = successor;
             }
             else
@@ -342,7 +378,7 @@ void SemaphoreCount::sweep(std::atomic<uint64_t>& state, bool retry)
                 current = next;
             }
         }
-        if (!restart || !retry)
+        if (!restart)
         {
             return;
         }
@@ -351,10 +387,13 @@ void SemaphoreCount::sweep(std::atomic<uint64_t>& state, bool retry)
 
 SemaphoreEventRecord* SemaphoreCount::node(uint64_t state)
 {
-    return reinterpret_cast<SemaphoreEventRecord*>(static_cast<uintptr_t>(state & directLimit() & ~uint64_t(1)));
+    // 清除类型位后左移，最高位的记录标记自然移出，还原指针原有的全部高位。
+    return reinterpret_cast<SemaphoreEventRecord*>(static_cast<uintptr_t>((state & ~uint64_t(1)) << 1));
 }
 
 uint64_t SemaphoreCount::encode(SemaphoreEventRecord* record, bool large)
 {
-    return (uint64_t(1) << 63) | static_cast<uint64_t>(reinterpret_cast<uintptr_t>(record)) | (large ? 1 : 0);
+    // 至少四字节对齐，借用地址低位保存类型，保留 ARM64 堆指针的顶字节标签。
+    const uint64_t address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(record));
+    return (uint64_t(1) << 63) | (address >> 1) | (large ? 1 : 0);
 }

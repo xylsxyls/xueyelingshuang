@@ -1,5 +1,6 @@
 ﻿#include "LockFreeHashMapRewriteTests.h"
 #include "LockFreeHashMapTestState.h"
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <set>
@@ -115,7 +116,7 @@ void LockFreeHashMapRewriteTests::check(bool condition, const char* name)
     {
         s_failed.fetch_add(1);
         std::cerr << "REWRITE_FAILURE " << name << std::endl;
-        throw 91;
+        throw LockFreeHashMapTestCheckFailed;
     }
 }
 
@@ -135,7 +136,7 @@ void LockFreeHashMapRewriteTests::addressableValues()
         check(map.insertIfAbsent(key, second, snapshot).m_status == LockFreeHashMapExists &&
             snapshot.m_value && snapshot.m_value->m_value == 11, "overloaded address conditional winner");
         check(map.compareExchange(key, snapshot.m_version, second).m_committed &&
-            map.find(key, snapshot).m_status == LockFreeHashMapOk && snapshot.m_value->m_value == 13,
+            map.find(key, snapshot).m_status == LockFreeHashMapOk && snapshot.m_value && snapshot.m_value->m_value == 13,
             "overloaded address compare exchange and snapshot");
         check(map.tryCompareExchange(key, snapshot.m_version, first, nullptr).m_committed,
             "overloaded address try compare exchange");
@@ -150,10 +151,12 @@ void LockFreeHashMapRewriteTests::addressableValues()
             !map.contains(key), "overloaded address take owns the removed value");
         check(map.insert(key, second) && map.erase(key), "overloaded address normal insert and erase");
         map[key] = first;
+        output.m_value = -7;
         check(map.get(key, output) && output.m_value == 11 && map.values().size() == 1 && map.keys().size() == 1,
             "overloaded address proxy and collection exports");
         map.clear();
-        check(!map.get(key, output) && output.m_value == 11, "overloaded address miss preserves output");
+        output.m_value = -8;
+        check(!map.get(key, output) && output.m_value == -8, "overloaded address miss preserves output");
     }
     catch (int failure)
     {
@@ -165,6 +168,7 @@ void LockFreeHashMapRewriteTests::addressableValues()
     }
     // 单独覆盖内建整数键的快速读取，不能只验证通用自定义键路径。
     LockFreeHashMap<int, Value> builtin;
+    output.m_value = -9;
     check(builtin.set(7, first) && builtin.get(7, output) && output.m_value == 11,
         "builtin key path also bypasses overloaded value address");
 }
@@ -227,6 +231,41 @@ void LockFreeHashMapRewriteTests::sharedExports()
     {
         check(singleRecord.set(key, singleOwner), "single record export fixture");
     }
+    // 键数组和键值对数组也只拒绝各自三个元素的载荷申请，不干扰调试版空容器的代理。
+    for (size_t operation = 0; operation < 2; ++operation)
+    {
+        const size_t bytes = 3 * (operation == 0 ? sizeof(int) : sizeof(std::pair<int, Value>));
+        LockFreeHashMapPoolTestAllocation::s_failSize.store(bytes);
+        LockFreeHashMapPoolTestAllocation::s_fail.store(0);
+        bool empty = false;
+        try
+        {
+            empty = operation == 0 ? singleRecord.keys().empty() : singleRecord.toVector().empty();
+        }
+        catch (...)
+        {
+            LockFreeHashMapPoolTestAllocation::s_fail.store(-1);
+            LockFreeHashMapPoolTestAllocation::s_failSize.store(0);
+            throw;
+        }
+        const bool rejected = LockFreeHashMapPoolTestAllocation::s_fail.exchange(-1) < 0;
+        LockFreeHashMapPoolTestAllocation::s_failSize.store(0);
+        check(rejected && empty && singleOwner.use_count() == 4 && singleRecord.size() == 3,
+            "export handles a failed key or pair payload allocation without propagating it");
+        std::vector<int> keys = singleRecord.keys();
+        const std::vector<std::pair<int, Value>> pairs = singleRecord.toVector();
+        std::sort(keys.begin(), keys.end());
+        check(keys.size() == 3 && keys[0] == 0 && keys[1] == 1 && keys[2] == 2 && pairs.size() == 3,
+            "key and pair exports recover after the failed allocation");
+        unsigned seen = 0;
+        for (size_t index = 0; index < pairs.size(); ++index)
+        {
+            check(pairs[index].first >= 0 && pairs[index].first < 3 && pairs[index].second == singleOwner,
+                "pair keeps the expected key and owner");
+            seen |= 1U << pairs[index].first;
+        }
+        check(seen == 7, "pair export contains each key exactly once");
+    }
     std::vector<Value> result;
     LockFreeHashMapPoolTestAllocation::s_failSize.store(3 * sizeof(Value));
     LockFreeHashMapPoolTestAllocation::s_fail.store(0);
@@ -278,8 +317,28 @@ void LockFreeHashMapRewriteTests::sharedExports()
         check(caught && result.empty() && singleOwner.use_count() == 4,
             "return vector construction failure obeys the documented exception boundary");
     }
-    // 长字符串键需要真实申请；键申请失败不得遗留已构造共享值的引用或占住固定槽。
+    // 先探测标准库对同一长键的复制是否需申请字符区，兼容共享缓冲区的实现。
     std::string firstKey(128, 'a'), secondKey(128, 'b');
+    bool copyAllocates = false;
+    LockFreeHashMapPoolTestAllocation::s_failAll.store(true);
+    try
+    {
+        const std::string probe(firstKey);
+        if (probe != firstKey)
+        {
+            throw 91;
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        copyAllocates = true;
+    }
+    catch (...)
+    {
+        LockFreeHashMapPoolTestAllocation::s_failAll.store(false);
+        throw;
+    }
+    LockFreeHashMapPoolTestAllocation::s_failAll.store(false);
     Value retained = std::make_shared<int>(59);
     LockFreeHashMapPoolConfig config;
     config.initialCapacity = 2;
@@ -301,6 +360,14 @@ void LockFreeHashMapRewriteTests::sharedExports()
             throw;
         }
         LockFreeHashMapPoolTestAllocation::s_failAll.store(false);
+        if (!copyAllocates)
+        {
+            check(failed.m_committed && failed.m_status == LockFreeHashMapOk &&
+                strings.value(firstKey) == retained, "allocation-free key copy succeeds");
+            std::cout << "NOT_RUN subcase=key_allocation_failure reason=shared_storage" << std::endl;
+            strings.clearAndFreeMemory();
+            break;
+        }
         check(!failed.m_committed && failed.m_status == LockFreeHashMapNoMemory &&
             strings.empty() && retained.use_count() == 1, "string allocation failure releases partial shared node");
     }
@@ -435,8 +502,8 @@ void LockFreeHashMapRewriteTests::model()
     check(map.maintain(0).m_status == LockFreeHashMapOk && map.poolStats(afterIdle).m_status == LockFreeHashMapOk &&
         beforeIdle.capacity == afterIdle.capacity && beforeIdle.occupied == afterIdle.occupied &&
         beforeIdle.retired == afterIdle.retired, "zero maintenance performs no cleanup or reclamation");
-    map.maintain(8);
-    map.maintain(8);
+    check(map.maintain(8).m_status == LockFreeHashMapOk, "maintenance succeeds during reclamation");
+    check(map.maintain(8).m_status == LockFreeHashMapOk, "maintenance succeeds during reclamation");
     LockFreeHashMapPoolStats stats = {};
     check(map.poolStats(stats).m_status == LockFreeHashMapOk && stats.occupied == 0 && stats.retired == 0, "clear cleanup reclaims every old node");
     map.clearAndFreeMemory();
@@ -522,7 +589,8 @@ void LockFreeHashMapRewriteTests::identityCaches()
     check(!original.expired(), "remaining alias still owns the original identity");
     second = Map::Snapshot();
     check(original.expired(), "last alias releases the original identity without retaining a record or map");
-    for (int64_t point = 0; point < 3; ++point)
+    bool observedFallback = false, observedAlias = false;
+    for (int64_t point = 0; point < 8 && !observedAlias; ++point)
     {
         LockFreeHashMapPoolConfig config;
         config.protectionRecordCount = 1;
@@ -531,20 +599,26 @@ void LockFreeHashMapRewriteTests::identityCaches()
         Map::Snapshot output;
         LockFreeHashMapPoolTestAllocation::s_fail.store(point);
         LockFreeHashMapResult result = map.find(1, output);
-        LockFreeHashMapPoolTestAllocation::s_fail.store(-1);
-        if (point == 0)
+        const bool injected = LockFreeHashMapPoolTestAllocation::s_fail.exchange(-1) < 0;
+        if (result.m_status == LockFreeHashMapNoMemory)
         {
-            check(result.m_status == LockFreeHashMapNoMemory && !output.m_value,
+            check(injected && !observedFallback && !output.m_value && !result.m_committed,
                 "required snapshot value allocation failure remains explicit");
         }
         else
         {
-            check(result.m_status == LockFreeHashMapOk && output.m_value && *output.m_value == 7 &&
-                output.m_version.m_instance == LockFreeHashMapTestState::identity(map) &&
-                map.eraseIf(1, output.m_version).m_committed,
-                "optional owner allocation failure falls back to a valid ordinary identity token");
+            const std::shared_ptr<const LockFreeHashMapIdentity>& identity = LockFreeHashMapTestState::identity(map);
+            const bool direct = !identity.owner_before(output.m_version.m_instance) &&
+                !output.m_version.m_instance.owner_before(identity);
+            check(point > 0 && result.m_status == LockFreeHashMapOk && !result.m_committed &&
+                output.m_value && *output.m_value == 7 && output.m_version.m_instance == identity &&
+                direct == injected && map.eraseIf(1, output.m_version).m_committed,
+                "only failed cache allocation uses the original identity owner");
+            observedFallback = observedFallback || injected;
+            observedAlias = !injected;
         }
     }
+    check(observedFallback && observedAlias, "identity fallback and ordinary alias both observed");
 }
 
 void LockFreeHashMapRewriteTests::stringValues()
@@ -594,8 +668,12 @@ void LockFreeHashMapRewriteTests::stringValues()
         throw;
     }
     LockFreeHashMapPoolTestAllocation::s_failAll.store(false);
-    check(referenceFailed && !copied && shortOutput == referenceOutput,
-        "persistent string allocation failure is caught and output matches direct standard assignment");
+    check(copied == !referenceFailed && shortOutput == referenceOutput &&
+        (referenceFailed || shortOutput == values[3]), "string read agrees with direct assignment under allocation failure");
+    if (!referenceFailed)
+    {
+        std::cout << "NOT_RUN subcase=string_assignment_failure reason=shared_storage" << std::endl;
+    }
     check(map.get(1, shortOutput) && shortOutput == values[3], "string read recovers after allocation failure without damaging the entry");
     const std::string equalLength(4096, 'y');
     check(map.set(1, equalLength), "equal-length string replacement fixture ready");
@@ -714,6 +792,10 @@ void LockFreeHashMapRewriteTests::exceptions()
         std::vector<std::pair<int, LockFreeHashMapRewriteValue>> pairs = map.toVector();
         check(pairs.size() == 1 && pairs[0].first == 1 && pairs[0].second.m_value == 1, "pair export recovers after allocation and construction failures");
     }
+    const Map::Snapshot current = output;
+    check(standard.trySet(1, two, &output).m_committed && output.m_value &&
+        output.m_version.m_instance != current.m_version.m_instance && output.m_version.m_sequence != current.m_version.m_sequence,
+        "failure sentinel has an unrelated value and version");
     Map::Snapshot preserved = output;
     // 已有输出不能因复制或分配失败而丢失值、实例身份或版本；逐字段独立核对。
     LockFreeHashMapRewriteValue::s_throw.store(true);
@@ -731,10 +813,13 @@ void LockFreeHashMapRewriteTests::exceptions()
     check(map.find(2, output).m_status == LockFreeHashMapNotFound && output.m_value == preserved.m_value &&
         output.m_version.m_instance == preserved.m_version.m_instance &&
         output.m_version.m_sequence == preserved.m_version.m_sequence, "missing find preserves complete existing snapshot");
+    // 条件替换仍检查版本输入与输出别名，先恢复本表的有效版本。
+    output = current;
     LockFreeHashMapPoolTestAllocation::s_fail.store(0);
     LockFreeHashMapResult allocation = map.compareExchange(1, output.m_version, two, &output);
     LockFreeHashMapPoolTestAllocation::s_fail.store(-1);
-    check(!allocation.m_committed && allocation.m_status == LockFreeHashMapNoMemory && output.m_value == preserved.m_value, "output allocation failure occurs before conditional commit");
+    check(!allocation.m_committed && allocation.m_status == LockFreeHashMapNoMemory && output.m_value == current.m_value &&
+        output.m_version.m_instance == current.m_version.m_instance && output.m_version.m_sequence == current.m_version.m_sequence, "output allocation failure occurs before conditional commit");
     // 回调异常必须释放保护，返回完成数而不将失败伪装成成功遍历
     LockFreeHashMapResult callback = map.forEachResult([](const int& key, const LockFreeHashMapRewriteValue& value)
     {
@@ -760,7 +845,7 @@ void LockFreeHashMapRewriteTests::paused()
 {
     typedef LockFreeHashMap<int, LockFreeHashMapRewriteValue> Map;
     Map map(1);
-    LockFreeHashMapRewriteValue oldValue(71), newValue(92);
+    LockFreeHashMapRewriteValue oldValue(71), newValue(92), fresh(113);
     check(map.set(1, oldValue), "paused reader fixture initialized");
     Map::Snapshot observed;
     LockFreeHashMapResult result;
@@ -774,14 +859,17 @@ void LockFreeHashMapRewriteTests::paused()
     });
     try
     {
-        while (!LockFreeHashMapRewriteValue::s_entered.load())
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!LockFreeHashMapRewriteValue::s_entered.load() && std::chrono::steady_clock::now() < deadline)
         {
             std::this_thread::yield();
         }
+        check(LockFreeHashMapRewriteValue::s_entered.load(), "reader reached the copy pause before timeout");
         check(map.set(1, newValue), "replacement progresses while reader paused");
         map.clear();
-        check(map.set(1, newValue), "new generation publishes while reader paused");
-        map.maintain(1);
+        check(map.empty() && !map.contains(1), "clear removes the replacement while the original reader is paused");
+        check(map.set(1, fresh), "new generation publishes while reader paused");
+        check(map.maintain(1).m_status == LockFreeHashMapOk, "maintenance succeeds during reclamation");
         LockFreeHashMapPoolStats stats = {};
         check(map.poolStats(stats).m_status == LockFreeHashMapOk, "paused snapshot metrics available");
         check(stats.retired != 0, "old storage retained while copy is protected");
@@ -795,8 +883,13 @@ void LockFreeHashMapRewriteTests::paused()
         throw;
     }
     check(result.m_status == LockFreeHashMapOk && observed.m_value && observed.m_value->m_value == 71 &&
-        !map.eraseIf(1, observed.m_version).m_committed, "paused snapshot keeps old value and cannot erase new generation");
-    map.maintain(1);
+        observed.m_version.m_sequence != 0, "paused snapshot keeps old value");
+    const LockFreeHashMapResult stale = map.eraseIf(1, observed.m_version);
+    Map::Snapshot current;
+    check(!stale.m_committed && stale.m_status == LockFreeHashMapVersionMismatch &&
+        map.find(1, current).m_status == LockFreeHashMapOk && current.m_value && current.m_value->m_value == 113 &&
+        current.m_version.m_sequence != observed.m_version.m_sequence, "stale erase leaves the new generation intact");
+    check(map.maintain(1).m_status == LockFreeHashMapOk, "maintenance succeeds during reclamation");
     LockFreeHashMapPoolStats stats = {};
     check(map.poolStats(stats).m_status == LockFreeHashMapOk, "resumed snapshot metrics available");
     check(stats.retired == 0 && stats.occupied == 1, "paused storage reclaimed after reader exits");
@@ -1019,6 +1112,10 @@ void LockFreeHashMapRewriteTests::scalarCache()
     check(!cache.lookup(key ^ (UINT64_C(1) << 48), firstGeneration, &output), "high key bits distinguish colliding cache keys");
     check(!cache.lookup(key, secondGeneration, &output), "clear generation rejects old cache");
     cache.invalidate(key, 2);
+    cache.publish(key, value, 0, 2);
+    generation.store(0);
+    check(!cache.lookup(key, generation, &output) && output == 11, "zero generation cannot publish even with matching identity");
+    generation.store(1);
     cache.publish(key, value, 1, 1);
     check(!cache.lookup(key, firstGeneration, &output), "late publisher cannot restore old identity");
     cache.publish(key, value + 1, 1, 2);
@@ -1168,21 +1265,29 @@ void LockFreeHashMapRewriteTests::scalarStress()
                 if (thread == 0 && i % 17 == 0)
                 {
                     check(map.tryClear().m_committed, "concurrent scalar clear commits");
+                    // 保留一个与热点冲突但不会被别的线程删除的键，必须读到刚发布的完整值。
+                    const uint64_t marker = UINT64_C(0xfedcba9800000040);
+                    uint64_t read = 0;
+                    check(map.set(marker, marker ^ UINT64_C(0xa5c37e1f5a3ce7f1)) && map.get(marker, read) &&
+                        read == (marker ^ UINT64_C(0xa5c37e1f5a3ce7f1)), "clear worker can read its own colliding entry");
                 }
                 else if (i % 7 == 0)
                 {
-                    map.erase(key);
+                    const LockFreeHashMapResult erased = map.tryErase(key, true, false);
+                    check(erased.m_committed ? erased.m_status == LockFreeHashMapOk :
+                        erased.m_status == LockFreeHashMapNotFound,
+                        "concurrent erase commits or observes a logically absent key");
                 }
                 else if (i % 3 == 0)
                 {
                     LockFreeHashMapResult result = map.trySet(key, expected, nullptr, true, false);
-                    check(result.m_committed || result.m_status == LockFreeHashMapCleared, "write either commits or reports concurrent clear");
+                    check(result.m_committed && result.m_status == LockFreeHashMapOk, "retrying write commits despite concurrent clear");
                 }
                 else
                 {
                     uint64_t output = 0;
                     bool found = map.get(key, output);
-                    check(!found || output == expected, "scalar cache never mixes different key value copies");
+                    check(found ? output == expected : output == 0, "scalar cache never mixes different key value copies");
                 }
             }
         }));
@@ -1191,6 +1296,9 @@ void LockFreeHashMapRewriteTests::scalarStress()
     {
         workers[i].join();
     }
+    uint64_t last = 0;
+    check(map.get(UINT64_C(0xfedcba9800000040), last) && last == (UINT64_C(0xfedcba9800000040) ^ UINT64_C(0xa5c37e1f5a3ce7f1)),
+        "the last published marker survives all concurrent operations");
     map.clear();
     for (uint64_t key = 0; key < 64; ++key)
     {
@@ -1221,10 +1329,18 @@ void LockFreeHashMapRewriteTests::narrowStress()
                 if (thread == 0 && i % 17 == 0)
                 {
                     check(map.tryClear().m_committed, "narrow concurrent clear commits");
+                    // 保留一个与热点冲突但不会被别的线程删除的键，必须读到刚发布的完整值。
+                    const uint32_t marker = UINT32_C(0x80000040);
+                    uint32_t read = 0;
+                    check(map.set(marker, marker ^ UINT32_C(0xa5c37e1f)) && map.get(marker, read) &&
+                        read == (marker ^ UINT32_C(0xa5c37e1f)), "clear worker can read its own colliding entry");
                 }
                 else if (i % 7 == 0)
                 {
-                    map.erase(key);
+                    const LockFreeHashMapResult erased = map.tryErase(key, true, false);
+                    check(erased.m_committed ? erased.m_status == LockFreeHashMapOk :
+                        erased.m_status == LockFreeHashMapNotFound,
+                        "concurrent erase commits or observes a logically absent key");
                 }
                 else if (i % 3 == 0)
                 {
@@ -1243,6 +1359,9 @@ void LockFreeHashMapRewriteTests::narrowStress()
     {
         workers[i].join();
     }
+    uint32_t last = 0;
+    check(map.get(UINT32_C(0x80000040), last) && last == (UINT32_C(0x80000040) ^ UINT32_C(0xa5c37e1f)),
+        "the last published marker survives all concurrent operations");
     map.clear();
     for (uint32_t key = 0; key < 64; ++key)
     {
@@ -1310,6 +1429,15 @@ bool LockFreeHashMapOverAlignedValue::operator==(const LockFreeHashMapOverAligne
     return m_value == other.m_value;
 }
 
+volatile uintptr_t LockFreeHashMapOverAlignedValue::s_address = 0;
+
+size_t LockFreeHashMapOverAlignedValue::operator()(const LockFreeHashMapGrowContext& context) const
+{
+    s_address = reinterpret_cast<uintptr_t>(this);
+    return s_address % 64 == 0 && context.currentCapacity == 0 ?
+        static_cast<size_t>(m_value) : 0;
+}
+
 size_t LockFreeHashMapOverAlignedHash::operator()(const LockFreeHashMapOverAlignedValue& key) const
 {
     return static_cast<size_t>(key.m_value);
@@ -1329,17 +1457,44 @@ void LockFreeHashMapRewriteTests::alignment()
 {
     static_assert(std::alignment_of<LockFreeHashMapOverAlignedValue>::value > std::alignment_of<std::max_align_t>::value,
         "fixture must require extended alignment");
+    const int64_t total = LockFreeHashMapPoolTestAllocation::s_total.load();
     const int64_t allocations = LockFreeHashMapPoolTestAllocation::s_live.load();
     {
         // 只构造容器并查询状态，不能为了复现故障主动创建错位载荷或执行错位读写。
         LockFreeHashMap<int, LockFreeHashMapOverAlignedValue> unsupportedValue;
         LockFreeHashMap<LockFreeHashMapOverAlignedValue, int, LockFreeHashMapOverAlignedHash> unsupportedKey;
         check(unsupportedValue.status() == LockFreeHashMapUnsupported && unsupportedKey.status() == LockFreeHashMapUnsupported &&
-            LockFreeHashMapPoolTestAllocation::s_live.load() == allocations,
+            LockFreeHashMapPoolTestAllocation::s_live.load() == allocations &&
+            LockFreeHashMapPoolTestAllocation::s_total.load() == total,
             "extended alignment is rejected before any container allocation");
     }
     check(LockFreeHashMapPoolTestAllocation::s_live.load() == allocations,
         "unsupported alignment leaves no allocation responsibility");
+    {
+        // 目标由策略按值持有，原对象改变不能影响地址、捕获内容或共享副本。
+        LockFreeHashMapOverAlignedValue request = { 7 };
+        typedef LockFreeHashMapPolicyHolder<size_t, LockFreeHashMapOverAlignedValue, LockFreeHashMapGrowContext> Holder;
+        const size_t alignment = std::alignment_of<Holder>::value;
+        check(alignment <= std::alignment_of<std::max_align_t>::value && alignment < 64,
+            "policy wrapper uses only fundamental alignment");
+        // 遍历外层对象的合法地址余数，不依赖系统分配恰好落在某条缓存线。
+        unsigned char bytes[sizeof(Holder) + 127];
+        const size_t offset = (64 - reinterpret_cast<uintptr_t>(bytes) % 64) % 64;
+        LockFreeHashMapGrowContext context = {};
+        for (size_t index = 0; index < 64; index += alignment)
+        {
+            Holder* placed = ::new (static_cast<void*>(bytes + offset + index)) Holder(request);
+            const size_t slots = placed->invoke(context);
+            placed->~Holder();
+            check(slots == 7, "aligned callback at every valid wrapper offset");
+        }
+        LockFreeHashMapGrowPolicy policy(request);
+        LockFreeHashMapGrowPolicy shared(policy);
+        request.m_value = 0;
+        check(policy(context) == 7 && shared(context) == 7, "owned growth policy handles extended alignment");
+    }
+    check(LockFreeHashMapPoolTestAllocation::s_live.load() == allocations,
+        "aligned policy ownership releases its storage");
     typedef LockFreeHashMapTestState::IntMap Map;
     typedef LockFreeHashMapPoolBlock<int> Block;
     std::cout << "ALIGNMENT_TYPES map=" << std::alignment_of<Map>::value <<
@@ -1451,9 +1606,10 @@ int LockFreeHashMapRewriteTests::run(bool alignmentOnly)
     {
         if (alignmentOnly)
         {
+            LockFreeHashMapPoolTestAllocation::s_tracking = true;
             alignment();
             std::cout << "MODULE_RESULT id=alignment checks=" << s_checks.load() << " failed=" << s_failed.load() << std::endl;
-            return s_failed.load() == 0 ? 0 : 1;
+            return s_failed.load() == 0 && std::cout.good() ? 0 : 1;
         }
         if (LockFreeHashMapPoolTests::run() != 0)
         {
@@ -1477,6 +1633,9 @@ int LockFreeHashMapRewriteTests::run(bool alignmentOnly)
         collisions();
         scalarStress();
         narrowStress();
+        std::cout << "THREADS_COMPLETE id=rewrite" << std::endl;
+#else
+        std::cout << "NOT_RUN subcase=rewrite_threads reason=single_thread_host" << std::endl;
 #endif
         check(LockFreeHashMapRewriteValue::s_live.load() == 0 && LockFreeHashMapTestThread::failures() == 0, "all values and worker responsibilities released");
         check(LockFreeHashMapPoolTestAllocation::s_live.load() == allocations, "rewrite suite allocation delta is zero");
@@ -1488,27 +1647,38 @@ int LockFreeHashMapRewriteTests::run(bool alignmentOnly)
         LockFreeHashMapPoolTestAllocation::s_failSize.store(0);
         LockFreeHashMapRewriteValue::s_throw.store(false);
         LockFreeHashMapRewriteValue::s_resume.store(true);
-        s_failed.fetch_add(1);
         // 故障注入已解除，补充异常类型，不能只输出不明原因的failed=1。
         try
         {
             throw;
         }
+        catch (LockFreeHashMapTestFailure)
+        {
+            // 白盒访问的前置检查可以直接发出失败信号，不能假定已经经过本模块的 check。
+            if (s_failed.load() == 0)
+            {
+                s_failed.fetch_add(1);
+                std::cerr << "REWRITE_FAILURE test precondition failed" << std::endl;
+            }
+        }
         catch (const std::exception& error)
         {
+            s_failed.fetch_add(1);
             std::cerr << "REWRITE_EXCEPTION " << error.what() << std::endl;
         }
         catch (int code)
         {
+            s_failed.fetch_add(1);
             std::cerr << "REWRITE_EXCEPTION code=" << code << std::endl;
         }
         catch (...)
         {
+            s_failed.fetch_add(1);
             std::cerr << "REWRITE_EXCEPTION unknown" << std::endl;
         }
     }
-    std::cout << "MODULE_RESULT id=rewrite checks=" << s_checks.load() << " failed=" << s_failed.load() << std::endl;
-    return s_failed.load() == 0 ? 0 : 1;
+    std::cout << "MODULE_RESULT id=" << (alignmentOnly ? "alignment" : "rewrite") << " checks=" << s_checks.load() << " failed=" << s_failed.load() << std::endl;
+    return s_failed.load() == 0 && std::cout.flush().good() ? 0 : 1;
 }
 
 /** 独立模块入口，保留 Wasm 编排传入的模块编号，另提供对齐专项入口

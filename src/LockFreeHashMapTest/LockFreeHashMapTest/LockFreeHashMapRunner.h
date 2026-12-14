@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <stdint.h>
 #include <string>
 #include <vector>
 #include <iosfwd>
@@ -19,6 +20,13 @@ struct LockFreeHashMapRunResult
 class LockFreeHashMapRunner
 {
 public:
+    /** 按当前目标的指针宽度解析完整的十进制处理器掩码
+    @param [in] text 以零结束的数字串，空指针或空串无效
+    @param [out] mask 成功时返回掩码，零表示不限制子进程
+    @return 格式正确且未溢出为 true
+    */
+    static bool parseMask(const char* text, uintptr_t& mask);
+
     /** 运行单个程序并保存合并后的标准输出和错误
     @param [in] executable 已构建的可执行文件绝对路径
     @param [in] argument 仅一个不含空白的数字参数，空字符串表示无参数
@@ -30,7 +38,7 @@ public:
     @return 子进程退出码及耗时；日志失败不伪报通过
     */
     static LockFreeHashMapRunResult run(const std::string& executable, const std::string& argument,
-        const std::string& log, unsigned timeoutSeconds, unsigned affinityMask = 0, unsigned secondArgument = 0,
+        const std::string& log, unsigned timeoutSeconds, uintptr_t affinityMask = 0, unsigned secondArgument = 0,
         bool aboveNormal = false);
 
     /** 逐项运行固定编号，失败仍保留整批证据
@@ -52,7 +60,7 @@ public:
     @return 每轮成功、负载齐全且报告落盘成功为 true
     */
     static bool workloads(const std::string& executable, const std::string& prefix,
-        int scale, int rounds, unsigned affinityMask = 0);
+        int scale, int rounds, uintptr_t affinityMask = 0);
 
     /** 严格解析一个十进制正数，不接受截断后缀、符号或溢出
     @param [in] text 非空的数字字符串
@@ -82,4 +90,10 @@ public:
     @return 创建及打开均成功为true
     */
     static bool openReport(const std::string& path, std::ofstream& output);
+
+    /** 转义报告中的路径，保留逗号及双引号
+    @param [in] path 原始日志路径
+    @return CSV 的单个完整字段
+    */
+    static std::string csvPath(const std::string& path);
 };

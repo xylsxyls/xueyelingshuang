@@ -39,7 +39,7 @@ inline const char* LockFreeQueueError::what() const throw()
     case LockFreeQueueBusy:
         return "LockFreeQueue: try operation lost contention";
     case LockFreeQueueResourceUnavailable:
-        return "LockFreeQueue: storage is not safely reusable yet";
+        return "LockFreeQueue: storage cannot be reused yet or capacity waiting is unavailable";
     case LockFreeQueueInvalidState:
         return "LockFreeQueue: operation is invalid in the current state";
     case LockFreeQueueGrowthDeclined:

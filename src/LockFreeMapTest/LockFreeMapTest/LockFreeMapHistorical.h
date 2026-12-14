@@ -14,6 +14,10 @@ public:
     static bool m_valueAssign;
     // 比较器故障
     static bool m_less;
+
+    /** 用例在正常或异常返回时关闭本组故障
+    */
+    ~LockFreeMapHistoricalFaults();
 };
 
 /** 公开接口用例中的可注入复制故障的键

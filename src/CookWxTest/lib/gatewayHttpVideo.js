@@ -1,10 +1,13 @@
 'use strict'
 const assert = require('node:assert/strict')
 const http = require('node:http')
+const fs = require('node:fs')
+const path = require('node:path')
+const { createHash } = require('node:crypto')
 const { performance } = require('node:perf_hooks')
 
 // Real native-playback URL issued over the gateway; HTTP bytes never enter Wasm.
-async function checkGatewayHttpVideo(client, report) {
+async function checkGatewayHttpVideo(client, report, resourceRoot) {
   const began = performance.now()
   let first
   do {
@@ -18,6 +21,22 @@ async function checkGatewayHttpVideo(client, report) {
   } while (true)
   assert.equal(first.statusCode, 200); assert.equal(first.data.ok, true)
   const source = first.data.url
+  assert.match(first.data.version, /^[0-9a-f]{64}$/)
+  const artifact = path.join(resourceRoot, 'data/video-playback', first.data.version + '.mp4')
+  const response = await new Promise((resolve, reject) => {
+    http.get(source, { agent: false }, resolve).once('error', reject)
+  })
+  assert.equal(response.statusCode, 200)
+  const received = createHash('sha256')
+  let receivedBytes = 0
+  for await (const chunk of response) {
+    received.update(chunk)
+    receivedBytes += chunk.length
+  }
+  const expected = createHash('sha256')
+  for await (const chunk of fs.createReadStream(artifact)) expected.update(chunk)
+  assert.equal(receivedBytes, fs.statSync(artifact).size)
+  assert.equal(received.digest('hex'), expected.digest('hex'))
   const status = await client.request({ url: '/api/videos/processing', data: { videoId: 'cook_000001' } })
   assert.equal(status.statusCode, 200); assert.equal(status.data.ready, true); assert.ok(!status.data.url)
   report.cases.push({ name: 'Background video prepared before HTTP capability issuance', pass: true,

@@ -26,9 +26,10 @@ inline bool LockFreeMapClock::waitCapacity(uint32_t& retries, uint32_t fastRetri
 #endif
 }
 
-inline uint64_t LockFreeMapClock::sample(uint64_t units)
+inline uint64_t LockFreeMapClock::milliseconds()
 {
 #ifdef _WIN32
+    const uint64_t kUnits = 1000;
     LARGE_INTEGER frequency, counter;
     if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&counter) ||
         frequency.QuadPart <= 0 || counter.QuadPart < 0)
@@ -38,21 +39,22 @@ inline uint64_t LockFreeMapClock::sample(uint64_t units)
     const uint64_t divisor = static_cast<uint64_t>(frequency.QuadPart);
     const uint64_t ticks = static_cast<uint64_t>(counter.QuadPart);
     const uint64_t limit = (std::numeric_limits<uint64_t>::max)();
-    if (divisor > limit / units || ticks / divisor >= limit / units)
+    if (divisor > limit / kUnits || ticks / divisor >= limit / kUnits)
     {
         return 0;
     }
-    return (ticks / divisor) * units + (ticks % divisor) * units / divisor + 1;
+    return (ticks / divisor) * kUnits + (ticks % divisor) * kUnits / divisor + 1;
 #else
     const int64_t ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-    return ticks < 0 ? 0 : static_cast<uint64_t>(ticks) / (1000000000 / units) + 1;
+    return ticks < 0 ? 0 : static_cast<uint64_t>(ticks) / 1000000 + 1;
 #endif
 }
 
-inline uint64_t LockFreeMapClock::milliseconds()
+inline bool LockFreeMapClock::idleElapsed(uint64_t start, uint64_t current, uint64_t minimum)
 {
-    return sample(1000);
+    // 两次向下取整后，差值恰好等于阈值并不能证明已经过完整的指定毫秒数。
+    return minimum != 0 && start != 0 && current > start && current - start > minimum;
 }
 
 #endif

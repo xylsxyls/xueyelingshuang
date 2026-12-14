@@ -30,7 +30,7 @@ POSIX 上各参与进程在启动期串行调用 setProcessDirectory(path)。目
 
 验证范围
 Windows Win32、x64 的 Debug/Release × DLL/静态库共 8 种构建组合，每种 9 项功能用例均通过。注释 demo 在两种位数、两种配置均通过。
-Linux x86_64 已在 Windows 上交叉编译和链接。Linux ARM 已核对 ARMv7 硬浮点和 AArch64 分支，以及测试工程对编译器 ABI 的检查。本机缺少 ARM 机器码后端。macOS、Android、iOS 已核对平台分支。五个非 Windows 目标本次均未执行功能用例。
+2026-12-12 在 Windows 上交叉编译和链接了 Linux x86、x86_64、ARMv7 硬浮点和 AArch64 的 Release 静态库及测试程序。Linux 的 arm32 生产库与测试工程均检查硬浮点 ABI。已核对四种 ELF 架构与位数。Linux 和 Linux ARM 未在目标系统执行用例。macOS、Android、iOS 已核对平台分支。
 
 当前版本性能数据与测量范围
 本次未运行性能测试。Windows、Linux、Linux ARM、macOS、Android、iOS 均缺少可与当前构建对应的性能测试数据。现有汇总缺少与当前产物的对应记录。对比两次测量时应使用同一硬件、构建配置和处理器。正式汇总会记录容量与处理器，Windows 采样进程更换处理器或任一场景的采样波动超出 10% 判定门槛时，整批无法作为稳定基线。

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-/** 两版共有的负载及单独报告的新接口，编号是测试协议而非产品接口
+/** 哈希表和标准库对照使用的负载及条件接口，编号是测试协议而非产品接口
 */
 enum LockFreeHashMapPerfOperation
 {
@@ -38,17 +38,19 @@ enum LockFreeHashMapPerfOperation
     LockFreeHashMapPerfClear,
     // 清空并重新填充
     LockFreeHashMapPerfRefill,
-    // 新接口：拥有快照
+    // 拥有快照
     LockFreeHashMapPerfFind,
-    // 新接口：已有条目的条件插入
+    // 已有条目的条件插入
     LockFreeHashMapPerfConditionalExists,
-    // 新接口：find 后按版本替换
+    // find 后按版本替换
     LockFreeHashMapPerfCompare,
-    // 新接口：find/eraseIf/insertIfAbsent
-    LockFreeHashMapPerfConditionalErase
+    // find/eraseIf/insertIfAbsent
+    LockFreeHashMapPerfConditionalErase,
+    // 内存专项一次覆盖并读回，共两次公开调用
+    LockFreeHashMapPerfMemoryUpdate
 };
 
-/** 不含资源的确定性负载配置，两版使用同一目录和参数
+/** 不含资源的确定性负载配置，不同后端共用同一目录和参数
 */
 struct LockFreeHashMapPerfSpec
 {
@@ -64,7 +66,7 @@ struct LockFreeHashMapPerfSpec
     size_t m_buckets;
     // 并发工作线程数量
     int32_t m_threads;
-    // get 比例，范围 0 至 100
+    // 混合操作的目标 get 比例，纯未命中为 100，其他专项为 -1
     int32_t m_readPercent;
     // 每批总循环数，均分至工作线程
     size_t m_iterations;
@@ -78,6 +80,10 @@ struct LockFreeHashMapPerfSpec
     bool m_sharedKeys;
     // 计时前对键 0 的覆盖次数
     size_t m_history;
+    // 碰撞链对照关闭整数缓存，不影响默认配置组
+    bool m_disableCache;
+    // 直接查询计时前被连续覆盖的键
+    bool m_readHistoryKey;
 };
 
 /** 512 字节无动态分配载荷，用来区分标量优化与通用复制成本
@@ -120,7 +126,7 @@ public:
     */
     static bool initializeWorkers();
 
-    /** 在计时前将工作线程绑定到两版相同的逻辑 CPU；超额线程轮转复用
+    /** 在计时前将工作线程绑定到两个后端相同的逻辑 CPU；超额线程轮转复用
     @param [in] index 工作线程编号，从零开始
     */
     static void bindWorker(size_t index);
@@ -153,7 +159,13 @@ public:
     */
     static uint64_t callsPerIteration(const LockFreeHashMapPerfSpec& spec);
 
-    /** 判断该负载是否需要标准库对照表缺少的版本或快照接口
+    /** 输出当前可执行程序使用的完整负载参数，供控制器交叉核对
+    @param [in] spec 已应用实际倍率的负载
+    @return 与目录列顺序一致的一行数据，不含行结束符
+    */
+    static std::string describe(const LockFreeHashMapPerfSpec& spec);
+
+    /** 判断该负载是否需要标准库对照表缺少的版本、快照或缓存开关
     @param [in] spec 负载配置
     @return 只能单独测当前版为 true
     */
@@ -172,7 +184,7 @@ private:
     @param [in] family 键值类型编号
     @param [in] keys 总键数
     @param [in] threads 工作线程数
-    @param [in] readPercent 读取比例
+    @param [in] readPercent 目标读取比例，非混合且非未命中的专项填 -1
     @param [in] operation 操作类别
     @param [in] buckets 桶数
     @param [in] collision 是否全哈希碰撞

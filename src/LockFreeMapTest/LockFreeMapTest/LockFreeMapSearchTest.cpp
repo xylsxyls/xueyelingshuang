@@ -1,5 +1,5 @@
 ﻿#include "LockFreeMapSearchTest.h"
-#include "LockFreeMap.h"
+#include "LockFreeMap/LockFreeMapAPI.h"
 #include <algorithm>
 #include <functional>
 #include <limits>
@@ -31,7 +31,7 @@ static bool CheckSearchResults(const LockFreeMap<Key, int, Compare>& map,
         const Key key = queries[position];
         typename std::map<Key, int, Compare>::const_iterator item = expected.find(key);
         const bool exists = item != expected.end();
-        int value = -1;
+        int value = exists && item->second == 0 ? 1 : 0;
         if (map.get(key, value) != exists || (exists && value != item->second) ||
             map.contains(key) != exists || map.count(key) != (exists ? 1 : 0))
         {
@@ -52,9 +52,11 @@ static bool CheckSearchResults(const LockFreeMap<Key, int, Compare>& map,
         {
             return false;
         }
-        Key found = Key();
         item = expected.lower_bound(key);
         const bool lower = item != expected.end();
+        // 查询间隙时两次边界可能相同，分别预置不等于预期的输出，防止漏写仍然通过。
+        Key found = lower && item->first == Key() ? Key(1) : Key();
+        value = lower && item->second == 0 ? 1 : 0;
         if (map.lowerBound(key, found, value) != lower ||
             (lower && (found != item->first || value != item->second)))
         {
@@ -62,6 +64,8 @@ static bool CheckSearchResults(const LockFreeMap<Key, int, Compare>& map,
         }
         item = expected.upper_bound(key);
         const bool upper = item != expected.end();
+        found = upper && item->first == Key() ? Key(1) : Key();
+        value = upper && item->second == 0 ? 1 : 0;
         if (map.upperBound(key, found, value) != upper ||
             (upper && (found != item->first || value != item->second)))
         {
@@ -369,6 +373,55 @@ static bool CheckSearchSparse()
     return true;
 }
 
+/** 表长不变时从非等距键切回等距键，覆盖小表精确二分及通用下界两条回退路径
+@return 跨越两次重新估算周期后各类公开查询仍与标准容器一致时为真
+*/
+static bool CheckRestoredSpacing()
+{
+    const int counts[] = { 128, 257 };
+    for (size_t sizeIndex = 0; sizeIndex < 2; ++sizeIndex)
+    {
+        const int count = counts[sizeIndex];
+        LockFreeMap<int, int> map;
+        std::map<int, int> expected;
+        std::vector<int> queries;
+        for (int i = 0; i < count; ++i)
+        {
+            const int key = i == 0 ? 1 : 3 * i;
+            if (!map.set(key, i))
+            {
+                return false;
+            }
+            expected[key] = i;
+        }
+        for (int i = 0; i < 1024; ++i)
+        {
+            queries.push_back((i * 73 % count) * 3 + ((i / count) & 1));
+        }
+        if (!CheckSearchResults(map, expected, queries) || !map.erase(1) || !map.insert(0, 17))
+        {
+            return false;
+        }
+        expected.erase(1);
+        expected[0] = 17;
+        // 同一记录连续发起非相邻精确命中，避免其他接口改变位置提示。
+        for (int i = 0; i < 1024; ++i)
+        {
+            const int position = i * 73 % count;
+            int value = -1;
+            if (!map.get(position * 3, value) || value != (position == 0 ? 17 : position))
+            {
+                return false;
+            }
+        }
+        if (!CheckSearchResults(map, expected, queries))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool LockFreeMapSearchTest()
 {
     try
@@ -379,7 +432,7 @@ bool LockFreeMapSearchTest()
             CheckSearchType<int64_t, std::greater<int64_t>>() &&
             CheckSearchType<int64_t, LockFreeMapSearchGroupLess>() && CheckSearchLargeRange() &&
             CheckSearchNumericBounds<int32_t>() && CheckSearchNumericBounds<int64_t>() &&
-            CheckSearchNumericBounds<uint64_t>() && CheckSearchSparse();
+            CheckSearchNumericBounds<uint64_t>() && CheckSearchSparse() && CheckRestoredSpacing();
     }
     catch (...)
     {

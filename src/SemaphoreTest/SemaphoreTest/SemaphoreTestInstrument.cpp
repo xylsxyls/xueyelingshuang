@@ -3,28 +3,28 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <stdexcept>
 #include <vector>
 #include <utility>
 #ifdef _WIN32
 #include <Windows.h>
 #else
-#include <cstdlib>
-#include <limits.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #endif
 
 int32_t SemaphoreTestInstrument::run(const std::string& sourceDirectory, const std::string& outputDirectory)
 {
-    std::string sourcePath;
-    std::string outputPath;
-    if (!resolveDirectory(sourceDirectory, sourcePath) || !resolveDirectory(outputDirectory, outputPath) ||
-        sourcePath == outputPath)
+    if (!distinctDirectories(sourceDirectory, outputDirectory))
     {
         std::fprintf(stderr, "Instrumentation needs distinct existing source and output directories\n");
         return 1;
     }
-    const char* files[] = {"Semaphore.cpp", "SemaphoreWake.cpp", "SemaphoreEventPool.cpp", "SemaphoreCount.cpp", "SemaphoreRetry.cpp"};
+    const char* files[] = {"Semaphore.cpp", "SemaphoreWake.cpp", "SemaphoreEventPool.cpp", "SemaphoreCount.cpp",
+        "SemaphoreRetry.cpp", "SemaphoreProcessMemory.cpp"};
     const size_t fileCount = sizeof(files) / sizeof(files[0]);
     std::string generated[fileCount];
     for (size_t i = 0; i < fileCount; ++i)
@@ -52,16 +52,28 @@ int32_t SemaphoreTestInstrument::run(const std::string& sourceDirectory, const s
 
 int32_t SemaphoreTestInstrument::check(const std::string& sourceDirectory)
 {
+    if (distinctDirectories(sourceDirectory, sourceDirectory + "/."))
+    {
+        std::fprintf(stderr, "Directory alias accepted for instrumentation output\n");
+        return 1;
+    }
     size_t count = 0;
     const SemaphoreTestInjection* entries = rules(count);
+    std::map<std::string, std::string> originals;
     for (size_t i = 0; i < count; ++i)
     {
-        std::string source;
+        // 每个源文件只读一次，并整体验证一次全部正常规则。各负例始终使用原始快照。
+        const std::string file = entries[i].file;
         std::string result;
-        if (!read(sourceDirectory + "/" + entries[i].file, source) || !instrument(entries[i].file, source, result, true))
+        if (originals.find(file) == originals.end())
         {
-            return 1;
+            std::string& original = originals[file];
+            if (!read(sourceDirectory + "/" + file, original) || !instrument(entries[i].file, original, result, true))
+            {
+                return 1;
+            }
         }
+        const std::string& source = originals.at(file);
         const size_t position = source.find(entries[i].context);
         std::string missing = source;
         missing.replace(position, std::strlen(entries[i].context), "changed production context\n");
@@ -112,27 +124,71 @@ bool SemaphoreTestInstrument::read(const std::string& path, std::string& text)
 
 bool SemaphoreTestInstrument::write(const std::string& path, const std::string& text)
 {
+    // 同一目录内独占创建再替换，旧输出即使是生产源文件的链接也不能被原地截断。
+#ifdef _WIN32
+    const DWORD attrs = ::GetFileAttributesA(path.c_str());
+    const bool regular = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    const unsigned long pid = ::GetCurrentProcessId();
+#else
+    struct stat entry = {};
+    const bool regular = ::lstat(path.c_str(), &entry) == 0 && S_ISREG(entry.st_mode);
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
     std::string previous;
-    if (read(path, previous) && previous == text)
+    if (regular && read(path, previous) && previous == text)
     {
         return true;
     }
-    std::ofstream output(path.c_str(), std::ios::binary | std::ios::trunc);
-    if (!output)
-    {
-        return false;
-    }
-    output.write("\xEF\xBB\xBF", 3);
+    std::string bytes("\xEF\xBB\xBF");
     for (size_t i = 0; i < text.size(); ++i)
     {
         if (text[i] == '\n')
         {
-            output.put('\r');
+            bytes += '\r';
         }
-        output.put(text[i]);
+        bytes += text[i];
     }
-    output.close();
-    return !output.fail();
+    const std::string temporary = path + ".new." + std::to_string(pid);
+#ifdef _WIN32
+    HANDLE file = ::CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    DWORD written = 0;
+    const bool complete = bytes.size() <= MAXDWORD &&
+        ::WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+    if (::CloseHandle(file) && complete && ::MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+    {
+        return true;
+    }
+    ::DeleteFileA(temporary.c_str());
+#else
+    const int fd = ::open(temporary.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0)
+    {
+        return false;
+    }
+    size_t written = 0;
+    while (written < bytes.size())
+    {
+        const ssize_t count = ::write(fd, bytes.data() + written, bytes.size() - written);
+        if (count > 0)
+        {
+            written += static_cast<size_t>(count);
+        }
+        else if (count == 0 || errno != EINTR)
+        {
+            break;
+        }
+    }
+    if (::close(fd) == 0 && written == bytes.size() && ::rename(temporary.c_str(), path.c_str()) == 0)
+    {
+        return true;
+    }
+    ::unlink(temporary.c_str());
+#endif
+    return false;
 }
 
 bool SemaphoreTestInstrument::instrument(const char* file, const std::string& source, std::string& result, bool report)
@@ -186,41 +242,34 @@ bool SemaphoreTestInstrument::instrument(const char* file, const std::string& so
     return true;
 }
 
-bool SemaphoreTestInstrument::resolveDirectory(const std::string& path, std::string& resolved)
+bool SemaphoreTestInstrument::distinctDirectories(const std::string& source, const std::string& output)
 {
+    // 路径不同也可能指向同一目录，例如绑定挂载、符号链接或 Windows 目录联接。
 #ifdef _WIN32
-    HANDLE directory = ::CreateFileA(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (directory == INVALID_HANDLE_VALUE)
+    const std::string* paths[] = {&source, &output};
+    BY_HANDLE_FILE_INFORMATION info[2] = {};
+    for (size_t i = 0; i < 2; ++i)
     {
-        return false;
-    }
-    char buffer[32768];
-    const DWORD length = ::GetFinalPathNameByHandleA(directory, buffer, sizeof(buffer), FILE_NAME_NORMALIZED);
-    const bool closed = ::CloseHandle(directory) != FALSE;
-    if (!closed || length == 0 || length >= sizeof(buffer))
-    {
-        return false;
-    }
-    // 关闭句柄后才进行可能申请内存的字符串赋值；Windows路径按不区分大小写比较
-    for (DWORD i = 0; i < length; ++i)
-    {
-        if (buffer[i] >= 'A' && buffer[i] <= 'Z')
+        HANDLE directory = ::CreateFileA(paths[i]->c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (directory == INVALID_HANDLE_VALUE)
         {
-            buffer[i] += 'a' - 'A';
+            return false;
+        }
+        const bool obtained = ::GetFileInformationByHandle(directory, &info[i]) != FALSE;
+        if (!::CloseHandle(directory) || !obtained || (info[i].dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        {
+            return false;
         }
     }
-    resolved.assign(buffer, length);
+    return info[0].dwVolumeSerialNumber != info[1].dwVolumeSerialNumber ||
+        info[0].nFileIndexHigh != info[1].nFileIndexHigh || info[0].nFileIndexLow != info[1].nFileIndexLow;
 #else
-    char buffer[PATH_MAX];
-    struct stat information;
-    if (::realpath(path.c_str(), buffer) == nullptr || ::stat(buffer, &information) != 0 || !S_ISDIR(information.st_mode))
-    {
-        return false;
-    }
-    resolved = buffer;
+    struct stat input = {}, destination = {};
+    return ::stat(source.c_str(), &input) == 0 && S_ISDIR(input.st_mode) &&
+        ::stat(output.c_str(), &destination) == 0 && S_ISDIR(destination.st_mode) &&
+        (input.st_dev != destination.st_dev || input.st_ino != destination.st_ino);
 #endif
-    return true;
 }
 
 /** 测试专用源码生成工具；失败正常返回，不允许构建继续使用过期副本

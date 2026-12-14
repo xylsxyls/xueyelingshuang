@@ -1,9 +1,12 @@
 ﻿#pragma once
 
 template <typename H>
-bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads, int iterations, int writeEvery, int hotHistory)
+bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads, int iterations, int writeEvery, int hotHistory, bool cache)
 {
-    LockFreeHashMap<int, int, H> map(buckets);
+    LockFreeHashMapConfig config;
+    config.setBucketCount(buckets);
+    config.setInlineScalarValues(cache);
+    LockFreeHashMap<int, int, H> map(config);
     for (int key = 0; key < threads * 64; ++key)
     {
         if (!map.set(key, key))
@@ -13,7 +16,10 @@ bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads
     }
     for (int i = 0; i < hotHistory; ++i)
     {
-        if (!map.set(0, 0))
+        // 保证每次准备都真正覆盖热键，计时工作集仍排除键零。
+        const int next = (i & 1) == 0 ? -1 : 0;
+        int observed = next == 0 ? -1 : 0;
+        if (!map.set(0, next) || !map.get(0, observed) || observed != next)
         {
             return false;
         }
@@ -21,6 +27,7 @@ bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads
     std::vector<std::vector<double>> samples(threads);
     std::vector<std::vector<int>> finalValues(threads, std::vector<int>(64));
     std::vector<int> errors(threads, 0);
+    std::vector<double> finished(threads, 0);
     std::vector<LockFreeHashMapTestThread> workers;
     workers.reserve(threads);
     for (int t = 0; t < threads; ++t)
@@ -40,6 +47,10 @@ bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads
                 for (int i = 0; i < 64; ++i)
                 {
                     expected[i] = t * 64 + i;
+                }
+                if (t == 0 && (hotHistory & 1) != 0)
+                {
+                    expected[0] = -1;
                 }
                 uint32_t random = UINT32_C(0x5eed1234) + t;
                 ready.fetch_add(1);
@@ -80,6 +91,8 @@ bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads
                         samples[t].push_back((timestamp() - begin) * 1000000);
                     }
                 }
+                // 停表后保存预期值，避免把引用计数和线程收尾计入吞吐。
+                finished[t] = timestamp();
                 std::copy(expected, expected + 64, finalValues[t].begin());
             }));
         }
@@ -103,11 +116,15 @@ bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads
     {
         workers[i].join();
     }
-    double elapsed = timestamp() - begin;
+    const double elapsed = *std::max_element(finished.begin(), finished.end()) - begin;
     std::vector<double> combined;
     int failed = s_clockValid.load() ? 0 : 1;
     for (int t = 0; t < threads; ++t)
     {
+        if (!(finished[t] > begin))
+        {
+            return false;
+        }
         combined.insert(combined.end(), samples[t].begin(), samples[t].end());
         failed += errors[t];
         failed += samples[t].size() != static_cast<size_t>((iterations + 66) / 67);
@@ -122,14 +139,26 @@ bool LockFreeHashMapWorkloads::run(const char* name, size_t buckets, int threads
         return false;
     }
     std::sort(combined.begin(), combined.end());
-    size_t retained = map.retainedNodeCount();
+    LockFreeHashMapPoolStats stats = {};
+    if (map.poolStats(stats).m_status != LockFreeHashMapOk || map.size() != static_cast<size_t>(threads * 64) ||
+        stats.occupied < static_cast<size_t>(threads * 64) || stats.lookupCacheEntries != (cache ? config.lookupCacheCapacity : 0))
+    {
+        return false;
+    }
+    const size_t retained = stats.occupied;
     map.clear();
+    const size_t afterClear = map.retainedNodeCount();
+    if (!map.empty() || afterClear != retained)
+    {
+        return false;
+    }
     std::cout << "WORKLOAD name=" << name << " threads=" << threads << " buckets=" << buckets
+        << " cache_entries=" << stats.lookupCacheEntries
         << " iterations=" << iterations << " write_every=" << writeEvery << " hot_history=" << hotHistory
         << " ops_per_second=" << double(threads) * iterations / elapsed
-        << " p50_us=" << combined[combined.size() / 2] << " p95_us=" << combined[combined.size() * 95 / 100]
-        << " p99_us=" << combined[combined.size() * 99 / 100] << " retained_units=" << retained
-        << " after_clear_units=" << map.retainedNodeCount() << " errors=" << failed << std::endl;
+        << " p50_us=" << combined[(combined.size() - 1) / 2] << " p95_us=" << combined[(combined.size() * 95 - 1) / 100]
+        << " p99_us=" << combined[(combined.size() * 99 - 1) / 100] << " retained_units=" << retained
+        << " after_clear_units=" << afterClear << " errors=" << failed << std::endl;
     return failed == 0 && LockFreeHashMapTestThread::failures() == 0;
 }
 
@@ -159,6 +188,7 @@ bool LockFreeHashMapWorkloads::runOwned(const char* name, size_t buckets, int th
     std::vector<std::vector<double>> samples(threads);
     std::vector<std::vector<std::shared_ptr<const int>>> finalValues(threads, std::vector<std::shared_ptr<const int>>(64));
     std::vector<int> errors(threads, 0);
+    std::vector<double> finished(threads, 0);
     std::vector<LockFreeHashMapTestThread> workers;
     workers.reserve(threads);
     for (int t = 0; t < threads; ++t)
@@ -218,6 +248,8 @@ bool LockFreeHashMapWorkloads::runOwned(const char* name, size_t buckets, int th
                         samples[t].push_back((timestamp() - begin) * 1000000);
                     }
                 }
+                // 停表后保存预期值，避免把引用计数和线程收尾计入吞吐。
+                finished[t] = timestamp();
                 std::copy(expected, expected + 64, finalValues[t].begin());
             }));
         }
@@ -241,11 +273,15 @@ bool LockFreeHashMapWorkloads::runOwned(const char* name, size_t buckets, int th
     {
         workers[i].join();
     }
-    double elapsed = timestamp() - begin;
+    const double elapsed = *std::max_element(finished.begin(), finished.end()) - begin;
     std::vector<double> combined;
     int failed = s_clockValid.load() ? 0 : 1;
     for (int t = 0; t < threads; ++t)
     {
+        if (!(finished[t] > begin))
+        {
+            return false;
+        }
         combined.insert(combined.end(), samples[t].begin(), samples[t].end());
         failed += errors[t];
         failed += samples[t].size() != static_cast<size_t>((iterations + 66) / 67);
@@ -260,13 +296,25 @@ bool LockFreeHashMapWorkloads::runOwned(const char* name, size_t buckets, int th
         return false;
     }
     std::sort(combined.begin(), combined.end());
-    size_t retained = map.retainedNodeCount();
+    LockFreeHashMapPoolStats stats = {};
+    if (map.poolStats(stats).m_status != LockFreeHashMapOk || map.size() != static_cast<size_t>(threads * 64) ||
+        stats.occupied < static_cast<size_t>(threads * 64) || stats.lookupCacheEntries != 0)
+    {
+        return false;
+    }
+    const size_t retained = stats.occupied;
     map.clear();
+    const size_t afterClear = map.retainedNodeCount();
+    if (!map.empty() || afterClear != retained)
+    {
+        return false;
+    }
     std::cout << "WORKLOAD name=" << name << " threads=" << threads << " buckets=" << buckets
+        << " cache_entries=" << stats.lookupCacheEntries
         << " iterations=" << iterations << " write_every=" << writeEvery << " hot_history=" << hotHistory
         << " ops_per_second=" << double(threads) * iterations / elapsed
-        << " p50_us=" << combined[combined.size() / 2] << " p95_us=" << combined[combined.size() * 95 / 100]
-        << " p99_us=" << combined[combined.size() * 99 / 100] << " retained_units=" << retained
-        << " after_clear_units=" << map.retainedNodeCount() << " errors=" << failed << std::endl;
+        << " p50_us=" << combined[(combined.size() - 1) / 2] << " p95_us=" << combined[(combined.size() * 95 - 1) / 100]
+        << " p99_us=" << combined[(combined.size() * 99 - 1) / 100] << " retained_units=" << retained
+        << " after_clear_units=" << afterClear << " errors=" << failed << std::endl;
     return failed == 0 && LockFreeHashMapTestThread::failures() == 0;
 }

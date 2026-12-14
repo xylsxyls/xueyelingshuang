@@ -2,7 +2,7 @@
     "cmake.sourceDirectory": "${workspaceFolder}/QuantServer/",
     "cmake.configureArgs": [
         "-DLIBRARIESRELY=",
-        "-DBIT=64",
+        "-DDLLLIB=dll",
         "-DDEBUGRELEASE=debug"
     ]
 }

@@ -1,1 +1,1 @@
-"$CLOUD_REBUILD" LogSender 32 dll release librely
+"$CLOUD_REBUILD" LogSender "${1:-32}" dll release librely

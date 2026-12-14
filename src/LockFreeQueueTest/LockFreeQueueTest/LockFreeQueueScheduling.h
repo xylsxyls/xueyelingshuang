@@ -13,7 +13,9 @@ public:
     std::atomic<uint64_t> m_progress, m_completed;
     // Worker-owned totals, read by the coordinator only after join
     uint64_t m_count, m_attempts, m_cycles, m_cpu100ns, m_empty, m_capacityFailures;
-    // Monitor-owned maximum interval without a successful transfer, nanoseconds
+    // 分开记录尝试调用的竞争中断和资源暂不可用次数，由对应生产者写入。
+    uint64_t m_busy, m_unavailable;
+    // Monitor-owned maximum interval without a successful transfer or returned call, nanoseconds
     uint64_t m_sampledGapNs;
     // Monitor-owned maximum interval without CPU execution, nanoseconds
     uint64_t m_sampledCpuGapNs;
@@ -48,7 +50,7 @@ public:
     /** Run one producer count and API under the runner's inherited affinity
     @param [in] producers Producer count, 1..16
     @param [in] milliseconds Active observation window in milliseconds, 100..60000
-    @param [in] mode Public API combination, 0..7; 6 is EntrySpan and 7 ordinary push, both with interval65536
+    @param [in] mode Public API combination, 0..9，6、7 为长间隔，8、9 为绑定 Entry 或值的屏障提交与前缀消费
     @param [in] cancelable Reservation configuration
     @param [in] capacity Pool capacity, 256, 65536, 1048576 or 20000000
     @param [in] stalledLane Test-only negative control; -1 disabled, producers denotes consumer

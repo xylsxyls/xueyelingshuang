@@ -351,7 +351,6 @@ bool LockFreeHashMapCrashRunner::inspect(const std::string& path, const std::str
         }
         for (ULONG32 index = 0; index < threadCount; ++index)
         {
-            sawThread = true;
             MINIDUMP_THREAD thread = {};
             std::memcpy(&thread, bytes.data() + directory.Location.Rva + threadOffset + index * sizeof(thread), sizeof(thread));
             if (thread.Stack.Memory.Rva > bytes.size() || thread.Stack.Memory.DataSize > bytes.size() - thread.Stack.Memory.Rva)
@@ -365,6 +364,7 @@ bool LockFreeHashMapCrashRunner::inspect(const std::string& path, const std::str
             }
             if (contextMatches && thread.ThreadContext.DataSize >= sizeof(CONTEXT))
             {
+                sawThread = true;
                 CONTEXT context = {};
                 std::memcpy(&context, bytes.data() + thread.ThreadContext.Rva, sizeof(context));
 #if defined(_M_X64)
@@ -377,6 +377,7 @@ bool LockFreeHashMapCrashRunner::inspect(const std::string& path, const std::str
             }
             for (size_t offset = 0; offset + stackWordSize <= thread.Stack.Memory.DataSize; offset += stackWordSize)
             {
+                sawThread = true;
                 DWORD64 value = 0;
                 std::memcpy(&value, bytes.data() + thread.Stack.Memory.Rva + offset, stackWordSize);
                 std::cout << "stack[" << std::hex << thread.Stack.StartOfMemoryRange + offset << "]=" << value;
@@ -578,9 +579,10 @@ int main(int argc, char** argv)
     {
         if ((argc == 3 || argc == 4) && std::string(argv[1]) == "dump")
         {
-            return LockFreeHashMapCrashRunner::inspect(argv[2], argc == 4 ? argv[3] : "") ? 0 : 2;
+            return LockFreeHashMapCrashRunner::inspect(argv[2], argc == 4 ? argv[3] : "") && std::cout.flush().good() ? 0 : 2;
         }
-        if (argc != 5 || std::string(argv[1]).find('"') != std::string::npos)
+        if (argc != 5 || std::string(argv[1]).find('"') != std::string::npos ||
+            argv[2][0] < '0' || argv[2][0] > '9' || argv[4][0] < '0' || argv[4][0] > '9')
         {
             return 2;
         }
@@ -606,7 +608,7 @@ int main(int argc, char** argv)
                 return 1;
             }
         }
-        return 0;
+        return std::cout.flush().good() ? 0 : 1;
     }
     catch (const std::exception& error)
     {

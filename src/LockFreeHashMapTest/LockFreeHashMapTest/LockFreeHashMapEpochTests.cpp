@@ -244,7 +244,7 @@ void LockFreeHashMapEpochTests::paused()
         source.store(&newValue);
         uint64_t retired = domain.advance();
         uint64_t cutoff = domain.current();
-        check(retired < cutoff && domain.minimum() <= retired, "paused reader prevents old reuse");
+        check(retired < cutoff && retired != 0 && domain.minimum() == retired, "paused reader prevents old reuse");
         {
             LockFreeHashMapEpochGuard other(&domain);
             check(other.record() != nullptr && *source.load() == 9, "new reader progresses during pause");
@@ -274,12 +274,29 @@ void LockFreeHashMapEpochTests::retirementOrder()
         check(false, "retirement domain initialization");
         return;
     }
-    uint64_t cutoff = domain.current();
-    uint64_t minimum = domain.minimum();
-    LockFreeHashMapEpochGuard late(&domain);
-    uint64_t laterRetirement = domain.advance();
-    check(minimum == 0 && !(laterRetirement < cutoff), "old empty scan cannot reclaim later retirement");
-    check(late.record() != nullptr && domain.minimum() <= laterRetirement, "late reader still protects later retirement");
+    // 不推进时只允许严格小于上界的退役代际。
+    {
+        uint64_t cutoff = domain.current();
+        uint64_t minimum = domain.minimum();
+        LockFreeHashMapEpochGuard late(&domain);
+        uint64_t laterRetirement = domain.advance();
+        check(minimum == 0 && !(laterRetirement < cutoff), "old empty scan cannot reclaim later retirement");
+        check(late.record() != nullptr && laterRetirement != 0 && domain.minimum() == laterRetirement, "late reader still protects later retirement");
+    }
+    // 池回收先推进再扫最小值，包含旧上界，但不能接纳稍后进入读者所保护的退役项。
+    const uint64_t cutoff = domain.advance();
+    const uint64_t minimum = domain.minimum();
+    uint64_t retired = 0;
+    {
+        LockFreeHashMapEpochGuard late(&domain);
+        retired = domain.current();
+        check(late.record() != nullptr && minimum == 0 && retired > cutoff,
+            "inclusive cutoff excludes later retirement even with an earlier empty scan");
+        const uint64_t next = domain.advance();
+        check(retired <= next && domain.minimum() == retired,
+            "eligible generation remains protected by the reader at that generation");
+    }
+    check(retired <= domain.advance() && domain.minimum() == 0, "later collection is safe after the reader leaves");
 }
 
 void LockFreeHashMapEpochTests::contention()
@@ -291,11 +308,14 @@ void LockFreeHashMapEpochTests::contention()
         return;
     }
     LOCKFREEHASHMAP_TEST_ALIGN_64 std::atomic<uint64_t> errors(0), completed(0), refused(0);
+    std::atomic<size_t> ready(0);
     std::atomic<bool> owners[16];
     LockFreeHashMapEpochRecord* records[16];
     for (size_t slot = 0; slot < 16; ++slot)
     {
-        owners[slot].store(false);
+#if !defined(__cpp_lib_atomic_value_initialization)
+        std::atomic_init(&owners[slot], false);
+#endif
         records[slot] = domain.record(slot);
     }
     std::vector<LockFreeHashMapTestThread> threads;
@@ -305,7 +325,8 @@ void LockFreeHashMapEpochTests::contention()
         // 每个线程在已接纳记录中写入独占提示，再核对未被其他线程覆盖
         threads.push_back(LockFreeHashMapTestThread([&, i]()
         {
-            for (size_t round = 0; round < 100000; ++round)
+            bool first = true;
+            for (uint32_t round = 0; round < 100000; ++round)
             {
                 // 两种保护共同竞争同一个域；空域实例不占记录，核对各自协议没有分离。
                 LockFreeHashMapReadGuard leaf((i & 1) == 0 ? &domain : nullptr);
@@ -330,6 +351,14 @@ void LockFreeHashMapEpochTests::contention()
                     errors.fetch_add(1);
                     continue;
                 }
+                if (first)
+                {
+                    first = false;
+                    if (!LockFreeHashMapTestThread::meetEight(ready))
+                    {
+                        errors.fetch_add(1);
+                    }
+                }
                 record->m_blockHint = i;
                 record->m_wordHint = round;
                 if (record->m_epoch.load() == 0 || record->m_blockHint != i || record->m_wordHint != round)
@@ -344,7 +373,7 @@ void LockFreeHashMapEpochTests::contention()
     {
         threads[i].join();
     }
-    check(errors.load() == 0 && completed.load() > 0 && completed.load() + refused.load() == 800000 &&
+    check(errors.load() == 0 && ready.load() == 8 && completed.load() + refused.load() == 800000 &&
         domain.minimum() == 0, "800000 concurrent admission attempts");
     bool detached = true;
     for (size_t slot = 0; slot < 16; ++slot)
@@ -365,6 +394,9 @@ int LockFreeHashMapEpochTests::run()
         retirementOrder();
 #ifndef LOCKFREEHASHMAP_TEST_SINGLE_THREAD
         contention();
+        std::cout << "THREADS_COMPLETE id=epoch" << std::endl;
+#else
+        std::cout << "NOT_RUN subcase=epoch_threads reason=single_thread_host" << std::endl;
 #endif
         check(LockFreeHashMapTestThread::failures() == 0, "thread infrastructure errors");
     }
@@ -373,10 +405,19 @@ int LockFreeHashMapEpochTests::run()
         check(false, "unexpected test exception");
     }
     std::cout << "MODULE_RESULT id=epoch checks=" << s_checks << " failed=" << s_failed << std::endl;
-    return s_failed == 0 ? 0 : 1;
+    return s_failed == 0 && std::cout.good() ? 0 : 1;
 }
 
-int main()
+/** 执行独立模块，拒绝未定义的编号
+@param [in] argc 参数数量
+@param [in] argv 无参数或仅传入 1 运行完整模块
+@return 成功为零，非法参数为 2，检查失败为非零
+*/
+int main(int argc, char** argv)
 {
+    if (argc != 1 && (argc != 2 || argv[1][0] != '1' || argv[1][1] != 0))
+    {
+        return 2;
+    }
     return LockFreeHashMapEpochTests::run();
 }

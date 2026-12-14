@@ -7,10 +7,9 @@
 #include "RapidJsonCpp/RapidJsonCppAPI.h"
 
 bool AccountStore::attachVerifiedIdentity(const std::string& userId, const std::string& login, const std::string& nickname,
-                                        UserAccount& account, std::string& message)
+                                        UserAccount* account, std::string& message)
 {
     loadIfNeededNoLock();
-    account = UserAccount();
     if (m_loadFailed || userId.empty() || userId.size() > 34 || login.empty() || login.size() > 64 || nickname.size() > 128)
     {
         message = "统一身份或业务资料无效";
@@ -27,7 +26,7 @@ bool AccountStore::attachVerifiedIdentity(const std::string& userId, const std::
     }
     if (existing != m_accounts.end())
     {
-        account = existing->second;
+        if (account) *account = existing->second;
         return true;
     }
     UserAccount created;
@@ -50,7 +49,7 @@ bool AccountStore::attachVerifiedIdentity(const std::string& userId, const std::
         message = "业务资料保存失败，请重试";
         return false;
     }
-    account = created;
+    if (account) *account = created;
     message.clear();
     return true;
 }

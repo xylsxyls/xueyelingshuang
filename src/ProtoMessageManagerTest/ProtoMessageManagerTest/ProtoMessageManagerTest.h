@@ -1,5 +1,12 @@
 ﻿#pragma once
 
+/** Linux 目标回归（2026-12-12）
+在 Debian 12 用户空间、QEMU 无网络虚拟机中运行 i386、x86-64、ARMv7-A hard-float、AArch64 四种目标。
+通过正式 CMake 入口分别构建 Debug、Release 静态库和测试程序，各运行 --cases 1,2,3,4，均返回 0。
+使用仓内 protobuf-lite 3.3.0。每个配置的四组分别检查 52、44934、2455、1 项，均为 0 失败。
+四种目标的 Release 共享库还通过了 ProtoMessageManager.cpp 中的公开示例。此次只验证功能和 ABI，未采集性能数据。
+*/
+
 /** Windows 线格式用例通过 SDK 中的 ProtoMessage.pb.h 创建和读取协议样本。版本脚本准备 ProtoMessageManager 静态库，生成类型的实现由该库提供。PlatformTest 使用同配置的动态库。
 */
 

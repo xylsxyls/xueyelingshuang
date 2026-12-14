@@ -33,6 +33,9 @@
 #include <signal.h>
 #include <stdint.h>
 #include <sys/resource.h>
+#if defined(__aarch64__)
+#include <sys/syscall.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -105,15 +108,30 @@ static int RegisterConcurrently(const std::string& first, const std::string& sec
 #endif
 
 #if defined(CDUMP_TEST_POSIX_REPORT) || (defined(__linux__) && defined(__GLIBC__) && !defined(__EMSCRIPTEN__))
-/** 读取软件投递信号的最小报告并核对故障指令地址，供独立用例继续校验后续内容。 */
-static bool ReadSignalHeader(std::istream& in, int number)
+/** 读取信号报告头，检查原因码和非零指令地址
+@param [in,out] in 当前日志输入流
+@param [in] number 预期的信号编号
+@param [out] actualCode 需要核对原因码时传入，允许为空
+@return 报告头完整且符合预期时返回 true
+*/
+static bool ReadSignalHeader(std::istream& in, int number, int* actualCode = nullptr)
 {
     std::string line;
     if (!std::getline(in, line) || line != "signalNum = " + std::to_string(number) ||
-        !std::getline(in, line) || line.compare(0, 10, "si_code = ") != 0 ||
+        !std::getline(in, line) || line.compare(0, 10, "si_code = ") != 0)
+    {
+        return false;
+    }
+    int code = 0;
+    std::istringstream reason(line.substr(10));
+    if (!(reason >> code) || !reason.eof() ||
         !std::getline(in, line) || line.compare(0, 7, "pc = 0x") != 0)
     {
         return false;
+    }
+    if (actualCode)
+    {
+        *actualCode = code;
     }
     unsigned long long address = 0;
     std::istringstream pc(line.substr(7));
@@ -530,13 +548,16 @@ static int WorkerDump()
 #elif defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 /** 核对连续帧号、非零地址、声明的帧数以及首帧所属的可执行映射
 @param [in] file 本次子进程生成的原生日志路径
+@param [in] number 子进程主动投递的信号
+@param [in] asyncTag 是否模拟 Linux ARM64 异步标记故障
 @return 信号、回溯和映射互相匹配时返回 true
 */
-static bool CheckSignalLog(const std::string& file)
+static bool CheckSignalLog(const std::string& file, int number, bool asyncTag)
 {
     std::ifstream input(file.c_str());
     std::string line;
-    if (!ReadSignalHeader(input, SIGABRT) || !std::getline(input, line))
+    int code = 0;
+    if (!ReadSignalHeader(input, number, &code) || (asyncTag ? code != 8 : code > 0) || !std::getline(input, line))
     {
         return false;
     }
@@ -589,10 +610,12 @@ static bool CheckSignalLog(const std::string& file)
     return false;
 }
 
-/** 在独立进程发出 SIGABRT，验证处理器生成的堆栈文本
+/** 在独立进程投递信号，核对日志与默认终止处置
+@param [in] number SIGABRT 或 SIGSEGV
+@param [in] asyncTag 为 true 时向自身投递 ARM64 的 SEGV_MTEAERR 原因码
 @return 确认信号及堆栈帧且清理成功时返回 0
 */
-static int DumpFiles()
+static int CheckSignalExit(int number, bool asyncTag = false)
 {
     const char* base = std::getenv("TMPDIR");
     std::string dir = std::string(base && *base ? base : "/tmp") + "/CDumpTest-XXXXXX";
@@ -601,7 +624,9 @@ static int DumpFiles()
     const pid_t child = fork();
     if (child == 0)
     {
-        execl("/proc/self/exe", "CDumpTest", "--dump-child", dir.c_str(), static_cast<char*>(nullptr));
+        const char* option = number == SIGABRT ? "--dump-child" : "--segv-child";
+        execl("/proc/self/exe", "CDumpTest", asyncTag ? "--tag-child" : option,
+            dir.c_str(), static_cast<char*>(nullptr));
         _exit(2);
     }
     int status = 0;
@@ -644,13 +669,26 @@ static int DumpFiles()
             {
                 const std::string file = output + name;
                 ++logs;
-                valid = CheckSignalLog(file) && valid;
+                valid = CheckSignalLog(file, number, asyncTag) && valid;
                 valid = std::remove(file.c_str()) == 0 && valid;
             }
         }
         closedir(entries);
     }
-    CHECK(rmdir(dir.c_str()) == 0 && completed && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT && logs == 1 && valid);
+    CHECK(rmdir(dir.c_str()) == 0 && completed && WIFSIGNALED(status) && WTERMSIG(status) == number && logs == 1 && valid);
+    return 0;
+}
+
+/** 分别验证两个一次性处理器，避免第一个进程的默认处置影响下一项
+@return 两个子进程的终止状态和诊断日志均正确时返回 0
+*/
+static int DumpFiles()
+{
+    CHECK(CheckSignalExit(SIGABRT) == 0);
+    CHECK(CheckSignalExit(SIGSEGV) == 0);
+#if defined(__aarch64__)
+    CHECK(CheckSignalExit(SIGSEGV, true) == 0);
+#endif
     return 0;
 }
 #endif
@@ -685,18 +723,33 @@ int main(int argc, char** argv)
         return result == 0 && winner == 1 ? kAlternateDirectoryWon : result;
     }
 #elif defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-    if (argc == 3 && std::strcmp(argv[1], "--dump-child") == 0)
+    if (argc == 3 && (std::strcmp(argv[1], "--dump-child") == 0 || std::strcmp(argv[1], "--segv-child") == 0
+#if defined(__aarch64__)
+        || std::strcmp(argv[1], "--tag-child") == 0
+#endif
+        ))
     {
         // 子进程交付一次信号。父进程核对终止原因，本用例只保留 CDump 报告。
         struct sigaction installed = {};
         const struct rlimit noCore = {0, 0};
+        const int number = std::strcmp(argv[1], "--dump-child") == 0 ? SIGABRT : SIGSEGV;
         if (setrlimit(RLIMIT_CORE, &noCore) != 0 ||
-            !CDump::declareDumpFile(argv[2]) || sigaction(SIGABRT, nullptr, &installed) != 0 ||
+            !CDump::declareDumpFile(argv[2]) || sigaction(number, nullptr, &installed) != 0 ||
             installed.sa_handler == SIG_DFL || installed.sa_handler == SIG_IGN)
         {
             return 2;
         }
-        return raise(SIGABRT) == 0 ? 0 : 2;
+#if defined(__aarch64__)
+        if (std::strcmp(argv[1], "--tag-child") == 0)
+        {
+            // 只向本进程投递相同的 siginfo；无需 CPU 启用 MTE。
+            siginfo_t event = {};
+            event.si_signo = SIGSEGV;
+            event.si_code = 8;
+            return syscall(SYS_rt_sigqueueinfo, getpid(), SIGSEGV, &event) == 0 ? 0 : 2;
+        }
+#endif
+        return raise(number) == 0 ? 0 : 2;
     }
 #endif
     const LibraryTestCase cases[] = {{kRegisterOnce, false, RegisterOnce}

@@ -1245,8 +1245,20 @@ static int RollCollision()
         file.close();
         CHECK(file.good());
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+    // 旧卷超过 32 位有符号偏移上限时，查询仍须识别重名，不能让滚动停在首卷。
+    const std::string occupied = prefix + "1.log";
+    const off_t largeSize = static_cast<off_t>(INT64_C(2147483648));
+    CHECK(truncate(occupied.c_str(), largeSize) == 0);
+#endif
     LOGINFO_EX(id, "third-volume");
     CHECK(log.findFileId(prefix + "3.log") == id);
+#if defined(__linux__) && !defined(__ANDROID__)
+    struct stat foreignInfo;
+    CHECK(stat(occupied.c_str(), &foreignInfo) == 0 && foreignInfo.st_size == largeSize);
+    // 读回普通卷前只移除测试添加的稀疏尾部，原内容仍在用例结尾逐字节验证。
+    CHECK(truncate(occupied.c_str(), sizeof("foreign-1") - 1) == 0);
+#endif
     {
         std::ifstream file((prefix + "3.log").c_str(), std::ios::binary);
         const std::string row((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());

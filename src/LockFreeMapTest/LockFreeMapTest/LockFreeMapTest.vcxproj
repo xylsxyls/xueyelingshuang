@@ -65,31 +65,33 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
-  <PropertyGroup><LockFreeMapTestSource Condition="'$(LockFreeMapTestSource)'==''">$(ProjectDir)..\..\LockFreeMap\LockFreeMap\src</LockFreeMapTestSource></PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
-    <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
+  <PropertyGroup>
+    <LockFreeMapTestSource Condition="'$(LockFreeMapTestSource)'=='' and '$(LockFreeMapTestSDK)'!=''">$(LockFreeMapTestSDK)\LockFreeMap</LockFreeMapTestSource>
+    <LockFreeMapTestLib Condition="'$(LockFreeMapTestLib)'=='' and '$(LockFreeMapTestSDK)'!=''">$(LockFreeMapTestSDK)\..\lib</LockFreeMapTestLib>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
-    <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  <PropertyGroup>
+    <LockFreeMapTestSDK Condition="'$(LockFreeMapTestSDK)'==''">$(ProjectDir)..\..\..\include</LockFreeMapTestSDK>
+    <LockFreeMapTestLib Condition="'$(LockFreeMapTestLib)'==''">$(ProjectDir)..\..\..\lib</LockFreeMapTestLib>
+    <MapPlatformLibrary>PlatformTest.lib</MapPlatformLibrary>
+    <MapPlatformLibrary Condition="'$(Configuration)'=='Debug'">PlatformTestd.lib</MapPlatformLibrary>
+    <LockFreeMapTestSource Condition="'$(LockFreeMapTestSource)'==''">$(ProjectDir)..\..\LockFreeMap\LockFreeMap\src</LockFreeMapTestSource>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>$(ProjectName)d</TargetName>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <OutDir>$(ProjectDir)..\..\..\lib\</OutDir>
-    <IntDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  <PropertyGroup>
+    <MapVariant>functional</MapVariant>
+    <MapVariant Condition="'$(LockFreeMapTestBenchmark)'=='true'">benchmark</MapVariant>
+    <MapVariant Condition="'$(LockFreeMapTestBenchmark)'=='true' and '$(LockFreeMapTestProgress)'=='true'">benchmark_progress</MapVariant>
+    <MapVariant Condition="'$(LockFreeMapTestStdMutex)'=='true'">$(MapVariant)_std</MapVariant>
+    <MapTestDir>$(ProjectDir)..\..\temp\$(ProjectName)\$(Platform)\$(Configuration)\$(MapVariant)\</MapTestDir>
+    <OutDir>$(MapTestDir)bin\</OutDir>
+    <IntDir>$(MapTestDir)obj\</IntDir>
+    <TargetName Condition="'$(Configuration)'=='Debug'">$(ProjectName)d</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(IntDir)include;$(LockFreeMapTestSDK);$(LockFreeMapTestSource);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)include;$(IntDir)include\LockFreeMap;$(LockFreeMapTestSDK);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;STATIC_LIB;$(LockFreeMapTestDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -100,7 +102,7 @@
       <AdditionalDependencies>psapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <IgnoreSpecificDefaultLibraries>Semaphore.lib;Semaphored.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(LockFreeMapTestLib);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -108,7 +110,7 @@
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(IntDir)include;$(LockFreeMapTestSDK);$(LockFreeMapTestSource);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)include;$(IntDir)include\LockFreeMap;$(LockFreeMapTestSDK);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;STATIC_LIB;$(LockFreeMapTestDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -119,7 +121,7 @@
       <AdditionalDependencies>psapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <IgnoreSpecificDefaultLibraries>Semaphore.lib;Semaphored.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(LockFreeMapTestLib);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -129,7 +131,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(IntDir)include;$(LockFreeMapTestSDK);$(LockFreeMapTestSource);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)include;$(IntDir)include\LockFreeMap;$(LockFreeMapTestSDK);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;STATIC_LIB;$(LockFreeMapTestDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -142,7 +144,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(LockFreeMapTestLib);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -152,7 +154,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>$(IntDir)include;$(LockFreeMapTestSDK);$(LockFreeMapTestSource);$(ProjectDir)..\..\..\include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir)include;$(IntDir)include\LockFreeMap;$(LockFreeMapTestSDK);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;NO_WARN_MBCS_MFC_DEPRECATION;_CRT_SECURE_NO_WARNINGS;STATIC_LIB;$(LockFreeMapTestDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -165,7 +167,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\..\..\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(LockFreeMapTestLib);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -209,11 +211,22 @@
     <ClCompile Include="LockFreeMapProgressTest.cpp"><ExcludedFromBuild Condition="'$(LockFreeMapTestBenchmark)'=='true' and '$(LockFreeMapTestProgress)'!='true'">true</ExcludedFromBuild></ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <MapRequiredHeader Include="$(ProjectDir)..\..\LockFreeMap\LockFreeMap\src\*.h;$(ProjectDir)..\..\LockFreeMap\LockFreeMap\src\*.inl"
+        Exclude="$(ProjectDir)..\..\LockFreeMap\LockFreeMap\src\LockFreeMapMacroLib.h;$(ProjectDir)..\..\LockFreeMap\LockFreeMap\src\LockFreeMapMacroDll.h" />
     <LockFreeMapTestHeader Include="$(LockFreeMapTestSource)\*.h;$(LockFreeMapTestSource)\*.inl" />
   </ItemGroup>
   <Target Name="PrepareLockFreeMapTestHeaders" BeforeTargets="ClCompile">
     <MakeDir Directories="$(IntDir)include\LockFreeMap" />
-    <Copy SourceFiles="@(LockFreeMapTestHeader)" DestinationFolder="$(IntDir)include\LockFreeMap" SkipUnchangedFiles="true" />
+    <Error Condition="'$(LockFreeMapTestBenchmark)'!='true' and (!Exists('$(LockFreeMapTestSDK)\PlatformTest\PlatformTestAPI.h') or !Exists('$(LockFreeMapTestSDK)\PlatformTest\PlatformTest.h') or !Exists('$(LockFreeMapTestLib)\$(MapPlatformLibrary)'))" Text="测试依赖不完整，需在指定的头目录及库目录中提供配套的 PlatformTest。" />
+    <Error Condition="'$(LockFreeMapTestBenchmark)'!='true' and (!Exists('$(LockFreeMapTestSDK)\LockFreeHashMap\LockFreeHashMapAPI.h') or !Exists('$(LockFreeMapTestSDK)\LockFreeQueue\LockFreeQueueAPI.h') or !Exists('$(LockFreeMapTestSDK)\Semaphore\SemaphoreAPI.h'))" Text="测试依赖不完整，缺少共存检查的公开头文件。" />
+    <Error Condition="!Exists('$(LockFreeMapTestSource)\LockFreeMapAPI.h')" Text="未找到本批 LockFreeMapAPI.h，禁止回退其他 SDK" />
+    <Error Condition="!Exists('$(LockFreeMapTestSource)\%(MapRequiredHeader.Filename)%(MapRequiredHeader.Extension)')" Text="被测头文件不完整。%(MapRequiredHeader.Filename)%(MapRequiredHeader.Extension)" />
+    <ItemGroup>
+      <MapUnexpectedHeader Include="$(IntDir)include\LockFreeMap\*.h;$(IntDir)include\LockFreeMap\*.inl"
+          Exclude="@(LockFreeMapTestHeader->'$(IntDir)include\LockFreeMap\%(Filename)%(Extension)')" />
+    </ItemGroup>
+    <Error Condition="'@(MapUnexpectedHeader)'!=''" Text="中间目录含本次来源以外的头文件，请使用新的 IntDir。@(MapUnexpectedHeader)" />
+    <Copy SourceFiles="@(LockFreeMapTestHeader)" DestinationFolder="$(IntDir)include\LockFreeMap" />
   </Target>
   <ItemDefinitionGroup Condition="'$(LockFreeMapTestStdMutex)'=='true'">
     <ClCompile>
@@ -230,6 +243,7 @@
     <None Include="LockFreeMapSingleBenchmark.cpp" />
     <None Include="LockFreeMapLayoutProbe.cpp" />
     <None Include="LockFreeMapWasmInvokes.js" />
+    <None Include="LockFreeMapWasmSyntax.js" />
     <None Include="LockFreeMapWasmRuntime.cpp" />
     <None Include="LockFreeMapWasmHeapViews.js" />
   </ItemGroup>

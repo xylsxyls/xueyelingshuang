@@ -60,8 +60,12 @@ HttpResponse CookApiService::handleVerified(const HttpRequest& request, const Co
         return errorResponse("请使用统一Account接口", 400, "ACCOUNT_INTERFACE_REQUIRED");
     }
     std::string message;
+    const bool mediaIdentityOnly = request.m_method == "GET" &&
+        (request.m_uri == "/api/videos/playback" || request.m_uri == "/api/videos/processing" ||
+         request.m_uri == (g_config.m_videoPosterApiPath.empty() ? "/api/videos/poster" : g_config.m_videoPosterApiPath));
     if (identity.m_category != COOK_USER_INVALID &&
-        !m_accountStore.call([&](AccountStore& store) { return store.attachVerifiedIdentity(identity.m_userId, identity.m_login, nickname, m_gatewayProfile, message); }))
+        !m_accountStore.call([&](AccountStore& store) { return store.attachVerifiedIdentity(identity.m_userId, identity.m_login, nickname,
+            mediaIdentityOnly ? nullptr : &m_gatewayProfile, message); }))
     {
         return errorResponse(message, 409, "IDENTITY_MIGRATION_REQUIRED");
     }

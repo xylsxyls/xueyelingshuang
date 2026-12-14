@@ -1,5 +1,7 @@
 ﻿LumaPlayerServer开发文档
 当前发布为 1.1（2026-12-08），Windows x64 Release。先运行 src/LumaPlayerServer/version_release.sh 在仓库 lib 中准备静态依赖，再用 VS2013 Release x64 构建 LumaPlayerServer1.1.exe 和 LumaPlayerServerTest1.1.exe。服务端 EXE 和 symbols-LumaPlayerServer-1.1-x64.7z 发布到 common/LumaPlayerServer。测试 EXE 留在构建目录，用例和实测见 src/LumaPlayerServerTest/LumaPlayerServerTest/LumaPlayerServerTest.h。下列 10 月版本号及哈希对应此前交付。
+Linux 下，服务端和服务端测试的 version_debug.sh、version_release.sh 默认按宿主 CPU 选择依赖。交叉构建时显式传目标，例如 sh src/LumaPlayerServer/version_release.sh arm64，再以 -DBIT=arm64、-DDEBUGRELEASE=release、同一 SDK_ROOT 和完整的 -DLIBRARIESRELY 配置 CMake。32、64 分别表示 x86、x86-64，arm32、arm64 分别表示 32 位 ARM 和 AArch64。
+Linux 手工链接时，在 version 完成后执行 "$CLOUD_REBUILD" --before NetSender arm64 lib release only，取输出中 librariesrely 记录的分号列表，在前面加 libNetSender.a;libCDump.a;，将完整列表作为一个 -DLIBRARIESRELY 参数传入。Debug 对应 dll debug、libNetSenderd.so 和 libCDumpd.so。VS Code 的 Debug 配置从环境变量 LUMAPLAYER_SERVER_LIBRARIESRELY 读取这份列表；本机构建自动识别 CPU。
 1.1 服务接入采用 NetSender 与 NetExecution 宿主事件表，启动网关前安装，协议执行线程在作用域内运行。唤醒仅发布代次和信号，等待前后重新检查工作及最早截止时间；实际业务仍由 CTask 处理。隔离的真实双网关、AccountServer、产品 101 与 MySQL 验证了账户往返和产品服务上线后重新连接。
 2026-11-08源码状态：本次没有构建、运行或覆盖common。修改服务接入容量、接收器失败回收和Task接纳/回收检查；下方哈希与通过结论均为历史发布。
 2026-10-16 Account3.1接入：新增40018/40019的内部Account转发，40017仍不接纳为请求。参数、手机绑定提示、改密顺序和提供商边界见common/AccountServer/开发文档.txt；本轮真实链路报告见src/AccountServerTest/AccountServerTest/AccountServerTest.h第四节。

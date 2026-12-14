@@ -280,6 +280,13 @@ build_linux_amd64_release()
 
     new_work
     printf 'Building LumaPlayer %s amd64 with Qt %s in %s\n' "$version" "$QT5GCC64" "$work"
+    # Keep the FFmpeg and SoundTouch ABI replaceable on desktop Linux.
+    if [[ -z ${LUMAPLAYER_DEPS_ROOT:-} ]]; then
+        build_vendor_sdk "$target" "$tools" "$work/vendor-build" "$work/vendor" media
+        LUMAPLAYER_DEPS_ROOT=$work/vendor
+    fi
+    LUMAPLAYER_DEPS_ROOT=$(cd "$LUMAPLAYER_DEPS_ROOT" && pwd -P)
+    export LUMAPLAYER_DEPS_ROOT
 
     # CloudRebuild creates src/temp and protoc writes beside ProtoMessage.proto.
     # Give both a private tree for this run, using the live sources for all other projects.
@@ -313,7 +320,7 @@ build_linux_amd64_release()
     fi
     bash -e "$root/src/LumaPlayer/version_release.sh" </dev/null
     cmake -S "$root/src/LumaPlayer/LumaPlayer" -B "$work/player" \
-        -DBIT=64 -DDEBUGRELEASE=release "-DSDK_ROOT=$work"
+        -DBIT=64 -DDEBUGRELEASE=release "-DSDK_ROOT=$work" "-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE"
     cmake --build "$work/player" --config Release --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
     base="$work/lib"
 }
@@ -344,6 +351,16 @@ pack_linux()
     mkdir -p "$appbin" "$appdir/usr/lib" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
     copy_file "$executable" "$appbin/LumaPlayer"
     copy_resources "$appbin"
+    printf '%s\n' '本包动态链接 FFmpeg 和 SoundTouch。可在 /opt/LumaPlayer/usr/lib 下替换为同架构、兼容 ABI 的共享库；请保留原有 SONAME。' > "$appbin/licenses/媒体库替换说明.txt"
+    # The native build uses FFmpegCpp.so; the kit build links its objects into the player.
+    media_consumer="$base/libFFmpegCpp.so"
+    [ -f "$media_consumer" ] || media_consumer=$executable
+    require_tool readelf
+    LC_ALL=C readelf -dW "$media_consumer" > "$stage/media-needed"
+    for component in avformat avcodec avutil swresample swscale SoundTouchDLL; do
+        grep -Eq "\\(NEEDED\\).*\\[lib${component}\\.so(\\.[^]]+)?\\]" "$stage/media-needed" ||
+            fail "Expected a replaceable lib$component.so dependency in $media_consumer"
+    done
     for name in CStringManager CSystem CTaskThreadManager Semaphore IntDateTime LogManager CDump QssString QtControls DialogManager EO_XmlSax2Parser LumaPlayerCore KissFFTCpp FFmpegCpp SoundTouchDLL Account NetSender NetChannel NetInterface Compress ProcessWork SharedMemory CEncodeDecode CorrespondParam ProtoMessageManager Variant; do
         for library in "$base/lib$name.so"*; do
             [ ! -e "$library" ] || cp -pP "$library" "$appdir/usr/lib/"
@@ -827,6 +844,29 @@ if __name__ == "__main__":
 DEPLOY_ELF
 }
 
+linux_toolchain_args()
+{
+    linux_args=()
+    if [[ -n ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
+        linux_args+=("-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE")
+    fi
+    if [[ -n ${LUMAPLAYER_SYSROOT:-} ]]; then
+        linux_args+=("-DCMAKE_SYSROOT=$LUMAPLAYER_SYSROOT")
+    fi
+    case "$target" in
+        linux-i386) linux_args+=(-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32) ;;
+        arm32|arm64)
+            [[ -z ${CMAKE_TOOLCHAIN_FILE:-} ]] || return 0
+            case "$target:$(uname -m)" in
+                arm32:arm|arm32:armv*l|arm64:aarch64|arm64:arm64) return 0 ;;
+            esac
+            local cpu=arm triple=arm-linux-gnueabihf
+            if [[ $target == arm64 ]]; then cpu=aarch64; triple=aarch64-linux-gnu; fi
+            linux_args+=(-DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=$cpu"
+                "-DCMAKE_C_COMPILER=${CC:-$triple-gcc}" "-DCMAKE_CXX_COMPILER=${CXX:-$triple-g++}") ;;
+    esac
+}
+
 build_vendor_sdk() (
 set -euo pipefail
 target=$1 tools=$2 work=$3 sdk=$4
@@ -845,7 +885,9 @@ cp "$tools/protobuf-3.3.0/include/google/protobuf/repeated_field.h" protobuf-3.3
 # The repository FFmpeg tarball preserves file contents but omits executable bits.
 chmod +x ffmpeg/configure ffmpeg/ffbuild/*.sh
 args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=$sdk/lib" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+      "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=$sdk/lib" "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=$sdk/lib" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+ffmpeg_linkage=()
+ffmpeg_asm=(--disable-asm)
 case "$target" in
     android*)
         os=android
@@ -866,22 +908,29 @@ case "$target" in
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO) ;;
     arm32|arm64)
         os=linux
-        if [[ $target == arm32 ]]; then arch=arm; triple=arm-linux-gnueabihf; else arch=aarch64; triple=aarch64-linux-gnu; fi
-        args+=(-DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=$arch")
-        if [[ -z ${CMAKE_TOOLCHAIN_FILE:-} && $(uname -m) != "$arch" ]]; then
-            args+=("-DCMAKE_C_COMPILER=${CC:-$triple-gcc}" "-DCMAKE_CXX_COMPILER=${CXX:-$triple-g++}")
-        fi
-        if [[ -n ${LUMAPLAYER_SYSROOT:-} ]]; then args+=("-DCMAKE_SYSROOT=$LUMAPLAYER_SYSROOT"); fi ;;
-    linux-i386) os=linux; arch=x86; cp "$tools/zlib/lib/linux/static/x86/libz.a" "$sdk/lib/"; args+=(-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32) ;;
+        if [[ $target == arm32 ]]; then arch=arm; else arch=aarch64; fi ;;
+    linux-i386) os=linux; arch=x86; cp "$tools/zlib/lib/linux/static/x86/libz.a" "$sdk/lib/" ;;
     linux-amd64) os=linux; arch=x86_64 ;;
     *) echo "Unsupported vendor SDK target: $target" >&2; exit 1 ;;
 esac
-if [[ -n ${CMAKE_TOOLCHAIN_FILE:-} ]]; then args+=("-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE"); fi
+if [[ $os == linux ]]; then
+    linux_toolchain_args
+    args+=("${linux_args[@]}")
+    ffmpeg_linkage=(--enable-shared --disable-static)
+    ffmpeg_asm=()
+    if [[ $arch == x86* ]] && ! command -v nasm >/dev/null && ! command -v yasm >/dev/null; then
+        ffmpeg_asm=(--disable-x86asm)
+    fi
+elif [[ -n ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
+    args+=("-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE")
+fi
 
 # Use portable AES implementations on the baseline CPU supported by the kit.
 sed '/^#define MBEDTLS_AESNI_C/d; /^#define MBEDTLS_AESCE_C/d' "$tools/mbedtls/include/mbedtls_sdk_config.h" > "$work/mbedtls_sdk_config.h"
 cmake -S "$root/src/LumaPlayer/LumaPlayer" "-DLUMA_VENDOR_SOURCES=$PWD" -B "$work/toolchain" "${args[@]}" "-DMBEDTLS_CONFIG_FILE=$work/mbedtls_sdk_config.h"
-cmake --build "$work/toolchain" --parallel "$jobs" --target kissfft SoundTouchDLL libprotobuf-lite libzstd_static mbedtls
+vendor_targets=(SoundTouchDLL)
+if [[ ${5:-all} != media ]]; then vendor_targets+=(kissfft libprotobuf-lite libzstd_static mbedtls); fi
+cmake --build "$work/toolchain" --parallel "$jobs" --target "${vendor_targets[@]}"
 # Upstream projects can choose their own output directory.
 for name in kissfft SoundTouchDLL SoundTouch protobuf-lite zstd mbedtls mbedcrypto mbedx509 everest p256m; do
     [[ ! -s "$sdk/lib/lib$name.a" ]] || continue
@@ -908,6 +957,9 @@ for unit in json.loads((build/'compile_commands.json').read_text()):
 PY
 cc="$work/toolchain/cc" cxx="$work/toolchain/cxx"
 ar=$(cat "$work/toolchain/ar") ranlib=$(cat "$work/toolchain/ranlib")
+if [[ $os == linux ]]; then
+    ffmpeg_linkage+=("--nm=$(cat "$work/toolchain/nm")" "--strip=$(cat "$work/toolchain/strip")")
+fi
 h264_os=linux
 [[ $os != darwin ]] || h264_os=darwin
 # Only the static codec target is needed. The wrappers carry the actual OS ABI.
@@ -929,12 +981,12 @@ mkdir "$work/ffmpeg"
     system_libs="-lm -lpthread"
     [[ $os != android ]] || system_libs=-lm
     bash "$work/sources/ffmpeg/configure" --prefix="$sdk" --incdir="$sdk/include/ffmpeg" \
-        --enable-cross-compile --target-os="$os" --arch="$arch" --cc="$cc" --cxx="$cxx" --ar="$ar" --ranlib="$ranlib" \
-        --pkg-config=pkg-config --ld="$cxx" --extra-libs="$system_libs" --enable-pic --disable-asm --disable-autodetect \
+        --enable-cross-compile "${ffmpeg_linkage[@]}" --target-os="$os" --arch="$arch" --cc="$cc" --cxx="$cxx" --ar="$ar" --ranlib="$ranlib" \
+        --pkg-config=pkg-config --ld="$cxx" --extra-libs="$system_libs" --enable-pic "${ffmpeg_asm[@]}" --disable-autodetect \
         --disable-doc --disable-programs --disable-debug --disable-avfilter --disable-avdevice --disable-postproc \
         --disable-everything --enable-libopenh264 --enable-protocol=file,pipe \
         --enable-demuxer=aac,avi,flv,h264,hevc,image2,image2pipe,matroska,mjpeg,mov,mp3,mpegts,mpegvideo,wav \
-        --enable-muxer=adts,avi,flv,image2,matroska,mjpeg,mov,mp3,mp4,mpegts,null,wav \
+        --enable-muxer=adts,avi,flv,image2,image2pipe,matroska,mjpeg,mov,mp3,mp4,mpegts,null,wav \
         --enable-decoder=aac,bmp,h264,hevc,mjpeg,mp3,mpeg4,pcm_s16be,pcm_s16le,pcm_u8,rawvideo \
         --enable-encoder=aac,bmp,mjpeg,mpeg4,pcm_s16be,pcm_s16le,pcm_u8,rawvideo,libopenh264 \
         --enable-parser=aac,h264,hevc,mjpeg,mpegaudio,mpeg4video --enable-bsf=aac_adtstoasc,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb
@@ -1015,6 +1067,10 @@ prepare_cross_sources()
     if [ -z "${LUMAPLAYER_DEPS_ROOT:-}" ]; then
         vendors='ffmpeg soundtouch-2.4.1 openh264 kissfft mbedtls protobuf-3.3.0 zstandard'
         from_source=no
+        if [[ $target == arm* || $target == linux-* ]]; then
+            # The local fallback builds the media libraries as shared objects.
+            from_source=yes
+        fi
         for vendor in $vendors; do
             [ -d "$tools/$vendor/lib/$platform/static/$width" ] || from_source=yes
         done
@@ -1037,7 +1093,13 @@ prepare_cross_sources()
             iOS-*) fail 'The iOS build uses static vendor archives; select a static iOS target SDK' ;;
             android*) case "$library" in *.so) verify_elf "$library" ;; *) fail "Android needs unversioned .so SONAMEs: $library" ;; esac ;;
         esac
-        cp -pL "$library" "$work/runtime/"
+        case "$target" in
+            arm32|arm64|linux-*)
+                real=$(readlink -f "$library")
+                if [[ ! -e "$work/runtime/${real##*/}" ]]; then cp -p "$real" "$work/runtime/"; fi
+                if [[ ${library##*/} != ${real##*/} ]]; then ln -sfn "${real##*/}" "$work/runtime/${library##*/}"; fi ;;
+            *) cp -pL "$library" "$work/runtime/" ;;
+        esac
     done
     for library in "$work/runtime"/*.so* "$work/runtime"/*.dylib; do
         [ ! -f "$library" ] || cp -pP "$library" "$work/lib/"
@@ -1081,12 +1143,7 @@ build_cross()
     jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN || echo 2)}
     kit_args=()
     case "$target" in
-        linux-i386) kit_args+=(-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32) ;;
-        arm*)
-            local arch=arm triple=arm-linux-gnueabihf
-            if [[ $target == arm64 ]]; then arch=aarch64; triple=aarch64-linux-gnu; fi
-            kit_args+=(-DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=$arch" "-DCMAKE_C_COMPILER=${CC:-$triple-gcc}" "-DCMAKE_CXX_COMPILER=${CXX:-$triple-g++}")
-            [[ -z ${LUMAPLAYER_SYSROOT:-} ]] || kit_args+=("-DCMAKE_SYSROOT=$LUMAPLAYER_SYSROOT") ;;
+        linux-i386|arm32|arm64) linux_toolchain_args; kit_args+=("${linux_args[@]}") ;;
         mac-*|iOS-*)
             local system=Darwin
             [[ $target != iOS-* ]] || system=iOS

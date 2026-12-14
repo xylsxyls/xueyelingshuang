@@ -1,1 +1,2 @@
-"$CLOUD_REBUILD" NetSender 32 dll debug same
+#!/bin/sh
+"$CLOUD_REBUILD" NetSender "${1:-32}" dll debug same

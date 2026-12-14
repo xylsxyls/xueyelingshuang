@@ -1,25 +1,5 @@
 ﻿#pragma once
 #include <stdint.h>
-#include <thread>
-
-/** 测试线程的作用域回收；引用对象必须在本所有者之前构造
-*/
-class SemaphoreRetryJoin
-{
-public:
-    /** 借用已创建线程
-    @param [in,out] thread 作用域结束时回收的线程
-    */
-    explicit SemaphoreRetryJoin(std::thread& thread);
-
-    /** 回收线程，不允许异常逃出析构
-    */
-    ~SemaphoreRetryJoin();
-
-private:
-    // 生命周期覆盖本所有者的线程
-    std::thread* m_thread;
-};
 
 /** 用例88：重试策略的四种组合及普通发布等价性
     初始计数已满时，不等待容量的调用返回满载且不提交；等待容量的调用须等消费释放后仅提交一次
@@ -34,6 +14,15 @@ public:
     @return 全部独立预期满足时返回true
     */
     static bool run();
+
+#ifdef SEMAPHORE_TEST_INSTRUMENTATION
+    /** 以用例89实际读取的实例策略核对首次容量重试的休眠次数、时长和饱和状态
+    @param [in] attempts 实例的快速重试额度，预期为0
+    @param [in] milliseconds 实例的休眠毫秒数，预期为2
+    @return 是否立即且只休眠一次
+    */
+    static bool immediateCapacity(uint32_t attempts, uint32_t milliseconds);
+#endif
 
 private:
     /** 验证指定重试组合的命名满载行为

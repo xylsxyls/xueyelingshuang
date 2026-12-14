@@ -7,6 +7,8 @@
 #include <limits>
 #if defined(_WIN32)
 #include <Windows.h>
+#elif defined(__APPLE__)
+#include <TargetConditionals.h>
 #endif
 
 LockFreeHashMapSingleSample::LockFreeHashMapSingleSample() :
@@ -125,17 +127,21 @@ int LockFreeHashMapSingleThread::run(int argc, char** argv)
         }
         raw << std::setprecision(15);
         summary << std::setprecision(15);
-        raw << "type,keys,id,operation,round,order,role,loops,calls,seconds,ns_per_op,checksum,errors,buckets_before,buckets_after\n";
-        summary << "type,keys,id,operation,rounds,current_ns,std_ns,throughput_change_pct,current_ops_s,std_ops_s,current_min_ns,current_max_ns,std_min_ns,std_max_ns,paired_median_change_pct\n";
+        raw << "type,keys,id,operation,round,order,role,loops,calls,seconds,ns_per_op,checksum,errors,buckets_before,buckets_after,status\n";
+        summary << "type,keys,id,operation,rounds,current_ns,std_ns,throughput_change_pct,current_ops_s,std_ops_s,current_min_ns,current_max_ns,std_min_ns,std_max_ns,paired_median_change_pct,status\n";
         double begin = timestamp();
+        bool passed = true;
         size_t counts[] = { 256, 4096, 65536 };
         for (size_t i = 0; i < (selectedCount ? 1U : 3U); ++i)
         {
             size_t count = selectedCount ? selectedCount : counts[i];
-            if (!suite<int32_t>("int32", count, rounds, double(milliseconds), static_cast<int32_t>(first), static_cast<int32_t>(last), raw, summary) ||
-                !suite<std::shared_ptr<const int32_t>>("shared_ptr", count, rounds, double(milliseconds), static_cast<int32_t>(first), static_cast<int32_t>(last), raw, summary))
+            if (!suite<int32_t>("int32", count, rounds, double(milliseconds), static_cast<int32_t>(first), static_cast<int32_t>(last), raw, summary))
             {
-                return 1;
+                passed = false;
+            }
+            if (!suite<std::shared_ptr<const int32_t>>("shared_ptr", count, rounds, double(milliseconds), static_cast<int32_t>(first), static_cast<int32_t>(last), raw, summary))
+            {
+                passed = false;
             }
         }
         raw.close();
@@ -144,8 +150,28 @@ int LockFreeHashMapSingleThread::run(int argc, char** argv)
         {
             throw std::runtime_error("证据写入失败");
         }
-        std::cout << "SINGLE_RESULT passed=1 rounds=" << rounds << " elapsed_s=" << timestamp() - begin << std::endl;
-        return 0;
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+        // 移动宿主退出后会清理工作目录，在成功标记前把两份报告输出到宿主日志。
+        const char* suffixes[] = { "-runs.csv", "-summary.csv" };
+        for (size_t i = 0; i < 2; ++i)
+        {
+            std::ifstream evidence((prefix + suffixes[i]).c_str());
+            std::string row;
+            std::cout << "REPORT " << suffixes[i] << '\n';
+            while (std::getline(evidence, row))
+            {
+                std::cout << row << '\n';
+            }
+            std::cout.flush();
+            if (!evidence.eof() || evidence.bad() || !std::cout.good())
+            {
+                throw std::runtime_error("无法导出证据文件");
+            }
+        }
+#endif
+        const double elapsed = timestamp() - begin;
+        std::cout << "SINGLE_RESULT passed=" << (passed ? 1 : 0) << " rounds=" << rounds << " elapsed_s=" << elapsed << std::endl;
+        return passed && std::cout.good() ? 0 : 1;
     }
     catch (const std::exception& error)
     {

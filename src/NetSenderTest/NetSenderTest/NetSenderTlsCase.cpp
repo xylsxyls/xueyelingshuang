@@ -229,7 +229,12 @@ void SenderTlsServer::onLocalReady(uint64_t peer, int32_t pid)
     }
     else if (m_cleanupPeer && !m_poolPeers[0]) { m_poolPeers[0] = peer; }
     else if (m_cleanupPeer && !m_poolPeers[1]) { m_poolPeers[1] = peer; }
-    else if (!m_probePeers[0] && m_frames == 4) { m_probePeers[0] = peer; }
+    else if (!m_probePeers[0] && m_frames == 4)
+    {
+        // 首次直连验证固定帧头，重连验证双方默认的紧凑帧头。
+        m_probePeers[0] = peer;
+        if (m_local->configureCompact(peer, false) != NI_OK) { m_error = NI_INVALID_STATE; }
+    }
     else if (!m_probePeers[1] && m_probes == 1) { m_probePeers[1] = peer; }
     else if (!m_probePeers[2] && m_probePongs == 2)
     {
@@ -1062,7 +1067,7 @@ int SenderChannelChild(const char* pidText)
                 channel.configureCompression(previous, &kSenderRpcType, 1, true) < 0 && channel.configureCompact(previous, true) < 0);
         }
         TLS_CHECK(channel.configureCompression(observer.m_expected, nullptr, 0, false) == NI_OK &&
-            channel.configureCompact(observer.m_expected, false) == NI_OK && channel.outputState(observer.m_expected) >= NI_OK &&
+            channel.configureCompact(observer.m_expected, i != 0) == NI_OK && channel.outputState(observer.m_expected) >= NI_OK &&
             channel.send(observer.m_expected, frame) == NI_OK);
         while (!observer.m_failed && !observer.m_frames && std::chrono::steady_clock::now() < deadline && channel.poll()) { CSystem::Sleep(1); }
         TLS_CHECK(!observer.m_failed && observer.m_frames == 1 && !observer.m_closed && std::chrono::steady_clock::now() < deadline);

@@ -212,6 +212,13 @@ void PdfReaderAccountView::refresh()
         m_password->setVisible(!state.m_authenticated);
         m_signIn->setVisible(!state.m_authenticated);
         m_register->setVisible(!state.m_authenticated);
+#ifdef Q_OS_WIN
+        m_login->setEnabled(online);
+        m_password->setEnabled(online);
+#else
+        m_login->setEnabled(!state.m_busy);
+        m_password->setEnabled(!state.m_busy);
+#endif
         m_signIn->setEnabled(online);
         m_register->setEnabled(online);
         m_refresh->setEnabled(online && state.m_authenticated);

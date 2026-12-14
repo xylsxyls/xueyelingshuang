@@ -1,0 +1,28 @@
+# Linux x86 原生多位宽构建在探测编译器前设置位宽；显式工具链接管目标选项。
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_TOOLCHAIN_FILE AND
+   (NOT CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND BIT MATCHES "^(32|64)$")
+    string(APPEND CMAKE_CXX_FLAGS_INIT " -m${BIT}")
+endif()
+
+# 在 project() 之后核对测试程序的编译目标。交叉配置只编译探针，无须运行目标程序。
+function(check_task_ipc_linux_test_abi)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT BIT MATCHES "^(32|64|arm32|arm64)$")
+        return()
+    endif()
+    if(BIT STREQUAL "arm32")
+        set(abi "defined(__arm__) && defined(__ARMEL__) && defined(__ARM_PCS_VFP) && __SIZEOF_POINTER__ == 4")
+    elseif(BIT STREQUAL "arm64")
+        set(abi "defined(__aarch64__) && defined(__AARCH64EL__) && __SIZEOF_POINTER__ == 8")
+    elseif(BIT STREQUAL "32")
+        set(abi "defined(__i386__) && __SIZEOF_POINTER__ == 4")
+    else()
+        set(abi "defined(__x86_64__) && __SIZEOF_POINTER__ == 8")
+    endif()
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    unset(PLATFORM_TEST_LINUX_ABI_MATCHES CACHE)
+    check_cxx_source_compiles("#if !defined(__linux__) || !(${abi})\n#error Wrong Linux ABI\n#endif\nint checkAbi() { return 0; }" PLATFORM_TEST_LINUX_ABI_MATCHES)
+    if(NOT PLATFORM_TEST_LINUX_ABI_MATCHES)
+        message(FATAL_ERROR "The configured compiler does not target the requested Linux ABI: ${BIT}")
+    endif()
+endfunction()

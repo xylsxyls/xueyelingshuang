@@ -35,6 +35,8 @@
     <ClInclude Include="SemaphoreTestPosixName.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="SemaphoreTestPosixName.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="SemaphoreTests.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="SemaphoreTests.inl"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="SemaphorePolicyTests.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="SemaphoreWasmTests.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="SemaphoreBench.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="SemaphoreNativeIpc.cpp"><Filter>源文件</Filter></ClCompile>
@@ -51,7 +53,11 @@
     <ClInclude Include="SemaphoreTestProcessMemory.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="SemaphoreRetryTests.h" />
-    <ClCompile Include="SemaphoreRetryTests.cpp" />
+    <ClInclude Include="SemaphoreRetryTests.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClCompile Include="SemaphoreRetryTests.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
 </Project>

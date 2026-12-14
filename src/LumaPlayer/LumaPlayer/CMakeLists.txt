@@ -98,9 +98,16 @@ if(QT_KIT_OBJECTS)
         add_executable(LumaPlayer main.cpp)
         set_target_properties(LumaPlayer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${WORK}/player")
         target_link_directories(LumaPlayer PRIVATE "${SDK}/lib")
-        target_link_libraries(LumaPlayer PRIVATE -Wl,--whole-archive LumaPlayerObjects -Wl,--no-whole-archive
-            avformat avcodec swresample swscale avutil SoundTouchDLL kissfft openh264 protobuf-lite zstd mbedtls)
-        foreach(component mbedx509 mbedcrypto everest p256m SoundTouch)
+        target_link_libraries(LumaPlayer PRIVATE -Wl,--whole-archive LumaPlayerObjects -Wl,--no-whole-archive)
+        foreach(component avformat avcodec swresample swscale avutil SoundTouchDLL)
+            set(shared "${SDK}/lib/lib${component}.so")
+            if(NOT EXISTS "${shared}")
+                message(FATAL_ERROR "Missing target Linux shared library: ${shared}")
+            endif()
+            target_link_libraries(LumaPlayer PRIVATE "${shared}")
+        endforeach()
+        target_link_libraries(LumaPlayer PRIVATE kissfft protobuf-lite zstd mbedtls)
+        foreach(component mbedx509 mbedcrypto everest p256m)
             if(EXISTS "${SDK}/lib/lib${component}.a")
                 target_link_libraries(LumaPlayer PRIVATE "${SDK}/lib/lib${component}.a")
             endif()
@@ -537,6 +544,15 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED VENDOR_SOURCE)
 
      /* Frame Header */
      if (srcSize < ZSTD_frameHeaderSize+ZSTD_blockHeaderSize) {
+--- a/soundtouch-2.4.1/CMakeLists.txt
++++ b/soundtouch-2.4.1/CMakeLists.txt
+@@ -45,2 +45,6 @@
+ target_compile_definitions(SoundTouch PRIVATE ${COMPILE_DEFINITIONS})
+ target_compile_options(SoundTouch PRIVATE ${COMPILE_OPTIONS})
++if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i.86|x86_64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
++  set_property(SOURCE source/SoundTouch/sse_optimized.cpp APPEND PROPERTY COMPILE_OPTIONS -msse)
++endif()
++
 --- a/protobuf-3.3.0/cmake/CMakeLists.txt
 +++ b/protobuf-3.3.0/cmake/CMakeLists.txt
 @@ -1,5 +1,5 @@
@@ -559,6 +575,10 @@ if(LUMA_VENDOR_SOURCES)
     project(LumaVendor LANGUAGES C CXX)
     file(WRITE "${CMAKE_BINARY_DIR}/ar" "${CMAKE_AR}")
     file(WRITE "${CMAKE_BINARY_DIR}/ranlib" "${CMAKE_RANLIB}")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        file(WRITE "${CMAKE_BINARY_DIR}/nm" "${CMAKE_NM}")
+        file(WRITE "${CMAKE_BINARY_DIR}/strip" "${CMAKE_STRIP}")
+    endif()
     # Keep the kit's compiler, sysroot, target triple and architecture flags for
     # upstream's Make/configure builds as well as CMake-built libraries.
     file(WRITE "${CMAKE_BINARY_DIR}/probe.c" "int c_probe(void) { return 0; }")
@@ -570,13 +590,14 @@ if(LUMA_VENDOR_SOURCES)
     set(SOUNDSTRETCH OFF CACHE BOOL "")
     set(NEON OFF CACHE BOOL "")
     add_subdirectory("${LUMA_VENDOR_SOURCES}/soundtouch-2.4.1" soundtouch-build EXCLUDE_FROM_ALL)
-    add_library(SoundTouchDLL STATIC "${LUMA_VENDOR_SOURCES}/soundtouch-2.4.1/source/SoundTouchDLL/SoundTouchDLL.cpp")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(soundtouch_wrapper_type SHARED)
+    else()
+        set(soundtouch_wrapper_type STATIC)
+    endif()
+    add_library(SoundTouchDLL ${soundtouch_wrapper_type} "${LUMA_VENDOR_SOURCES}/soundtouch-2.4.1/source/SoundTouchDLL/SoundTouchDLL.cpp")
     target_link_libraries(SoundTouchDLL PRIVATE SoundTouch)
     set_target_properties(SoundTouchDLL PROPERTIES CXX_STANDARD 17)
-    if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i.86|x86_64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        set_property(SOURCE "${LUMA_VENDOR_SOURCES}/soundtouch-2.4.1/source/SoundTouch/sse_optimized.cpp"
-                     DIRECTORY "${LUMA_VENDOR_SOURCES}/soundtouch-2.4.1" APPEND PROPERTY COMPILE_OPTIONS -msse)
-    endif()
     set(CMAKE_CXX_STANDARD 11)
     set(protobuf_BUILD_TESTS OFF CACHE BOOL "")
     add_subdirectory("${LUMA_VENDOR_SOURCES}/protobuf-3.3.0/cmake" protobuf-build EXCLUDE_FROM_ALL)

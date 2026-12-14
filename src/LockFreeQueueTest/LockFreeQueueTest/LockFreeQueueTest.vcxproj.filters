@@ -6,6 +6,8 @@
   <ItemGroup>
     <ClCompile Include="LockFreeQueueTest.cpp"><Filter>Tests</Filter></ClCompile>
     <ClInclude Include="LockFreeQueueTest.h"><Filter>Tests</Filter></ClInclude>
+    <ClInclude Include="LockFreeQueueTestEnvironment.h"><Filter>Tests</Filter></ClInclude>
+    <ClInclude Include="LockFreeQueueTestClock.h"><Filter>Tests</Filter></ClInclude>
     <ClInclude Include="LockFreeQueueArenaTests.inl"><Filter>Tests</Filter></ClInclude>
     <None Include="LockFreeQueueConsumer.cpp"><Filter>Tests</Filter></None>
     <ClInclude Include="LockFreeQueueConsumer.h"><Filter>Tests</Filter></ClInclude>
@@ -22,6 +24,7 @@
     <ClInclude Include="LockFreeQueueSharedPtrBenchmark.h"><Filter>Tests</Filter></ClInclude>
     <None Include="LockFreeQueueMeasurements.cpp"><Filter>Tests</Filter></None>
     <ClInclude Include="LockFreeQueueMeasurements.h"><Filter>Tests</Filter></ClInclude>
+    <ClInclude Include="LockFreeQueueMeasurements.inl"><Filter>Tests</Filter></ClInclude>
     <None Include="LockFreeQueuePerformance.cpp"><Filter>Tests</Filter></None>
     <ClInclude Include="LockFreeQueuePerformanceExtra.h"><Filter>Tests</Filter></ClInclude>
     <ClInclude Include="LockFreeQueuePerformanceExtra.inl"><Filter>Tests</Filter></ClInclude>

@@ -92,7 +92,15 @@ HiRedis 对独占上下文调用 hiredis 1.4.1 的 redisCommandArgv、redisAppen
 
 构建与验证范围
 Windows 使用与目标位宽、Debug/Release 及 CRT 匹配的 SDK。测试工程使用 HiRedis 静态库和 PlatformTest 动态库。当前实现的平台验证结果见 HiRedisTest.h。
-Linux 上交叉编译测试工程时用 BIT=arm32 或 BIT=arm64 选择对应编译器，也可显式传入目标 CMAKE_TOOLCHAIN_FILE。构建 HiRedis 本身时，由 before 准备匹配的 hiredis 静态归档，编译从 tools/hiredis/include 私有读取配套头，链接时使用同架构的 CStringManager。白盒测试另用 PlatformTest 和仓内 tools/hiredis/include 的匹配头。仓内 tools/hiredis 尚缺 Linux、ARM 的预编译归档。完整测试前提与用例见 HiRedisTest.h。
+Linux 构建与接入
+Linux x86、x86_64、ARM32 硬浮点、AArch64 分别使用 BIT=32、64、arm32、arm64。每种架构、静态或动态配置各用单独的构建目录和 SDK。Linux 宿主先用 before 准备对应目标的 hiredis 归档，按相同 BIT 和配置构建 CStringManager、HiRedis。交叉编译可显式传入 CMAKE_TOOLCHAIN_FILE。构建 32 位 x86 须有相应的 32 位编译和链接环境。ARM32 使用 GNU 硬浮点调用约定。测试工程另需同架构的 PlatformTest。
+公开头为 HiRedis/HiRedisAPI.h。静态调用方依次链接 libHiRedis.a、libCStringManager.a 和系统线程库；动态调用方使用匹配的共享库。libhiredis_vendor.a 中的上游对象已编入封装库，调用方无需包含 hiredis 头或自行链接上游归档。Linux 的底层写操作按次使用 MSG_NOSIGNAL，写到已关闭的套接字时可通过命令结果和 lastError() 取得传输错误，进程的 SIGPIPE 策略由应用自行管理。
+四种 Linux 制品以仓内 hiredis-1.4.1.tar.xz 为输入。在解包根目录应用 tools/hiredis/linux-nosigpipe.patch（patch -p1），再用 Zig 0.13.0 的 zig cc 依次编译 alloc.c、async.c、hiredis.c、net.c、read.c、sds.c、sockcompat.c，每个文件使用 -std=gnu99 -O2 -g0 -fPIC -DNDEBUG -c。四个 -target 值依次为 x86-linux-gnu.2.31、x86_64-linux-gnu.2.31、arm-linux-gnueabihf.2.31、aarch64-linux-gnu.2.31。用 zig ar rcsD libhiredis_vendor.a 按上述次序打包同名 .o。归档位于 tools/hiredis/lib 下，SHA-256 如下。
+  linux/static/x86  a49091f3a947044fa9b83eac6d52096c4a9430ff69ebbcf1953c170d8f209345
+  linux/static/x64  2f06adc17d97244481b373cfab3f42c9ded6591d2465e44079184bd0ab2d3650
+  arm/static/x86    99b2a0e28063420d0d5daf7716f0f629163fc640193a50b241287694b8cb4726
+  arm/static/x64    d41ab45485de9db964c6e5997028d65f7138d408a5db1dbc2d07d72cd98a0ede
+2026-12-12 已交叉构建以上四种架构的 Release 静态库、动态库及对应的 HiRedisTest。目标系统运行结果和本轮性能数据尚缺。回归用例、运行环境与预期见 HiRedisTest.h。
 
 macOS 构建、接入与验证
 支持 Intel x86_64 和 Apple Silicon arm64。每个架构、Debug/Release、静态/动态组合使用独立的构建目录和 SDK。两个架构的第三方归档都叫 libhiredis_vendor.a，与封装库 libHiRedis.a 在默认不区分大小写的 APFS 卷上也能共存。准备依赖的 BIT 使用 mac-intel64 或 mac-apple-silicon64，CMake 的 BIT 分别使用 64 或 arm64。

@@ -1,6 +1,19 @@
 ﻿#pragma once
 #include "LockFreeQueueTestTool.h"
 
+// 分组计算中位数所需的数值序列。具名类型避免 VS2013 嵌套容器符号过长。
+struct LockFreeQueueTestMetrics
+{
+public:
+    // 组内实际记录数，CPU 时间缺测不影响其他指标。
+    size_t m_rounds;
+    // 键是指标名，保留各轮实际可用的数值。
+    std::map<std::string, std::vector<double>> m_values;
+
+    /** 初始化有效轮次计数 */
+    LockFreeQueueTestMetrics();
+};
+
 /** Independent checks on raw workload output, plus paired median/percentage exports. */
 class LockFreeQueueTestResults
 {
@@ -19,10 +32,17 @@ public:
     */
     static Json::Value parse(const std::string& text, const Json::Value& meta, int32_t exitCode);
 
+    /** 检查批次目录内的冻结文件是否仍与摘要相符
+    @param [in] batch 本批次的根目录
+    @param [in] hashes 文件相对路径及对应 SHA256
+    */
+    static void verifyFrozen(const std::string& batch, const Json::Value& hashes);
+
     /** Reparse all logs and verify the complete frozen plan before exporting
     @param [in] batch Checked absolute batch path, output goes to batch/reports
+    @param [in] frozen Optional in-memory manifest retained by the active runner
     */
-    static void summarize(const std::string& batch);
+    static void summarize(const std::string& batch, const Json::Value* frozen = nullptr);
 
     /** Export every field, using N/A for unavailable values
     @param [in] path Checked report destination
@@ -31,10 +51,10 @@ public:
     static void csv(const std::string& path, const Json::Value& rows);
 
     /** Calculate a sample median
-    @param [in] values Nonempty finite samples, sorted in the private copy
+    @param [in,out] values Finite samples from the summary only, sorted in place. Raw rows retain their order.
     @return Middle value, or mean of the middle pair
     */
-    static double median(std::vector<double> values);
+    static double median(std::vector<double>& values);
 
     /** Describe repeated observed ranges on the same metric, including touching endpoints
     @param [in] leftCount Number of measured samples in the first group
@@ -49,13 +69,13 @@ public:
         size_t rightCount, double rightMin, double rightMax);
 
     /** Derive throughput and separately charged maintenance cost
-    @param [in] sample Valid workload row
+    @param [in,out] sample Workload row enriched in place after preserving raw evidence
     @param [in] extraMaintenanceNs Nonnegative maintenance outside the timed loop
-    @return Enriched row; embedded maintenance is never added again
     */
-    static Json::Value rates(const Json::Value& sample, double extraMaintenanceNs);
+    static void rates(Json::Value& sample, double extraMaintenanceNs);
 
 private:
+
     /** Require an exact nonnegative integer within an explicit upper bound
     @param [in] values Parsed evidence object
     @param [in] key Required numeric field

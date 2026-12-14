@@ -12,6 +12,9 @@ CSystem and JsonCpp are privately compiled from repository sources; no shared SD
 class LockFreeQueueTestTool
 {
 public:
+    // 单个输入、冻结文件、计划或报告的读写上限。
+    enum { kMaxFileBytes = 256 * 1024 * 1024 };
+
     /** Parse strict host command options
     @param [in] argc Number of arguments
     @param [in] argv UTF8 arguments, borrowed for this call
@@ -30,7 +33,7 @@ public:
     */
     std::string option(const std::string& key, const std::string& fallback = "") const;
 
-    /** Read a unique comma-separated selection
+    /** Read a unique comma-separated selection, comparing CPU masks by numeric value
     @param [in] key Option name
     @param [in] fallback Default comma-separated selection
     @return Choices in requested order; empty/duplicate choices throw
@@ -86,7 +89,7 @@ public:
 
     /** Write and verify a complete test artifact
     @param [in] path UTF8 destination, already checked against the batch boundary
-    @param [in] data Exact bytes, possibly empty
+    @param [in] data Exact bytes, possibly empty, maximum 256 MiB
     */
     static void write(const std::string& path, const std::string& data);
 
@@ -205,8 +208,8 @@ public:
     @param [in] command Absolute executable and UTF8 arguments
     @param [in] cwd Logical workload directory; compiler scripts explicitly enter it
     @param [in] log New absolute log path within the caller's batch
-    @param [in] timeoutSeconds Positive deadline; timeout returns exit 124
-    @return Exit, duration and command metadata; launch/cleanup setup failures throw
+    @param [in] timeoutSeconds Positive host observation window in seconds, including launch. Exit must be observed before its end. Timeout returns 124.
+    @return Exit, duration and command metadata. Launch failure sets not_run. Cleanup setup errors throw.
     */
     static Json::Value process(const std::vector<std::string>& command, const std::string& cwd,
         const std::string& log, int32_t timeoutSeconds);

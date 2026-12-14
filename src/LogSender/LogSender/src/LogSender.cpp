@@ -61,6 +61,14 @@ void LogSender::logTestOpen()
 #ifdef _MSC_VER
     name.append(".exe");
 #endif
+#if defined(__linux__) && defined(__aarch64__)
+    const std::string armName = name + "_arm64";
+    if (CSystem::DirOrFileExist(directory + armName) ||
+        CSystem::DirOrFileExist(directory + "../LogTest/" + armName))
+    {
+        name = armName;
+    }
+#endif
     std::string path = directory + name;
     if (!CSystem::DirOrFileExist(path))
     {

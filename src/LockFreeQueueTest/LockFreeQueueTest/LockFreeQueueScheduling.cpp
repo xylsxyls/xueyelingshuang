@@ -1,12 +1,15 @@
 ﻿#define NOMINMAX
 #include <Windows.h>
 #include "LockFreeQueue.h"
+#include "LockFreeQueueTestEnvironment.h"
 #include "LockFreeQueueBenchmarkPush.h"
+#include "LockFreeQueueTestClock.h"
 #include "LockFreeQueueThreadGroup.h"
 #include "LockFreeQueueScheduling.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -14,7 +17,8 @@
 
 LockFreeQueueSchedulingLane::LockFreeQueueSchedulingLane() :
 m_progress(0), m_completed(0), m_count(0), m_attempts(0),
-m_cycles(0), m_cpu100ns(0), m_empty(0), m_capacityFailures(0), m_sampledGapNs(0), m_sampledCpuGapNs(0), m_priority(0)
+m_cycles(0), m_cpu100ns(0), m_empty(0), m_capacityFailures(0), m_busy(0), m_unavailable(0),
+m_sampledGapNs(0), m_sampledCpuGapNs(0), m_priority(0)
 {
 
 }
@@ -27,11 +31,7 @@ m_free(true)
 
 uint64_t LockFreeQueueScheduling::now()
 {
-    LARGE_INTEGER value, frequency;
-    QueryPerformanceCounter(&value);
-    QueryPerformanceFrequency(&frequency);
-    return static_cast<uint64_t>(value.QuadPart / frequency.QuadPart) * 1000000000ULL +
-        static_cast<uint64_t>((value.QuadPart % frequency.QuadPart) * 1000000000ULL / frequency.QuadPart);
+    return LockFreeQueueNanoseconds(LockFreeQueueRawTicks());
 }
 
 uint64_t LockFreeQueueScheduling::cpu()
@@ -57,16 +57,23 @@ uint64_t LockFreeQueueScheduling::cycles()
 
 int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mode, bool cancelable, size_t capacity, int32_t stalledLane)
 {
-    if (producers < 1 || producers > 16 || milliseconds < 100 || milliseconds > 60000 || mode < 0 || mode > 7 ||
+    if (producers < 1 || producers > 16 || milliseconds < 100 || milliseconds > 60000 || mode < 0 || mode > 9 ||
         (capacity != 256 && capacity != 65536 && capacity != 1048576 && capacity != 20000000) ||
-        stalledLane < -1 || stalledLane > static_cast<int32_t>(producers))
+        (stalledLane >= 0 && milliseconds < 500) || stalledLane < -1 || stalledLane > static_cast<int32_t>(producers))
     {
         return 2;
     }
+    DWORD_PTR processMask = 0, systemMask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) || !processMask)
+    {
+        return 1;
+    }
+    LockFreeQueueReportTarget();
     const int reportedMode = mode;
     const bool useSpan = mode == 6;
-    const bool extendedYield = mode >= 6;
-    mode = mode == 6 ? 4 : (mode == 7 ? 0 : mode);
+    const bool extendedYield = mode == 6 || mode == 7;
+    const bool fenced = mode == 8 || mode == 9;
+    mode = mode == 6 || mode == 8 ? 4 : (mode == 7 ? 0 : (mode == 9 ? 5 : mode));
     // Mode 0: ordinary push; 1: bound push; 2: ordinary tryPush;
     // 3: bound tryPush; 4: external Entry with ready-prefix consumer;
     // 5: bound push, distributed counters and value-prefix consumer.
@@ -101,6 +108,10 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     std::unique_ptr<Lane[]> lanes(new Lane[producers + 1]);
     std::atomic<bool> stop(false), start(false), failed(false);
     std::atomic<size_t> ready(0), done(0);
+    // 只有消费者写，所有线程收回后按生产者分别核对，避免总量相同掩盖串路。
+    std::vector<uint64_t> last(producers + 1, 0), lastChange(producers + 1), activeAttempts(producers + 1, 0);
+    std::vector<uint64_t> lastCycles(producers + 1, 0), lastCpuChange(producers + 1);
+    std::vector<uint64_t> expected(producers, 0);
     LockFreeQueueThreadGroup group(stop, &start);
     group.m_threads.reserve(producers + 1);
     for (size_t lane = 0; lane < producers; ++lane)
@@ -143,10 +154,14 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                         }
                         slot.m_free.store(false, std::memory_order_relaxed);
                         slot.m_entry.m_value = value;
-                        status = writer.tryPushEntry(slot.m_entry);
+                        status = fenced ? writer.tryPushEntryAndFence(slot.m_entry) : writer.tryPushEntry(slot.m_entry);
                         if (status != LockFreeQueueSuccess) { slot.m_free.store(true, std::memory_order_release); }
                     }
                     else if (mode == 0) { status = LockFreeQueueBenchmarkPush::submit(queue, value); }
+                    else if (fenced)
+                    {
+                        status = writer.tryPushAndFence(value);
+                    }
                     else if (mode == 1 || mode == 5) { status = LockFreeQueueBenchmarkPush::submit(writer, value); }
                     else if (mode == 2) { status = queue.tryPush(value); }
                     else { status = writer.tryPush(value); }
@@ -155,11 +170,6 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                     {
                         result.m_completed.store(result.m_attempts, std::memory_order_relaxed);
                     }
-                    if ((mode == 0 || mode == 1 || mode == 5) && status == LockFreeQueueBusy)
-                    {
-                        throw std::runtime_error("Non-try push returned Busy");
-                    }
-                    if (status == LockFreeQueueCapacityLimit) { ++result.m_capacityFailures; }
                     if (status == LockFreeQueueSuccess)
                     {
                         ++result.m_count;
@@ -170,16 +180,30 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                             result.m_progress.store(result.m_count, std::memory_order_relaxed);
                         }
                     }
-                    else if (LockFreeQueueBenchmarkPush::transient(status) || status == LockFreeQueueCapacityLimit)
+                    else
                     {
+                        if (status == LockFreeQueueCapacityLimit)
+                        {
+                            ++result.m_capacityFailures;
+                        }
+                        else if (status == LockFreeQueueBusy)
+                        {
+                            ++result.m_busy;
+                        }
+                        else if (status == LockFreeQueueResourceUnavailable)
+                        {
+                            ++result.m_unavailable;
+                        }
+                        else
+                        {
+                            throw std::runtime_error("Unexpected producer result");
+                        }
                         // Yield between unsuccessful attempts so the consumer can run.
                         std::this_thread::yield();
                     }
-                    else { throw std::runtime_error("Unexpected producer result"); }
                 }
                 result.m_cycles = cycles() - beginCycles;
                 result.m_cpu100ns = cpu() - beginCpu;
-                result.m_progress.store(result.m_count);
             }
             catch (...) { failed.store(true); stop.store(true); if (!announced) { ready.fetch_add(1); } }
             done.fetch_add(1);
@@ -191,7 +215,6 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
         try
         {
             Lane& result = lanes[producers];
-            std::vector<uint64_t> expected(producers, 0);
             result.m_priority = GetThreadPriority(GetCurrentThread());
             if (result.m_priority == THREAD_PRIORITY_ERROR_RETURN)
             {
@@ -213,17 +236,30 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                 size_t count = 0;
                 if (mode == 4)
                 {
-                    if (useSpan)
+                    const size_t budget = useSpan ? 256 : 64;
+                    const bool popped = useSpan ? queue.probeReadyEntrySpan(batch, budget, count) :
+                        queue.popReadyEntryPrefix(batch, budget, count);
+                    if (count > budget || popped != (count != 0))
                     {
-                        queue.probeReadyEntrySpan(batch, 256, count);
+                        throw std::runtime_error("Invalid entry prefix");
                     }
-                    else
+                    for (size_t i = 0; i < count; ++i)
                     {
-                        queue.popReadyEntryPrefix(batch, 64, count);
+                        if (!batch[i])
+                        {
+                            throw std::runtime_error("Null entry in prefix");
+                        }
+                        values[i] = batch[i]->m_value;
                     }
-                    for (size_t i = 0; i < count; ++i) { values[i] = batch[i]->m_value; }
                 }
-                else if (mode == 5) { queue.popReadyPrefix(values, 64, count); }
+                else if (mode == 5)
+                {
+                    const bool popped = queue.popReadyPrefix(values, 64, count);
+                    if (count > 64 || popped != (count != 0))
+                    {
+                        throw std::runtime_error("Invalid value prefix");
+                    }
+                }
                 else if (queue.pop(&values[0])) { count = 1; }
                 ++result.m_attempts;
                 if (result.m_attempts == 1 || (result.m_attempts & 63) == 0)
@@ -259,13 +295,16 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                 }
                 if ((mode == 4 || mode == 5) && result.m_count - maintenanceAt >= 1024)
                 {
-                    queue.maintain(64);
+                    if (queue.maintain(64).result != LockFreeQueueSuccess)
+                    {
+                        failed.store(true);
+                        stop.store(true);
+                    }
                     maintenanceAt = result.m_count;
                 }
             }
             result.m_cycles = cycles() - beginCycles;
             result.m_cpu100ns = cpu() - beginCpu;
-            result.m_progress.store(result.m_count);
         }
         catch (...)
         {
@@ -284,11 +323,11 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
         }
     });
     while (ready.load() != producers + 1) { std::this_thread::yield(); }
-    const uint64_t begin = now();
     // An explicit test acceptance window, not a promise of OS scheduler fairness.
     const uint64_t gapLimitNs = uint64_t((std::max)(uint32_t(100), (std::min)(uint32_t(1000), milliseconds / 4))) * 1000000;
-    std::vector<uint64_t> last(producers + 1, 0), lastChange(producers + 1, begin), activeAttempts(producers + 1, 0);
-    std::vector<uint64_t> lastCycles(producers + 1, 0), lastCpuChange(producers + 1, begin);
+    const uint64_t begin = now();
+    std::fill(lastChange.begin(), lastChange.end(), begin);
+    std::fill(lastCpuChange.begin(), lastCpuChange.end(), begin);
     start.store(true);
     while (!failed.load() && now() - begin < uint64_t(milliseconds) * 1000000)
     {
@@ -302,8 +341,12 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                 failed.store(true);
                 break;
             }
-            lanes[lane].m_sampledCpuGapNs = (std::max)(lanes[lane].m_sampledCpuGapNs, timestamp - lastCpuChange[lane]);
-            if (charged != lastCycles[lane])
+            // 两次采样间如有进展，不能把监控线程未获调度的时间记为工作线程停顿。
+            if (charged == lastCycles[lane])
+            {
+                lanes[lane].m_sampledCpuGapNs = (std::max)(lanes[lane].m_sampledCpuGapNs, timestamp - lastCpuChange[lane]);
+            }
+            else
             {
                 lastCycles[lane] = charged;
                 lastCpuChange[lane] = timestamp;
@@ -313,8 +356,15 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
             const uint64_t progress = capacity == 256 && lane < producers ?
                 lanes[lane].m_completed.load(std::memory_order_relaxed) :
                 lanes[lane].m_progress.load(std::memory_order_relaxed);
-            lanes[lane].m_sampledGapNs = (std::max)(lanes[lane].m_sampledGapNs, timestamp - lastChange[lane]);
-            if (progress != last[lane]) { last[lane] = progress; lastChange[lane] = timestamp; }
+            if (progress == last[lane])
+            {
+                lanes[lane].m_sampledGapNs = (std::max)(lanes[lane].m_sampledGapNs, timestamp - lastChange[lane]);
+            }
+            else
+            {
+                last[lane] = progress;
+                lastChange[lane] = timestamp;
+            }
         }
     }
     // Capture progress while the window is still active. Final join/drain counts
@@ -331,14 +381,20 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     uint64_t total = 0;
     bool valid = !failed.load();
     bool progressed = true, samePriority = true;
+    // 窗口按纳秒判定，输出毫秒须保留限值两侧相差一纳秒的采样。
+    std::cout << std::setprecision(15);
     for (size_t lane = 0; lane <= producers; ++lane)
     {
         const Lane& r = lanes[lane];
-        if (lane < producers) { total += r.m_count; }
+        if (lane < producers)
+        {
+            total += r.m_count;
+            valid = expected[lane] == r.m_count && valid;
+        }
         // The deliberately capacity-constrained producer case may have no
         // admission during observation; nonwaiting calls must still return.
         const bool requireAdmission = capacity != 256 || lane == producers;
-        const bool capacityWait = !requireAdmission && (mode == 0 || mode == 1 || mode == 5);
+        const bool capacityWait = !requireAdmission && !fenced && (mode == 0 || mode == 1 || mode == 5);
         // Blocking push may wait through the observation window in a full pool.
         // Check its CPU opportunities while waiting and completion during drain.
         progressed = progressed && (capacityWait ? r.m_count != 0 : activeAttempts[lane] != 0) && r.m_cycles != 0 &&
@@ -347,8 +403,10 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
         samePriority = samePriority && r.m_priority == lanes[0].m_priority;
         std::cout << "LANE index=" << lane << " consumer=" << (lane == producers) << " count=" << r.m_count
             << " active_count=" << last[lane] << " active_attempts=" << activeAttempts[lane]
+            << " busy=" << r.m_busy << " unavailable=" << r.m_unavailable
             << " capacity_failures=" << r.m_capacityFailures << " attempts=" << r.m_attempts << " empty=" << r.m_empty << " cycles=" << r.m_cycles
             << " cpu_ms=" << r.m_cpu100ns / 10000.0 << " priority=" << r.m_priority
+            << " progress_basis=" << (requireAdmission ? "success" : "returned_calls")
             << " sampled_progress_gap_ms=" << r.m_sampledGapNs / 1000000.0
             << " sampled_cpu_gap_ms=" << r.m_sampledCpuGapNs / 1000000.0 << std::endl;
     }
@@ -360,7 +418,7 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
             for (size_t i = 0; i < ringSize; ++i) { valid = valid && entries[lane][i].m_free.load(); }
         }
     }
-    std::cout << "SCHEDULE producers=" << producers << " mode=" << reportedMode << " consumer_interval=" << (extendedYield ? 65536 : 4096) << " cancelable=" << cancelable << " capacity=" << capacity
+    std::cout << "SCHEDULE producers=" << producers << " cpu_mask=m" << processMask << " mode=" << reportedMode << " consumer_interval=" << (extendedYield ? 65536 : 4096) << " cancelable=" << cancelable << " capacity=" << capacity
         << " items=" << total << " consumed=" << lanes[producers].m_count << " active_ms=" << (stopTime - begin) / 1000000.0
         << " drain_ms=" << (end - stopTime) / 1000000.0 << " items_per_second=" << total * 1000000000.0 / (end - begin)
         << " process_priority=" << GetPriorityClass(GetCurrentProcess()) << " data_valid=" << valid
@@ -403,7 +461,7 @@ int main(int argc, char** argv)
     if (argc != 5 && argc != 6 && argc != 7) { return 2; }
     const int producers = ParseSchedulingArgument(argv[1]), duration = ParseSchedulingArgument(argv[2]),
         mode = ParseSchedulingArgument(argv[3]), cancelable = ParseSchedulingArgument(argv[4]);
-    if (producers < 1 || producers > 16 || duration < 100 || duration > 60000 || mode < 0 || mode > 7 || cancelable < 0 || cancelable > 1) { return 2; }
+    if (producers < 1 || producers > 16 || duration < 100 || duration > 60000 || mode < 0 || mode > 9 || cancelable < 0 || cancelable > 1) { return 2; }
     const int capacity = argc >= 6 ? ParseSchedulingArgument(argv[5]) : 65536;
     if (capacity != 256 && capacity != 65536 && capacity != 1048576 && capacity != 20000000) { return 2; }
     int32_t stalledLane = -1;

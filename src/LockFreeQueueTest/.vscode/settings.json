@@ -1,8 +1,8 @@
 {
+    "cmake.buildDirectory": "${workspaceFolder}/../temp/LockFreeQueueTest/vscode/${buildType}",
     "cmake.sourceDirectory": "${workspaceFolder}/LockFreeQueueTest/",
     "cmake.configureArgs": [
         "-DLIBRARIESRELY=",
-        "-DBIT=32",
         "-DDEBUGRELEASE=debug"
     ]
 }

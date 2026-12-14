@@ -3,8 +3,6 @@
 
 #include <algorithm>
 
-#include <thread>
-
 template <class T>
 LockFreeQueue<T>::LockFreeQueue() :
 LockFreeQueue(true)
@@ -34,10 +32,7 @@ m_emptyHintBudget(0)
 }
 
 template <class T>
-LockFreeQueue<T>::~LockFreeQueue()
-{
-    destroy();
-}
+LockFreeQueue<T>::~LockFreeQueue() = default;
 
 template <class T>
 bool LockFreeQueue<T>::init()
@@ -48,7 +43,7 @@ bool LockFreeQueue<T>::init()
 template <class T>
 LockFreeQueueResult LockFreeQueue<T>::tryInit()
 {
-    destroy();
+    resetState();
     LockFreeQueueResult result = m_arena.initialize();
     if (result != LockFreeQueueSuccess)
     {
@@ -62,7 +57,8 @@ LockFreeQueueResult LockFreeQueue<T>::tryInit()
         return LockFreeQueueAllocationFailure;
     }
     m_channel.reset(first, m_cancelableReservations);
-    if (!atomicsLockFree())
+    // initialize 已验证节点池的原子能力，队列自身只需再核对发布计数。
+    if (!m_prepared.is_lock_free())
     {
         destroy();
         return LockFreeQueueAtomicUnavailable;
@@ -73,10 +69,14 @@ LockFreeQueueResult LockFreeQueue<T>::tryInit()
 template <class T>
 void LockFreeQueue<T>::destroy()
 {
-    // The arena destroys engaged payloads under the lifecycle's quiescence
-    // contract. No O(backlog) pop traversal is needed for this explicit operation.
-    m_channel.reset(nullptr);
+    resetState();
     m_arena.destroy();
+}
+
+template <class T>
+void LockFreeQueue<T>::resetState()
+{
+    m_channel.reset(nullptr);
     m_prepared.store(0, std::memory_order_relaxed);
     m_maintenance = 0;
     m_prefixSingleBudget = 0;
@@ -225,10 +225,6 @@ LockFreeQueueResult LockFreeQueue<T>::tryAcquireProducer(LockFreeQueueProducer<T
     {
         return LockFreeQueueInvalidState;
     }
-    if (!m_arena.initialized())
-    {
-        return LockFreeQueueNotInitialized;
-    }
     LockFreeQueueResult result = LockFreeQueueSuccess;
     Record* record = m_arena.enter(retryContention, &result);
     if (record == nullptr)
@@ -277,13 +273,13 @@ LockFreeQueueResult LockFreeQueue<T>::retryAcquireProducer(LockFreeQueueProducer
 template <class T>
 LockFreeQueueResult LockFreeQueue<T>::tryPushEntry(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity)
 {
-    return pushEntryRetry(entry, retryContention, retryCapacity, nullptr);
+    return pushRetry(entry, retryContention, retryCapacity, nullptr);
 }
 
 template <class T>
 LockFreeQueueResult LockFreeQueue<T>::tryPushEntryAndFence(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity)
 {
-    const LockFreeQueueResult result = pushEntryRetry(entry, retryContention, retryCapacity, nullptr);
+    const LockFreeQueueResult result = pushRetry(entry, retryContention, retryCapacity, nullptr);
     if (result == LockFreeQueueSuccess)
     {
         publicationFence();
@@ -292,9 +288,10 @@ LockFreeQueueResult LockFreeQueue<T>::tryPushEntryAndFence(LockFreeQueueEntry<T>
 }
 
 template <class T>
-LockFreeQueueResult LockFreeQueue<T>::pushEntryImpl(LockFreeQueueEntry<T>& entry, Record* retained, bool wait)
+LockFreeQueueResult LockFreeQueue<T>::pushImpl(LockFreeQueueEntry<T>& entry, bool wait, Record* retained)
 {
-    if (!m_arena.initialized())
+    // 临时登记由 enter 检查初始化，保留登记跳过 enter，在解引用前单独检查。
+    if (retained != nullptr && !m_arena.initialized())
     {
         return LockFreeQueueNotInitialized;
     }
@@ -305,15 +302,23 @@ LockFreeQueueResult LockFreeQueue<T>::pushEntryImpl(LockFreeQueueEntry<T>& entry
     {
         return result;
     }
-    record->m_progress.begin(static_cast<bool>(wait));
+    record->m_progress.begin(wait);
     record->m_progress.advance();
     Node* credit = m_arena.acquireNode(*record, result);
     if (credit == nullptr)
     {
         return result;
     }
-    entry.m_cookie = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(credit));
-    entry.m_owner = m_arena.creditOwner(credit);
+    // 固定 EntryOnly 的归还块在初始化时已确定，所有消费入口都可直接取得。
+    if (m_arena.fixedEntryBlock() == nullptr)
+    {
+        // EntryOnly 用块地址本身表示额度，只有混合模式需要另存值节点地址。
+        if (!m_arena.entryOnly())
+        {
+            entry.m_cookie = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(credit));
+        }
+        entry.m_owner = m_arena.creditOwner(credit);
+    }
     Node* address = reinterpret_cast<Node*>(reinterpret_cast<uintptr_t>(&entry) | uintptr_t(2));
     result = publishNode(address, credit, *record);
     if (result != LockFreeQueueSuccess)
@@ -326,12 +331,13 @@ LockFreeQueueResult LockFreeQueue<T>::pushEntryImpl(LockFreeQueueEntry<T>& entry
 }
 
 template <class T>
+template <class Payload>
 #ifdef _MSC_VER
 __forceinline
 #else
 inline
 #endif
-LockFreeQueueResult LockFreeQueue<T>::pushRetry(const T& value, bool retryContention, bool retryCapacity, Record* retained)
+LockFreeQueueResult LockFreeQueue<T>::pushRetry(Payload& value, bool retryContention, bool retryCapacity, Record* retained)
 {
     const LockFreeQueueResult result = pushImpl(value, retryContention, retained);
     if (result == LockFreeQueueSuccess || (!retryContention && !retryCapacity))
@@ -342,12 +348,13 @@ LockFreeQueueResult LockFreeQueue<T>::pushRetry(const T& value, bool retryConten
 }
 
 template <class T>
+template <class Payload>
 #if defined(_MSC_VER)
 __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-LockFreeQueueResult LockFreeQueue<T>::retryPushFailure(const T& value, bool retryContention, bool retryCapacity,
+LockFreeQueueResult LockFreeQueue<T>::retryPushFailure(Payload& value, bool retryContention, bool retryCapacity,
     Record* retained, LockFreeQueueResult result)
 {
     uint32_t capacityRetries = 0;
@@ -360,75 +367,17 @@ LockFreeQueueResult LockFreeQueue<T>::retryPushFailure(const T& value, bool retr
         }
         else
         {
-            if ((result != LockFreeQueueCapacityLimit && result != LockFreeQueueResourceUnavailable &&
-                result != LockFreeQueueGrowthDeclined) || !retryCapacity)
+            if (!retryCapacity || (result != LockFreeQueueCapacityLimit && result != LockFreeQueueGrowthDeclined))
             {
                 return result;
             }
-            // 单次尝试已释放保护；等待前归还本线程未发布的缓存额度。
-            if (retained != nullptr)
-            {
-                m_arena.releaseCache(*retained);
-            }
+            // 领取失败时私有缓存已耗尽，发布因资源失败时已归还缓存。
             if (!LockFreeQueueProgress::waitCapacity(capacityRetries, m_capacityRetriesBeforeSleep, m_capacitySleepMilliseconds))
             {
                 return LockFreeQueueResourceUnavailable;
             }
         }
         result = pushImpl(value, retryContention, retained);
-    }
-}
-
-template <class T>
-#ifdef _MSC_VER
-__forceinline
-#else
-inline
-#endif
-LockFreeQueueResult LockFreeQueue<T>::pushEntryRetry(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity, Record* retained)
-{
-    const LockFreeQueueResult result = pushEntryImpl(entry, retained, retryContention);
-    if (result == LockFreeQueueSuccess || (!retryContention && !retryCapacity))
-    {
-        return result;
-    }
-    return retryEntryFailure(entry, retryContention, retryCapacity, retained, result);
-}
-
-template <class T>
-#if defined(_MSC_VER)
-__declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-LockFreeQueueResult LockFreeQueue<T>::retryEntryFailure(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity,
-    Record* retained, LockFreeQueueResult result)
-{
-    uint32_t capacityRetries = 0;
-    LockFreeQueueProgress progress;
-    for (;;)
-    {
-        if (result == LockFreeQueueBusy && retryContention)
-        {
-            progress.retry();
-        }
-        else
-        {
-            if ((result != LockFreeQueueCapacityLimit && result != LockFreeQueueResourceUnavailable &&
-                result != LockFreeQueueGrowthDeclined) || !retryCapacity)
-            {
-                return result;
-            }
-            if (retained != nullptr)
-            {
-                m_arena.releaseCache(*retained);
-            }
-            if (!LockFreeQueueProgress::waitCapacity(capacityRetries, m_capacityRetriesBeforeSleep, m_capacitySleepMilliseconds))
-            {
-                return LockFreeQueueResourceUnavailable;
-            }
-        }
-        result = pushEntryImpl(entry, retained, retryContention);
     }
 }
 
@@ -546,26 +495,43 @@ void LockFreeQueue<T>::assignEntry(T& output, const T& source)
 }
 
 template <class T>
-typename LockFreeQueue<T>::Node* LockFreeQueue<T>::copyFront(Node* address, T* output, Block*& externalOwner)
+typename LockFreeQueue<T>::Node* LockFreeQueue<T>::copyFront(Node* address, Block* fixed, Block*& externalOwner)
 {
+    if (fixed != nullptr)
+    {
+        // 固定外部专用池只有一个块，领取时以块地址表示额度，无需访问借用对象。
+        externalOwner = fixed;
+        return reinterpret_cast<Node*>(fixed);
+    }
     const uintptr_t encoded = reinterpret_cast<uintptr_t>(address);
     if ((encoded & uintptr_t(2)) != 0)
     {
         LockFreeQueueEntry<T>* entry = reinterpret_cast<LockFreeQueueEntry<T>*>(encoded & ~uintptr_t(2));
-        Node* credit = reinterpret_cast<Node*>(static_cast<uintptr_t>(entry->m_cookie));
         externalOwner = static_cast<Block*>(entry->m_owner);
-        if (output != nullptr)
-        {
-            assignEntry(*output, entry->m_value);
-        }
-        return credit;
+        return m_arena.entryOnly() ? reinterpret_cast<Node*>(externalOwner) :
+            reinterpret_cast<Node*>(static_cast<uintptr_t>(entry->m_cookie));
     }
     externalOwner = nullptr;
+    return address;
+}
+
+template <class T>
+typename LockFreeQueue<T>::Node* LockFreeQueue<T>::copyFront(Node* address, T* output, Block*& externalOwner)
+{
+    Node* credit = copyFront(address, m_arena.fixedEntryBlock(), externalOwner);
     if (output != nullptr)
     {
-        assign(*output, *address->data(), typename std::is_nothrow_move_assignable<T>::type());
+        if (externalOwner != nullptr)
+        {
+            const uintptr_t encoded = reinterpret_cast<uintptr_t>(address);
+            assignEntry(*output, reinterpret_cast<LockFreeQueueEntry<T>*>(encoded & ~uintptr_t(2))->m_value);
+        }
+        else
+        {
+            assign(*output, *address->data(), typename std::is_nothrow_move_assignable<T>::type());
+        }
     }
-    return address;
+    return credit;
 }
 
 template <class T>
@@ -602,6 +568,18 @@ inline
 #endif
 bool LockFreeQueue<T>::pop(T* output)
 {
+    return popImpl(output);
+}
+
+template <class T>
+template <class Output>
+#ifdef _MSC_VER
+__forceinline
+#else
+inline
+#endif
+bool LockFreeQueue<T>::popImpl(Output output)
+{
     SegmentPool pool(m_arena, nullptr);
     Node* node = m_channel.front(pool);
     if (node == nullptr)
@@ -609,7 +587,7 @@ bool LockFreeQueue<T>::pop(T* output)
         relaxEmpty();
         // Producers may have released their last hazards after the final item
         // was consumed. Empty polling must also make bounded reclamation progress.
-        // Retry reclamation at least once per64 retired-empty observations.
+        // Retry reclamation at least once per 64 retired-empty observations.
         // Repeatedly scanning an active publisher cannot clear its hazard.
         if (m_arena.hasRetiredSegments() && (m_emptyReclamation++ & 63) == 0)
         {
@@ -639,7 +617,7 @@ bool LockFreeQueue<T>::popReadyBatch(T* output, size_t maximum, size_t& consumed
     }
     SegmentPool pool(m_arena, nullptr);
     Node* node = m_channel.front(pool);
-    return node != nullptr && consumeBatch(output, (std::min)(maximum, size_t(16)), consumed);
+    return node != nullptr && consumeBatch(node, output, (std::min)(maximum, size_t(16)), consumed);
 }
 
 template <class T>
@@ -663,20 +641,45 @@ bool LockFreeQueue<T>::popReadyPrefix(T* output, size_t maximum, size_t& consume
         return false;
     }
     m_emptyHintBudget = 4;
-    if (maximum == 1 || m_prefixSingleBudget != 0)
+    if (preferSingle(maximum))
     {
-        if (m_prefixSingleBudget != 0)
+        // T 的赋值或维护回调可能改写调用方的 consumed，提交数必须保存在私有变量中。
+        size_t committed = 0;
+        try
         {
-            --m_prefixSingleBudget;
+            consumeNode(node, output, &committed);
         }
-        return consumeNode(node, output, &consumed);
+        catch (...)
+        {
+            consumed = committed;
+            throw;
+        }
+        consumed = committed;
+        return true;
     }
-    const bool result = consumeBatch(output, (std::min)(maximum, size_t(64)), consumed);
-    if (consumed < 4)
+    const bool result = consumeBatch(node, output, (std::min)(maximum, size_t(64)), consumed);
+    notePrefix(consumed, maximum);
+    return result;
+}
+
+template <class T>
+inline bool LockFreeQueue<T>::preferSingle(size_t maximum)
+{
+    if (m_prefixSingleBudget != 0)
+    {
+        --m_prefixSingleBudget;
+        return true;
+    }
+    return maximum == 1;
+}
+
+template <class T>
+inline void LockFreeQueue<T>::notePrefix(size_t taken, size_t maximum)
+{
+    if (taken < 4 && taken < maximum)
     {
         m_prefixSingleBudget = 7;
     }
-    return result;
 }
 
 template <class T>
@@ -698,35 +701,29 @@ bool LockFreeQueue<T>::popReadyEntryPrefix(LockFreeQueueEntry<T>** output, size_
     {
         return false;
     }
-    if (maximum == 1 || m_prefixSingleBudget != 0)
+    if (preferSingle(maximum))
     {
-        if (m_prefixSingleBudget != 0)
+        Block* owner = m_arena.fixedEntryBlock();
+        if (owner == nullptr || output != nullptr)
         {
-            --m_prefixSingleBudget;
-        }
-        // 在额度归还和调度交接前发出读预取；此时 Entry 仍在本次消费借用范围内。
-        const void* address = reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(node) & ~uintptr_t(2));
-#if defined(_MSC_VER) && (defined(_M_X64) || (defined(_M_IX86) && _M_IX86_FP >= 1))
-        _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
-#elif defined(__GNUC__) || defined(__clang__)
-        __builtin_prefetch(address, 0, 3);
-#else
-        (void)address;
-#endif
-        Block* fixed = m_arena.fixedEntryBlock();
-        LockFreeQueueEntry<T>* entry = reinterpret_cast<LockFreeQueueEntry<T>*>(reinterpret_cast<uintptr_t>(node) & ~uintptr_t(2));
-        Block* owner = fixed != nullptr ? fixed : static_cast<Block*>(entry->m_owner);
-        if (output != nullptr)
-        {
-            output[0] = entry;
+            LockFreeQueueEntry<T>* entry = static_cast<LockFreeQueueEntry<T>*>(prefetchPayload(node));
+            if (owner == nullptr)
+            {
+                owner = static_cast<Block*>(entry->m_owner);
+            }
+            if (output != nullptr)
+            {
+                output[0] = entry;
+            }
         }
         m_channel.consume();
+        releaseBatch(*owner, 1);
         consumed = 1;
-        m_arena.releaseEntryCredits(*owner, 1);
-        accountMaintenance(1);
         return true;
     }
-    return consumeEntryPrefix(node, output, (std::min)(maximum, size_t(64)), consumed);
+    const bool result = consumeEntryPrefix(node, output, (std::min)(maximum, size_t(64)), consumed);
+    notePrefix(consumed, maximum);
+    return result;
 }
 
 template <class T>
@@ -753,35 +750,42 @@ bool LockFreeQueue<T>::probeReadyEntrySpan(LockFreeQueueEntry<T>** output, size_
 }
 
 template <class T>
-bool LockFreeQueue<T>::consumeEntryPrefix(Node* node, LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed)
+inline void* LockFreeQueue<T>::prefetchPayload(Node* node)
 {
-    // 在额度归还和调度交接前发出读预取；此时 Entry 仍在本次消费借用范围内。
-    const void* address = reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(node) & ~uintptr_t(2));
+    void* address = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(node) & ~uintptr_t(2));
 #if defined(_MSC_VER) && (defined(_M_X64) || (defined(_M_IX86) && _M_IX86_FP >= 1))
     _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
 #elif defined(__GNUC__) || defined(__clang__)
     __builtin_prefetch(address, 0, 3);
-#else
-    (void)address;
 #endif
+    return address;
+}
+
+template <class T>
+bool LockFreeQueue<T>::consumeEntryPrefix(Node* node, LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed)
+{
     Block* fixed = m_arena.fixedEntryBlock();
+    // 交还地址时提前为调用方预取，固定池纯丢弃无需触碰外部载荷。
+    if (fixed == nullptr || output != nullptr)
+    {
+        prefetchPayload(node);
+    }
+    // 维护回调也可能修改调用者捕获的输出变量，交接完成后统一回填实际数量。
+    size_t taken = 0;
     if (fixed != nullptr)
     {
         // 固定外部额度不需要读取每条 Entry 的 owner；直接输出已去标记的稳定地址。
         // 在全部地址写出后才提交消费和归还额度，保持原有所有权交接点。
-        consumed = m_channel.readyPrefixAs(output, maximum, uintptr_t(2));
-        m_channel.consume(consumed);
-        releaseBatch(*fixed, consumed);
+        taken = m_channel.readyPrefix(node, output, maximum, uintptr_t(2));
+        m_channel.consume(taken);
+        releaseBatch(*fixed, taken);
     }
     else
     {
-        consumeVariableEntryPrefix(output, maximum, consumed);
+        consumeVariableEntryPrefix(node, output, maximum, taken);
     }
-    if (consumed < 4)
-    {
-        m_prefixSingleBudget = 7;
-    }
-    return consumed != 0;
+    consumed = taken;
+    return taken != 0;
 }
 
 template <class T>
@@ -790,22 +794,22 @@ __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-void LockFreeQueue<T>::consumeVariableEntryPrefix(LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed)
+void LockFreeQueue<T>::consumeVariableEntryPrefix(Node* node, LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed)
 {
-    Node* entries[64];
-    Node* credits[64];
-    consumed = m_channel.readyPrefix(entries, (std::min)(maximum, size_t(64)));
+    // 每个已解码的 Entry 地址就地换成待归还的额度，无需第二张临时表。
+    Node* slots[64];
+    consumed = m_channel.readyPrefix(node, slots, (std::min)(maximum, size_t(64)));
     for (size_t i = 0; i < consumed; ++i)
     {
-        LockFreeQueueEntry<T>* entry = reinterpret_cast<LockFreeQueueEntry<T>*>(reinterpret_cast<uintptr_t>(entries[i]) & ~uintptr_t(2));
-        credits[i] = reinterpret_cast<Node*>(entry->m_owner);
+        LockFreeQueueEntry<T>* entry = reinterpret_cast<LockFreeQueueEntry<T>*>(reinterpret_cast<uintptr_t>(slots[i]) & ~uintptr_t(2));
+        slots[i] = reinterpret_cast<Node*>(entry->m_owner);
         if (output != nullptr)
         {
             output[i] = entry;
         }
     }
     m_channel.consume(consumed);
-    releaseBatch(credits, nullptr, consumed);
+    releaseBatch(slots, nullptr, consumed);
 }
 
 template <class T>
@@ -815,41 +819,49 @@ inline bool LockFreeQueue<T>::possiblyReady() const
 }
 
 template <class T>
-bool LockFreeQueue<T>::consumeBatch(T* output, size_t maximum, size_t& consumed)
+bool LockFreeQueue<T>::consumeBatch(Node* node, T* output, size_t maximum, size_t& consumed)
 {
-    Node* nodes[64] = {};
-    Block* externalOwners[64] = {};
+    if (output == nullptr && m_arena.entryOnly())
+    {
+        // 固定外部池丢弃时只归还额度，不预取值，也不改变值接口的前缀策略。
+        return consumeEntryPrefix(node, nullptr, maximum, consumed);
+    }
+    // readyPrefix 与 copyFront 写满实际使用的前缀，异常路径只归还成功复制的节点。
+    Node* nodes[64];
+    Block* externalOwners[64];
+    // T 的赋值、析构可能改写调用方的输出计数。用私有游标记录成功前缀，最后再回填。
+    size_t copied = 0;
     try
     {
-        Node* ready[64];
-        const size_t available = m_channel.readyPrefix(ready, maximum);
+        const size_t available = m_channel.readyPrefix(node, nodes, maximum);
         // 只消费本次观察到的同段前缀；后续发布留给下次调用，不追赶正在前进的尾部。
-        // 先并行预取；输出赋值异常仍只提交此前成功的元素。
+        // 固定池批量丢弃平凡值时只按地址归还。借用项仍要读取元数据，不能跳过解码。
+        const bool skipValues = std::is_trivially_destructible<T>::value && output == nullptr &&
+            available > 1 && m_arena.fixedCapacity();
         for (size_t i = 0; i < available; ++i)
         {
-            const void* address = reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(ready[i]) & ~uintptr_t(2));
-#if defined(_MSC_VER) && (defined(_M_X64) || (defined(_M_IX86) && _M_IX86_FP >= 1))
-            // 外部借用载荷只读；不提前申请写独占权，使发布者的后续只读访问失效。
-            _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
-#elif defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(address, 0, 3);
-#endif
+            if (!skipValues || (reinterpret_cast<uintptr_t>(nodes[i]) & uintptr_t(2)) != 0)
+            {
+                prefetchPayload(nodes[i]);
+            }
         }
-        for (size_t i = 0; i < available; ++i)
+        for (; copied < available; ++copied)
         {
-            Node* credit = copyFront(ready[i], output != nullptr ? &output[consumed] : nullptr, externalOwners[consumed]);
-            nodes[consumed++] = credit;
+            nodes[copied] = copyFront(nodes[copied], output != nullptr ? output + copied : nullptr,
+                externalOwners[copied]);
         }
     }
     catch (...)
     {
-        m_channel.consume(consumed);
-        releaseBatch(nodes, externalOwners, consumed);
+        m_channel.consume(copied);
+        releaseBatch(nodes, externalOwners, copied);
+        consumed = copied;
         throw;
     }
-    m_channel.consume(consumed);
-    releaseBatch(nodes, externalOwners, consumed);
-    return consumed != 0;
+    m_channel.consume(copied);
+    releaseBatch(nodes, externalOwners, copied);
+    consumed = copied;
+    return copied != 0;
 }
 
 template <class T>
@@ -891,7 +903,8 @@ void LockFreeQueue<T>::releaseBatch(Block& owner, size_t count)
 }
 
 template <class T>
-bool LockFreeQueue<T>::consumeNode(Node* node, T* output, size_t* consumed)
+template <class Output>
+bool LockFreeQueue<T>::consumeNode(Node* node, Output output, size_t* consumed)
 {
     Block* externalOwner = nullptr;
     Node* credit = copyFront(node, output, externalOwner);
@@ -908,7 +921,8 @@ bool LockFreeQueue<T>::consumeNode(Node* node, T* output, size_t* consumed)
 template <class T>
 void LockFreeQueue<T>::clear()
 {
-    while (pop(nullptr))
+    Block* const fixed = m_arena.fixedEntryBlock();
+    while (popImpl(fixed))
     {
 
     }

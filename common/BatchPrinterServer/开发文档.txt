@@ -5,6 +5,7 @@ src/BatchPrinterServer 为独立服务进程，使用 PROJECT_BATCH_PRINTER，�
 ProcessWork 的接收共享块每块 16452 字节（有效载荷 16440 字节），初始 16 块，每次增加 16 块，最多 64 块。扩容块连续空闲 60 秒后可回收。收发本地积压各限 2 MiB，接收批次池限 2 MiB，归还后最多缓存 2 批。共享块和批次的额度均不含进程其余开销。内存保护使用 128 MiB 与物理内存 10% 中的较大值，申请还需额外满足本次分配。启动时 BATCHPRINTER_IPC_READY 显示实际块数和载荷，失败时 BATCHPRINTER_IPC_FAILED 报告阶段及系统内存余量。
 网关收件箱分别限制数据、控制及握手的正文池。代理和待发送帧队列都按需申请大块，每个正文池的 128 KiB 档最多 2 块，最大档最多 1 块。满载时业务分派向网关返回背压，已接纳的任务继续完成。
 Windows 使用 Git Bash 执行 src/BatchPrinterServer/version_release.sh，再以 VS2013 Release|x64 构建 BatchPrinterServer.sln。测试工程先执行自己的 version_release.sh，然后构建 BatchPrinterServerTest.sln。服务端静态链接项目依赖，直接发布和运行 common/BatchPrinterServer/BatchPrinterServer1.1.exe。
+Linux 发布目录中的 BatchPrinterServer1.1 对应 x86_64，BatchPrinterServer1.1_arm64 对应 AArch64。两个 ELF 都静态链接项目库，仍需要目标系统的 glibc、libstdc++ 和 libgcc。用对应程序的 --help 可核对启动参数。
 运行 BatchPrinterServer1.1.exe --help 可查看命令。正常登记需要 NetServerManager 及其登记凭据，账号业务需要可用的 AccountServer。可通过 --gateway-pid=<进程号> 连接指定网关，--stop-file=<路径> 提供受控停止，--run-for-ms=<毫秒> 用于限时验证。BATCHPRINTER_SERVICE_READY 表示已登记服务，停止标记为 BATCHPRINTER_SERVICE_STOPPED。
 日常回归执行 BatchPrinterServerTest1.1.exe --report=<报告路径>。需要隔离数据库、重启或特定权益数据的联调用例通过 --case、--gateway-pid、--login 和 --password-file 单独选取。详细前置条件和编号在 src/BatchPrinterServerTest/BatchPrinterServerTest/BatchPrinterServerTest.h。
 

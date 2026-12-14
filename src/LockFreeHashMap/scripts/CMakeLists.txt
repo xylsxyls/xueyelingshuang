@@ -2,9 +2,38 @@
 cmake_minimum_required(VERSION 3.15)
 SET(CMAKE_CXX_STANDARD 11)
 
+# 纳入发布清单的输入发生变化时，同时刷新清单和目标签名，避免同一时钟刻度内增量构建漏发。
+function(lockfreehashmap_track_inputs source_root)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ARGN})
+    set(signature "")
+    foreach(input IN LISTS ARGN)
+        file(SHA256 "${input}" digest)
+        file(RELATIVE_PATH name "${source_root}" "${input}")
+        string(APPEND signature "${name}=${digest}")
+    endforeach()
+    string(SHA256 fingerprint "${signature}")
+    target_compile_definitions(LockFreeHashMap PRIVATE "LOCKFREEHASHMAP_INPUT_SIGNATURE=h${fingerprint}")
+endfunction()
+
+# 单独重新配置时，若 SDK 交付文件被清理，必须让原目标重新执行 POST_BUILD。
+# 代号只在缺件时递增，保留显式 --target 构建和常规无改动增量构建的行为。
+function(lockfreehashmap_require_outputs)
+    set(delivery 0)
+    if(DEFINED LOCKFREEHASHMAP_DELIVERY)
+        set(delivery "${LOCKFREEHASHMAP_DELIVERY}")
+    endif()
+    foreach(output IN LISTS ARGN)
+        if(NOT EXISTS "${output}" OR IS_DIRECTORY "${output}")
+            math(EXPR delivery "${delivery} + 1")
+            set(LOCKFREEHASHMAP_DELIVERY "${delivery}" CACHE INTERNAL "LockFreeHashMap SDK delivery")
+            break()
+        endif()
+    endforeach()
+    target_compile_definitions(LockFreeHashMap PRIVATE "LOCKFREEHASHMAP_DELIVERY=${delivery}")
+endfunction()
+
 # Wasm: prepare dependencies, compile, then publish. Native CMake follows below.
 if(BIT MATCHES "^wasm" OR DLLLIB STREQUAL "wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
-    cmake_minimum_required(VERSION 3.15)
     set(WASM_SDK_KIND static)
     set(WASM_SDK_LINKAGES lib dll)
     if(NOT DEFINED BIT)
@@ -259,10 +288,14 @@ def sdk_header_files(directory):
 def sdk_project_headers(source, library, linkage):
     """Preserve nested paths and select the project's own static or dynamic macro header."""
     entries = {path.relative_to(source).as_posix(): path for path in sdk_header_files(source)}
+    # 纯模板库的 Wasm 静态包和模块共用同一份公开宏头，两种产物的头文件摘要必须一致。
+    if library == 'LockFreeHashMap':
+        linkage = 'lib'
     macro = source / (library + ('MacroLib.h' if linkage == 'lib' else 'MacroDll.h'))
     public_macro = library + 'Macro.h'
-    if macro.is_file():
-        entries[public_macro] = macro
+    if not macro.is_file() or public_macro not in entries:
+        raise ValueError('Missing selected or public Wasm macro header: ' + str(macro))
+    entries[public_macro] = macro
     for name, path in entries.items():
         if not path.is_file():
             raise ValueError('Missing public C++ SDK header: ' + str(path))
@@ -289,11 +322,17 @@ def sdk_checked_path(directory, relative):
     return path
 
 
-def sdk_header_updates(source, sdk, library, linkage, vendors, data):
+def sdk_header_updates(source, sdk, library, linkage, vendors, data, build):
     """Return project header writes and record the exact third-party headers prepared by before."""
     public = sdk / 'include' / 'wasm' / library
-    contents = {relative: path.read_bytes() for relative, path in sdk_project_headers(source, library, linkage).items()}
-    data['projectHeaderSha256'] = {relative: hashlib.sha256(payload).hexdigest() for relative, payload in contents.items()}
+    # 发布只使用准备期的头文件，复核私有副本和完整编译输入，拒绝构建过程中发生的变化。
+    headers = sdk_project_headers(source, library, linkage)
+    contents = {name: (build / 'include' / library / name).read_bytes() for name in headers}
+    hashes = {name: hashlib.sha256(payload).hexdigest() for name, payload in contents.items()}
+    manifest = json.loads((build / (library + '-sources.json')).read_text(encoding='utf-8'))
+    if hashes != manifest['headers'] or project_sources(source, headers, project_units(source)) != manifest:
+        raise ValueError('Wasm source set changed during compilation: ' + library)
+    data['projectHeaderSha256'] = hashes
     vendor_headers = {}
     include = sdk / 'include'
     for vendor in sorted({sdk_vendor_name(relative) for relative in vendors}):
@@ -515,11 +554,19 @@ def validate(library, bit, mode, active=None, linkage=None):
     return data
 
 
-def sdk_setting(library, name):
+from functools import lru_cache
+
+
+@lru_cache(maxsize=None)
+def sdk_declarations(library):
     """Read literal SDK declarations; other CMake logic remains CMake's responsibility."""
     entry = ROOT / 'src' / library / 'scripts/CMakeLists.txt'
-    if not entry.is_file(): return None
-    text = entry.read_text(encoding='utf-8-sig')
+    return entry, entry.read_text(encoding='utf-8-sig') if entry.is_file() else ''
+
+
+def sdk_setting(library, name):
+    """同一准备阶段复用设置文本，发布前重新读取。"""
+    entry, text = sdk_declarations(library)
     found = re.findall(r'^[ \t]*set\(' + re.escape(name) + r'(?:[ \t]+([^()\r\n]*))?\)', text, re.M)
     if not found:
         if re.search(r'^[ \t]*set\(' + re.escape(name) + r'(?:\s|\))', text, re.M):
@@ -591,7 +638,7 @@ def runtime_dependencies(library):
     return [name for name, kind in prepared_inputs(library)['dependencies'].items() if kind == 'dll']
 
 
-def vendor_libraries(library, bit, mode='release'):
+def vendor_libraries(library, bit):
     result = {}
     for name in prepared_inputs(library)['vendors']:
         sdk_vendor_name(name)
@@ -603,11 +650,11 @@ def vendor_libraries(library, bit, mode='release'):
     return result
 
 
-def dependency_linkages(library, linkage=None, scope=None):
-    return dict(prepared_inputs(library)['dependencies'])
+def dependency_linkages(library):
+    return prepared_inputs(library)['dependencies']
 
 
-def plan(library, linkage, scope, active=None):
+def plan(library, linkage, active=None):
     """Follow recorded before calls. Never infer dependencies from CMake or shell text."""
     if not library.isidentifier(): raise ValueError('Invalid library name: ' + library)
     active = set() if active is None else active
@@ -619,12 +666,12 @@ def plan(library, linkage, scope, active=None):
         raise ValueError('No Wasm ' + linkage + ' entry for ' + library)
     active.add(library)
     children = dependency_linkages(library)
-    for dep, kind in children.items(): plan(dep, kind, scope, active)
+    for dep, kind in children.items(): plan(dep, kind, active)
     active.remove(library)
     BUILD_LINKAGES[library] = linkage
 
 
-def session_node(session, library, linkage, bit, mode, scope, parent=None):
+def session_node(session, library, linkage, bit, mode, parent=None):
     """Register one actual before invocation; return True for an already completed node."""
     state = json.loads(session.read_text(encoding='utf-8'))
     if Path(state['sdk']).resolve() != SDK_ROOT or state['bits'] != bit or state['mode'] != mode:
@@ -637,7 +684,6 @@ def session_node(session, library, linkage, bit, mode, scope, parent=None):
     if node is not None:
         if node['linkage'] != linkage: raise ValueError('Conflicting before linkage for ' + library)
         if node['done']:
-            session.write_text(json.dumps(state), encoding='utf-8')
             validate(library, bit, mode, linkage=linkage)
             return True
     inputs = dict(dependencies={}, vendors=[], headers=[])
@@ -804,23 +850,24 @@ def complete_node(session, library):
     session.write_text(json.dumps(state), encoding='utf-8')
 
 
-def publish(library, build, bit, mode, compiler, sdk, vendors):
+def publish(library, build, bit, mode, compiler, vendors):
     if sdk_kind(library) == 'static':
-        publish_static(library, build, bit, mode, compiler, sdk, vendors)
+        publish_static(library, build, bit, mode, compiler, vendors)
         return
     stem = library + ('d' if mode == 'debug' else '')
     js = build / (stem + '.js')
     wasm = build / (stem + '.wasm')
-    if wasm_bits(wasm.read_bytes()) != bit:
+    payload = wasm.read_bytes()
+    if wasm_bits(payload) != bit:
         raise ValueError('Compiler produced the wrong Wasm memory target: ' + str(wasm))
     data = dict(library=library, bits=bit, configuration=mode, compiler=compiler, vendorSha256=vendors, preparedInputs=prepared_inputs(library),
-                wasm=wasm.name, wasmSha256=hashlib.sha256(wasm.read_bytes()).hexdigest(),
+                wasm=wasm.name, wasmSha256=hashlib.sha256(payload).hexdigest(),
                 dependencies={dep: validate(dep, bit, mode, linkage='dll')['wasmSha256']
                               for dep in dependencies(library) if BUILD_LINKAGES[dep] == 'dll'},
                 buildDependencies={dep: artifact_digest(validate(dep, bit, mode)) for dep in dependencies(library)},
                 buildDependencyLinkages={dep: BUILD_LINKAGES[dep] for dep in dependencies(library)})
     source = ROOT / 'src' / library / library / 'src'
-    published_headers = sdk_header_updates(source, SDK_ROOT, library, 'dll', vendors, data)
+    published_headers = sdk_header_updates(source, SDK_ROOT, library, 'dll', vendors, data, build)
     alias = sdk_setting(library, 'WASM_SDK_ENTRY_ALIAS') or []
     alias_content = None
     if alias:
@@ -832,11 +879,11 @@ def publish(library, build, bit, mode, compiler, sdk, vendors):
     data['adapters'] = {name: hashlib.sha256(content).hexdigest() for name, content in adapters.items()}
     body = js.read_text(encoding='utf-8').rstrip()
     body += MARKER + json.dumps(data, sort_keys=True, separators=(',', ':'))
-    body += '\nmodule.exports.sdk = Object.freeze(' + json.dumps(data, sort_keys=True) + ');'
+    body += '\ncreate' + library + '.sdk = Object.freeze(' + json.dumps(data, sort_keys=True) + ');'
     target = SDK_ROOT / 'include' / library
     target.mkdir(parents=True, exist_ok=True)
     # Validate first, then publish with rollback. Identity checks reject an interrupted pair.
-    updates = {SDK_ROOT / 'lib' / wasm.name: wasm.read_bytes(), target / (library + 'API.js'): body.encode('utf-8')}
+    updates = {SDK_ROOT / 'lib' / wasm.name: payload, target / (library + 'API.js'): body.encode('utf-8')}
     updates.update(published_headers)
     if alias_content is not None:
         updates[SDK_ROOT / 'include' / alias[0] / (alias[0] + 'API.js')] = alias_content
@@ -852,32 +899,53 @@ def publish(library, build, bit, mode, compiler, sdk, vendors):
     wasm_message('[wasm] PASS ' + library + ' ' + str(bit) + ' ' + mode + ': ' + str(wasm.stat().st_size) + ' bytes')
 
 
-def commit_sdk(library, updates, bit, mode):
-    previous = {path: path.read_bytes() if path.exists() else None for path in updates}
+def sdk_replace(path, content):
+    """原子替换一个文件，删除时只处理本次登记的路径。"""
+    if content is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + '.wasm-publishing')
+    output = temporary.open('xb')
+    try:
+        with output:
+            output.write(content)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def sdk_transaction(updates, verify):
+    """只写实际发生变化的文件。逐项读回并核验整个批次，出错时恢复已完成的写入。"""
+    previous = {}
     try:
         for path, content in updates.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if content is None:
-                if path.exists(): path.unlink()
-                continue
-            staged = path.with_name(path.name + '.wasm-publishing')
-            staged.write_bytes(content)
-            os.replace(str(staged), str(path))
-        validate(library, bit, mode)
+            old = path.read_bytes() if path.exists() else None
+            if old != content:
+                sdk_replace(path, content)
+                previous[path] = old
+        for path, expected in updates.items():
+            if (path.read_bytes() if path.exists() else None) != expected:
+                raise ValueError('Published SDK differs from prepared input: ' + str(path))
+        verify()
     except BaseException:
-        for path, content in previous.items():
-            if content is None:
-                if path.exists(): path.unlink()
-            else:
-                path.write_bytes(content)
+        failures = []
+        for path in reversed(previous):
+            try:
+                sdk_replace(path, previous[path])
+            except OSError as error:
+                failures.append(str(error))
+        if failures:
+            raise OSError('SDK rollback failed: ' + ', '.join(failures))
         raise
-    finally:
-        for path in updates:
-            staged = path.with_name(path.name + '.wasm-publishing')
-            if staged.exists(): staged.unlink()
 
 
-def publish_static(library, build, bit, mode, compiler, sdk, vendors):
+def commit_sdk(library, updates, bit, mode):
+    sdk_transaction(updates, lambda: validate(library, bit, mode))
+
+
+def publish_static(library, build, bit, mode, compiler, vendors):
     archive = build / (library + ('d' if mode == 'debug' else '') + '.a')
     payload = archive.read_bytes()
     if archive_bits(payload) != bit: raise ValueError('Compiler produced the wrong static Wasm target')
@@ -887,7 +955,7 @@ def publish_static(library, build, bit, mode, compiler, sdk, vendors):
                 dependencyLinkages={dep: BUILD_LINKAGES[dep] for dep in dependencies(library)})
     target = SDK_ROOT / 'include' / library
     source = ROOT / 'src' / library / library / 'src'
-    published_headers = sdk_header_updates(source, SDK_ROOT, library, 'lib', vendors, data)
+    published_headers = sdk_header_updates(source, SDK_ROOT, library, 'lib', vendors, data, build)
     updates = {SDK_ROOT / 'lib' / archive.name: payload,
                target / (library + 'WasmSDK.json'): json.dumps(data, indent=2, sort_keys=True).encode('utf-8')}
     updates.update(published_headers)
@@ -896,11 +964,27 @@ def publish_static(library, build, bit, mode, compiler, sdk, vendors):
     wasm_message('[wasm] PASS ' + library + ' ' + str(bit) + ' ' + mode + ': C++ static archive ' + str(len(payload)) + ' bytes')
 
 
-def build_inputs(library, bit, mode, linkage, scope, private):
+def project_units(source):
+    """编译和发布校验共用一个源文件筛选条件。"""
+    units = sorted(file for file in source.iterdir() if file.is_file() and file.suffix in ('.cpp', '.cc', '.cxx', '.c'))
+    if not units: raise ValueError('No Wasm sources: ' + str(source))
+    return units
+
+
+def project_sources(source, headers, units):
+    """同时核对交付头、源码目录同名宏头及编译单元。引号包含优先读取源文件的同级头。"""
+    originals = {name: hashlib.sha256((source / name).read_bytes()).hexdigest()
+                 for name, path in headers.items() if path != source / name}
+    return dict(headers={name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in headers.items()},
+                originals=originals,
+                sources={file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in units})
+
+
+def build_inputs(library, bit, mode, linkage, private, prepare):
     """Describe declared source/header/link inputs; never invoke a compiler."""
-    import shutil
+    sdk_declarations.cache_clear()
     BUILD_LINKAGES.clear()
-    plan(library, linkage, scope)
+    plan(library, linkage)
     names = list(BUILD_LINKAGES)
     # A runtime module owns its static closure. Validate its identity above, but
     # never link that closure into its caller (or cross-module imports collide).
@@ -913,7 +997,7 @@ def build_inputs(library, bit, mode, linkage, scope, private):
     visit_static(library)
     vendors = {}
     for name in names:
-        if name in linked: vendors.update(vendor_libraries(name, bit, mode))
+        if name in linked: vendors.update(vendor_libraries(name, bit))
     vendor_paths = []
     for relative, digest in vendors.items():
         source = ROOT / relative
@@ -922,18 +1006,21 @@ def build_inputs(library, bit, mode, linkage, scope, private):
             raise ValueError('Missing or mismatched prepared Wasm vendor: ' + str(prepared))
         vendor_paths.append(prepared)
     source = ROOT / 'src' / library / library / 'src'
-    for relative, header in sdk_project_headers(source, library, linkage).items():
-        target = private / 'include' / library / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(header, target)
+    sources = project_units(source)
+    if prepare:
+        headers = sdk_project_headers(source, library, linkage)
+        manifest = project_sources(source, headers, sources)
+        for relative, header in headers.items():
+            target = private / 'include' / library / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(header, target)
+        (private / (library + '-sources.json')).write_text(json.dumps(manifest), encoding='utf-8')
     for name in set(names) - {library}:
         validate(name, bit, mode, linkage=BUILD_LINKAGES[name])
     for name in names:
         for provider in prepared_inputs(name)['headers']:
             if not provider.isidentifier() or not (SDK_ROOT / 'include' / 'wasm' / provider / (provider + 'API.h')).is_file():
                 raise ValueError('Missing prepared header dependency: ' + provider)
-    sources = sorted(file for file in source.iterdir() if file.suffix in ('.cpp', '.cc', '.cxx', '.c'))
-    if not sources: raise ValueError('No Wasm sources: ' + library)
     includes = [private / 'include', source, SDK_ROOT / 'include' / 'wasm']
     for vendor in sorted({(ROOT / name).relative_to(ROOT / 'tools').parts[0] for name in vendors}):
         if vendor != 'zlib': includes.append(SDK_ROOT / 'include' / vendor)
@@ -956,69 +1043,46 @@ def build_inputs(library, bit, mode, linkage, scope, private):
                 runtime=[name for name in dependencies(library) if BUILD_LINKAGES[name] == 'dll'])
 
 
-def stage_sdk(destination, libraries=None):
-    """Snapshot existing Wasm receipts/inputs; link selection comes from actual before results."""
-    import shutil
+def stage_sdk(destination, library):
+    """本库没有外部依赖。独立构建只暂存本库头文件、入口和归档，嵌套构建沿用上级会话。"""
     baseline = {}
-    selected = set(libraries or [])
-    vendors = set()
     include = SDK_ROOT / 'include'
-    if include.is_dir():
-        for public in include.iterdir():
-            if not public.is_dir(): continue
-            metadata = public / (public.name + 'WasmSDK.json')
-            js = public / (public.name + 'API.js')
-            data = None
-            if metadata.is_file(): data = json.loads(metadata.read_text(encoding='utf-8'))
-            elif js.is_file() and MARKER in js.read_text(encoding='utf-8'): data = identity(js)
-            if data is not None:
-                selected.add(public.name)
-                vendors.update(data.get('vendorSha256', {}))
-    def copy(source):
-        relative = source.relative_to(SDK_ROOT)
-        baseline[relative.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest() if source.is_file() else None
-        if source.is_file():
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-    # Header-only providers have no archive receipt. The Wasm namespace excludes native macros.
-    for header in sdk_header_files(include / 'wasm'): copy(header)
-    for name in selected:
-        source = SDK_ROOT / 'include' / name
-        for file in source.rglob('*'):
-            if file.is_file() and (file.suffix == '.js' or file.name.endswith('WasmSDK.json')): copy(file)
-        entry = source / (name + 'API.js')
-        if entry.is_file() and MARKER in entry.read_text(encoding='utf-8'):
-            alias = identity(entry).get('entryAlias')
-            if alias:
-                if not alias.isidentifier() or alias == name: raise ValueError('Invalid SDK entry alias')
-                copy(SDK_ROOT / 'include' / alias / (alias + 'API.js'))
-        for suffix in ('.a', 'd.a', '.wasm', 'd.wasm'): copy(SDK_ROOT / 'lib' / (name + suffix))
-    for relative in vendors:
-        source = ROOT / relative
-        copy(SDK_ROOT / 'lib' / source.name)
-        vendor = source.relative_to(ROOT / 'tools').parts[0]
-        for header in (SDK_ROOT / 'include' / vendor).rglob('*'):
-            if header.is_file(): copy(header)
-    destination.mkdir(parents=True, exist_ok=True)
-    (destination / '.wasm-baseline.json').write_text(json.dumps(baseline), encoding='utf-8')
+    public = include / library
+    paths = set(sdk_header_files(include / 'wasm' / library))
+    paths.update(path for path in public.glob('*.js') if path.is_file())
+    paths.add(public / (library + 'WasmSDK.json'))
+    paths.add(public / (library + 'WasmLICENSE.txt'))
+    for suffix in ('.a', 'd.a', '.wasm', 'd.wasm'):
+        paths.add(SDK_ROOT / 'lib' / (library + suffix))
+    for path in paths:
+        relative = path.relative_to(SDK_ROOT)
+        payload = path.read_bytes() if path.is_file() else None
+        baseline[relative.as_posix()] = hashlib.sha256(payload).hexdigest() if payload is not None else None
+        sdk_replace(destination / relative, payload)
+    sdk_replace(destination / '.wasm-baseline.json', json.dumps(baseline).encode('utf-8'))
 
 
-def validate_staged_origin(destination):
+def validate_staged_origin(destination, updates):
     baseline = json.loads((SDK_ROOT / '.wasm-baseline.json').read_text(encoding='utf-8'))
+    # 配置时尚不存在的输出也要验证，防止两个首次发布者覆盖同一套产物。
+    for path in updates:
+        baseline.setdefault(path.relative_to(destination).as_posix(), None)
     for relative, expected in baseline.items():
         current = destination / relative
         actual = hashlib.sha256(current.read_bytes()).hexdigest() if current.is_file() else None
         if actual != expected:
-            raise ValueError('Prepared SDK changed during CMake only build: ' + relative)
+            raise ValueError('Prepared SDK changed during build: ' + relative)
+    return baseline
 
 
 def publish_tree(destination, libraries, bit, mode):
     """Commit one complete SDK batch, restoring every replaced file on failure."""
     updates = {}
     files = set()
+    receipts = {}
     for name in libraries:
         data = validate(name, bit, mode)
+        receipts[name] = data
         files.add(SDK_ROOT / 'lib' / data.get('archive', data.get('wasm')))
         public = SDK_ROOT / 'include' / name
         files.update(path for path, digest in sdk_receipt_paths(SDK_ROOT, data))
@@ -1035,43 +1099,23 @@ def publish_tree(destination, libraries, bit, mode):
             files.add(SDK_ROOT / 'lib' / source.name)
     for file in files:
         updates[destination / file.relative_to(SDK_ROOT)] = file.read_bytes()
-    for name in libraries:
+    for name, current in receipts.items():
         updates[destination / 'include' / name / (name + 'WasmLICENSE.txt')] = None
         previous_js = destination / 'include' / name / (name + 'API.js')
-        if previous_js.is_file():
-            current = validate(name, bit, mode)
+        if previous_js.is_file() and current.get('kind') != 'static':
             for adapter in identity(previous_js).get('adapters', {}):
                 if Path(adapter).name != adapter or not adapter.endswith('.js'): raise ValueError('Invalid previous SDK adapter')
                 if adapter not in current.get('adapters', {}): updates[previous_js.parent / adapter] = None
-    previous = {path: path.read_bytes() if path.is_file() else None for path in updates}
-    try:
+    baseline = validate_staged_origin(destination, updates)
+
+    def refresh():
+        """只在提交内容与清单全量比对通过后更新本次涉及的摘要。"""
         for path, content in updates.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if content is None:
-                if path.exists(): path.unlink()
-            else:
-                temporary = path.with_name(path.name + '.wasm-publishing')
-                temporary.write_bytes(content)
-                os.replace(temporary, path)
-        # Keep a configured CMake build's snapshot current after its own successful publication.
-        baseline_file = SDK_ROOT / '.wasm-baseline.json'
-        if baseline_file.is_file():
-            baseline = json.loads(baseline_file.read_text(encoding='utf-8'))
-            baseline.update({path.relative_to(destination).as_posix(): None for path in updates})
-            for relative in baseline:
-                file = destination / relative
-                baseline[relative] = hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None
-            baseline_file.write_text(json.dumps(baseline), encoding='utf-8')
-    except BaseException:
-        for path, content in previous.items():
-            if content is None:
-                if path.exists(): path.unlink()
-            else: path.write_bytes(content)
-        raise
-    finally:
-        for path in updates:
-            temporary = path.with_name(path.name + '.wasm-publishing')
-            if temporary.exists(): temporary.unlink()
+            relative = path.relative_to(destination).as_posix()
+            baseline[relative] = hashlib.sha256(content).hexdigest() if content is not None else None
+        sdk_replace(SDK_ROOT / '.wasm-baseline.json', json.dumps(baseline).encode('utf-8'))
+
+    sdk_transaction(updates, refresh)
 
 if __name__ == '__main__':
     library = 'LockFreeHashMap'
@@ -1129,16 +1173,14 @@ if __name__ == '__main__':
             lockfile = destination / 'lib/WasmBuild.lock'
             lockfile.parent.mkdir(parents=True, exist_ok=True)
             lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            stage_sdk(directory / 'sdk')
+            stage_sdk(directory / 'sdk', library)
             SDK_ROOT = directory / 'sdk'
-            marker = lockfile
-            if options.prepare_only:
-                # Configure exits before CMake builds. Publication locks and checks the snapshot again.
-                os.close(lock)
-                lockfile.unlink()
-                lock = None
-                marker = directory / 'batch.lock'
-                marker.write_text(library, encoding='utf-8')
+            # 独立入口只可能处于准备阶段，编译后重新加锁并验证快照。
+            os.close(lock)
+            lock = None
+            lockfile.unlink()
+            marker = directory / 'batch.lock'
+            marker.write_text(library, encoding='utf-8')
             session = directory / 'session.json'
             state = dict(sdk=str(SDK_ROOT), origin=str(destination.resolve()), bits=bits, mode=options.mode, nodes={}, active=[], lock=str(marker))
             session.write_text(json.dumps(state), encoding='utf-8')
@@ -1149,19 +1191,21 @@ if __name__ == '__main__':
         # Dependencies use their own src/temp/<library> directory.
         environment.pop('WASM_BUILD_ROOT', None)
         if not options.publish_only:
-            if session_node(session, library, options.linkage, bits, options.mode, options.scope,
+            if session_node(session, library, options.linkage, bits, options.mode,
                                 os.environ.get('CLOUD_WASM_PARENT')):
+                # 本库没有外部链接输入。复用已校验的会话节点时也必须拒绝额外依赖。
+                if options.librariesrely:
+                    raise ValueError('Unexpected --librariesrely for LockFreeHashMap')
+                (directory / (library + '-inputs.cmake')).write_text('set(wasm_node_reused ON)\n', encoding='utf-8')
                 sys.exit(0)
             environment['CLOUD_REBUILD_PRIVATE_INCLUDE'] = (directory / 'include').as_posix()
             prepare_before(session, library, options.target, options.linkage, options.mode, options.scope, environment)
-        inputs = build_inputs(library, bits, options.mode, options.linkage, options.scope, directory)
+        inputs = build_inputs(library, bits, options.mode, options.linkage, directory, not options.publish_only)
         check_librariesrely(prepared_inputs(library)['librariesrely'], inputs)
         check_librariesrely(options.librariesrely, inputs, state.get('origin', str(SDK_ROOT)))
-        planned = dict(BUILD_LINKAGES)
-        conversions = directory / (library + '-conversions.json')
-        conversions.write_text(json.dumps(inputs['conversions']), encoding='utf-8')
         if options.prepare_only:
-            # One CMake call prepares before dependencies and writes all validated inputs.
+            conversions = directory / (library + '-conversions.json')
+            conversions.write_text(json.dumps(inputs['conversions']), encoding='utf-8')
             values = dict(sources=inputs['sources'], includes=inputs['includes'], definitions=inputs['definitions'],
                           archives=inputs['archives'], vendors=inputs['vendor_paths'], runtime=inputs['runtime'],
                           session=[session], conversions=[conversions])
@@ -1170,16 +1214,14 @@ if __name__ == '__main__':
                 text += 'set(wasm_' + key + '\n' + ''.join('  [==[' + str(item).replace('\\', '/') + ']==]\n' for item in items) + ')\n'
             (directory / (library + '-inputs.cmake')).write_text(text, encoding='utf-8')
             sys.exit(0)
-        publish(library, directory, bits, options.mode, version, compiler, inputs['vendors'])
+        publish(library, directory, bits, options.mode, version, inputs['vendors'])
         complete_node(session, library)
         if destination:
-            if options.publish_only:
-                destination = destination.resolve()
-                lockfile = destination / 'lib/WasmBuild.lock'
-                lockfile.parent.mkdir(parents=True, exist_ok=True)
-                lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                validate_staged_origin(destination)
-            publish_tree(destination, planned, bits, options.mode)
+            destination = destination.resolve()
+            lockfile = destination / 'lib/WasmBuild.lock'
+            lockfile.parent.mkdir(parents=True, exist_ok=True)
+            lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            publish_tree(destination, dict(BUILD_LINKAGES), bits, options.mode)
         sys.exit(0)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         wasm_message('[wasm] ' + library + ' FAILED: ' + str(error), '31')
@@ -1204,7 +1246,13 @@ if __name__ == '__main__':
     if(NOT wasm_status EQUAL 0)
         message(FATAL_ERROR "Wasm parameter, toolchain or dependency preparation failed")
     endif()
+    set(wasm_node_reused OFF)
     include("${CMAKE_CURRENT_BINARY_DIR}/LockFreeHashMap-inputs.cmake")
+    if(wasm_node_reused)
+        # CloudRebuild 每次使用独立构建目录，仍会按库名构建目标。已完成的节点不再编译或重复提交。
+        add_custom_target(LockFreeHashMap)
+        return()
+    endif()
     if(DLLLIB STREQUAL "lib")
         add_library(LockFreeHashMap STATIC ${wasm_sources})
         add_library(LockFreeHashMapWasmCore ALIAS LockFreeHashMap)
@@ -1228,12 +1276,18 @@ if __name__ == '__main__':
         set(wasm_optimization -O2)
     endif()
     target_compile_features(LockFreeHashMap PUBLIC cxx_std_11)
-    target_compile_definitions(LockFreeHashMap PUBLIC STATIC_LIB PRIVATE ${wasm_definitions})
+    target_compile_definitions(LockFreeHashMap INTERFACE STATIC_LIB PRIVATE ${wasm_definitions})
     # Keep local quoted headers separate from system <...> lookup on Windows hosts.
     set(wasm_local_source "${wasm_root}/src/LockFreeHashMap/LockFreeHashMap/src")
+    # 头文件及编译单元增删都需重新准备。只修改既有编译单元也须刷新清单，保留编译后校验。
+    file(GLOB_RECURSE wasm_headers CONFIGURE_DEPENDS "${wasm_local_source}/*.h" "${wasm_local_source}/*.hpp"
+        "${wasm_local_source}/*.hh" "${wasm_local_source}/*.inl" "${wasm_local_source}/*.inc")
+    file(GLOB wasm_units LIST_DIRECTORIES false CONFIGURE_DEPENDS "${wasm_local_source}/*.cpp"
+        "${wasm_local_source}/*.cc" "${wasm_local_source}/*.cxx" "${wasm_local_source}/*.c")
+    lockfreehashmap_track_inputs("${wasm_local_source}" ${wasm_headers} ${wasm_units})
     list(REMOVE_ITEM wasm_includes "${wasm_local_source}")
     target_include_directories(LockFreeHashMap PUBLIC ${wasm_includes})
-    target_compile_options(LockFreeHashMap PRIVATE "-iquote${wasm_local_source}")
+    target_compile_options(LockFreeHashMap PUBLIC "$<BUILD_INTERFACE:-iquote${CMAKE_CURRENT_BINARY_DIR}/include/LockFreeHashMap>")
     target_compile_options(LockFreeHashMap PRIVATE -fexceptions -fPIC "-sMEMORY64=${wasm_memory64}" ${wasm_optimization})
     if(DLLLIB STREQUAL "dll")
         set(wasm_initial_memory 16777216)
@@ -1251,7 +1305,7 @@ if __name__ == '__main__':
             -sEXPORT_KEEPALIVE=1 "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\"]"
             --pre-js "${CMAKE_CURRENT_BINARY_DIR}/LockFreeHashMap-environment.js"
             -sASSERTIONS=0 -sMODULARIZE=1 -sEXPORT_NAME=createLockFreeHashMap -sENVIRONMENT=web -sFILESYSTEM=0
-            -sALLOW_MEMORY_GROWTH=1 "-sINITIAL_MEMORY=${wasm_initial_memory}" "-sMAXIMUM_MEMORY=${wasm_maximum_memory}"
+            -sALLOW_MEMORY_GROWTH=1 -sABORTING_MALLOC=0 "-sINITIAL_MEMORY=${wasm_initial_memory}" "-sMAXIMUM_MEMORY=${wasm_maximum_memory}"
             -sSTACK_SIZE=1048576 -sDISABLE_EXCEPTION_CATCHING=0 -sALLOW_TABLE_GROWTH=1
             "-sEXPORTED_RUNTIME_METHODS=[\"addFunction\",\"removeFunction\"]")
         if(wasm_bits STREQUAL "64")
@@ -1268,12 +1322,30 @@ if __name__ == '__main__':
         target_link_libraries(LockFreeHashMap PRIVATE -Wl,--whole-archive ${wasm_archives} -Wl,--no-whole-archive
             -Wl,--start-group ${wasm_vendors} -Wl,--end-group)
     else()
+        # 模板在消费方实例化，静态目标的编译和最终链接须共用异常模型与地址位宽。
+        target_compile_options(LockFreeHashMap INTERFACE -fexceptions "-sMEMORY64=${wasm_memory64}")
+        # 固定内存宿主也须允许分配失败返回，由库转换为错误码。
+        target_link_options(LockFreeHashMap INTERFACE -fexceptions -sDISABLE_EXCEPTION_CATCHING=0 -sABORTING_MALLOC=0 "-sMEMORY64=${wasm_memory64}")
         target_link_libraries(LockFreeHashMap INTERFACE ${wasm_archives} ${wasm_vendors})
     endif()
     if(WASM_SDK_PUBLISH)
         set(wasm_commit_arguments)
-        if(NOT DEFINED ENV{CLOUD_WASM_SESSION})
+        if("$ENV{CLOUD_WASM_SESSION}" STREQUAL "")
             set(wasm_commit_arguments --commit-to "${WASM_SDK_ROOT}")
+            set(wasm_outputs)
+            foreach(header IN LISTS wasm_headers)
+                file(RELATIVE_PATH name "${wasm_local_source}" "${header}")
+                list(APPEND wasm_outputs "${WASM_SDK_ROOT}/include/wasm/LockFreeHashMap/${name}")
+            endforeach()
+            get_target_property(stem LockFreeHashMap OUTPUT_NAME)
+            if(DLLLIB STREQUAL "lib")
+                list(APPEND wasm_outputs "${WASM_SDK_ROOT}/lib/${stem}.a"
+                    "${WASM_SDK_ROOT}/include/LockFreeHashMap/LockFreeHashMapWasmSDK.json")
+            else()
+                list(APPEND wasm_outputs "${WASM_SDK_ROOT}/lib/${stem}.wasm"
+                    "${WASM_SDK_ROOT}/include/LockFreeHashMap/LockFreeHashMapAPI.js")
+            endif()
+            lockfreehashmap_require_outputs(${wasm_outputs})
         endif()
         add_custom_command(TARGET LockFreeHashMap POST_BUILD COMMAND ${wasm_prepare}
             --session "${wasm_session}" --publish-only "${CMAKE_CURRENT_BINARY_DIR}"
@@ -1283,7 +1355,6 @@ if __name__ == '__main__':
 endif()
 
 # Native SDK entry: before/version prepares dependencies; CMake builds this library only.
-cmake_minimum_required(VERSION 3.15)
 if(NOT BIT MATCHES "^(32|64|arm32|arm64)$")
     message(FATAL_ERROR "Set BIT to 32, 64, arm32 or arm64")
 endif()
@@ -1325,8 +1396,17 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
         if(NOT native_host_arch MATCHES "^(x86_64|amd64|i[3-6]86|x86)$")
             message(FATAL_ERROR "An x86 cross toolchain is required on this host")
         endif()
-        string(APPEND CMAKE_C_FLAGS " -m${BIT}")
-        string(APPEND CMAKE_CXX_FLAGS " -m${BIT}")
+        foreach(lang C CXX)
+            if(DEFINED CMAKE_${lang}_FLAGS)
+                # 已有缓存或上层参数时，保留它们并在当前目录选择目标位宽。
+                if(NOT CMAKE_${lang}_FLAGS MATCHES "(^| )-m${BIT}$")
+                    string(APPEND CMAKE_${lang}_FLAGS " -m${BIT}")
+                endif()
+            else()
+                # 首次 project() 仍由 CMake 合并 CFLAGS/CXXFLAGS 与 ABI 参数。
+                string(APPEND CMAKE_${lang}_FLAGS_INIT " -m${BIT}")
+            endif()
+        endforeach()
     elseif(BIT STREQUAL "arm32" AND NOT native_host_arch MATCHES "^arm(v[5-8].*)?$")
         set(CMAKE_SYSTEM_NAME Linux)
         set(CMAKE_SYSTEM_PROCESSOR arm)
@@ -1445,12 +1525,13 @@ endif()
 if(DLLLIB STREQUAL "dll" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
     target_link_options(LockFreeHashMap PRIVATE "-Wl,--no-undefined")
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BIT MATCHES "^arm(32|64)$")
-    # 同一构建中的消费方可直接包含公开头，无需等待库构建结束后的 SDK 复制。
-    target_include_directories(LockFreeHashMap INTERFACE "$<BUILD_INTERFACE:${native_source}>")
-    target_compile_features(LockFreeHashMap PUBLIC cxx_std_11)
+# 裸文件名和带库名前缀的包含都指向同一份私有头，消费方编译不依赖 SDK 发布时序。
+set(native_private "${CMAKE_CURRENT_BINARY_DIR}/private/include")
+target_include_directories(LockFreeHashMap INTERFACE "$<BUILD_INTERFACE:${native_private}/LockFreeHashMap>" "$<BUILD_INTERFACE:${native_private}>")
+target_compile_features(LockFreeHashMap PUBLIC cxx_std_11)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # 模板在消费方实例化；原子运行库和线程依赖也要传给最终可执行程序。
-    function(lockfreehashmap_linux_arm_dependencies)
+    function(lockfreehashmap_linux_dependencies)
         set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
         find_package(Threads REQUIRED)
         target_link_libraries(LockFreeHashMap PUBLIC Threads::Threads)
@@ -1458,17 +1539,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BIT MATCHES "^arm(32|64)$")
 #include <cstdint>
 std::atomic<std::uint64_t> counter(0);
 int main() { counter.fetch_add(1); return counter.is_lock_free() ? 0 : 1; }")
-        check_cxx_source_compiles("${probe}" LOCKFREEHASHMAP_ARM_NATIVE_ATOMICS)
-        if(NOT LOCKFREEHASHMAP_ARM_NATIVE_ATOMICS)
+        check_cxx_source_compiles("${probe}" LOCKFREEHASHMAP_LINUX_NATIVE_ATOMICS)
+        if(NOT LOCKFREEHASHMAP_LINUX_NATIVE_ATOMICS)
             list(APPEND CMAKE_REQUIRED_LIBRARIES atomic)
-            check_cxx_source_compiles("${probe}" LOCKFREEHASHMAP_ARM_LIBATOMIC)
-            if(NOT LOCKFREEHASHMAP_ARM_LIBATOMIC)
-                message(FATAL_ERROR "Linux ARM toolchain cannot link C++11 64-bit atomics with or without libatomic")
+            check_cxx_source_compiles("${probe}" LOCKFREEHASHMAP_LINUX_LIBATOMIC)
+            if(NOT LOCKFREEHASHMAP_LINUX_LIBATOMIC)
+                message(FATAL_ERROR "Linux toolchain cannot link C++11 64-bit atomics with or without libatomic")
             endif()
             target_link_libraries(LockFreeHashMap PUBLIC atomic)
         endif()
     endfunction()
-    lockfreehashmap_linux_arm_dependencies()
+    lockfreehashmap_linux_dependencies()
 endif()
 set_target_properties(LockFreeHashMap PROPERTIES POSITION_INDEPENDENT_CODE ON DEBUG_POSTFIX d
     ARCHIVE_OUTPUT_DIRECTORY "${SDK_ROOT}/lib" LIBRARY_OUTPUT_DIRECTORY "${SDK_ROOT}/lib")
@@ -1516,16 +1597,27 @@ if(DLLLIB STREQUAL "lib")
 else()
     set(native_macro "${native_source}/LockFreeHashMapMacroDll.h")
 endif()
-if(NOT EXISTS "${native_macro}")
-    set(native_macro "${native_source}/LockFreeHashMapMacro.h")
+if(NOT EXISTS "${native_macro}" OR NOT EXISTS "${native_source}/LockFreeHashMapMacro.h")
+    message(FATAL_ERROR "Missing selected or public macro header for LockFreeHashMap: ${native_macro}")
 endif()
-add_custom_command(TARGET LockFreeHashMap POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SDK_ROOT}/include/LockFreeHashMap"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_headers} "${SDK_ROOT}/include/LockFreeHashMap"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/LockFreeHashMap/LockFreeHashMapMacro.h"
-    VERBATIM)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
-    set(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O0")
+lockfreehashmap_track_inputs("${native_source}" ${native_headers})
+set(native_public_headers)
+set(native_outputs)
+foreach(header IN LISTS native_headers)
+    get_filename_component(name "${header}" NAME)
+    list(APPEND native_public_headers "${native_private}/LockFreeHashMap/${name}")
+    list(APPEND native_outputs "${SDK_ROOT}/include/LockFreeHashMap/${name}")
+    if(name STREQUAL "LockFreeHashMapMacro.h")
+        configure_file("${native_macro}" "${native_private}/LockFreeHashMap/${name}" COPYONLY)
+    else()
+        configure_file("${header}" "${native_private}/LockFreeHashMap/${name}" COPYONLY)
+    endif()
+endforeach()
+# CloudRebuild 在构建结束后统一发布并选择消费宏。独立入口只发布本次准备的头。
+if(NOT "$ENV{CLOUD_REBUILD_DEFER_AFTER}" STREQUAL "1")
+    lockfreehashmap_require_outputs(${native_outputs})
+    add_custom_command(TARGET LockFreeHashMap POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${SDK_ROOT}/include/LockFreeHashMap"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_public_headers} "${SDK_ROOT}/include/LockFreeHashMap"
+        VERBATIM)
 endif()

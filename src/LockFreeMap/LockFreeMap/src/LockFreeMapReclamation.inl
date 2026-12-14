@@ -31,6 +31,10 @@ m_activeOwner(0),
 #endif
 m_searchHint(0),
 m_searchLocality(false),
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+m_rankMiss(0),
+m_conditionalMisses(0),
+#endif
 m_versionNext(0),
 m_versionLast(0),
 m_maintenanceTick(0),
@@ -48,8 +52,8 @@ m_writeFailures(0)
     {
         m_directoryHint[index] = 0;
         m_slotHint[index] = 0;
-        m_poolCache[index] = nullptr;
-        m_poolOwner[index] = nullptr;
+        m_poolCache[index].store(nullptr, std::memory_order_relaxed);
+        m_poolOwner[index].store(nullptr, std::memory_order_relaxed);
     }
 }
 
@@ -75,6 +79,34 @@ inline void LockFreeMapHazardRecord::release()
     m_pointer[0].m_value.store(nullptr, std::memory_order_release);
 }
 
+inline void* LockFreeMapHazardRecord::takeCache(void* pool, size_t channel, bool idleOnly)
+{
+    void* slot = m_poolCache[channel].load(std::memory_order_acquire);
+    if (slot == nullptr || m_poolOwner[channel].load(std::memory_order_relaxed) != pool ||
+        (idleOnly && claimed()))
+    {
+        return nullptr;
+    }
+    // 比较前不访问槽内容。即使同址空槽再次发布，成功者也只接收本池最新一次析构后的存储。
+    return m_poolCache[channel].compare_exchange_strong(slot, nullptr,
+        std::memory_order_acquire, std::memory_order_relaxed) ? slot : nullptr;
+}
+
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+inline void LockFreeMapHazardRecord::rankMiss()
+{
+    if (m_rankMiss == UINT8_MAX)
+    {
+        m_rankCount = 0;
+        m_rankMiss = 0;
+    }
+    else
+    {
+        ++m_rankMiss;
+    }
+}
+#endif
+
 inline void LockFreeMapHazardRecord::addValueRetries(uint32_t amount)
 {
     const uint64_t maximum = (std::numeric_limits<uint64_t>::max)();
@@ -96,11 +128,22 @@ m_span(0)
     }
 }
 
-inline void LockFreeMapReclamation::requestConditional()
+inline void LockFreeMapReclamation::conditionalMiss(LockFreeMapHazardRecord& record)
 {
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
-    // 覆盖为固定预算，不随竞争次数累加；请求者暂停后预算仍能自行耗尽
-    m_conditionalPressure.store(16, std::memory_order_relaxed);
+    // 单线程反复传入同一过期凭据不代表竞争。仅在达到阈值时复核是否有重叠调用。
+    if (multipleRecords() && ++record.m_conditionalMisses == 32)
+    {
+        record.m_conditionalMisses = 0;
+        if (active() > 1)
+        {
+            // 固定预算不累加，请求者暂停也不会阻挡其他提交。
+            m_conditionalPressure.store(16, std::memory_order_relaxed);
+            std::this_thread::yield();
+        }
+    }
+#else
+    (void)record;
 #endif
 }
 
@@ -161,9 +204,15 @@ inline size_t LockFreeMapReclamation::threadHint()
 #else
     return static_cast<size_t>(GetCurrentThreadId());
 #endif
+#elif defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return 1;
 #else
-    const size_t value = std::hash<std::thread::id>()(std::this_thread::get_id());
-    return value == 0 ? 1 : value;
+    // 支持的 POSIX 目标均以整数或指针表示线程，保留完整位模式，避免散列冲突误判重入。
+    const pthread_t current = pthread_self();
+    static_assert(sizeof(current) <= sizeof(size_t), "Unsupported pthread_t representation");
+    size_t value = 0;
+    std::memcpy(&value, &current, sizeof(current));
+    return value;
 #endif
 }
 
@@ -315,7 +364,8 @@ inline bool LockFreeMapReclamation::protectsValue(void* pointer) const
 inline size_t LockFreeMapReclamation::active() const
 {
     size_t result = 0;
-    for (size_t index = 0; index < m_count; ++index)
+    const size_t span = m_span.load();
+    for (size_t index = 0; index < span; ++index)
     {
         result += m_records[index].claimed() ? 1 : 0;
     }
@@ -345,35 +395,47 @@ inline bool LockFreeMapReclamation::multipleRecords() const
     return m_span.load() > 1;
 }
 
-inline void LockFreeMapReclamation::clearIndexCaches()
+inline void LockFreeMapReclamation::resetAfterRelease()
 {
-    // 从未登记的记录仅有构造时的空提示，静止期无需重复清空。
-    const size_t span = m_span.load();
-    for (size_t index = 0; index < span; ++index)
+    const size_t span = m_span.load(std::memory_order_relaxed);
+    if (span == 0)
     {
-        m_records[index].m_indexCache = nullptr;
+        return;
+    }
+    m_records[0].m_indexCache = nullptr;
+    if (span > 1)
+    {
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+        m_conditionalPressure.store(0, std::memory_order_relaxed);
+        m_records[0].m_conditionalMisses = 0;
+#endif
+        // 只在外部静止时合并累计数，不能丢失或重复计算曾登记记录的竞争。
+        m_records[0].m_valueRetries.store(valueRetries(), std::memory_order_relaxed);
+        for (size_t index = 1; index < span; ++index)
+        {
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+            m_records[index].m_conditionalMisses = 0;
+#endif
+            m_records[index].m_indexCache = nullptr;
+            m_records[index].m_valueRetries.store(0, std::memory_order_relaxed);
+        }
+        // 其他记录保留各自尚未用完的版本段，下次重新登记后再验证来源。
+        m_span.store(1, std::memory_order_relaxed);
     }
 }
 
-inline void* LockFreeMapReclamation::takeIdleCache(void* pool, size_t channel)
+inline void* LockFreeMapReclamation::takeIdleCache(void* pool, size_t channel, size_t* cursor)
 {
     const size_t span = m_span.load();
-    for (size_t index = 0; index < span; ++index)
+    for (size_t index = cursor == nullptr ? 0 : *cursor; index < span; ++index)
     {
-        LockFreeMapHazardRecord& record = m_records[index];
-        if (record.claimed(std::memory_order_relaxed) ||
-            !record.claim(std::memory_order_acquire, std::memory_order_relaxed))
-        {
-            continue;
-        }
-        void* slot = record.m_poolOwner[channel] == pool ? record.m_poolCache[channel] : nullptr;
+        void* slot = m_records[index].takeCache(pool, channel, true);
         if (slot != nullptr)
         {
-            record.m_poolCache[channel] = nullptr;
-        }
-        record.release();
-        if (slot != nullptr)
-        {
+            if (cursor != nullptr)
+            {
+                *cursor = index + 1;
+            }
             return slot;
         }
     }
@@ -388,10 +450,10 @@ inline void LockFreeMapReclamation::clearPoolCaches(void* pool)
     {
         for (size_t channel = 0; channel < 2; ++channel)
         {
-            if (m_records[index].m_poolOwner[channel] == pool)
+            if (m_records[index].m_poolOwner[channel].load(std::memory_order_relaxed) == pool)
             {
-                m_records[index].m_poolOwner[channel] = nullptr;
-                m_records[index].m_poolCache[channel] = nullptr;
+                m_records[index].m_poolCache[channel].store(nullptr, std::memory_order_relaxed);
+                m_records[index].m_poolOwner[channel].store(nullptr, std::memory_order_relaxed);
             }
         }
     }

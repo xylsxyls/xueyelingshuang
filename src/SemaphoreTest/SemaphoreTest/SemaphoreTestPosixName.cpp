@@ -201,20 +201,4 @@ int sem_trywait(sem_t* value)
     errno = waited == WAIT_TIMEOUT ? EAGAIN : EINVAL;
     return -1;
 }
-
-int nanosleep(const timespec* requested, timespec* remaining)
-{
-    if (requested == nullptr || requested->tv_sec != 0 || requested->tv_nsec < 0 || requested->tv_nsec >= 1000000000)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    ::Sleep(static_cast<DWORD>((requested->tv_nsec + 999999) / 1000000));
-    if (remaining != nullptr)
-    {
-        remaining->tv_sec = 0;
-        remaining->tv_nsec = 0;
-    }
-    return 0;
-}
 #endif

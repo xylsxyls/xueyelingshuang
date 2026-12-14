@@ -18,6 +18,30 @@ static std::atomic<uint32_t> s_cancelledMask(0);
 static std::thread::id s_cancelledWorkers[3];
 bool LockFreeQueueRetryValue::m_failCopy = false;
 
+#ifdef LOCK_FREE_QUEUE_TESTING
+// 仅 capacitySettings 在没有工作线程时打开分段记录，普通场景仍调用真实休眠。
+static uint32_t s_capacitySlices[3];
+static size_t s_sliceCount = 0;
+
+/** 拦截指定用例的长等待，验证实际请求的分段且不阻塞测试进程
+@param [in] slice 本段请求的毫秒数
+@return true 表示已模拟本次休眠
+*/
+bool LockFreeQueueTestSleepSlice(uint32_t slice)
+{
+    if (LockFreeQueueTestControl::m_failPoint.load() != 1002)
+    {
+        return false;
+    }
+    if (s_sliceCount >= 3)
+    {
+        throw std::runtime_error("too many capacity sleep slices");
+    }
+    s_capacitySlices[s_sliceCount++] = slice;
+    return true;
+}
+#endif
+
 /** 仅隔离副本记录实际进入容量等待
 @param [in] sleepMilliseconds 当前队列配置的休眠毫秒数
 */
@@ -91,12 +115,12 @@ bool LockFreeQueueRetryContract::capacity(size_t mode, bool retryContention, boo
     const auto submit = [&]()
     {
         LockFreeQueueProducer<int32_t> retained;
-        entered.store(true);
         if ((mode & 1) && queue.tryAcquireProducer(retained) != LockFreeQueueSuccess)
         {
             finished.store(true);
             return;
         }
+        entered.store(true);
         switch (mode)
         {
         case 0:
@@ -152,7 +176,7 @@ bool LockFreeQueueRetryContract::capacity(size_t mode, bool retryContention, boo
     {
         std::this_thread::yield();
     }
-    bool valid = !finished.load();
+    bool valid = entered.load() && !finished.load() && std::chrono::steady_clock::now() < deadline;
 #ifdef LOCK_FREE_QUEUE_TESTING
     valid = s_capacityWaits.load() != 0 && valid;
 #endif
@@ -174,12 +198,12 @@ bool LockFreeQueueRetryContract::capacitySettings()
     {
         return false;
     }
-    const uint32_t spins[] = {4096, 0, 3, 3};
-    const uint32_t delays[] = {1, 7, 11, 11};
-    for (size_t i = 0; i < 4; ++i)
+    const uint32_t spins[] = {4096, 0, 3, 3, 0};
+    const uint32_t delays[] = {1, 7, 11, 11, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(spins) / sizeof(spins[0]); ++i)
     {
         queue.destroy();
-        if ((i == 1 || i == 2) && queue.configureCapacityWait(spins[i], delays[i]) != LockFreeQueueSuccess)
+        if (i != 0 && i != 3 && queue.configureCapacityWait(spins[i], delays[i]) != LockFreeQueueSuccess)
         {
             return false;
         }
@@ -215,8 +239,20 @@ bool LockFreeQueueRetryContract::capacitySettings()
             return false;
         }
     }
+    uint32_t retries = 0;
+    s_sliceCount = 0;
+    LockFreeQueueTestControl::m_failPoint.store(1002);
+    const bool waited = LockFreeQueueProgress::waitCapacity(retries, 0, UINT32_MAX);
+    LockFreeQueueTestControl::m_failPoint.store(0);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return !waited && retries == 0 && s_sliceCount == 0;
+#else
+    return waited && retries == 0 && s_sliceCount == 3 &&
+        s_capacitySlices[0] == uint32_t(INT32_MAX) && s_capacitySlices[1] == uint32_t(INT32_MAX) && s_capacitySlices[2] == 1;
 #endif
+#else
     return true;
+#endif
 }
 
 bool LockFreeQueueRetryContract::delay()
@@ -261,7 +297,18 @@ bool LockFreeQueueRetryContract::delay()
 #endif
 #endif
     }
-    return true;
+    retries = UINT32_MAX - 1;
+    if (!LockFreeQueueProgress::waitCapacity(retries, UINT32_MAX, 7) || retries != UINT32_MAX)
+    {
+        return false;
+    }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return !LockFreeQueueProgress::waitCapacity(retries, UINT32_MAX, 7) && retries == UINT32_MAX;
+#else
+    const auto started = std::chrono::steady_clock::now();
+    return LockFreeQueueProgress::waitCapacity(retries, UINT32_MAX, 7) && retries == UINT32_MAX &&
+        std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(7);
+#endif
 }
 
 bool LockFreeQueueRetryContract::concurrent()
@@ -372,11 +419,36 @@ bool LockFreeQueueRetryContract::exceptions()
     }
     valid = !queue.push(value) && !producer.push(value) && queue.empty() && valid;
     LockFreeQueueRetryValue::m_failCopy = false;
-    return queue.push(value) && queue.pop(&value) && value.m_value == 42 && queue.empty() && valid;
+    LockFreeQueueRetryValue output(-1);
+    return queue.push(value) && queue.pop(&output) && output.m_value == 42 && queue.empty() && valid;
 }
 
 bool LockFreeQueueRetryContract::growth()
 {
+    // 首次策略拒绝属于容量路径，开启容量重试时值和外部条目都应恰好提交一次。
+    for (size_t mode = 0; mode < 2; ++mode)
+    {
+        size_t attempts = 0;
+        LockFreeQueueEntry<int32_t> entry(2);
+        LockFreeQueue<int32_t> retry(false);
+        LockFreeQueuePoolConfig pool;
+        pool.initialCapacity = 2;
+        pool.maximumCapacity = 4;
+        pool.growThreshold = 0;
+        if (retry.configurePool(pool) != LockFreeQueueSuccess ||
+            retry.setGrowPolicy([&](const LockFreeQueueGrowContext&) { return ++attempts == 1 ? size_t(0) : size_t(2); }) != LockFreeQueueSuccess ||
+            !retry.init() || !retry.push(1))
+        {
+            return false;
+        }
+        const LockFreeQueueResult result = mode ? retry.tryPushEntry(entry, false, true) : retry.tryPush(2, false, true);
+        int32_t value = 0;
+        if (result != LockFreeQueueSuccess || attempts != 2 || !retry.pop(&value) || value != 1 ||
+            !retry.pop(&value) || value != 2 || !retry.empty())
+        {
+            return false;
+        }
+    }
     size_t calls = 0, slots = 0;
     uint64_t last = 0;
     LockFreeQueue<int32_t> queue(false);
@@ -549,6 +621,10 @@ bool LockFreeQueueRetryContract::registration()
             LockFreeQueueProducer<int32_t> other;
             entered.store(true);
             result = queue.tryAcquireProducer(other, (flags & 1) != 0, true);
+            if (result == LockFreeQueueSuccess)
+            {
+                result = other.attached() ? other.tryPush(73, true, false) : LockFreeQueueInvalidState;
+            }
             finished.store(true);
         });
         const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -560,13 +636,15 @@ bool LockFreeQueueRetryContract::registration()
         {
             std::this_thread::yield();
         }
-        bool valid = !finished.load();
+        bool valid = entered.load() && !finished.load() && std::chrono::steady_clock::now() < deadline;
 #ifdef LOCK_FREE_QUEUE_TESTING
         valid = s_capacityWaits.load() != 0 && valid;
 #endif
         held.release();
         group.join();
-        if (!valid || result != LockFreeQueueSuccess || queue.poolStatistics().activeProducers != 0)
+        int32_t received = 0;
+        if (!valid || result != LockFreeQueueSuccess || queue.poolStatistics().activeProducers != 0 ||
+            !queue.pop(&received) || received != 73 || queue.pop(nullptr) || !queue.empty())
         {
             return false;
         }
@@ -576,22 +654,27 @@ bool LockFreeQueueRetryContract::registration()
 
 bool LockFreeQueueRetryContract::prefix()
 {
-    for (size_t mode = 0; mode < 4; ++mode)
+    for (size_t mode = 0; mode < 8; ++mode)
     {
-        std::unique_ptr<LockFreeQueueEntry<int32_t>[]> entries(new LockFreeQueueEntry<int32_t>[64]);
+        std::unique_ptr<LockFreeQueueEntry<int32_t>[]> entries(new LockFreeQueueEntry<int32_t>[128]);
         LockFreeQueue<int32_t> queue(false);
         LockFreeQueuePoolConfig config;
-        config.initialCapacity = (mode & 1) ? 7 : 65;
-        config.maximumCapacity = (mode & 1) ? 129 : 65;
+        config.initialCapacity = (mode & 1) ? 7 : 129;
+        config.maximumCapacity = 129;
         if (queue.configurePool(config) != LockFreeQueueSuccess || queue.configureEntryOnly(true) != LockFreeQueueSuccess ||
             queue.configureCancelableReservations((mode & 2) != 0) != LockFreeQueueSuccess || !queue.init())
         {
             return false;
         }
-        const size_t budgets[] = {1, 3, 4, 7, 64, 65};
+        const auto take = [&](LockFreeQueueEntry<int32_t>** output, size_t limit, size_t& count) -> bool
+        {
+            return (mode & 4) ? queue.popReadyEntryPrefix(output, limit, count)
+                : queue.probeReadyEntryPrefix(output, limit, count);
+        };
+        const size_t budgets[] = {1, 3, 4, 7, 63, 64, 65, SIZE_MAX};
         for (size_t round = 0; round < 30; ++round)
         {
-            for (size_t i = 0; i < 64; ++i)
+            for (size_t i = 0; i < 128; ++i)
             {
                 entries[i].m_value = static_cast<int32_t>(i);
                 if (queue.tryPushEntry(entries[i], true, false) != LockFreeQueueSuccess)
@@ -600,21 +683,21 @@ bool LockFreeQueueRetryContract::prefix()
                 }
             }
             size_t count = 99;
-            LockFreeQueueEntry<int32_t>* output[65];
-            if (queue.probeReadyEntryPrefix(output, 0, count) || count != 0)
+            LockFreeQueueEntry<int32_t>* output[129];
+            if (take(output, 0, count) || count != 0)
             {
                 return false;
             }
-            size_t consumed = 0, step = 0;
-            while (consumed < 64)
+            size_t consumed = 0, step = round;
+            while (consumed < 128)
             {
-                const size_t limit = budgets[step++ % 6];
-                for (size_t i = 0; i < 65; ++i)
+                const size_t limit = budgets[step++ % 8];
+                for (size_t i = 0; i < 129; ++i)
                 {
                     output[i] = nullptr;
                 }
-                if (!queue.probeReadyEntryPrefix(output, limit, count) || count == 0 || count > limit ||
-                    count > 64 - consumed || output[count] != nullptr)
+                if (!take(output, limit, count) || count == 0 || count > limit ||
+                    count > 64 || count > 128 - consumed || output[count] != nullptr)
                 {
                     return false;
                 }
@@ -627,9 +710,9 @@ bool LockFreeQueueRetryContract::prefix()
                 }
                 consumed += count;
             }
-            if (!queue.empty() || queue.probeReadyEntryPrefix(nullptr, 64, count) || count != 0 ||
+            if (!queue.empty() || take(nullptr, 64, count) || count != 0 ||
                 queue.tryPushEntry(entries[0], true, false) != LockFreeQueueSuccess ||
-                !queue.probeReadyEntryPrefix(nullptr, 64, count) || count != 1 || !queue.empty())
+                !take(nullptr, 64, count) || count != 1 || !queue.empty())
             {
                 return false;
             }
@@ -729,6 +812,7 @@ bool LockFreeQueueRetryContract::reservationProgress()
             }
             else
             {
+                valid = queue.possiblyReady() && queue.possiblyReady() && valid;
                 // Value mode: rejected Entry probes must leave the older live reservation intact.
                 size_t count = 9;
                 valid = !queue.popReadyEntryPrefix(nullptr, 4, count) && count == 0 && valid;
@@ -755,6 +839,89 @@ bool LockFreeQueueRetryContract::reservationProgress()
             return false;
         }
     }
+    // 两个租约使第一项就使用预约。第 2 项在发布前暂停，第 3 项已完成发布。
+    for (size_t mode = 0; mode < 6; ++mode)
+    {
+        LockFreeQueueTestControl::reset();
+        const bool external = mode >= 2;
+        // 最后一组用可增长的外部池，在已写入额度身份后取消预约，禁止生产者自动重试。
+        const bool cancelOnce = mode == 5;
+        config.maximumCapacity = cancelOnce ? -1 : 1024;
+        LockFreeQueueEntry<int32_t> head(10), delayed(11), next(12);
+        LockFreeQueue<int32_t> queue(false);
+        LockFreeQueueProducer<int32_t> first, second;
+        if (queue.configurePool(config) != LockFreeQueueSuccess ||
+            queue.configureEntryOnly(external) != LockFreeQueueSuccess ||
+            queue.configureCancelableReservations(true) != LockFreeQueueSuccess || !queue.init() ||
+            queue.tryAcquireProducer(first) != LockFreeQueueSuccess || queue.tryAcquireProducer(second) != LockFreeQueueSuccess ||
+            (external ? first.tryPushEntry(head, true, false) : first.tryPush(10, true, false)) != LockFreeQueueSuccess)
+        {
+            return false;
+        }
+        LockFreeQueueTestControl::m_pausePoint.store(34);
+        std::atomic<bool> stop(false);
+        LockFreeQueueResult result = LockFreeQueueInvalidState;
+        LockFreeQueueThreadGroup group(stop, &LockFreeQueueTestControl::m_release);
+        // 第二个租约仅在线程内使用，主线程在 join 后读取结果并释放租约。
+        group.m_threads.emplace_back([&]() {
+            g_lockFreeQueueTestLane = 1;
+            try
+            {
+                result = external ? second.tryPushEntry(delayed, !cancelOnce, false) : second.tryPush(11, true, false);
+            }
+            catch (...)
+            {
+                result = LockFreeQueueConstructionFailure;
+            }
+        });
+        bool valid = LockFreeQueueTestControl::waitReached() &&
+            (external ? first.tryPushEntry(next, true, false) : first.tryPush(12, true, false)) == LockFreeQueueSuccess;
+        /** 单次必须只取一项，并保持其余输出槽不变
+        @param [in] expected 预期的数值
+        @param [in] entry 对应的外部对象
+        @return 返回数量、内容及边界均正确
+        */
+        const auto take = [&](int32_t expected, LockFreeQueueEntry<int32_t>* entry) -> bool {
+            size_t count = 0;
+            int32_t values[3] = {-1, -1, -1};
+            LockFreeQueueEntry<int32_t>* addresses[3] = {};
+            const bool ok = mode == 0 ? queue.popReadyBatch(values, 3, count) :
+                mode == 1 ? queue.popReadyPrefix(values, 3, count) :
+                mode == 2 ? queue.popReadyEntryPrefix(addresses, 3, count) :
+                mode == 3 ? queue.probeReadyEntryPrefix(addresses, 3, count) : queue.probeReadyEntrySpan(addresses, 3, count);
+            return ok && count == 1 && (external ? addresses[0] == entry : values[0] == expected) &&
+                !addresses[1] && !addresses[2] && values[1] == -1 && values[2] == -1;
+        };
+        valid = valid && take(10, &head) && take(12, &next);
+        LockFreeQueueTestControl::m_release.store(true);
+        group.join();
+        if (!valid || LockFreeQueueTestControl::m_timedOut.load())
+        {
+            return false;
+        }
+        if (cancelOnce)
+        {
+            if (result != LockFreeQueueBusy || delayed.m_cookie != 0 || delayed.m_owner != nullptr ||
+                queue.size() != 0 || queue.pop(nullptr))
+            {
+                return false;
+            }
+            result = second.tryPushEntry(delayed, false, false);
+        }
+        if (result != LockFreeQueueSuccess || !take(11, &delayed) || !queue.empty() || queue.pop(nullptr))
+        {
+            return false;
+        }
+        first.release();
+        second.release();
+        const LockFreeQueuePoolStatistics pool = queue.poolStatistics();
+        if (pool.activeProducers != 0 || pool.currentCapacity != config.initialCapacity ||
+            pool.reusableFreeCapacity != config.initialCapacity - 1 || pool.usedNodes != 1)
+        {
+            return false;
+        }
+    }
+    LockFreeQueueTestControl::reset();
 #endif
 #endif
     return true;
@@ -806,12 +973,20 @@ bool LockFreeQueueRetryContract::cancelledConsumer()
         s_observeCancelled.store(true);
         start.store(true);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+#ifdef LOCK_FREE_QUEUE_TESTING
         while (s_cancelledMask.load() != 7 &&
             std::chrono::steady_clock::now() < deadline)
         {
             std::this_thread::yield();
         }
         const bool waiting = entered.load() == 3 && s_cancelledMask.load() == 7 && completed.load() == 0;
+#else
+        while (entered.load() != 3 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        const bool waiting = entered.load() == 3 && completed.load() == 0;
+#endif
         // Simulated consumer validation failure: accepted items must be discarded during cancellation.
         workers.cancelAndDrain(queue, completed);
         s_observeCancelled.store(false);
@@ -969,7 +1144,9 @@ bool LockFreeQueueRetryContract::publisherCapacity()
             for (size_t count = 0; count <= 4; ++count)
             {
                 const size_t participants = count == 0 ? 1 : count;
-                const bool expected = arena.statistics().reusableFreeCapacity / participants >= 1048576;
+                const size_t freeNodes = capacities[index] - 1;
+                valid = arena.statistics().reusableFreeCapacity == freeNodes && valid;
+                const bool expected = freeNodes / participants >= 1048576;
                 valid = (arena.amplePublisherCapacity() == expected) && valid;
                 if (count != 4)
                 {
@@ -989,7 +1166,8 @@ bool LockFreeQueueRetryContract::publisherCapacity()
             }
             // Registration history remains monotone even after the leases end.
             const size_t participants = acquired == 0 ? 1 : acquired;
-            valid = (arena.amplePublisherCapacity() == (arena.statistics().reusableFreeCapacity / participants >= 1048576)) && valid;
+            valid = arena.statistics().reusableFreeCapacity == capacities[index] - 1 &&
+                (arena.amplePublisherCapacity() == ((capacities[index] - 1) / participants >= 1048576)) && valid;
             if (!valid || arena.statistics().activeProducers != 0)
             {
                 return false;
@@ -1002,6 +1180,48 @@ bool LockFreeQueueRetryContract::publisherCapacity()
 
 bool LockFreeQueueRetryContract::solePublisherTransition()
 {
+    // 从单登记切换到多登记时，即使尾提示落后，也不能把已发布的旧槽当成竞争。
+    const int32_t counts[] = {1, 15, 16, 255, 256, 257};
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i)
+    {
+        for (int32_t drain = 0; drain <= 1; ++drain)
+        {
+            LockFreeQueue<int32_t> queue(false);
+            LockFreeQueuePoolConfig config;
+            config.initialCapacity = config.maximumCapacity = 1024;
+            config.maximumProducers = 2;
+            LockFreeQueueProducer<int32_t> a, b;
+            if (queue.configurePool(config) != LockFreeQueueSuccess ||
+                queue.configureCancelableReservations(true) != LockFreeQueueSuccess || !queue.init() ||
+                queue.tryAcquireProducer(a) != LockFreeQueueSuccess)
+            {
+                return false;
+            }
+            int32_t output = -1;
+            for (int32_t j = 0; j < counts[i]; ++j)
+            {
+                if (a.tryPush(j) != LockFreeQueueSuccess || (drain && (!queue.pop(&output) || output != j)))
+                {
+                    return false;
+                }
+            }
+            if (queue.tryAcquireProducer(b) != LockFreeQueueSuccess || b.tryPush(999) != LockFreeQueueSuccess)
+            {
+                return false;
+            }
+            for (int32_t j = 0; !drain && j < counts[i]; ++j)
+            {
+                if (!queue.pop(&output) || output != j)
+                {
+                    return false;
+                }
+            }
+            if (!queue.pop(&output) || output != 999 || !queue.empty() || queue.poolStatistics().casRetries != 0)
+            {
+                return false;
+            }
+        }
+    }
 #if defined(LOCK_FREE_QUEUE_TESTING) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
     const int32_t warmups[] = {0, 1, 15, 16, 255, 256, 257};
     for (size_t counters = 0; counters < 2; ++counters)
@@ -1265,7 +1485,9 @@ bool LockFreeQueueRetryContract::run()
 #else
     for (size_t mode = 0; mode < 10; ++mode)
     {
-        for (size_t flags = 0; flags < 4; ++flags)
+        // 两个 push 入口均无重试参数，各验证一次。八个 try 入口逐一覆盖四种组合。
+        const size_t combinations = mode < 8 ? 4 : 1;
+        for (size_t flags = 0; flags < combinations; ++flags)
         {
             if (!capacity(mode, (flags & 1) != 0, (flags & 2) != 0))
             {
@@ -1300,11 +1522,11 @@ bool LockFreeQueueRetryContract::run()
 
 bool LockFreeQueueRetryContract::consumerYield()
 {
-    const uint32_t intervals[] = {1, 2, 3, 4096, 65536};
+    const uint32_t intervals[] = {4096, 1, 2, 3, 4096, 65536};
     for (size_t i = 0; i < sizeof(intervals) / sizeof(intervals[0]); ++i)
     {
         LockFreeQueue<int> queue(false);
-        LFQ_NEW_API_CHECK(queue.configureConsumerYieldInterval(intervals[i]) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(i == 0 || queue.configureConsumerYieldInterval(intervals[i]) == LockFreeQueueSuccess);
         LFQ_NEW_API_CHECK(queue.configureConsumerYieldInterval(0) == LockFreeQueueInvalidConfiguration);
         LFQ_NEW_API_CHECK(queue.configureConsumerYieldInterval(65537) == LockFreeQueueInvalidConfiguration);
         LFQ_NEW_API_CHECK(queue.configureConsumerYieldInterval(UINT32_MAX) == LockFreeQueueInvalidConfiguration);
@@ -1316,8 +1538,8 @@ bool LockFreeQueueRetryContract::consumerYield()
             for (size_t n = 0; n < 2 * size_t(intervals[i]) + 1; ++n)
             {
                 LFQ_NEW_API_CHECK(!queue.pop(nullptr));
+                LFQ_NEW_API_CHECK(LockFreeQueueTestControl::m_scheduleYields == (n + 1) / intervals[i]);
             }
-            LFQ_NEW_API_CHECK(LockFreeQueueTestControl::m_scheduleYields == (2 * size_t(intervals[i]) + 1) / intervals[i]);
             queue.destroy();
         }
     }
@@ -1331,7 +1553,9 @@ bool LockFreeQueueRetryContract::consumerYield()
     LFQ_NEW_API_CHECK(first.tryPush(71) == LockFreeQueueSuccess);
     int received = 0;
     LFQ_NEW_API_CHECK(reserved.popReady(&received) && received == 71);
+    LFQ_NEW_API_CHECK(!reserved.possiblyReady());
     LFQ_NEW_API_CHECK(reserved.tryAcquireProducer(second) == LockFreeQueueSuccess);
+    LFQ_NEW_API_CHECK(!reserved.possiblyReady());
     const size_t beforeEmpty = LockFreeQueueTestControl::m_scheduleYields.load();
     for (size_t empty = 1; empty <= 7; ++empty)
     {
@@ -1343,18 +1567,68 @@ bool LockFreeQueueRetryContract::consumerYield()
     return consumerBatchBudget();
 }
 
+LockFreeQueueAddressOnly::LockFreeQueueAddressOnly(size_t& copies) :
+m_copies(&copies)
+{
+
+}
+
+LockFreeQueueAddressOnly::LockFreeQueueAddressOnly(const LockFreeQueueAddressOnly& other) :
+m_copies(other.m_copies)
+{
+    ++*m_copies;
+}
+
 bool LockFreeQueueRetryContract::entrySpan()
 {
+    {
+        size_t copies = 0;
+        LockFreeQueueAddressOnly payload(copies);
+        LockFreeQueueEntry<LockFreeQueueAddressOnly> entry(payload);
+        LockFreeQueue<LockFreeQueueAddressOnly> queue(false);
+        LockFreeQueuePoolConfig config;
+        config.initialCapacity = 2;
+        config.maximumCapacity = 2;
+        LFQ_NEW_API_CHECK(queue.configurePool(config) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.configureEntryOnly(true) == LockFreeQueueSuccess && queue.init());
+        const size_t before = copies;
+        for (size_t method = 0; method < 3; ++method)
+        {
+            LFQ_NEW_API_CHECK(queue.tryPushEntryAndFence(entry, true, false) == LockFreeQueueSuccess);
+            LockFreeQueueEntry<LockFreeQueueAddressOnly>* output = nullptr;
+            size_t count = 0;
+            const bool popped = method == 0 ? queue.popReadyEntryPrefix(&output, 1, count) :
+                (method == 1 ? queue.probeReadyEntryPrefix(&output, 1, count) : queue.probeReadyEntrySpan(&output, 1, count));
+            LFQ_NEW_API_CHECK(popped && count == 1 && output == &entry && copies == before && queue.empty());
+        }
+        // 清空不依赖载荷赋值，外部专用和混合池均应归还额度，不复制借用值。
+        LFQ_NEW_API_CHECK(queue.tryPushEntry(entry) == LockFreeQueueSuccess);
+        queue.clear();
+        queue.clear();
+        LFQ_NEW_API_CHECK(queue.empty() && copies == before && queue.poolStatistics().usedNodes == 1);
+        queue.destroy();
+        LFQ_NEW_API_CHECK(queue.configureEntryOnly(false) == LockFreeQueueSuccess && queue.init());
+        LFQ_NEW_API_CHECK(queue.tryPush(payload) == LockFreeQueueSuccess);
+        queue.clear();
+        LFQ_NEW_API_CHECK(queue.empty() && copies == before + 1 && queue.tryPushEntry(entry) == LockFreeQueueSuccess);
+        queue.clear();
+        LFQ_NEW_API_CHECK(queue.empty() && copies == before + 1 && queue.poolStatistics().usedNodes == 1);
+    }
     typedef LockFreeQueueEntry<uint64_t> Entry;
     const size_t budgets[] = {0, 1, 2, 3, 4, 5, 15, 16, 63, 64, 65, 127, 128, 255, 256, 257, SIZE_MAX};
     size_t scenarios = 0;
     for (size_t mode = 0; mode < 4; ++mode)
     {
+        // 每轮先排空再销毁队列，同一模式可复用外借数组及末尾哨兵。
+        std::unique_ptr<Entry[]> entries(new Entry[513]);
+        for (size_t n = 0; n < 512; ++n)
+        {
+            entries[n].m_value = n;
+        }
         for (size_t offset = 0; offset < 256; ++offset)
         {
             for (size_t b = 0; b < sizeof(budgets) / sizeof(budgets[0]); ++b)
             {
-                std::unique_ptr<Entry[]> entries(new Entry[513]);
                 LockFreeQueue<uint64_t> queue(false);
                 LockFreeQueuePoolConfig config;
                 config.initialCapacity = (mode & 1) ? 65 : 1025;
@@ -1370,7 +1644,6 @@ bool LockFreeQueueRetryContract::entrySpan()
                 LFQ_NEW_API_CHECK(queue.tryAcquireProducer(second) == LockFreeQueueSuccess);
                 for (size_t n = 0; n < 512; ++n)
                 {
-                    entries[n].m_value = n;
                     LFQ_NEW_API_CHECK((n & 1 ? first : second).tryPushEntry(entries[n], true, false) == LockFreeQueueSuccess);
                 }
                 for (size_t n = 0; n < offset; ++n)
@@ -1403,12 +1676,157 @@ bool LockFreeQueueRetryContract::entrySpan()
             }
         }
     }
+    // 满池后取完整段再填满，能检出前缀消费少归还或多归还一个额度。
+    for (size_t mode = 0; mode < 4; ++mode)
+    {
+        Entry entries[257];
+        Entry* output[256] = {};
+        LockFreeQueue<uint64_t> queue(false);
+        LockFreeQueuePoolConfig config;
+        config.initialCapacity = (mode & 1) ? 65 : 257;
+        config.maximumCapacity = 257;
+        config.maximumProducers = 2;
+        LFQ_NEW_API_CHECK(queue.configurePool(config) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.configureEntryOnly(true) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.configureCancelableReservations((mode & 2) != 0) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.tryInit() == LockFreeQueueSuccess);
+        LockFreeQueueProducer<uint64_t> first, second;
+        LFQ_NEW_API_CHECK(queue.tryAcquireProducer(first) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.tryAcquireProducer(second) == LockFreeQueueSuccess);
+        uint64_t grows = 0;
+        for (size_t round = 0; round < 5; ++round)
+        {
+            for (size_t n = 0; n < 256; ++n)
+            {
+                LFQ_NEW_API_CHECK((n & 1 ? first : second).tryPushEntry(entries[n], true, false) == LockFreeQueueSuccess);
+            }
+            LFQ_NEW_API_CHECK(first.tryPushEntry(entries[256], true, false) == LockFreeQueueCapacityLimit);
+            const LockFreeQueuePoolStatistics full = queue.poolStatistics();
+            LFQ_NEW_API_CHECK(full.currentCapacity == 257 && queue.size() == 256);
+            if (round == 0)
+            {
+                grows = full.successfulGrowCount;
+                LFQ_NEW_API_CHECK((grows != 0) == ((mode & 1) != 0));
+            }
+            LFQ_NEW_API_CHECK(full.successfulGrowCount == grows);
+            if (round == 3)
+            {
+                // 从整段起点混合使用值丢弃入口，按地址验证游标，下一轮重新填满验证额度。
+                size_t removed = SIZE_MAX;
+                LFQ_NEW_API_CHECK(queue.pop(nullptr) && queue.popReady(nullptr));
+                LFQ_NEW_API_CHECK(queue.popReadyBatch(nullptr, 64, removed) && removed == 16);
+                LFQ_NEW_API_CHECK(queue.popReadyPrefix(nullptr, 128, removed) && removed == 64);
+                LFQ_NEW_API_CHECK(queue.popReadyEntryPrefix(output, 1, removed) && removed == 1 &&
+                    output[0] == &entries[82] && queue.size() == 173);
+                queue.clear();
+                LFQ_NEW_API_CHECK(queue.empty() && queue.poolStatistics().usedNodes == 1);
+                continue;
+            }
+            const size_t width = (mode & 1) ? 64 : 256;
+            for (size_t offset = 0; offset < 256; offset += width)
+            {
+                size_t count = 0;
+                LFQ_NEW_API_CHECK(queue.probeReadyEntrySpan(round == 1 ? nullptr : output, 256, count) && count == width);
+                for (size_t i = 0; round != 1 && i < count; ++i)
+                {
+                    LFQ_NEW_API_CHECK(output[i] == &entries[offset + i]);
+                }
+            }
+            LFQ_NEW_API_CHECK(queue.empty() && queue.size() == 0);
+        }
+        // 显式短探测不能让随后已有积压的普通前缀退化成逐项消费。
+        for (size_t probe = 0; probe < 2; ++probe)
+        {
+            size_t removed = 0;
+            LFQ_NEW_API_CHECK(first.tryPushEntry(entries[0], true, false) == LockFreeQueueSuccess);
+            const bool taken = probe == 0 ? queue.probeReadyEntryPrefix(output, 64, removed) :
+                queue.probeReadyEntrySpan(output, 256, removed);
+            LFQ_NEW_API_CHECK(taken && removed == 1 && output[0] == &entries[0] && queue.empty());
+            for (size_t n = 1; n <= 64; ++n)
+            {
+                LFQ_NEW_API_CHECK(first.tryPushEntry(entries[n], true, false) == LockFreeQueueSuccess);
+            }
+            if (probe == 0)
+            {
+                LFQ_NEW_API_CHECK(queue.popReadyEntryPrefix(output, 64, removed) && removed == 64);
+                for (size_t n = 0; n < removed; ++n)
+                {
+                    LFQ_NEW_API_CHECK(output[n] == &entries[n + 1]);
+                }
+            }
+            else
+            {
+                LFQ_NEW_API_CHECK(queue.popReadyPrefix(nullptr, 64, removed) && removed == 64);
+            }
+            LFQ_NEW_API_CHECK(queue.empty());
+        }
+        // 已有单项预算时，显式探测既不能清掉、重置或扣减预算，也不能只取一项。
+        size_t removed = 0;
+        LFQ_NEW_API_CHECK(first.tryPushEntry(entries[0], true, false) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.popReadyPrefix(nullptr, 64, removed) && removed == 1);
+        for (size_t n = 0; n < 75; ++n)
+        {
+            LFQ_NEW_API_CHECK(first.tryPushEntry(entries[n], true, false) == LockFreeQueueSuccess);
+        }
+        size_t cursor = 0;
+        for (size_t single = 0; single < 7; ++single)
+        {
+            if (single == 3)
+            {
+                LFQ_NEW_API_CHECK(queue.probeReadyEntryPrefix(output, 2, removed) && removed == 2 &&
+                    output[0] == &entries[cursor] && output[1] == &entries[cursor + 1]);
+                cursor += 2;
+                LFQ_NEW_API_CHECK(queue.probeReadyEntrySpan(output, 2, removed) && removed == 2 &&
+                    output[0] == &entries[cursor] && output[1] == &entries[cursor + 1]);
+                cursor += 2;
+            }
+            LFQ_NEW_API_CHECK(queue.popReadyEntryPrefix(output, 64, removed) && removed == 1 &&
+                output[0] == &entries[cursor]);
+            ++cursor;
+        }
+        LFQ_NEW_API_CHECK(queue.popReadyEntryPrefix(output, 64, removed) && removed == 64 && queue.empty());
+        for (size_t n = 0; n < removed; ++n)
+        {
+            LFQ_NEW_API_CHECK(output[n] == &entries[cursor + n]);
+        }
+    }
     LockFreeQueue<uint64_t> ordinary;
     LFQ_NEW_API_CHECK(ordinary.push(7));
     size_t consumed = SIZE_MAX;
     LFQ_NEW_API_CHECK(!ordinary.probeReadyEntrySpan(nullptr, 256, consumed) && consumed == 0);
     uint64_t value = 0;
     LFQ_NEW_API_CHECK(ordinary.pop(&value) && value == 7);
+    // 维护回调可以借用调用者的变量，输出数量必须在回调结束后按实际消费量回填。
+    for (size_t mode = 0; mode < 2; ++mode)
+    {
+        Entry entries[6];
+        size_t delivered = 0, callbacks = 0;
+        LockFreeQueue<uint64_t> queue(false);
+        LockFreeQueuePoolConfig config;
+        config.initialCapacity = 32;
+        config.maximumCapacity = mode ? -1 : 32;
+        LFQ_NEW_API_CHECK(queue.configurePool(config) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.configureEntryOnly(true) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.configureAutomaticMaintenance(1, 8) == LockFreeQueueSuccess);
+        // 不重入队列，只修改外部计数，禁用实际缩容。
+        LFQ_NEW_API_CHECK(queue.setShrinkPolicy([&](const LockFreeQueueShrinkContext&) {
+            ++callbacks;
+            delivered = 0;
+            return LockFreeQueueShrinkDecision();
+        }) == LockFreeQueueSuccess);
+        LFQ_NEW_API_CHECK(queue.init());
+        for (size_t i = 0; i < 6; ++i)
+        {
+            LFQ_NEW_API_CHECK(queue.tryPushEntry(entries[i], true, false) == LockFreeQueueSuccess);
+        }
+        Entry* out[3] = {};
+        LFQ_NEW_API_CHECK(queue.popReadyEntryPrefix(out, 1, delivered) && delivered == 1 && out[0] == entries);
+        LFQ_NEW_API_CHECK(queue.probeReadyEntryPrefix(out, 2, delivered) && delivered == 2 &&
+            out[0] == entries + 1 && out[1] == entries + 2);
+        LFQ_NEW_API_CHECK(queue.probeReadyEntrySpan(out, 3, delivered) && delivered == 3 &&
+            out[0] == entries + 3 && out[1] == entries + 4 && out[2] == entries + 5);
+        LFQ_NEW_API_CHECK(callbacks == 3 && queue.empty());
+    }
     std::cout << "SPAN_SCENARIOS=" << scenarios << std::endl;
     return true;
 }
@@ -1433,7 +1851,19 @@ bool LockFreeQueueRetryContract::consumerBatchBudget()
     size_t consumed = 0;
     LFQ_NEW_API_CHECK(queue.probeReadyEntrySpan(nullptr, 256, consumed) && consumed == 256);
     LFQ_NEW_API_CHECK(LockFreeQueueTestControl::m_scheduleYields.load() == 2);
-    std::cout << "BATCH_YIELD_OBSERVATION interval=1 consumed=" << consumed << " yields=" << LockFreeQueueTestControl::m_scheduleYields << std::endl;
+    // 首项探测和已消费的剩余前缀各结算一次，先让三次预算只剩一次。
+    queue.destroy();
+    LFQ_NEW_API_CHECK(queue.configureConsumerYieldInterval(3) == LockFreeQueueSuccess && queue.init());
+    for (size_t n = 0; n < 256; ++n)
+    {
+        LFQ_NEW_API_CHECK(queue.tryPushEntry(entries[n], true, false) == LockFreeQueueSuccess);
+    }
+    LockFreeQueueTestControl::m_scheduleYields = 0;
+    LFQ_NEW_API_CHECK(queue.pop(nullptr) && queue.pop(nullptr));
+    LFQ_NEW_API_CHECK(LockFreeQueueTestControl::m_scheduleYields.load() == 0);
+    LFQ_NEW_API_CHECK(queue.probeReadyEntrySpan(nullptr, 256, consumed) && consumed == 254);
+    LFQ_NEW_API_CHECK(LockFreeQueueTestControl::m_scheduleYields.load() == 2 && queue.empty());
+    std::cout << "BATCH_YIELD_OBSERVATION interval=3 consumed=" << consumed << " yields=" << LockFreeQueueTestControl::m_scheduleYields << std::endl;
     return true;
 }
 

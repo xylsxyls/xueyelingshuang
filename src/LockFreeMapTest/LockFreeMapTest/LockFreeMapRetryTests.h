@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include <atomic>
 
-/** 仅候选携带复制观察量，已发布值不保留测试状态
+/** 候选和输出分别观察复制与赋值，已发布值不保留测试状态
 */
 struct LockFreeMapRetryValue
 {
@@ -10,6 +10,8 @@ public:
     int m_value;
     // 候选复制次数，寿命覆盖整个调用
     std::atomic<unsigned>* m_copies;
+    // 仅由输出对象记录赋值次数，赋值不改变其绑定关系
+    std::atomic<unsigned>* m_assignments;
 
 public:
     /** 初始化候选或普通值
@@ -23,7 +25,7 @@ public:
     */
     LockFreeMapRetryValue(const LockFreeMapRetryValue& other);
 
-    /** 复制载荷，清除观察量
+    /** 复制载荷，清除候选观察量并保留目标的赋值观察量
     @param [in] other 源值
     @return 当前对象
     */
@@ -34,6 +36,13 @@ public:
 @return 全部独立预期满足时true
 */
 bool LockFreeMapRetryTest();
+
+#ifndef LOCK_FREE_MAP_TEST_SINGLE
+/** 多线程反复领取并归还不同额度的保护记录
+@return 饱和拒绝、拥有者识别、复用与最终归还均正确时为真
+*/
+bool LockFreeMapOwnerReuseTest();
+#endif
 
 /** 检查两池通知时机、增量和异常隔离
 @return 全部独立预期满足时true

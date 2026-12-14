@@ -29,6 +29,10 @@ elseif(${BIT} STREQUAL "64")
 SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
 SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m64")
 SET(QT5_GCC "$ENV{QT5GCC64}")
+elseif(BIT STREQUAL "arm32")
+SET(QT5_GCC "$ENV{QT5GCCARM32}")
+elseif(BIT STREQUAL "arm64")
+SET(QT5_GCC "$ENV{QT5GCCARM64}")
 endif()
 
 #建立项目
@@ -54,7 +58,11 @@ SET(CMAKE_INCLUDE_CURRENT_DIR ON)
 #添加QT库
 SET(CMAKE_AUTOMOC ON)
 
-SET(Qt5_DIR "${QT5_GCC}/lib/cmake/Qt5")
+set(qt_package_dir "$ENV{QT5_TARGET_CMAKE_DIR}")
+if(NOT qt_package_dir)
+    set(qt_package_dir "${QT5_GCC}/lib/cmake")
+endif()
+SET(Qt5_DIR "${qt_package_dir}/Qt5")
 
 INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
 
@@ -68,7 +76,7 @@ ENDIF()
 
 list(APPEND QTRELYLIST ${QTRELY})
 foreach (EVERYQTRELY ${QTRELYLIST})
-SET(Qt5${EVERYQTRELY}_DIR "${QT5_GCC}/lib/cmake/Qt5${EVERYQTRELY}")
+SET(Qt5${EVERYQTRELY}_DIR "${qt_package_dir}/Qt5${EVERYQTRELY}")
 FIND_PACKAGE(Qt5${EVERYQTRELY} REQUIRED)
 INCLUDE_DIRECTORIES("${QT5_GCC}/include/Qt${EVERYQTRELY}/")
 endforeach ()

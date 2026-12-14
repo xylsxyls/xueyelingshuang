@@ -21,6 +21,9 @@
   <ItemGroup>
     <ClInclude Include="..\src\LockFreeHashMapAPI.h" />
     <ClInclude Include="..\src\LockFreeHashMapMacro.h" />
+    <ClInclude Include="..\src\LockFreeHashMapMacroDll.h" />
+    <ClInclude Include="..\src\LockFreeHashMapMacroLib.h" />
+    <ClInclude Include="..\src\LockFreeHashMapPlatform.h" />
     <ClInclude Include="..\src\LockFreeHashMapEpoch.h" />
     <ClInclude Include="..\src\LockFreeHashMapPolicy.h" />
     <ClInclude Include="..\src\LockFreeHashMapTypes.h" />

@@ -53,7 +53,7 @@ int main(int argc, char** argv)
 #endif
     char* end = nullptr;
     long requested = argc == 1 ? 1 : std::strtol(argv[1], &end, 10);
-    if (argc > 2 || requested < 1 || requested > 20 || (argc == 2 && (end == argv[1] || *end != 0)))
+    if (argc > 2 || requested < 1 || requested > 20 || (argc == 2 && (argv[1][0] < '0' || argv[1][0] > '9' || end == argv[1] || *end != 0)))
     {
         return 3;
     }
@@ -68,10 +68,12 @@ int main(int argc, char** argv)
         passed = LockFreeHashMapWorkloads::run("collision_95read", 1, 4, 20000 * scale, 20, 0) && passed;
         passed = LockFreeHashMapWorkloads::run<LockFreeHashMapWorkloadCollisionHash>("zero_hash_read", 1, 1, 100000 * scale, 0, 0) && passed;
         passed = LockFreeHashMapWorkloads::run<LockFreeHashMapWorkloadCollisionHash>("zero_hash_mixed", 1, 4, 20000 * scale, 20, 0) && passed;
+        passed = LockFreeHashMapWorkloads::run("cold_after_hot_updates_uncached", 1, 1, 20000 * scale, 0, 10000, false) && passed;
+        passed = LockFreeHashMapWorkloads::run<LockFreeHashMapWorkloadCollisionHash>("zero_hash_read_uncached", 1, 1, 100000 * scale, 0, 0, false) && passed;
         passed = LockFreeHashMapWorkloads::runOwned<>("owned_95read", 1024, 4, 100000 * scale, 20, 0) && passed;
         passed = LockFreeHashMapWorkloads::runOwned<>("owned_50read", 1024, 4, 100000 * scale, 2, 0) && passed;
         passed = LockFreeHashMapWorkloads::runOwned<LockFreeHashMapWorkloadCollisionHash>("owned_zero_hash", 1, 4, 20000 * scale, 20, 0) && passed;
-        return passed ? 0 : 1;
+        return passed && std::cout.flush().good() ? 0 : 1;
     }
     catch (...)
     {

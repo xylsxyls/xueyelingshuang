@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "LockFreeMapAPI.h"
+#include "LockFreeMap/LockFreeMapAPI.h"
 
 /** 在独立模块中重入公开写接口，仅测试工程导出
 @param [in,out] instance 外层仍持有借用的容器

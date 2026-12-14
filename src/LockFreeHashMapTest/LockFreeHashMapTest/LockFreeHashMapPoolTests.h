@@ -2,6 +2,33 @@
 #include "LockFreeHashMapPool.h"
 #include "LockFreeHashMapTestThread.h"
 
+/** 检查独立池的扩展对齐，无需在不支持该对齐的工具链上构造对象
+*/
+#if defined(_MSC_VER)
+struct __declspec(align(16)) LockFreeHashMapPoolAlignedValue
+#else
+struct alignas(16) LockFreeHashMapPoolAlignedValue
+#endif
+{
+    // 载荷首地址要求 16 字节对齐
+    uint64_t m_value;
+};
+
+/** 为固定容量且不缩容的竞争用例记录每个实际槽的独立所有权
+*/
+struct LockFreeHashMapPoolTestOwner
+{
+public:
+    // 第一次遇到的槽地址，测试结束前不再改动
+    std::atomic<uintptr_t> m_address;
+    // 在构造之前抢占，载荷完成析构计账后才归还
+    std::atomic<bool> m_active;
+public:
+    /** 初始化一个尚未关联槽地址的标记
+    */
+    LockFreeHashMapPoolTestOwner();
+};
+
 /** 池模块的独立测试载荷，记录构造、析构和复制异常
 */
 struct LockFreeHashMapPoolTestValue
@@ -9,6 +36,8 @@ struct LockFreeHashMapPoolTestValue
 public:
     // 每个有效载荷的独立标记
     uint64_t m_value;
+    // 只在并发申请夹具中关联外部所有权标志，寿命覆盖池析构
+    std::atomic<bool>* m_owner;
     // 当前仍存活的载荷数
     LOCKFREEHASHMAP_TEST_ALIGN_64 static std::atomic<int64_t> s_live;
     // 构造为 true 时主动抛出可捕获异常，不触发进程崩溃
@@ -36,6 +65,8 @@ struct LockFreeHashMapPoolTestAllocation
 {
     // main 完成运行库初始化后才开启，避免全局构造顺序影响故障注入
     static bool s_tracking;
+    // 全过程成功申请次数，用于区分从未申请和申请后立即释放
+    LOCKFREEHASHMAP_TEST_ALIGN_64 static std::atomic<int64_t> s_total;
     // 实际成功申请且尚未释放的数量
     LOCKFREEHASHMAP_TEST_ALIGN_64 static std::atomic<int64_t> s_live;
     // -1 不注入，零使下次申请失败
@@ -74,9 +105,18 @@ private:
     */
     static void exceptions();
 
+    /** 需求增长期间由另一线程归还候选，检查策略拒绝可重查而策略抛异常必须保留失败
+    */
+    static void growthDuringRelease();
+
     /** 验证正阈值、零阈值、策略拒绝和策略抛异常
     */
     static void policies();
+
+    /** 主线程限时等待指定暂停点，超时由调用者恢复工作线程并收拢
+    @param [in] entered 由工作线程在达到暂停点后置真
+    */
+    static void waitForPause(const std::atomic<bool>& entered);
 
     /** 暂停保护者，验证退休槽不能提前析构且容量失败可返回
     */
@@ -87,16 +127,38 @@ private:
     static void pausedDestructor();
 
     /** 同一位图字中并发发布新退役位，验证暂停回收者不覆盖新责任，未过宽限期的位完整归还
+    @param [in] capacity 固定单块容量，分别覆盖小块和启用退役计数的大块
     */
-    static void overlappingReclaim();
+    static void overlappingReclaim(size_t capacity);
 
     /** 多线程竞争有限额度，独立核对载荷、占用与回收总量
     */
     static void contention();
 
-    /** 单一维护者与申请、统计并发，核对多块缩容下限和持续空闲
+    /** 验证增长临界值、缩容上下文及不足整块或空闲要求为零的决策
+    */
+    static void policyBoundaries();
+
+    /** 核对多块缩容下限和持续空闲，多线程环境增加维护与申请、统计并发
     */
     static void shrinking();
+
+    /** 从系统单调时钟独立采样归还之前的时间，不访问池的私有函数
+    @return 与池空闲起点同一时基的毫秒下界，获取失败为零
+    */
+    static uint64_t releaseTime();
+
+    /** 以与池相同的单调时基确认空闲满四毫秒，避免系统休眠提前结束造成误判
+    */
+    static void waitForIdle();
+
+    /** 已关闭块在策略关闭或抛出异常时仍须完成安全释放
+    */
+    static void finishClosing();
+
+    /** 策略执行期间重新借还整块，空闲起点不能早于最后一次归还
+    */
+    static void idleAfterPolicy();
 private:
     // 主线程检查数
     static size_t s_checks;

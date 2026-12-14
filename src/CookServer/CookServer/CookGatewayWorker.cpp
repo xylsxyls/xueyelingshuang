@@ -1,5 +1,6 @@
 ﻿#include "CookGatewayWorker.h"
 #include "CookGatewayWire.h"
+#include "Config.h"
 #include "LogManager/LogManagerAPI.h"
 #include <chrono>
 
@@ -16,6 +17,9 @@ void CookGatewayWorker::doTask()
 {
     CookGatewayReply reply;
     reply.m_call = m_call;
+    std::string timingRoute;
+    uint64_t businessMs = 0;
+    size_t responseBytes = 0;
     const uint64_t began = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
     try
@@ -72,11 +76,16 @@ void CookGatewayWorker::doTask()
                 const uint64_t ended = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
                 response.setHeader("X-Cook-Queue-Ms", std::to_string(began - m_call->m_acceptedAt));
+                response.setHeader("X-Cook-Admission-Ms", std::to_string(m_call->m_enqueuedAt - m_call->m_acceptedAt));
+                response.setHeader("X-Cook-Dispatch-Ms", std::to_string(began - m_call->m_enqueuedAt));
                 response.setHeader("X-Cook-Work-Ms", std::to_string(ended - began));
                 response.setHeader("X-Cook-Response-Bytes", std::to_string(response.m_body.size()));
-                LOGINFO("Cook request timing root=%llu uri=%s queueMs=%llu workMs=%llu bytes=%llu", m_call->m_root,
-                    request.m_uri.c_str(), began - m_call->m_acceptedAt, ended - began,
-                    static_cast<uint64_t>(response.m_body.size()));
+                businessMs = ended - began;
+                if (g_config.m_traceRequests || businessMs > 10 || began - m_call->m_acceptedAt > 10 || response.m_statusCode >= 400)
+                {
+                    timingRoute = request.m_uri;
+                    responseBytes = response.m_body.size();
+                }
                 if (m_call->m_type == NI_FILE_OPEN_DOWNLOAD)
                 {
                     if (response.m_statusCode != 200 || m_call->m_filePath.empty())
@@ -98,6 +107,12 @@ void CookGatewayWorker::doTask()
         reply.m_body.clear();
     }
     m_queue.publish(reply);
+    if (!timingRoute.empty())
+    {
+        LOGINFO("Cook request timing root=%llu uri=%s queueMs=%llu workMs=%llu admissionMs=%llu dispatchMs=%llu bytes=%llu",
+            m_call->m_root, timingRoute.c_str(), began - m_call->m_acceptedAt, businessMs,
+            m_call->m_enqueuedAt - m_call->m_acceptedAt, began - m_call->m_enqueuedAt, static_cast<uint64_t>(responseBytes));
+    }
     m_queue.m_activeTasks.fetch_sub(1);
 }
 

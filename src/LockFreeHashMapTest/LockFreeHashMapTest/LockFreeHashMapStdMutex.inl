@@ -10,86 +10,51 @@ m_values(buckets)
 template <typename K, typename V, typename H>
 bool LockFreeHashMapStdMutex<K, V, H>::set(const K& key, const V& value)
 {
-    try
+    std::lock_guard<std::mutex> guard(m_mutex);
+    typename std::unordered_map<K, V, H>::iterator found = m_values.find(key);
+    if (found != m_values.end())
     {
-        std::lock_guard<std::mutex> guard(m_mutex);
-        typename std::unordered_map<K, V, H>::iterator found = m_values.find(key);
-        if (found != m_values.end())
-        {
-            found->second = value;
-        }
-        else
-        {
-            m_values.emplace(key, value);
-        }
-        return true;
+        found->second = value;
     }
-    catch (...)
+    else
     {
-        return false;
+        m_values.emplace(key, value);
     }
+    return true;
 }
 
 template <typename K, typename V, typename H>
 bool LockFreeHashMapStdMutex<K, V, H>::insert(const K& key, const V& value)
 {
-    try
-    {
-        std::lock_guard<std::mutex> guard(m_mutex);
-        return m_values.find(key) == m_values.end() && m_values.emplace(key, value).second;
-    }
-    catch (...)
-    {
-        return false;
-    }
+    std::lock_guard<std::mutex> guard(m_mutex);
+    return m_values.find(key) == m_values.end() && m_values.emplace(key, value).second;
 }
 
 template <typename K, typename V, typename H>
 bool LockFreeHashMapStdMutex<K, V, H>::get(const K& key, V& value)
 {
-    try
-    {
-        std::lock_guard<std::mutex> guard(m_mutex);
-        typename std::unordered_map<K, V, H>::const_iterator found = m_values.find(key);
-        if (found == m_values.end())
-        {
-            return false;
-        }
-        value = found->second;
-        return true;
-    }
-    catch (...)
+    std::lock_guard<std::mutex> guard(m_mutex);
+    typename std::unordered_map<K, V, H>::const_iterator found = m_values.find(key);
+    if (found == m_values.end())
     {
         return false;
     }
+    value = found->second;
+    return true;
 }
 
 template <typename K, typename V, typename H>
 bool LockFreeHashMapStdMutex<K, V, H>::contains(const K& key)
 {
-    try
-    {
-        std::lock_guard<std::mutex> guard(m_mutex);
-        return m_values.find(key) != m_values.end();
-    }
-    catch (...)
-    {
-        return false;
-    }
+    std::lock_guard<std::mutex> guard(m_mutex);
+    return m_values.find(key) != m_values.end();
 }
 
 template <typename K, typename V, typename H>
 bool LockFreeHashMapStdMutex<K, V, H>::erase(const K& key)
 {
-    try
-    {
-        std::lock_guard<std::mutex> guard(m_mutex);
-        return m_values.erase(key) != 0;
-    }
-    catch (...)
-    {
-        return false;
-    }
+    std::lock_guard<std::mutex> guard(m_mutex);
+    return m_values.erase(key) != 0;
 }
 
 template <typename K, typename V, typename H>
@@ -126,18 +91,11 @@ template <typename F>
 size_t LockFreeHashMapStdMutex<K, V, H>::forEach(const F& function)
 {
     size_t count = 0;
-    try
+    std::lock_guard<std::mutex> guard(m_mutex);
+    for (typename std::unordered_map<K, V, H>::const_iterator item = m_values.begin(); item != m_values.end(); ++item)
     {
-        std::lock_guard<std::mutex> guard(m_mutex);
-        for (typename std::unordered_map<K, V, H>::const_iterator item = m_values.begin(); item != m_values.end(); ++item)
-        {
-            function(item->first, item->second);
-            ++count;
-        }
-    }
-    catch (...)
-    {
-        return count;
+        function(item->first, item->second);
+        ++count;
     }
     return count;
 }

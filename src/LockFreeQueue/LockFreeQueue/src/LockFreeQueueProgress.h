@@ -25,9 +25,10 @@ public:
 
     /** 处理一次竞争失败；持续竞争时让步，长期竞争时短暂休眠；休眠失败回退为让步
     @param [in] attemptBudget try 模式允许的有限重试次数；默认立即返回，push 忽略此上限
+    @param [in] publisherPause 本次发布需要短暂休眠，与周期退避合并为一次
     @return true 继续由本线程重试，false 本次尝试未提交
     */
-    bool retry(uint8_t attemptBudget = 0);
+    bool retry(uint8_t attemptBudget = 0, bool publisherPause = false);
 
     /** 标记保护验证中断；调用方可以重新开始本线程的尝试
     */
@@ -55,7 +56,7 @@ public:
     /** 容量不足时按配置重试，每16次让步；进入休眠阶段后不再累加计数
     @param [in,out] retries 本次操作的容量重试次数，开始时为0
     @param [in] retriesBeforeSleep 转入休眠前的重试上限，0 直接进入休眠阶段
-    @param [in] sleepMilliseconds 等待毫秒数，调用方已校验为正
+    @param [in] sleepMilliseconds 等待总毫秒数，调用方已校验为正，单次休眠不超过 INT32_MAX 毫秒
     @return true继续重试；宿主不支持阻塞或休眠失败时false
     */
     static bool waitCapacity(uint32_t& retries, uint32_t retriesBeforeSleep, uint32_t sleepMilliseconds);

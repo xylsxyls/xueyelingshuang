@@ -19,7 +19,6 @@ async function main() {
   const root = fs.mkdtempSync(path.join(config.tempRoot, 'boot-'))
   const env = new TestEnvironment(config, { directory: root, runId: path.basename(root), event: console.log }, new AbortController().signal)
   for (const subdir of ['mysql/tmp', 'mysql/data', 'redis', 'server']) fs.mkdirSync(path.join(root, subdir), { recursive: true })
-  for (const name of fs.readdirSync(release).filter(n => n.endsWith('.dll'))) fs.copyFileSync(path.join(release, name), path.join(env.serverPath, name))
   for (const name of ['CookServer1.1.exe', 'CookHttpServer1.1.exe']) fs.copyFileSync(path.join(bin, name), path.join(env.serverPath, name))
   const text = fs.readFileSync(path.join(release, 'CookServer.ini'), 'utf8')
   assert.match(text, /\[MySQL\][^[]*Port=33841\b/)
@@ -74,11 +73,16 @@ async function main() {
       const mediaPid = Number(/COOK_VIDEO_HTTP_READY port=15985 pid=(\d+)/.exec(fs.readFileSync(path.join(root, 'cook.log'), 'utf8'))[1])
       const counters = spawnSync('powershell.exe', ['-NoProfile', '-Command',
         'Get-Process -Id ' + cook.pid + ',' + mediaPid +
-        ' -ErrorAction Stop | Select-Object ProcessName,PrivateMemorySize64,WorkingSet64,@{N="Threads";E={$_.Threads.Count}} | ConvertTo-Json -Compress'],
+        ' -ErrorAction Stop | Select-Object ProcessName,PrivateMemorySize64,WorkingSet64,@{N="Threads";E={$_.Threads.Count}},' +
+        '@{N="ModuleCount";E={$_.Modules.Count}},@{N="VendorModules";E={($_.Modules.ModuleName | Where-Object { $_ -match "^(libmysql|MysqlCpp|HiRedis|avcodec-.*|avformat-.*|avutil-.*|swresample-.*|swscale-.*|libssl-.*|libcrypto-.*)\\.dll$" }) -join ","}} | ConvertTo-Json -Compress'],
         { encoding: 'utf8', windowsHide: true, timeout: 10000 })
       assert.equal(counters.status, 0, counters.stderr)
       const rows = JSON.parse(counters.stdout.trim())
       assert.equal(rows.length, 2)
+      for (const row of rows) {
+        assert.ok(row.ModuleCount > 0, row.ProcessName)
+        assert.equal(row.VendorModules, '', row.ProcessName)
+      }
       console.log('Cook processes at ready: ' + JSON.stringify(rows))
     }
     fs.writeFileSync(cookStop, '')

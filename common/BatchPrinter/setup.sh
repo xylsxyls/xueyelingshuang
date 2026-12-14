@@ -9,7 +9,36 @@ elif [[ -f $base/$product.vcxproj ]]; then
 else
     root=
 fi
-if [[ -z $root || ${1:-} == --package-only || ${BATCHPRINTER_PACKAGE_ONLY:-0} == 1 ]]; then
+windows_double_click=false
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) [[ $# != 0 ]] || windows_double_click=true ;; esac
+
+# dpkg installs /opt as root. Create one readable device ID per installation.
+install_linux_device_config() {
+    cat > "$1/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+config=/opt/BatchPrinter/BatchPrinter.ini
+[ ! -e "$config" ] || exit 0
+tmp=$(mktemp "${config}.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+read -r uuid < /proc/sys/kernel/random/uuid
+printf '[account]\ndevice={%s}\n' "$uuid" > "$tmp"
+chmod 644 "$tmp"
+ln -T "$tmp" "$config" || [ -f "$config" ]
+POSTINST
+    cat > "$1/DEBIAN/postrm" <<'POSTRM'
+#!/bin/sh
+set -eu
+if [ "$1" = purge ]; then
+    rm -f /opt/BatchPrinter/BatchPrinter.ini
+    rmdir --ignore-fail-on-non-empty /opt/BatchPrinter 2>/dev/null || :
+fi
+POSTRM
+    chmod 755 "$1/DEBIAN/postinst" "$1/DEBIAN/postrm"
+}
+
+if [[ -z $root || $windows_double_click == true || ${1:-} == --package-only || ${BATCHPRINTER_PACKAGE_ONLY:-0} == 1 ]]; then
     [[ ${1:-} != --package-only ]] || shift
     set -eu
 host=$(uname -s)
@@ -140,11 +169,23 @@ pack_linux()
         0201-3e00-amd64|0101-0300-i386|0201-b700-arm64|0101-2800-armhf|0101-2800-armel) ;;
         *) fail "Use a matching native Debian/Ubuntu environment (ELF $elf_class/$machine, dpkg $arch)" ;;
     esac
+    if [ "$arch" = armhf ] || [ "$arch" = armel ]; then
+        flags=$(od -An -tu1 -j37 -N1 "$executable")
+        if [ "$arch" = armhf ]; then
+            [ $((flags & 4)) -ne 0 ] || fail 'Expected ARM hard-float executable'
+        else
+            [ $((flags & 4)) -eq 0 ] || fail 'Expected ARM soft-float executable'
+        fi
+    fi
     pkg="$stage/package"
     app="$pkg/opt/BatchPrinter"
     mkdir -p "$app/lib" "$pkg/usr/bin" "$pkg/usr/share/applications" "$pkg/DEBIAN"
     cp -p "$executable" "$app/BatchPrinter"
     copy_notices "$app/licenses"
+    resources="$base/res"
+    [ -d "$resources" ] || resources="$tools_dir/../src/DialogManager/DialogManager/src/res"
+    [ -d "$resources" ] || fail 'Missing DialogManager res directory'
+    cp -R "$resources" "$app/res"
     LD_LIBRARY_PATH="$base${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$executable" > "$stage/linked"
     if grep -q 'not found' "$stage/linked"; then cat "$stage/linked" >&2; fail 'Missing Linux runtime'; fi
     awk '$2 == "=>" {print $1}' "$stage/linked" > "$stage/sonames"
@@ -180,6 +221,7 @@ pack_linux()
     [ -n "$depends" ] || fail 'Could not determine Debian runtime dependencies'
     printf 'Package: batchprinter\nVersion: %s\nArchitecture: %s\nSection: utils\nPriority: optional\nMaintainer: BatchPrinter\nDepends: %s, fontconfig\nDescription: Batch printing and local document preview\n' "$version" "$arch" "$depends" > "$pkg/DEBIAN/control"
     filename="BatchPrinter-$version-Linux-$arch.deb"
+    install_linux_device_config "$pkg"
     dpkg-deb --build --root-owner-group "$pkg" "$stage/$filename"
     [ "$(dpkg-deb -f "$stage/$filename" Architecture)" = "$arch" ] || fail 'Invalid Debian package architecture'
 }
@@ -310,7 +352,7 @@ file() { [[ -s $1 && -f $1 ]] || fail "Missing file: $1"; }
 usage() {
     cat <<'HELP'
 Usage: common/BatchPrinter/setup.sh [TARGET ...]
-No arguments: build a Release installer for the current host in common/BatchPrinter.
+No arguments: package the published Windows client, or build a Release installer on Linux/macOS.
 Targets: linux-amd64, linux-i386, arm32, arm64, windows-x64,
          mac-intel (alias mac-intel64), mac-apple-silicon64,
          android32, android64, iOS-arm64, iOS-intel-simulator64, iOS-apple-silicon-simulator64.
@@ -341,15 +383,34 @@ build_linux_sdk() {
     done
     ln -s "$tools" "$work/tools"
     export XUEYELINGSHUANG="$work/" CLOUD_REBUILD_SDK_ROOT="$work"
-    export CLOUD_REBUILD=${CLOUD_REBUILD:-$root/common/CloudRebuild/CloudRebuild1.2}
+    if [[ -z ${CLOUD_REBUILD:-} ]]; then
+        case "$(native_target)" in
+            arm64) CLOUD_REBUILD=$root/common/CloudRebuild/CloudRebuild1.2_arm64 ;;
+            linux-i386) CLOUD_REBUILD=$root/common/CloudRebuild/CloudRebuild1.2 ;;
+            arm32|linux-amd64)
+                local host_bit=64
+                [[ $(native_target) != arm32 ]] || host_bit=arm32
+                cmake -S "$root/src/CloudRebuild/CloudRebuild" -B "$work/host-build" \
+                    "-DBIT=$host_bit" -DDEBUGRELEASE=release -DCMAKE_TOOLCHAIN_FILE= \
+                    "-DCMAKE_C_COMPILER=${CC_FOR_BUILD:-cc}" "-DCMAKE_CXX_COMPILER=${CXX_FOR_BUILD:-c++}" \
+                    -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DCMAKE_EXE_LINKER_FLAGS= \
+                    "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$work/host-bin"
+                cmake --build "$work/host-build" --config Release --target CloudRebuild
+                CLOUD_REBUILD=$work/host-bin/CloudRebuild1.2 ;;
+            *) fail 'Building a Debian package requires a Linux build host' ;;
+        esac
+    fi
+    export CLOUD_REBUILD
     [[ -x $CLOUD_REBUILD ]] || fail "Missing host build driver: $CLOUD_REBUILD"
     if [[ -z ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
         export CMAKE_TOOLCHAIN_FILE="$work/toolchain.cmake"
         printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR %s)\n' "$processor" > "$CMAKE_TOOLCHAIN_FILE"
-        if [[ $target == arm* && $target != "$(native_target)" ]]; then
-            printf 'set(CMAKE_C_COMPILER %s-gcc)\nset(CMAKE_CXX_COMPILER %s-g++)\n' "$triplet" "$triplet" >> "$CMAKE_TOOLCHAIN_FILE"
-        elif [[ $bit == 32 ]]; then
-            printf 'set(CMAKE_C_FLAGS_INIT -m32)\nset(CMAKE_CXX_FLAGS_INIT -m32)\n' >> "$CMAKE_TOOLCHAIN_FILE"
+        if [[ $target != "$(native_target)" && ( $target == arm* || $(native_target) == arm* ) ]]; then
+            local compiler_triplet=$triplet
+            [[ $target != linux-i386 ]] || compiler_triplet=i686-linux-gnu
+            printf 'set(CMAKE_C_COMPILER %s-gcc)\nset(CMAKE_CXX_COMPILER %s-g++)\n' "$compiler_triplet" "$compiler_triplet" >> "$CMAKE_TOOLCHAIN_FILE"
+        elif [[ $target == linux-* ]]; then
+            printf 'set(CMAKE_C_FLAGS_INIT -m%s)\nset(CMAKE_CXX_FLAGS_INIT -m%s)\n' "$bit" "$bit" >> "$CMAKE_TOOLCHAIN_FILE"
         fi
     fi
     local sysroot_args=()
@@ -358,7 +419,8 @@ build_linux_sdk() {
         sysroot_args+=("-DCMAKE_SYSROOT=$sysroot")
     fi
     kit=$(qt_dir QT_INSTALL_PREFIX)
-    export QT5GCC64="$kit" QT5GCC32="$kit" CMAKE_PREFIX_PATH="$kit${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+    export QT5GCC64="$kit" QT5GCC32="$kit" QT5GCCARM32="$kit" QT5GCCARM64="$kit"
+    export QT5_TARGET_CMAKE_DIR="$qtlib/cmake" CMAKE_PREFIX_PATH="$kit${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
     if [[ -n ${dev_prefix:-} ]]; then
         export CMAKE_PREFIX_PATH="$dev_prefix:$CMAKE_PREFIX_PATH"
         export CMAKE_LIBRARY_PATH="$dev_prefix/lib/$triplet${CMAKE_LIBRARY_PATH:+:$CMAKE_LIBRARY_PATH}"
@@ -386,6 +448,7 @@ deploy_elf() {
     python3 - "$@" <<'DEPLOY_ELF'
 """Deploy BatchPrinter's ELF dependency closure using only the target Debian root."""
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -408,7 +471,7 @@ def rooted(root, path):
             links += 1
             if links > 40:
                 raise ValueError(f"Too many symlinks in {path}")
-            link = current.readlink()
+            link = Path(os.readlink(current))
             current = root if link.is_absolute() else current.parent
             parts[:0] = [p for p in link.parts if p != "/"]
     return current
@@ -421,6 +484,7 @@ def deploy(app, qt, private, root, arch, triplet):
         raise ValueError(f"Missing target package database in {db}")
     query = ["dpkg-query", f"--admindir={db}"]
     system = [root / d / triplet for d in ("usr/lib", "lib")] + [root / "usr/lib", root / "lib"]
+    system_dirs = {rooted(root, path) for path in system}
     # These load drivers, system services, font configuration or image-loader modules.
     platform = re.compile(r"(ld-linux[^/]*|lib(c|m|dl|rt|pthread|resolv|util|anl|nss_\w+|"
                           r"GL\w*|EGL\w*|fontconfig|gdk_pixbuf-2\.0|cups|X11))\.so(\..*)?$")
@@ -474,7 +538,17 @@ def deploy(app, qt, private, root, arch, triplet):
             seen.add(soname)
             if Path(soname).name != soname or soname in (".", ".."):
                 raise ValueError(f"Invalid dependency {soname} in {binary}")
-            source = next((d / soname for d in (private, qt) if (d / soname).is_file()), None)
+            source = None
+            if not platform.fullmatch(soname):
+                for directory in (private, qt):
+                    candidate = directory / soname
+                    if root in candidate.parents:
+                        if rooted(root, directory) in system_dirs:
+                            continue
+                        candidate = rooted(root, candidate)
+                    if candidate.is_file():
+                        source = candidate
+                        break
             if source is None:
                 source = next((p for p in (rooted(root, d / soname) for d in system) if p.is_file()), None)
                 if source is None:
@@ -601,7 +675,7 @@ select_kit() {
             fi
             sysroot=${sysroot:-/}
             file "$sysroot/var/lib/dpkg/status"
-            if [[ $sysroot != / ]]; then
+            if [[ $sysroot != / || $target != "$(native_target)" ]]; then
                 export PKG_CONFIG_SYSROOT_DIR=$sysroot PKG_CONFIG_LIBDIR="$sysroot/usr/lib/$triplet/pkgconfig:$sysroot/usr/share/pkgconfig" PKG_CONFIG_PATH=
             fi
             dev_prefix=$(setting BATCHPRINTER_DEV_PREFIX)
@@ -790,6 +864,7 @@ LAUNCH
     chmod 755 "$pkg/usr/bin/batchprinter"
     printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=BatchPrinter' 'Name[zh_CN]=批量打印' 'Exec=batchprinter' 'Icon=printer' 'Terminal=false' 'Categories=Office;Utility;' > "$pkg/usr/share/applications/BatchPrinter.desktop"
     printf 'Package: batchprinter\nVersion: %s\nArchitecture: %s\nSection: utils\nPriority: optional\nMaintainer: BatchPrinter\nDepends: %s, fonts-dejavu-core\nDescription: Batch printing and local document preview\n' "$version" "$arch" "$depends" > "$pkg/DEBIAN/control"
+    install_linux_device_config "$pkg"
     dpkg-deb --root-owner-group --build "$pkg" "$work/installer.deb"
     [[ $(dpkg-deb -f "$work/installer.deb" Architecture) == "$arch" ]] || fail 'Debian architecture mismatch'
     publish "$work/installer.deb" "BatchPrinter-$version-Linux-$arch.deb"

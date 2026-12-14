@@ -62,8 +62,17 @@ bool LockFreeHashMapMigration::run()
     {
         return false;
     }
+    LockFreeHashMap<std::string, Channel>::Snapshot current;
+    if (nameCache.find("worker", current).m_status != LockFreeHashMapOk || !current.m_value || *current.m_value != newest ||
+        current.m_version.m_instance != mapping.m_version.m_instance || !current.m_version.m_sequence ||
+        current.m_version.m_sequence == mapping.m_version.m_sequence)
+    {
+        return false;
+    }
     nameCache.clear();
-    if (!mapping.m_value || !*mapping.m_value || !(*mapping.m_value)->m_mapped || inFlight->m_receiverGeneration != 1)
+    LockFreeHashMap<std::string, Channel>::Snapshot missing;
+    if (nameCache.find("worker", missing).m_status != LockFreeHashMapNotFound || missing.m_value ||
+        !mapping.m_value || *mapping.m_value != replacement || !(*mapping.m_value)->m_mapped || inFlight->m_receiverGeneration != 1)
     {
         return false;
     }

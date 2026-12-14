@@ -23,6 +23,15 @@
     <ClInclude Include="..\src\LockFreeHashMapMacro.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\LockFreeHashMapMacroDll.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\LockFreeHashMapMacroLib.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\LockFreeHashMapPlatform.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\HashMapNode.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -72,8 +81,6 @@
     <None Include="..\src\HashMapValueProxy.inl">
       <Filter>头文件</Filter>
     </None>
-  </ItemGroup>
-  <ItemGroup>
   </ItemGroup>
   <ItemGroup><ClInclude Include="..\src\LockFreeHashMapContention.h"><Filter>头文件</Filter></ClInclude><None Include="..\src\LockFreeHashMapContention.inl"><Filter>头文件</Filter></None></ItemGroup>
 </Project>

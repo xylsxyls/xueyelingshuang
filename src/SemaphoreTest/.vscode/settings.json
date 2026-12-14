@@ -1,8 +1,8 @@
 {
     "cmake.sourceDirectory": "${workspaceFolder}/SemaphoreTest/",
+    "cmake.buildDirectory": "${workspaceFolder}/../temp/Semaphore/VSCode",
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=",
-        "-DBIT=32",
-        "-DDEBUGRELEASE=debug"
+        "-DSEMAPHORE_TEST_INSTRUMENTATION=ON",
+        "-DCMAKE_BUILD_TYPE=Debug"
     ]
 }

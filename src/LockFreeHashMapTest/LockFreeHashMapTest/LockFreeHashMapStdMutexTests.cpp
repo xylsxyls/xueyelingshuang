@@ -48,7 +48,7 @@ void LockFreeHashMapStdMutexTests::check(bool condition, const char* name)
     {
         ++s_failed;
         std::cerr << "STD_CHECK_FAILED " << name << std::endl;
-        throw 91;
+        throw LockFreeHashMapTestCheckFailed;
     }
 }
 
@@ -126,18 +126,40 @@ void LockFreeHashMapStdMutexTests::exceptionsAndOwnership()
     LockFreeHashMapStdMutexValue value(7), output;
     check(actual.set(1, value), "exception fixture initialized");
     LockFreeHashMapStdMutexValue::s_throw = true;
-    bool read = actual.get(1, output);
-    bool inserted = actual.insert(2, value);
-    LockFreeHashMapStdMutexValue::s_throw = false;
-    check(!read && !inserted && actual.size() == 1 && actual.get(1, output) && output.m_value == 7, "copy exceptions release lock and preserve existing item");
-    // 在第一个回调抛出故障，后续 get 必须能重新取得互斥锁
-    size_t visited = actual.forEach([](const int32_t& key, const LockFreeHashMapStdMutexValue& item)
+    // 只接受注入的精确异常。分配失败或锁异常必须使整个批次失败。
+    bool assignmentFailed = false, copyFailed = false, callbackFailed = false;
+    try
     {
-        (void)key;
-        (void)item;
-        throw 33;
-    });
-    check(visited == 0 && actual.get(1, output), "callback exception releases traversal lock");
+        actual.get(1, output);
+    }
+    catch (int code)
+    {
+        assignmentFailed = code == 32;
+    }
+    try
+    {
+        actual.insert(2, value);
+    }
+    catch (int code)
+    {
+        copyFailed = code == 31;
+    }
+    LockFreeHashMapStdMutexValue::s_throw = false;
+    check(assignmentFailed && copyFailed && actual.size() == 1 && actual.get(1, output) && output.m_value == 7,
+        "copy exceptions release lock and preserve existing item");
+    try
+    {
+        // 首次收到键值即抛出指定异常，后续读取必须能重新取得互斥锁。
+        actual.forEach([](const int32_t&, const LockFreeHashMapStdMutexValue&)
+        {
+            throw 33;
+        });
+    }
+    catch (int code)
+    {
+        callbackFailed = code == 33;
+    }
+    check(callbackFailed && actual.get(1, output) && output.m_value == 7, "callback exception releases traversal lock");
     LockFreeHashMapStdMutex<int32_t, std::shared_ptr<int32_t>> owned;
     std::shared_ptr<int32_t> candidate = std::make_shared<int32_t>(19);
     std::weak_ptr<int32_t> weak = candidate;
@@ -184,13 +206,22 @@ void LockFreeHashMapStdMutexTests::concurrent()
                     if (iteration % 257 == 0)
                     {
                         // 在整次遍历锁内核对范围；不从回调重入同一标准表
-                        actual.forEach([&](const int32_t& itemKey, const int32_t& itemValue)
+                        bool shared = false, owned = false;
+                        size_t delivered = 0;
+                        const size_t visited = actual.forEach([&](const int32_t& itemKey, const int32_t& itemValue)
                         {
+                            ++delivered;
+                            shared = shared || (itemKey == -1 && itemValue == 7);
+                            owned = owned || (itemKey == key && itemValue == iteration);
                             if (itemKey < -1 || itemKey >= 128 || itemValue < 0 || itemValue >= 10000)
                             {
                                 errors.fetch_add(1);
                             }
                         });
+                        if (!shared || !owned || visited != delivered || visited < 2 || visited > 129)
+                        {
+                            errors.fetch_add(1);
+                        }
                     }
                 }
             }));
@@ -219,19 +250,29 @@ int LockFreeHashMapStdMutexTests::run()
         concurrent();
         check(LockFreeHashMapTestThread::failures() == before, "no hidden worker exception");
     }
+    catch (LockFreeHashMapTestFailure)
+    {
+        LockFreeHashMapStdMutexValue::s_throw = false;
+    }
     catch (...)
     {
         LockFreeHashMapStdMutexValue::s_throw = false;
         ++s_failed;
     }
     std::cout << "MODULE_RESULT id=std-checks checks=" << s_checks << " failed=" << s_failed << std::endl;
-    return s_failed == 0 ? 0 : 1;
+    return s_failed == 0 && std::cout.good() ? 0 : 1;
 }
 
 /** 标准容器适配器的独立验证入口
+@param [in] argc 参数数量
+@param [in] argv 无参数或仅传入 1 运行完整模块
 @return 零为全部通过
 */
-int main()
+int main(int argc, char** argv)
 {
+    if (argc != 1 && (argc != 2 || argv[1][0] != '1' || argv[1][1] != 0))
+    {
+        return 2;
+    }
     return LockFreeHashMapStdMutexTests::run();
 }

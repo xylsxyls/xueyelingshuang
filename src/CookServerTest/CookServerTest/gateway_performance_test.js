@@ -63,6 +63,34 @@ async function run(client, reporter) {
     pending.setTimeout(15000, () => pending.destroy(new Error('Pressure HTTP timeout')))
   })
   const reference = (await range(0, 1048576)).bytes
+  // Time the authenticated control requests independently of the media transfer.
+  for (const [name, options] of [
+    ['segment lease', { url: '/api/videos/playback', data: { videoId: 'cook_000001', mode: 'segments', segmentIndex: 0, initialSeconds: 3, nextSeconds: 5 } }],
+    ['thumbnail lease', { url: '/api/videos/poster', data: { videoId: 'cook_000001', size: 'thumb', delivery: 'http' } }],
+    ['video detail', { url: '/api/videos/detail', data: { videoId: 'cook_000001' } }]
+  ]) {
+    const first = await request(options)
+    const detail = options.url === '/api/videos/detail'
+    if (detail) assert.equal(first.response.data.item.id, 'cook_000001')
+    else assert.equal(new URL(first.response.data.url).hostname, '127.0.0.1')
+    const work = [], queue = [], elapsed = []
+    for (let i = 0; i < 32; ++i) {
+      const sample = await request(options)
+      if (detail) assert.equal(sample.response.data.item.id, first.response.data.item.id)
+      else assert.equal(sample.response.data.url, first.response.data.url)
+      const header = sample.response.header
+      const waiting = Number(header['X-Cook-Queue-Ms'])
+      const execution = Number(header['X-Cook-Work-Ms'])
+      assert.ok(Number.isFinite(waiting) && Number.isFinite(execution))
+      if (!baseline) assert.equal(Number(header['X-Cook-Admission-Ms']) + Number(header['X-Cook-Dispatch-Ms']), waiting)
+      work.push(execution)
+      queue.push(waiting)
+      elapsed.push(sample.milliseconds)
+    }
+    reporter.report.cases.push({ name: '972 ' + name, pass: true, firstWorkMs: Number(first.response.header['X-Cook-Work-Ms']),
+      hotWorkMs: distribution(work), maxHotWorkMs: Math.max(...work), hotWorkOver10Ms: work.filter(ms => ms > 10).length,
+      hotQueueMs: distribution(queue), wallMs: distribution(elapsed) })
+  }
   const recipes = full.data.recipes.filter(item => item.accessible).slice(0, 2).map(item => item.id)
   assert.ok(recipes.length)
   const identity = client.snapshot().userId
@@ -93,7 +121,8 @@ async function run(client, reporter) {
   await Promise.all([...rpcReaders, ...httpReaders])
   assert.ok(work.every(Number.isFinite) && queue.every(Number.isFinite))
   reporter.report.cases.push({ name: '971 80 authenticated mixed RPCs with 96 exact HTTP ranges from eight readers', pass: true,
-    baselineOnly: baseline, rpcMs: distribution(rpcs), workMs: distribution(work), queueMs: distribution(queue),
+    baselineOnly: baseline, rpcMs: distribution(rpcs), workMs: distribution(work), maxWorkMs: Math.max(...work),
+    workOver10Ms: work.filter(ms => ms > 10).length, queueMs: distribution(queue),
     firstByteMs: distribution(media.map(item => item.firstByteMs)), httpMs: distribution(media.map(item => item.milliseconds)) })
   reporter.save()
 }

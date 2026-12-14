@@ -64,6 +64,11 @@ public:
     */
     int32_t configureReceiver(const NetSenderReceiverConfig& config);
 
+    /** 外部宿主在准备接收器前选择内存配置；已运行的接收器沿用当前配置。
+    @return NI_OK 或负数生命周期错误
+    */
+    int32_t configureClientMemory();
+
     /** 无租约/收件箱/回调时替换稳定借用槽的实际池，只由启动owner调用
     @param [in] config 真实槽容量和增长策略；失败保留原池
     @return NI_OK或配置/内存/状态错误
@@ -82,9 +87,10 @@ public:
     void detach(NetSenderLocalInbox* inbox);
 
     /** 取得接收租约；计数只保护生命周期，不作为业务容量；首个管理租约创建接收器
+    @param [in] useMemoryProfile 首次自管启动时按可用内存缩减接收预算
     @return OK、INVALID_STATE未就绪、BUFFER_TOO_SMALL容量不足或有界错误；失败不取得租约
     */
-    int32_t acquire();
+    int32_t acquire(bool useMemoryProfile = false);
 
     /** 宿主在自己的initReceive之前登记稳定回调；重复prepare幂等
     @return OK或错误，不创建接收器；随后由宿主按ProcessWork规范串行启动
@@ -124,9 +130,10 @@ private:
 
     /** 共用的登记/启动事务，失败保留已经成功登记的回调供重试
     @param [in] external true只准备宿主模式；false取得管理或已就绪外部租约
+    @param [in] useMemoryProfile 仅在取得启动权后应用客户端内存配置
     @return OK或负数，不关闭其他组件的接收器
     */
-    int32_t prepare(bool external);
+    int32_t prepare(bool external, bool useMemoryProfile);
 
     /** 在持有启动阶段时建立新槽池，分配成功后替换原池
     @param [in] config 真实槽池的容量和增长参数

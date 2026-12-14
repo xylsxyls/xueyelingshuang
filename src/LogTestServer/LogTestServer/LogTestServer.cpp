@@ -47,20 +47,37 @@ static BOOL WINAPI ConsoleStop(DWORD event)
 static bool ConfigureSmallReceiver(ProcessWork& work)
 {
     ProcessWorkConfig config;
+#ifdef _WIN32
+    ProcessWorkMemoryConfig& memory = config.m_receiveMemory;
+    memory.m_reserveBytes = 128ULL * 1024 * 1024;
+    return memory.setLocalQueueLimitMB(4) &&
+        memory.setReceiveBatchPool(memory.m_receiveBatchBytes, 4 * 1024 * 1024, 2) &&
+        config.setSendMappingReserve(memory.m_reserveBytes, memory.m_reservePercent) &&
+        work.configure(config);
+#else
     config.useLowMemory();
     return work.configure(config);
+#endif
 }
 
 int main(int argc, char** argv)
 {
     uint64_t total = 0, available = 0, virtualBytes = 0;
+#ifdef _WIN32
+    bool lowMemory = CSystem::queryMemoryAvailability(total, available, virtualBytes) && total <= 2ULL * 1024 * 1024 * 1024;
+#else
     bool lowMemory = CSystem::queryMemoryAvailability(total, available, virtualBytes) &&
         ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Server, total, available);
+#endif
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--help") == 0)
         {
+#ifdef _WIN32
+            std::puts("LogTestServer 1.2 [--low-memory] (automatic on hosts with up to 2 GiB RAM)");
+#else
             std::puts("LogTestServer 1.2 [--low-memory] (automatic below 8 GiB physical RAM)");
+#endif
             return 0;
         }
         if (std::strcmp(argv[i], "--low-memory") == 0) { lowMemory = true; }
@@ -81,8 +98,13 @@ int main(int argc, char** argv)
         std::fputs("LogTestServer IPC configuration failed\n", stderr);
         return 1;
     }
+#ifdef _WIN32
+    const bool receiving = lowMemory ? work.initReceive(kNetSenderLocalReceiveBytes, 16, 0, 16, 60, 7) :
+        work.initReceive(kNetSenderLocalReceiveBytes, 64);
+#else
     const bool receiving = lowMemory ? work.initLowMemoryReceive(kNetSenderLocalReceiveBytes) :
         work.initReceive(kNetSenderLocalReceiveBytes, 64);
+#endif
     if (!receiving)
     {
         std::fprintf(stderr, "LogTestServer IPC startup failed (available bytes at startup: %llu)\n",

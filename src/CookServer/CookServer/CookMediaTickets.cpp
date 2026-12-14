@@ -82,6 +82,14 @@ void CookMediaTickets::uninit()
     s_videoAuthorizationAvailable = false;
 }
 
+void CookMediaTickets::collectExpired()
+{
+    if (!s_ticketCount.load()) return;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    int64_t next = s_nextSweep.load();
+    if (now >= next && s_nextSweep.compare_exchange_strong(next, now + 1)) sweepTickets(now);
+}
+
 bool CookMediaTickets::issue(const std::string& source, const std::string& version, const std::string& viewer,
                          std::string& url, std::string& message, int32_t* expiresIn,
     const std::string& grant, const std::string& resource, bool refresh, int32_t lifetimeSeconds)
@@ -150,8 +158,6 @@ bool CookMediaTickets::issueMedia(const std::string& source, const std::string& 
     { message = "媒体归属不匹配"; return false; }
     const std::string key = path + "|" + version + "|" + identity.getStringOrDefault("uid", "") + "|" +
         identity.getStringOrDefault("generation", "") + "|" + resource + "|" + std::to_string(stamp) + "|" + audioFormat + "|" + std::to_string(lifetime);
-    int64_t next = s_nextSweep.load();
-    if (now >= next && s_nextSweep.compare_exchange_strong(next, now + 1)) sweepTickets(now);
     TicketTable::Snapshot cached;
     CookTicket selected;
     if (!refresh && s_byKey.find(key, cached).m_status == LockFreeHashMapOk &&
@@ -189,7 +195,9 @@ bool CookMediaTickets::issueMedia(const std::string& source, const std::string& 
         bool ok = file != nullptr;
         if (file)
         {
-            ok = CSystem::writeBinaryOutputFile(file, body.data(), body.size()) && CSystem::flushBinaryOutputFile(file);
+            // Tickets belong to this process generation. Closing flushes the stream
+            // for the HTTP reader; restart invalidates the entire ticket directory.
+            ok = CSystem::writeBinaryOutputFile(file, body.data(), body.size());
             const bool closed = CSystem::closeBinaryOutputFile(file);
             ok = ok && closed;
         }

@@ -34,7 +34,7 @@ void AccountNetworkTask::closeReceive()
         return;
     }
     // 所属网络任务已停止所有发送；只撤销本代登记，不关闭其他拥有者的资源。
-    while (!ProcessWork::instance().uninitReceiveCallback(&m_inbox))
+    while (!NetSenderDesktopBackend::processWork().uninitReceiveCallback(&m_inbox))
     {
         m_state.fail(NI_INVALID_STATE, "ipc_close");
         CSystem::sleepPrecise(1);
@@ -434,7 +434,7 @@ void AccountNetworkTask::doTask()
     NetSenderExecutionScope senderScope(execution);
     try
     {
-        ProcessWork& work = ProcessWork::instance();
+        ProcessWork& work = NetSenderDesktopBackend::processWork();
         // 小内存主机按至少128 MiB和SDK的物理内存比例预留系统余量；收发使用同一标准。
         ProcessWorkConfig ipc;
         const uint64_t reserveFloor = 128ULL * 1024 * 1024;

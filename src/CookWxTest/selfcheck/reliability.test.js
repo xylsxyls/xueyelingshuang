@@ -42,9 +42,11 @@ test('952 语音持续断流最多三次，合并并发下载且不生成虚假�
 test('953 诊断只在可见且已核验时读取，隐藏后的响应不再写界面', async () => {
   let definition, release, count = 0, timer
   const state = { connected: false, recovering: true, sessionMarker: 'u:s' }
+  const globalData = { networkTiming: { route: '/api/videos/playback', sampledAt: Date.now(), totalMs: 51,
+    localQueueMs: 3, queueMs: 7, serverAdmissionMs: 7, serverDispatchMs: 0, workMs: 1 } }
   load('components/networkStatus/networkStatus.js', { Component: value => { definition = value },
     require: name => name.endsWith('/api') ? { isStaleError: () => false, getNetworkStats() { count++; return new Promise(resolve => { release = resolve }) } } : { snapshot: () => state },
-    setTimeout: fn => { timer = fn; return 1 }, clearTimeout() {}, getApp: () => ({ globalData: {} }) })
+    setTimeout: fn => { timer = fn; return 1 }, clearTimeout() {}, getApp: () => ({ globalData }) })
   const owner = { ...definition.methods, data: {}, setData(patch) { Object.assign(this.data, patch) } }
   definition.lifetimes.attached.call(owner); await flush(); assert.equal(count, 0)
   state.connected = true; timer(); assert.equal(count, 1)
@@ -54,6 +56,8 @@ test('953 诊断只在可见且已核验时读取，隐藏后的响应不再写�
   release({ ok: true, mediaKbps: 1250, capacityKbps: 4000, connections: 2 }); await flush()
   assert.match(owner.data.label, /1\.25 Mbps \/ 4 Mbps/)
   assert.match(owner.data.details, /不含网关/)
+  assert.match(owner.data.label, /最近接口 51ms/)
+  assert.match(owner.data.details, /客户端排队 3ms，接入及核验 7ms，工作线程排队 0ms，业务 1ms/)
   definition.lifetimes.detached.call(owner)
 })
 

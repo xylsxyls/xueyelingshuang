@@ -51,7 +51,9 @@ int LockFreeMapHeaders()
             return 1;
         }
         ordered.clearAndFreeMemory();
-        if (!hashed.contains(1) || *value != "owned")
+        std::shared_ptr<std::string> saved;
+        if (!ordered.empty() || !hashed.contains(1) || !hashed.get(1, saved) ||
+            !saved || saved != value || *saved != "owned")
         {
             return 2;
         }
@@ -62,7 +64,7 @@ int LockFreeMapHeaders()
         {
             return 4;
         }
-        if (!producer->post(42) || producer->m_permits.load() != 1)
+        if (!token.m_identity || token.m_version == 0 || producer != bucket || !producer->post(42) || producer->m_permits.load() != 1)
         {
             return 5;
         }
@@ -77,13 +79,16 @@ int LockFreeMapHeaders()
         // 并发关闭和提交需要上层的在途生产者协议
         bucket->m_accepting.store(false);
         if (buckets.tryEraseIf(2, token, true, false) != LOCK_FREE_MAP_COMMITTED || producer->post(99) ||
-            producer->m_permits.load() != 0)
+            producer->m_permits.load() != 0 || producer->m_tasks.pop(&task) || buckets.contains(2) || !buckets.empty())
         {
             return 7;
         }
         bucket.reset();
-        if (!buckets.set(2, std::shared_ptr<LockFreeMapTestBucket>(new LockFreeMapTestBucket)) ||
-            buckets.tryEraseIf(2, token, true, false) != LOCK_FREE_MAP_CONFLICT)
+        std::shared_ptr<LockFreeMapTestBucket> next(new LockFreeMapTestBucket), actual;
+        LockFreeMapToken current;
+        if (!buckets.insert(2, next) || buckets.tryEraseIf(2, token, true, false) != LOCK_FREE_MAP_CONFLICT ||
+            buckets.size() != 1 || buckets.lockFreeMapGet(2, actual, current) != LOCK_FREE_MAP_OK || actual != next ||
+            current.m_identity != token.m_identity || current.m_version == 0 || current.m_version == token.m_version)
         {
             return 8;
         }

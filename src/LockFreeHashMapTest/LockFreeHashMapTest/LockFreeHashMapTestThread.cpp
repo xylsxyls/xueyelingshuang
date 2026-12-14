@@ -1,4 +1,5 @@
 ﻿#include "LockFreeHashMapTestThread.h"
+#include <chrono>
 #if defined(_WIN32)
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -48,6 +49,16 @@ void LockFreeHashMapTestThread::join() throw()
             std::this_thread::yield();
         }
     }
+}
+
+bool LockFreeHashMapTestThread::meetEight(std::atomic<size_t>& ready)
+{
+    ready.fetch_add(1);
+    for (size_t i = 0; i < 500 && ready.load() < 8; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return ready.load() == 8;
 }
 
 int LockFreeHashMapTestThread::failures()

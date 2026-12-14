@@ -227,41 +227,80 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
     const std::vector<V>& values, size_t loops)
 {
     const size_t count = order.size();
+    // 完整覆盖后交替两组候选，奇数轮保证整批写入失效也不能碰巧恢复初态。
+    if ((Operation == SingleSet || Operation == SingleSubscriptWrite) && loops % 2 == 0)
+    {
+        ++loops;
+    }
     const uint64_t valueSum = uint64_t(count) * (count + 1) / 2;
     const uint64_t keySum = uint64_t(count) * (count - 1) / 2;
     LockFreeHashMapSingleSample result;
-    if (Operation == SingleClear || Operation == SingleClearReclaim)
+    // 验证在计时之外进行，独立哨兵与两组合法值都不同。
+    const V sentinel = LockFreeHashMapSingleData<V>::make(static_cast<int32_t>(count * 2 + 1));
+    /** 逐键核对完整预填表，避免后续覆盖操作补建漏插的条目
+    @param [in] target 已完成预填的表
+    @return 数量、键和值均符合预期时为 true
+    */
+    auto filled = [&](Map& target) -> bool
+    {
+        if (target.size() != count || target.empty())
+        {
+            return false;
+        }
+        for (size_t i = 0; i < count; ++i)
+        {
+            V observed(sentinel);
+            if (!target.get(order[i], observed) || !LockFreeHashMapSingleData<V>::matches(observed, values[order[i]]))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    const bool onePass = Operation == SingleInsertNew || Operation == SingleEraseHit;
+    if (onePass || Operation == SingleClear || Operation == SingleClearReclaim)
     {
         // 短时清空采用更大满表批次；大表及包含实际回收的场景保留较小批次，控制内存峰值。
-        const size_t mapCount = Operation == SingleClear && count <= 4096 ? LockFreeHashMapPerfModels::kClearTables : 64;
+        // 每张表只做一轮新增或命中删除。小表预建多份，合并计时至少 256 次真实调用。
+        const size_t mapCount = onePass ? (std::max)(size_t(1), size_t(256) / count) :
+            (Operation == SingleClear && count <= 4096 ? LockFreeHashMapPerfModels::kClearTables : 64);
         std::vector<std::unique_ptr<Map>> maps(mapCount);
         for (size_t i = 0; i < maps.size(); ++i)
         {
             create(count, maps[i]);
+            if (Operation == SingleInsertNew)
+            {
+                result.m_errors += !maps[i]->empty() || maps[i]->size() != 0;
+                continue;
+            }
             for (size_t j = 0; j < count; ++j)
             {
                 if (!maps[i]->insert(order[j], values[order[j]]))
                 {
-                    throw std::runtime_error("清空夹具填充失败");
+                    throw std::runtime_error("批次夹具填充失败");
                 }
             }
-            if (maps[i]->size() != count)
+            if (!filled(*maps[i]))
             {
-                throw std::runtime_error("清空前实际条目数不符");
-            }
-            V observed = V();
-            for (size_t j = 0; j < count; ++j)
-            {
-                if (!maps[i]->get(order[j], observed) || LockFreeHashMapSingleData<V>::marker(observed) != uint64_t(order[j] + 1))
-                {
-                    throw std::runtime_error("清空前实际键值不符");
-                }
+                throw std::runtime_error("计时前实际条目数或键值不符");
             }
         }
         result.m_bucketsBefore = maps[0]->bucketCount();
         double begin = timestamp();
         for (size_t i = 0; i < maps.size(); ++i)
         {
+            if (onePass)
+            {
+                Map& target = *maps[i];
+                for (size_t j = 0; j < count; ++j)
+                {
+                    compilerBarrier();
+                    const int32_t key = order[j];
+                    result.m_errors += !(Operation == SingleInsertNew ?
+                        target.insert(key, values[key]) : target.erase(key));
+                }
+                continue;
+            }
             maps[i]->clear();
             if (Operation == SingleClearReclaim)
             {
@@ -269,18 +308,25 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
             }
         }
         result.m_seconds = timestamp() - begin;
-        result.m_calls = maps.size();
+        result.m_calls = onePass ? maps.size() * count : maps.size();
+        result.m_bucketsAfter = maps[0]->bucketCount();
         for (size_t i = 0; i < maps.size(); ++i)
         {
-            result.m_errors += !maps[i]->empty();
-            V observed = V();
+            result.m_errors += maps[i]->size() != (Operation == SingleInsertNew ? count : 0);
+            result.m_errors += maps[i]->empty() != (Operation != SingleInsertNew);
             for (size_t j = 0; j < count; ++j)
             {
-                result.m_errors += maps[i]->get(order[j], observed);
+                V observed(sentinel);
+                const bool found = maps[i]->get(order[j], observed);
+                result.m_errors += found != (Operation == SingleInsertNew);
+                result.m_errors += !(observed == (Operation == SingleInsertNew ? values[order[j]] : sentinel));
+            }
+            if (Operation == SingleInsertNew)
+            {
+                maps[i]->clear();
             }
             reclaim(*maps[i]);
         }
-        result.m_bucketsAfter = maps[0]->bucketCount();
         return result;
     }
     if (Operation == SingleLifecycle)
@@ -298,14 +344,7 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
             result.m_seconds += timestamp() - begin;
             // 生命周期销毁前逐键核对，不能仅凭size正确接受缺值或键值错配；校验时间不计入吞吐。
             result.m_checksum += map->size();
-            {
-                V observed = V();
-                for (size_t i = 0; i < count; ++i)
-                {
-                    bool found = map->get(order[i], observed);
-                    result.m_errors += !found || LockFreeHashMapSingleData<V>::marker(observed) != uint64_t(order[i] + 1);
-                }
-            }
+            result.m_errors += !filled(*map);
             result.m_bucketsAfter = map->bucketCount();
             begin = timestamp();
             map.reset();
@@ -318,22 +357,23 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
     std::unique_ptr<Map> holder;
     create(count, holder);
     Map& map = *holder;
-    if (Operation != SingleInsertNew)
+    for (size_t i = 0; i < count; ++i)
     {
-        for (size_t i = 0; i < count; ++i)
+        if (!map.insert(order[i], values[order[i]]))
         {
-            if (!map.insert(order[i], values[order[i]]))
-            {
-                throw std::runtime_error("夹具填充失败");
-            }
+            throw std::runtime_error("夹具填充失败");
         }
     }
+    if (!filled(map))
+    {
+        throw std::runtime_error("普通批次预填条目数或键值不符");
+    }
     result.m_bucketsBefore = map.bucketCount();
-    V output = V();
-    std::vector<int32_t> exportedKeys;
-    std::vector<V> exportedValues;
-    std::vector<std::pair<int32_t, V>> exportedPairs;
+    V output = sentinel;
     const bool whole = Operation >= SingleTraverse;
+    const bool exports = Operation == SingleKeys || Operation == SingleValues || Operation == SinglePairs;
+    std::vector<size_t> seen(whole ? count : 0, 0);
+    std::vector<unsigned char> written(Operation == SingleMixed ? count : 0, 0);
     if (!whole && count != 0 && loops > (std::numeric_limits<size_t>::max)() / count)
     {
         throw std::runtime_error("单线程测量调用数溢出");
@@ -344,14 +384,18 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
     {
         // 两角色共用编译器屏障；纯数量接口另外通过禁止跨单元优化的函数边界调用。
         compilerBarrier();
-        int32_t key = order[i & (count - 1)];
+        // 九读一写与二次幂键数共享因子 2，奇数轮交换相邻位置，避免只更新一半键。
+        const size_t swapBit = Operation == SingleMixed && (i & count) != 0 ? 1 : 0;
+        int32_t key = order[(i & (count - 1)) ^ swapBit];
         if (Operation == SingleGetHit || Operation == SingleGetMiss)
         {
             bool found = map.get(Operation == SingleGetMiss ? key + static_cast<int32_t>(count) : key, output);
             result.m_errors += found != (Operation == SingleGetHit);
             if (Operation == SingleGetHit)
             {
-                result.m_checksum += LockFreeHashMapSingleData<V>::marker(output);
+                const uint64_t marker = LockFreeHashMapSingleData<V>::marker(output);
+                result.m_checksum += marker;
+                result.m_errors += marker != uint64_t(key + 1) || !LockFreeHashMapSingleData<V>::matches(output, values[key]);
             }
         }
         else if (Operation == SingleContainsHit || Operation == SingleContainsMiss)
@@ -360,28 +404,32 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
         }
         else if (Operation == SingleCountKey)
         {
-            result.m_checksum += map.count(key);
+            const size_t actual = map.count(key);
+            result.m_checksum += actual;
+            result.m_errors += actual != 1;
         }
         else if (Operation == SingleValue || Operation == SingleSubscriptRead)
         {
             output = Operation == SingleValue ? map.value(key) : V(map[key]);
-            result.m_checksum += LockFreeHashMapSingleData<V>::marker(output);
+            const uint64_t marker = LockFreeHashMapSingleData<V>::marker(output);
+            result.m_checksum += marker;
+            result.m_errors += marker != uint64_t(key + 1) || !LockFreeHashMapSingleData<V>::matches(output, values[key]);
         }
         else if (Operation == SingleSet)
         {
-            result.m_errors += !map.set(key, values[count + key]);
+            result.m_errors += !map.set(key, values[(i & count) ? key : count + key]);
         }
         else if (Operation == SingleSubscriptWrite)
         {
-            map[key] = values[count + key];
+            map[key] = values[(i & count) ? key : count + key];
         }
-        else if (Operation == SingleInsertNew || Operation == SingleInsertExists)
+        else if (Operation == SingleInsertExists)
         {
-            result.m_errors += map.insert(key, values[key]) != (Operation == SingleInsertNew);
+            result.m_errors += map.insert(key, values[count + key]);
         }
-        else if (Operation == SingleEraseHit || Operation == SingleEraseMiss)
+        else if (Operation == SingleEraseMiss)
         {
-            result.m_errors += map.erase(Operation == SingleEraseMiss ? key + static_cast<int32_t>(count) : key) != (Operation == SingleEraseHit);
+            result.m_errors += map.erase(key + static_cast<int32_t>(count));
         }
         else if (Operation == SingleChurn)
         {
@@ -392,12 +440,21 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
         {
             if (i % 10 == 9)
             {
-                result.m_errors += !map.set(key, values[count + key]);
+                written[key] ^= 1;
+                result.m_errors += !map.set(key, values[written[key] * count + key]);
             }
             else
             {
+                // 两键模式跨扫描会连续读取同一键，不能让上一次输出代替本次赋值。
+                if (count == 2)
+                {
+                    output = sentinel;
+                }
                 result.m_errors += !map.get(key, output);
-                result.m_checksum += LockFreeHashMapSingleData<V>::marker(output);
+                const uint64_t marker = LockFreeHashMapSingleData<V>::marker(output);
+                result.m_checksum += marker;
+                result.m_errors += marker != uint64_t(key + 1) + written[key] * count ||
+                    !LockFreeHashMapSingleData<V>::matches(output, values[written[key] * count + key]);
             }
         }
         else if (Operation == SingleSize)
@@ -411,29 +468,93 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
         else if (Operation == SingleTraverse)
         {
             // 借用当次键值并累加，两个容器承担相同的回调工作。
-            size_t visited = map.forEach([&result](const int32_t& entryKey, const V& entryValue)
+            size_t delivered = 0;
+            size_t visited = map.forEach([&](const int32_t& entryKey, const V& entryValue)
             {
-                result.m_checksum += static_cast<uint64_t>(entryKey) + LockFreeHashMapSingleData<V>::marker(entryValue);
+                ++delivered;
+                const uint64_t marker = LockFreeHashMapSingleData<V>::marker(entryValue);
+                result.m_checksum += static_cast<uint64_t>(entryKey) + marker;
+                if (entryKey < 0 || static_cast<size_t>(entryKey) >= count ||
+                    marker != static_cast<uint64_t>(entryKey) + 1 || !LockFreeHashMapSingleData<V>::matches(entryValue, values[entryKey]) || seen[entryKey] == i + 1)
+                {
+                    ++result.m_errors;
+                    return;
+                }
+                seen[entryKey] = i + 1;
             });
-            result.m_errors += visited != count;
+            result.m_errors += visited != count || delivered != count;
         }
-        else if (Operation == SingleKeys)
+        else if (exports)
         {
-            exportedKeys = map.keys();
-            result.m_errors += exportedKeys.size() != count;
-        }
-        else if (Operation == SingleValues)
-        {
-            exportedValues = map.values();
-            result.m_errors += exportedValues.size() != count;
-        }
-        else if (Operation == SinglePairs)
-        {
-            exportedPairs = map.toVector();
-            result.m_errors += exportedPairs.size() != count;
+            // 每次只计入实际导出结果的获取和释放，排除逐项检查与无关向量的析构。
+            std::vector<int32_t> exportedKeys;
+            std::vector<V> exportedValues;
+            std::vector<std::pair<int32_t, V>> exportedPairs;
+            const double started = timestamp();
+            if (Operation == SingleKeys)
+            {
+                exportedKeys = map.keys();
+            }
+            else if (Operation == SingleValues)
+            {
+                exportedValues = map.values();
+            }
+            else
+            {
+                exportedPairs = map.toVector();
+            }
+            result.m_seconds += timestamp() - started;
+            const size_t total = Operation == SingleKeys ? exportedKeys.size() :
+                (Operation == SingleValues ? exportedValues.size() : exportedPairs.size());
+            result.m_errors += total != count;
+            for (size_t index = 0; index < total; ++index)
+            {
+                const uint64_t marker = Operation == SingleKeys ? static_cast<uint64_t>(exportedKeys[index]) + 1 :
+                    LockFreeHashMapSingleData<V>::marker(Operation == SingleValues ? exportedValues[index] : exportedPairs[index].second);
+                if (marker == 0 || marker > count || seen[marker - 1] == i + 1 ||
+                    (Operation == SinglePairs && exportedPairs[index].first != static_cast<int32_t>(marker - 1)))
+                {
+                    ++result.m_errors;
+                    continue;
+                }
+                // 共享值还要保持指向原对象，仅凭解引用后的整数相同无法验证这一点。
+                if (Operation != SingleKeys)
+                {
+                    const V& item = Operation == SingleValues ? exportedValues[index] : exportedPairs[index].second;
+                    result.m_errors += !LockFreeHashMapSingleData<V>::matches(item, values[static_cast<size_t>(marker - 1)]);
+                }
+                seen[marker - 1] = i + 1;
+            }
+            const double releasing = timestamp();
+            if (Operation == SingleKeys)
+            {
+                std::vector<int32_t>().swap(exportedKeys);
+            }
+            else if (Operation == SingleValues)
+            {
+                std::vector<V>().swap(exportedValues);
+            }
+            else
+            {
+                std::vector<std::pair<int32_t, V>>().swap(exportedPairs);
+            }
+            result.m_seconds += timestamp() - releasing;
         }
     }
-    result.m_seconds = timestamp() - begin;
+    if (!exports)
+    {
+        result.m_seconds = timestamp() - begin;
+    }
+    if (Operation == SingleGetMiss)
+    {
+        // 预填只有前半组，选择非默认且不在表内的输出哨兵。
+        result.m_errors += !LockFreeHashMapSingleData<V>::matches(output, sentinel);
+        for (size_t i = 0; i < count; ++i)
+        {
+            output = values[count + i];
+            result.m_errors += map.get(static_cast<int32_t>(count + i), output) || !LockFreeHashMapSingleData<V>::matches(output, values[count + i]);
+        }
+    }
     result.m_calls = calls;
     result.m_bucketsAfter = map.bucketCount();
     uint64_t expected = 0;
@@ -459,10 +580,12 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
         // 独立数组模型在计时外重放，不以另一容器的输出当作正确答案。
         for (size_t i = 0; i < calls; ++i)
         {
-            size_t key = order[i & (count - 1)];
+            const size_t offset = i % count;
+            const size_t position = (i / count) % 2 == 0 ? offset : (offset % 2 == 0 ? offset + 1 : offset - 1);
+            size_t key = order[position];
             if (i % 10 == 9)
             {
-                states[key] = 1;
+                states[key] ^= 1;
             }
             else
             {
@@ -470,58 +593,37 @@ LockFreeHashMapSingleSample LockFreeHashMapSingleThread::batch(const std::vector
             }
         }
     }
-    if (Operation == SingleKeys)
-    {
-        std::sort(exportedKeys.begin(), exportedKeys.end());
-        for (size_t i = 0; i < exportedKeys.size(); ++i)
-        {
-            result.m_errors += exportedKeys[i] != static_cast<int32_t>(i);
-        }
-    }
-    if (Operation == SingleValues)
-    {
-        std::vector<uint64_t> markers;
-        for (size_t i = 0; i < exportedValues.size(); ++i)
-        {
-            markers.push_back(LockFreeHashMapSingleData<V>::marker(exportedValues[i]));
-        }
-        std::sort(markers.begin(), markers.end());
-        for (size_t i = 0; i < markers.size(); ++i)
-        {
-            result.m_errors += markers[i] != i + 1;
-        }
-    }
-    if (Operation == SinglePairs)
-    {
-        std::vector<unsigned char> seen(count, 0);
-        for (size_t i = 0; i < exportedPairs.size(); ++i)
-        {
-            int32_t key = exportedPairs[i].first;
-            if (key < 0 || static_cast<size_t>(key) >= count)
-            {
-                ++result.m_errors;
-                continue;
-            }
-            result.m_errors += seen[key] != 0;
-            seen[key] = 1;
-            result.m_errors += LockFreeHashMapSingleData<V>::marker(exportedPairs[i].second) != uint64_t(key + 1);
-        }
-    }
     result.m_errors += result.m_checksum != expected;
-    result.m_errors += map.size() != (Operation == SingleEraseHit ? 0 : count);
+    result.m_errors += map.size() != count;
     for (size_t i = 0; i < count; ++i)
     {
-        bool found = map.get(static_cast<int32_t>(i), output);
-        result.m_errors += found != (Operation != SingleEraseHit);
-        if (found)
+        const bool updated = Operation == SingleSet || Operation == SingleSubscriptWrite ||
+            (Operation == SingleMixed && states[i]);
+        V observed(sentinel);
+        result.m_errors += !map.get(static_cast<int32_t>(i), observed) ||
+            !LockFreeHashMapSingleData<V>::matches(observed, values[updated ? count + i : i]);
+    }
+    if (Operation == SingleSet || Operation == SingleSubscriptWrite)
+    {
+        // 正式批次以第二组值结束。停表后反向覆盖，防止每键仅第一次更新生效也通过。
+        for (size_t i = 0; i < count; ++i)
         {
-            uint64_t marker = i + 1;
-            if (Operation == SingleSet || Operation == SingleSubscriptWrite || (Operation == SingleMixed && states[i]))
+            const int32_t key = order[i];
+            if (Operation == SingleSet)
             {
-                marker += count;
+                result.m_errors += !map.set(key, values[key]);
             }
-            result.m_errors += LockFreeHashMapSingleData<V>::marker(output) != marker;
+            else
+            {
+                map[key] = values[key];
+            }
         }
+        for (size_t i = 0; i < count; ++i)
+        {
+            output = values[count + i];
+            result.m_errors += !map.get(static_cast<int32_t>(i), output) || !LockFreeHashMapSingleData<V>::matches(output, values[i]);
+        }
+        result.m_errors += map.size() != count;
     }
     map.clear();
     reclaim(map);
@@ -535,19 +637,72 @@ bool LockFreeHashMapSingleThread::compare(const char* name, const std::vector<in
     typedef LockFreeHashMap<int32_t, V> Current;
     typedef LockFreeHashMapSingleStd<V> Standard;
     size_t loops[2] = { 1, 1 };
+    // 计时结束后按批检查候选拥有关系。仅修改该批的错误数，不让泄漏批写入成功行。
+    const auto checkOwners = [&](LockFreeHashMapSingleSample& sample)
+    {
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            if (!LockFreeHashMapSingleData<V>::released(values[i]))
+            {
+                ++sample.m_errors;
+                break;
+            }
+        }
+    };
     const bool fixed = Operation == SingleInsertNew || Operation == SingleEraseHit || Operation == SingleClear || Operation == SingleClearReclaim;
-    // 预热也核对返回与结果；破坏性单次操作不为了凑时长反复清空准备，原始记录保留实际时长。
+    // 每批单独捕获异常，预热失败记为第零轮。失败样本不生成有效耗时或进入中位数。
+    const auto measure = [&](size_t role, size_t round, size_t slot, double& nanos) -> bool
+    {
+        LockFreeHashMapSingleSample sample;
+        bool exception = false;
+        try
+        {
+            sample = role == 0 ? batch<Current, V, Operation>(order, values, loops[role]) :
+                batch<Standard, V, Operation>(order, values, loops[role]);
+            checkOwners(sample);
+        }
+        catch (...)
+        {
+            exception = true;
+            ++sample.m_errors;
+        }
+        // 可重复的预热可能落在同一时钟刻度，允许先倍增批长。
+        const bool valid = !sample.m_errors && sample.m_calls &&
+            (sample.m_seconds > 0 || (!round && !fixed && loops[role] < 1048576 && sample.m_seconds == 0));
+        if (!round && valid)
+        {
+            nanos = sample.m_seconds * 1e9;
+            return true;
+        }
+        raw << name << ',' << order.size() << ',' << Operation << ',' << operationName(Operation) << ','
+            << round << ',' << slot << ',' << (role == 0 ? "current" : "std_unlocked") << ','
+            << (Operation >= SingleTraverse ? sample.m_calls : sample.m_calls / order.size())
+            << ',' << sample.m_calls << ',' << sample.m_seconds << ',';
+        if (valid)
+        {
+            nanos = sample.m_seconds * 1e9 / double(sample.m_calls);
+            raw << nanos;
+        }
+        raw << ',' << sample.m_checksum << ',' << sample.m_errors << ',' << sample.m_bucketsBefore << ','
+            << sample.m_bucketsAfter << ',' << (valid ? "PASS" : (exception ? "EXCEPTION" : "FAILED")) << '\n';
+        if (!valid)
+        {
+            raw.flush();
+            std::cerr << "FAILED " << name << " " << order.size() << " " << operationName(Operation)
+                << " role=" << role << " round=" << round << " errors=" << sample.m_errors << std::endl;
+        }
+        return valid && raw.good();
+    };
     for (size_t role = 0; role < 2; ++role)
     {
         for (;;)
         {
-            LockFreeHashMapSingleSample sample = role == 0 ? batch<Current, V, Operation>(order, values, loops[role]) :
-                batch<Standard, V, Operation>(order, values, loops[role]);
-            if (sample.m_errors || sample.m_seconds <= 0)
+            double duration = 0;
+            if (!measure(role, 0, role + 1, duration))
             {
-                throw std::runtime_error("预热或校准结果不正确");
+                return false;
             }
-            if (fixed || sample.m_seconds * 1000 >= milliseconds || loops[role] >= 1048576)
+            if (fixed || duration >= milliseconds * 1e6 || loops[role] >= 1048576)
             {
                 break;
             }
@@ -563,19 +718,10 @@ bool LockFreeHashMapSingleThread::compare(const char* name, const std::vector<in
         for (size_t slot = 0; slot < 2; ++slot)
         {
             size_t role = (round + slot + static_cast<size_t>(Operation)) % 2;
-            LockFreeHashMapSingleSample sample = role == 0 ? batch<Current, V, Operation>(order, values, loops[role]) :
-                batch<Standard, V, Operation>(order, values, loops[role]);
-            if (sample.m_errors || sample.m_seconds <= 0 || sample.m_calls == 0)
+            if (!measure(role, round + 1, slot + 1, nanos[role]))
             {
-                std::cerr << "FAILED " << name << " " << order.size() << " " << operationName(Operation)
-                    << " role=" << role << " errors=" << sample.m_errors << std::endl;
                 return false;
             }
-            nanos[role] = sample.m_seconds * 1e9 / double(sample.m_calls);
-            raw << name << ',' << order.size() << ',' << Operation << ',' << operationName(Operation) << ','
-                << round + 1 << ',' << slot + 1 << ',' << (role == 0 ? "current" : "std_unlocked") << ','
-                << loops[role] << ',' << sample.m_calls << ',' << sample.m_seconds << ',' << nanos[role] << ','
-                << sample.m_checksum << ',' << sample.m_errors << ',' << sample.m_bucketsBefore << ',' << sample.m_bucketsAfter << '\n';
         }
         current.push_back(nanos[0]);
         standard.push_back(nanos[1]);
@@ -586,23 +732,20 @@ bool LockFreeHashMapSingleThread::compare(const char* name, const std::vector<in
     std::sort(paired.begin(), paired.end());
     double currentMedian = current[rounds / 2];
     double standardMedian = standard[rounds / 2];
-    summary << name << ',' << order.size() << ',' << Operation << ',' << operationName(Operation) << ',' << rounds << ','
-        << currentMedian << ',' << standardMedian << ',' << (standardMedian / currentMedian - 1) * 100 << ','
-        << 1e9 / currentMedian << ',' << 1e9 / standardMedian << ',' << current.front() << ',' << current.back() << ','
-        << standard.front() << ',' << standard.back() << ',' << paired[rounds / 2] << '\n';
     raw.flush();
-    summary.flush();
-    for (size_t i = 0; i < values.size(); ++i)
-    {
-        if (!LockFreeHashMapSingleData<V>::released(values[i]))
-        {
-            throw std::runtime_error("候选以外的共享拥有引用未释放");
-        }
-    }
     std::cout << name << " keys=" << order.size() << " " << operationName(Operation)
         << " current_ns=" << currentMedian << " std_ns=" << standardMedian << " throughput_change_pct="
         << (standardMedian / currentMedian - 1) * 100 << std::endl;
-    return raw.good() && summary.good();
+    if (!raw.good() || !std::cout.good())
+    {
+        return false;
+    }
+    summary << name << ',' << order.size() << ',' << Operation << ',' << operationName(Operation) << ',' << rounds << ','
+        << currentMedian << ',' << standardMedian << ',' << (standardMedian / currentMedian - 1) * 100 << ','
+        << 1e9 / currentMedian << ',' << 1e9 / standardMedian << ',' << current.front() << ',' << current.back() << ','
+        << standard.front() << ',' << standard.back() << ',' << paired[rounds / 2] << ",PASS\n";
+    summary.flush();
+    return summary.good();
 }
 
 template <typename V>
@@ -610,28 +753,47 @@ bool LockFreeHashMapSingleThread::suite(const char* name, size_t count, size_t r
     int32_t first, int32_t last, std::ofstream& raw, std::ofstream& summary)
 {
     std::vector<int32_t> order;
-    std::vector<V> values;
     order.reserve(count);
-    values.reserve(count * 2);
     for (size_t i = 0; i < count; ++i)
     {
         order.push_back(static_cast<int32_t>(i));
     }
-    for (size_t i = 0; i < count * 2; ++i)
+    // 将候选所有权限制在一个项目内。其他项目持有的异常残留不能污染本次引用计数。
+    const auto prepare = [count](std::vector<V>& values)
     {
-        values.push_back(LockFreeHashMapSingleData<V>::make(static_cast<int32_t>(i + 1)));
-    }
+        values.reserve(count * 2);
+        for (size_t i = 0; i < count * 2; ++i)
+        {
+            values.push_back(LockFreeHashMapSingleData<V>::make(static_cast<int32_t>(i + 1)));
+        }
+    };
     uint32_t random = UINT32_C(0x1234abcd);
     for (size_t i = count - 1; i > 0; --i)
     {
         random = random * 1664525U + 1013904223U;
         std::swap(order[i], order[static_cast<size_t>(random) % (i + 1)]);
     }
-    // 操作在计时外分派，模板常量使循环不携带运行期 switch 的分支成本。
-#define LOCKFREEHASHMAP_SINGLE_CASE(operation) \
-    if (first <= operation && last >= operation && !compare<V, operation>(name, order, values, rounds, milliseconds, raw, summary)) \
+    // 各项目独立预热和构造容器，失败只使当前项目的统计失效。
+    bool passed = true;
+#define LOCKFREEHASHMAP_SINGLE_CASE(id) \
+    if (first <= id && last >= id) \
     { \
-        return false; \
+        bool valid = false; \
+        try \
+        { \
+            std::vector<V> values; \
+            prepare(values); \
+            valid = compare<V, id>(name, order, values, rounds, milliseconds, raw, summary); \
+        } \
+        catch (...) \
+        { \
+            std::cerr << "EXCEPTION " << name << " " << count << " " << operationName(id) << std::endl; \
+        } \
+        if (!valid) \
+        { \
+            passed = false; \
+            summary << name << ',' << count << ',' << id << ',' << operationName(id) << ",0,,,,,,,,,,,FAILED" << std::endl; \
+        } \
     }
     LOCKFREEHASHMAP_SINGLE_CASE(SingleGetHit)
     LOCKFREEHASHMAP_SINGLE_CASE(SingleGetMiss)
@@ -658,5 +820,5 @@ bool LockFreeHashMapSingleThread::suite(const char* name, size_t count, size_t r
     LOCKFREEHASHMAP_SINGLE_CASE(SingleClearReclaim)
     LOCKFREEHASHMAP_SINGLE_CASE(SingleLifecycle)
 #undef LOCKFREEHASHMAP_SINGLE_CASE
-    return true;
+    return passed;
 }

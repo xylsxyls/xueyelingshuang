@@ -4,7 +4,6 @@
 #include "NetSenderGatewayState.h"
 #include "NetSenderLocalHub.h"
 #include <algorithm>
-#include <mutex>
 
 NetSenderExecutionScope::NetSenderExecutionScope(NetExecution& execution) :
 m_scope(execution)
@@ -30,21 +29,7 @@ m_rounds(-1)
 
 int32_t NetSenderDesktopBackend::configureClientMemory()
 {
-    static const bool low = ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Client);
-    if (!low) { return NI_OK; }
-    static std::mutex lock;
-    const std::lock_guard<std::mutex> guard(lock);
-    static bool configured = false;
-    if (configured && processWork().lowMemoryMode()) { return NI_OK; }
-    NetSenderReceiverConfig receiver;
-    receiver.useLowMemory();
-    const int32_t status = configureReceiver(receiver);
-    if (status != NI_OK) { return status; }
-    ProcessWorkConfig config;
-    config.useLowMemory();
-    if (!processWork().lowMemoryMode() && !processWork().configure(config)) { return NI_INVALID_STATE; }
-    configured = true;
-    return NI_OK;
+    return NetSenderLocalHub::instance().configureClientMemory();
 }
 
 void NetSenderReceiverConfig::useLowMemory()

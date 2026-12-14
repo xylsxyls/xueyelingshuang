@@ -54,12 +54,17 @@ class TestEnvironment {
     this.lockPath = path.join(config.tempRoot, 'runner.lock')
   }
 
-  prepare() {
-    const { config } = this
+  prepare({ client = true } = {}) {
     if (fs.existsSync(this.root)) throw new Error('测试批次目录已存在')
     fs.mkdirSync(this.root, { recursive: true })
     this.lockHandle = fs.openSync(this.lockPath, 'wx')
     fs.writeFileSync(this.lockHandle, JSON.stringify({ runId: this.reporter.runId, pid: process.pid }))
+    if (client) this.prepareClient()
+    this.prepareServer()
+  }
+
+  prepareClient() {
+    const { config } = this
     const ownershipFile = config.uniqueProject ? path.join(this.root, 'project.owner.json') : path.join(config.tempRoot, 'project.owner.json')
     if (fs.existsSync(this.projectPath)) {
       if (!fs.existsSync(ownershipFile)) throw new Error('固定测试副本目录已存在但无归属标记，拒绝覆盖')
@@ -160,6 +165,10 @@ module.exports.NetWxFileFlow = class extends __OriginalFileFlow {
 }
 `)
     fs.appendFileSync(filesPath, `\n;['open', 'flow'].forEach(name => {\n  const original = CookGatewayFiles.prototype[name]\n  CookGatewayFiles.prototype[name] = function() {\n    const began = Date.now()\n    const bytes = name === 'flow' && arguments[1] ? arguments[1].info.total : 0\n    return original.apply(this, arguments).finally(() => {\n      const samples = wx.__cookFileStages = wx.__cookFileStages || []\n      samples.push({ name, bytes, at: began, milliseconds: Date.now() - began })\n      if (samples.length > 500) samples.shift()\n    })\n  }\n})\n`)
+  }
+
+  prepareServer() {
+    const { config } = this
     fs.mkdirSync(this.serverPath)
     for (const entry of fs.readdirSync(config.serverRoot, { withFileTypes: true })) {
       if (entry.isFile() && /\.(exe|dll)$/i.test(entry.name)) fs.copyFileSync(path.join(config.serverRoot, entry.name), path.join(this.serverPath, entry.name))
@@ -180,7 +189,7 @@ module.exports.NetWxFileFlow = class extends __OriginalFileFlow {
     const videoIni = '\r\n[VideoHttp]\r\nListenHost=127.0.0.1\r\nPort=' + (config.videoHttpPort || config.serverPort + 1) + '\r\n'
     fs.writeFileSync(path.join(this.serverPath, 'CookServer.ini'), ini.replace('[Storage]\r\n', '[Storage]\r\nResourceRoot=' + this.resourcePath.replace(/\\/g, '/') + '\r\n') + videoIni)
     this.reporter.report.environment = {
-      ...this.reporter.report.environment, projectPath: this.projectPath, sourcePath: config.sourceRoot,
+      ...this.reporter.report.environment, projectPath: fs.existsSync(this.projectPath) ? this.projectPath : undefined, sourcePath: config.sourceRoot,
       serverPath: this.serverExecutablePath, serverSha256: hashFile(this.serverExecutablePath),
       mediaServerPath: mediaExecutablePath, mediaServerSha256: hashFile(mediaExecutablePath),
       voiceEngine: "system-sapi",
@@ -190,7 +199,7 @@ module.exports.NetWxFileFlow = class extends __OriginalFileFlow {
       fixture: { path: this.fixture, sha256: hashFile(this.fixture), bytes: fs.statSync(this.fixture).size }
     }
     this.reporter.save()
-    this.reporter.event(`已创建隔离副本 ${this.projectPath}`)
+    this.reporter.event(`已创建隔离服务端 ${this.serverPath}`)
   }
 
   spawn(name, executable, args, input) {

@@ -811,7 +811,15 @@ public:
     @note 支持平台 Windows、Linux（含 ARM）、macOS、Android、iOS
     */
     static bool queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes);
-    // 分别返回可用物理内存和可提交字节数。没有独立提交上限的平台返回 UINT64_MAX。
+
+    /** 分别查询物理内存和提交余量，单位为字节
+    @param [out] physicalBytes 物理内存总量
+    @param [out] availableBytes 可用物理内存的估计值
+    @param [out] virtualBytes Windows 当前进程剩余虚拟地址空间，其他原生端为 UINT64_MAX
+    @param [out] commitBytes Windows 返回可提交余量。Linux 内核严格提交模式返回系统提交限额减去已提交量，最低为零；其他模式、策略不可读及 Apple 平台返回 UINT64_MAX
+    @return 成功返回 true；输出重叠、系统查询失败或已知严格模式缺少提交计数时返回 false 并清零全部输出
+    @note 支持平台 Windows、Linux（含 ARM）、macOS、Android、iOS。快照不保证后续分配成功
+    */
     static bool queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes, uint64_t& commitBytes);
 
     /** 获取原生单调时钟的 64 位毫秒数，用于比较同一平台上的间隔
@@ -1416,6 +1424,16 @@ private:
 #endif
 #endif
 #if CSYSTEM_HAS_NATIVE_API
+    /** 读取本机内存计数，供两个公开重载共用
+    @param [out] physicalBytes 物理总字节数
+    @param [out] availableBytes 可用物理字节数；Windows 在省略提交输出时同时考虑提交余量
+    @param [out] virtualBytes 剩余虚拟地址字节数，未知为 UINT64_MAX
+    @param [out] commitBytes 可选提交余量，空指针表示调用方仅查询前三项
+    @return 成功返回 true，失败清零所有已提供的输出
+    @note 支持平台 Windows、Linux（含 ARM）、macOS、Android、iOS
+    */
+    static bool memoryAvailabilitySnapshot(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes, uint64_t* commitBytes);
+
     /** 将调用方已关闭的临时文件安装到同一文件系统的目标路径
     @param [in] sourcePath 源文件宽路径，拒绝普通目录和内嵌 NUL
     @param [in] destinationPath 目标宽路径，不可为空或内嵌 NUL

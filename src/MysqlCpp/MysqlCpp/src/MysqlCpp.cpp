@@ -7,6 +7,19 @@
 #include <memory>
 #include <atomic>
 
+#ifdef MYSQLCPP_STATIC_CLIENT
+#pragma comment(lib, "mysqlclient.lib")
+#pragma comment(lib, "libssl.lib")
+#pragma comment(lib, "libcrypto.lib")
+#pragma comment(lib, "zlibstatic.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "secur32.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "bcrypt.lib")
+#endif
+
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4251)

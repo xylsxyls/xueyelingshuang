@@ -12,6 +12,23 @@
 #include <pthread.h>
 #endif
 
+/** 句柄所有者持有至工作函数返回，系统等待失败时仍可确认捕获对象已释放
+*/
+struct LockFreeMapThreadWork
+{
+public:
+    // 仅由工作线程执行并清空
+    std::function<void()> m_function;
+    // 工作函数及其捕获已销毁，可以安全回收上下文
+    std::atomic<bool> m_finished;
+
+public:
+    /** 接管工作函数，初始状态为未完成
+    @param [in] function 工作线程需要执行的动作
+    */
+    explicit LockFreeMapThreadWork(std::function<void()> function);
+};
+
 /** 基础库的独立线程测试适配器，避免依赖正在整改的上层线程调度器
 @note 析构回收已启动线程；工作函数异常记录为失败，不穿越系统线程入口
 */
@@ -54,13 +71,13 @@ public:
 
 private:
     /** 启动已经构造的工作函数
-    @param [in,out] function 成功后由工作线程负责释放
+    @param [in,out] work 成功后由持有句柄的对象负责回收
     @return 是否成功启动
     */
-    bool start(std::function<void()>* function);
+    bool start(LockFreeMapThreadWork* work);
 
     /** 系统线程入口，捕获全部工作函数异常
-    @param [in] context 独占工作函数
+    @param [in] context 借用的工作上下文
     @return 系统要求的线程返回值
     */
 #ifdef _WIN32
@@ -87,8 +104,8 @@ private:
 #else
     pthread_t m_handle;
 #endif
-    // 当前对象是否承担回收责任
-    bool m_joinable;
+    // 非空表示当前对象承担等待及回收责任
+    LockFreeMapThreadWork* m_work;
 };
 
 /** 在被线程捕获的局部对象析构前，释放启动门并回收一组线程

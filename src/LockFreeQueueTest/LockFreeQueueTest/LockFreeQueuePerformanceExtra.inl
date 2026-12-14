@@ -12,10 +12,10 @@ inline void LockFreeQueuePerformanceExtra::finish(const char* operation, uint64_
 {
     const uint64_t elapsed = LockFreeQueueMeasurements::ticks() - began;
     g_lockFreeQueueMeasureAllocations.store(false);
-    const uint64_t cpuElapsed = LockFreeQueueMeasurements::cpu() - cpuStart;
+    const uint64_t cpuElapsed = LockFreeQueueCpuDelta(cpuStart, LockFreeQueueMeasurements::cpu());
     std::cout << "EXTRA operation=" << operation << " operations=" << count << " elapsed_ns=" << elapsed <<
-        " ns_per_operation=" << double(elapsed) / count << " cpu_ns=" << cpuElapsed <<
-        " allocations=" << g_lockFreeQueueMeasureCalls.load() << " allocated_bytes=" << g_lockFreeQueueMeasureBytes.load();
+        " ns_per_operation=" << double(elapsed) / count << LockFreeQueueCpuField(cpuElapsed) <<
+        LockFreeQueueAllocationFields(g_lockFreeQueueMeasureSkipAllocations, g_lockFreeQueueMeasureCalls.load(), g_lockFreeQueueMeasureBytes.load());
     if (std::strcmp(operation, "full_pool_failure") == 0)
     {
         std::cout << " actual_call=" << (LOCK_FREE_QUEUE_BENCH_VARIANT >= 3 ? "producer_tryPush" : "tryPush");
@@ -25,7 +25,7 @@ inline void LockFreeQueuePerformanceExtra::finish(const char* operation, uint64_
 
 inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
 {
-    std::unique_ptr<LockFreeQueue<uint64_t>> instance(new LockFreeQueue<uint64_t>());
+    auto instance = LockFreeQueueWorkload<uint64_t>();
     LockFreeQueue<uint64_t>& queue = *instance;
     uint64_t allocationBaseline = 0;
     if (!LockFreeQueueMeasurements::preparePool(queue, 63, allocationBaseline))
@@ -72,6 +72,20 @@ inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
     }
     valid = sum == 0 && value == UINT64_MAX && valid;
     finish("pop_empty", began, cpuStart, count, valid);
+    if (g_lockFreeQueueMeasureSkipAllocations)
+    {
+        // 独立校准短操作，不把校准和输出计入主测量窗口。
+        LibraryBenchmark::run("pop_empty", [&](uint32_t iterations) -> uint64_t
+        {
+            uint64_t hits = 0;
+            for (uint32_t index = 0; index < iterations; ++index)
+            {
+                hits += queue.pop(&value) ? 1 : 0;
+            }
+            valid = valid && hits == 0 && value == UINT64_MAX;
+            return hits;
+        });
+    }
     LockFreeQueueBenchmarkPush::checked(queue, 42);
     began = begin(cpuStart);
     for (size_t i = 0; i < count; ++i)
@@ -95,9 +109,9 @@ inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
         valid = queue.pop(&value) && value == i && valid;
         for (size_t probe = 0; probe < 16; ++probe)
         {
-            const uint64_t emptyStarted = LockFreeQueueMeasurements::ticks();
+            const uint64_t emptyStarted = LockFreeQueueRawTicks();
             const bool popped = queue.pop(&value);
-            const uint64_t elapsed = LockFreeQueueMeasurements::ticks() - emptyStarted;
+            const uint64_t elapsed = LockFreeQueueElapsed(emptyStarted);
             if (probe == 0)
             {
                 emptyLatencies.push_back(elapsed);
@@ -116,19 +130,21 @@ inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
 inline bool LockFreeQueuePerformanceExtra::lifecycle()
 {
     bool valid = true;
+
     const size_t repeats = 2000;
     uint64_t cpuStart = 0;
     uint64_t began = begin(cpuStart);
     for (size_t i = 0; i < repeats; ++i)
     {
         std::unique_ptr<LockFreeQueue<uint64_t>> queue(new LockFreeQueue<uint64_t>());
-        valid = queue->empty() && valid;
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
         valid = queue->poolStatistics().currentCapacity != 0 && valid;
 #endif
+        valid = queue->empty() && valid;
+
     }
     finish("default_construct_destroy", began, cpuStart, repeats, valid);
-    std::unique_ptr<LockFreeQueue<uint64_t>> instance(new LockFreeQueue<uint64_t>());
+    auto instance = LockFreeQueueWorkload<uint64_t>();
     LockFreeQueue<uint64_t>& queue = *instance;
     uint64_t allocationBaseline = 0;
     if (!LockFreeQueueMeasurements::preparePool(queue, 63, allocationBaseline))
@@ -147,7 +163,12 @@ inline bool LockFreeQueuePerformanceExtra::lifecycle()
         valid = queue.empty() && valid;
     }
     finish("configured_destroy_init", began, cpuStart, repeats, valid);
-    // preparePool assumes a fresh default queue for profile 2; this instance is empty and still 64 slots.
+#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
+    if (g_lockFreeQueueBenchmarkProfile != 2)
+    {
+        queue.destroy();
+    }
+#endif
     if (!LockFreeQueueMeasurements::preparePool(queue, 65536, allocationBaseline))
     {
         return false;
@@ -185,9 +206,8 @@ inline bool LockFreeQueuePerformanceExtra::rejection()
     std::cout << "REJECTION NOT_APPLICABLE=std_list_mutex_has_no_capacity_api" << std::endl;
     return true;
 #else
-    std::unique_ptr<LockFreeQueue<uint64_t>> instance(new LockFreeQueue<uint64_t>());
+    std::unique_ptr<LockFreeQueue<uint64_t>> instance(new LockFreeQueue<uint64_t>(false));
     LockFreeQueue<uint64_t>& queue = *instance;
-    queue.destroy();
     LockFreeQueuePoolConfig config;
     config.initialCapacity = 2;
     config.maximumCapacity = 2;
@@ -209,22 +229,28 @@ inline bool LockFreeQueuePerformanceExtra::rejection()
     samples.reserve(count);
     bool valid = true;
     uint64_t cpuStart = 0;
+    // 吞吐只计调用和状态核验，分位数在另一轮逐项读钟。
+    const auto reject = [&]() -> LockFreeQueueResult
+    {
+#if LOCK_FREE_QUEUE_BENCH_VARIANT <= 2
+        return queue.tryPush(99);
+#else
+        return producer.tryPush(99);
+#endif
+    };
     const uint64_t began = begin(cpuStart);
     for (size_t i = 0; i < count; ++i)
     {
-        const uint64_t start = LockFreeQueueMeasurements::ticks();
-        LockFreeQueueResult result = LockFreeQueueSuccess;
-#if LOCK_FREE_QUEUE_BENCH_VARIANT <= 2
-        // A rejection measurement must never wait for this same thread to pop.
-        // Waiting push is covered by the synchronized retry-contract test.
-        result = queue.tryPush(99);
-#else
-        result = producer.tryPush(99);
-#endif
-        samples.push_back(LockFreeQueueMeasurements::ticks() - start);
-        valid = result == LockFreeQueueCapacityLimit && valid;
+        valid = reject() == LockFreeQueueCapacityLimit && valid;
     }
     finish("full_pool_failure", began, cpuStart, count, valid);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const uint64_t start = LockFreeQueueRawTicks();
+        const LockFreeQueueResult result = reject();
+        samples.push_back(LockFreeQueueElapsed(start));
+        valid = result == LockFreeQueueCapacityLimit && valid;
+    }
     LockFreeQueueMeasurements::latency("full_pool_failure", samples);
 #if LOCK_FREE_QUEUE_BENCH_VARIANT >= 3
     producer.release();
@@ -240,7 +266,7 @@ inline bool LockFreeQueuePerformanceExtra::registration()
     std::cout << "REGISTRATION NOT_APPLICABLE=std_list_mutex_has_no_context_api" << std::endl;
     return true;
 #else
-    std::unique_ptr<LockFreeQueue<uint64_t>> instance(new LockFreeQueue<uint64_t>());
+    auto instance = LockFreeQueueWorkload<uint64_t>();
     LockFreeQueue<uint64_t>& queue = *instance;
     uint64_t allocationBaseline = 0;
     if (!LockFreeQueueMeasurements::preparePool(queue, 63, allocationBaseline))
@@ -266,13 +292,12 @@ template<class T>
 bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, size_t count)
 {
     typedef LockFreeQueuePerformanceMessage<T> Message;
-    std::unique_ptr<LockFreeQueue<Message>> instance(new LockFreeQueue<Message>());
+    auto instance = LockFreeQueueWorkload<Message>();
     LockFreeQueue<Message>& queue = *instance;
     const size_t width = 256;
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
     if (g_lockFreeQueueBenchmarkProfile != 2)
     {
-        queue.destroy();
         LockFreeQueuePoolConfig config;
         config.initialCapacity = width + 1;
         config.maximumCapacity = g_lockFreeQueueBenchmarkProfile == 0 ? static_cast<int64_t>(width + 1) : -1;
@@ -304,12 +329,14 @@ bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, siz
     bool valid = true;
     uint64_t cpuStart = 0;
     const uint64_t began = begin(cpuStart);
+    LockFreeQueueLatencySampler pushSampler(count), popSampler(count);
     for (size_t round = 0; round < count / width; ++round)
     {
         for (size_t i = 0; i < width; ++i)
         {
             input.m_sequence = round * width + i;
-            const uint64_t started = i % 64 == 0 ? LockFreeQueueMeasurements::ticks() : 0;
+            const bool sample = pushSampler.selected(round * width + i);
+            const uint64_t started = sample ? LockFreeQueueRawTicks() : 0;
 #if LOCK_FREE_QUEUE_BENCH_VARIANT <= 1
             LockFreeQueueBenchmarkPush::checked(queue, input);
 #elif LOCK_FREE_QUEUE_BENCH_VARIANT == 2
@@ -319,18 +346,19 @@ bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, siz
 #else
             LockFreeQueueBenchmarkPush::checked(producer, input);
 #endif
-            if (i % 64 == 0)
+            if (sample)
             {
-                pushes.push_back(LockFreeQueueMeasurements::ticks() - started);
+                pushes.push_back(LockFreeQueueElapsed(started));
             }
         }
         for (size_t i = 0; i < width; ++i)
         {
-            const uint64_t started = i % 64 == 0 ? LockFreeQueueMeasurements::ticks() : 0;
+            const bool sample = popSampler.selected(round * width + i);
+            const uint64_t started = sample ? LockFreeQueueRawTicks() : 0;
             const bool popped = queue.pop(&output);
-            if (i % 64 == 0)
+            if (sample)
             {
-                pops.push_back(LockFreeQueueMeasurements::ticks() - started);
+                pops.push_back(LockFreeQueueElapsed(started));
             }
             valid = popped && output.m_sequence == round * width + i && output.m_body == body && valid;
         }
@@ -369,7 +397,7 @@ inline bool LockFreeQueuePerformanceExtra::run()
     {
         valid = LockFreeQueueMeasurements::backlog(counts[i]) && valid;
     }
-    // These legacy supplementary paths explicitly test the general dynamic pool.
+    // 单独验证通用动态池路径。
     valid = LockFreeQueueMeasurements::poolPaths() && valid;
     valid = LockFreeQueueMeasurements::payloadCost() && valid;
     LockFreeQueueMeasurements::resources("after_extra");

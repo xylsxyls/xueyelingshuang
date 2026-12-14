@@ -85,6 +85,50 @@ static_assert(LockFreeQueueClockUnavailable == 10 && LockFreeQueueSequenceExhaus
     "Existing result values and appended sequence result must remain stable");
 
 typedef LockFreeQueueProducer<int32_t> LockFreeQueueProducerContract;
+static_assert(std::is_same<decltype(LockFreeQueuePoolConfig::producerYieldInterval), uint32_t>::value,
+    "producerYieldInterval type changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::tryPushAndFence),
+    LockFreeQueueResult (LockFreeQueueContractType::*)(const int32_t&, bool, bool)>::value,
+    "tryPushAndFence signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::tryPushEntry),
+    LockFreeQueueResult (LockFreeQueueContractType::*)(LockFreeQueueEntry<int32_t>&, bool, bool)>::value,
+    "tryPushEntry signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::tryPushEntryAndFence),
+    LockFreeQueueResult (LockFreeQueueContractType::*)(LockFreeQueueEntry<int32_t>&, bool, bool)>::value,
+    "tryPushEntryAndFence signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::configureProducerCounters),
+    LockFreeQueueResult (LockFreeQueueContractType::*)(bool)>::value,
+    "configureProducerCounters signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::configureCancelableReservations),
+    LockFreeQueueResult (LockFreeQueueContractType::*)(bool)>::value,
+    "configureCancelableReservations signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::configureEntryOnly),
+    LockFreeQueueResult (LockFreeQueueContractType::*)(bool)>::value,
+    "configureEntryOnly signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::popReady),
+    bool (LockFreeQueueContractType::*)(int32_t*)>::value,
+    "popReady signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::popReadyBatch),
+    bool (LockFreeQueueContractType::*)(int32_t*, size_t, size_t&)>::value,
+    "popReadyBatch signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::popReadyPrefix),
+    bool (LockFreeQueueContractType::*)(int32_t*, size_t, size_t&)>::value,
+    "popReadyPrefix signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::popReadyEntryPrefix),
+    bool (LockFreeQueueContractType::*)(LockFreeQueueEntry<int32_t>**, size_t, size_t&)>::value,
+    "popReadyEntryPrefix signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueContractType::possiblyReady),
+    bool (LockFreeQueueContractType::*)() const>::value,
+    "possiblyReady signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueProducerContract::tryPushAndFence),
+    LockFreeQueueResult (LockFreeQueueProducerContract::*)(const int32_t&, bool, bool)>::value,
+    "Producer tryPushAndFence signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueProducerContract::tryPushEntry),
+    LockFreeQueueResult (LockFreeQueueProducerContract::*)(LockFreeQueueEntry<int32_t>&, bool, bool)>::value,
+    "Producer tryPushEntry signature changed");
+static_assert(std::is_same<decltype(&LockFreeQueueProducerContract::tryPushEntryAndFence),
+    LockFreeQueueResult (LockFreeQueueProducerContract::*)(LockFreeQueueEntry<int32_t>&, bool, bool)>::value,
+    "Producer tryPushEntryAndFence signature changed");
 static_assert(std::is_same<decltype(&LockFreeQueueContractType::tryAcquireProducer),
     LockFreeQueueResult (LockFreeQueueContractType::*)(LockFreeQueueProducerContract&, bool, bool)>::value,
     "Producer acquisition signature changed");

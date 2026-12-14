@@ -27,9 +27,8 @@ int main(int argc, char** argv)
         report << "round,pointer_bytes,record_bytes,store_bytes,store,identity,control_hint,index,count,decision,override_entry,control_next_word_line,count_line,decision_line\n";
         for (unsigned round = 0; round < 8; ++round)
         {
-            // 模拟共有进展入口在默认构造、静止释放之后准备替换存储的顺序
-            LockFreeMap<int, uint64_t> previous;
-            previous.clearAndFreeMemory();
+            // 对齐进展入口的延迟初始化顺序，直接申请指定配置的内部存储。
+            // 地址只属于本次独立探针，不代表真实工作线程使用的地址。
             LockFreeMapConfig config;
             config.nodes.initialCapacity = 256;
             config.values.initialCapacity = 512;

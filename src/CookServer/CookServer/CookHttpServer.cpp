@@ -141,6 +141,7 @@ int32_t CookHttpServer::run(const std::vector<std::string>& arguments)
         {
             ticks = 0;
             if (ownerStopped()) break;
+            CookMediaTickets::collectExpired();
         }
         CSystem::sleepPrecise(1);
     }

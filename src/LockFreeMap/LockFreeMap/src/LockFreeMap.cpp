@@ -46,6 +46,8 @@
 //        LockFreeMap<int32_t, int32_t> map(false);
 //        LockFreeMapConfig config;
 //        if (config.nodes.setCapacity(8, 64) != LOCK_FREE_MAP_OK ||
+//            config.nodes.setBlockRecordLimit(8) != LOCK_FREE_MAP_OK ||
+//            config.values.setBlockRecordLimit(8) != LOCK_FREE_MAP_OK ||
 //            config.values.setCapacity(16, 128) != LOCK_FREE_MAP_OK ||
 //            config.setOperationRecordLimit(8) != LOCK_FREE_MAP_OK ||
 //            config.setMaintenanceBudget(16) != LOCK_FREE_MAP_OK ||
@@ -57,12 +59,14 @@
 //        config.nodes.setGrowFreeThreshold(2);
 //        // 值池还容纳未提交候选及待回收的旧版本，不宜只按当前元素数设置上限
 //        // 此例沿用默认增长策略；默认关闭自动缩容，可按业务另设 grow 和 shrink
-//        if (map.lockFreeMapConfigure(config) != LOCK_FREE_MAP_OK)
+//        // 预检不会预留槽位，实际提交仍需核对状态。
+//        if (!LockFreeMap<int32_t, int32_t>::lockFreeMapValidConfig(config) ||
+//            map.lockFreeMapConfigure(config) != LOCK_FREE_MAP_OK || !map.lockFreeMapCanAdd(3))
 //        {
 //            return 2;
 //        }
 //
-//        // 旧写法：set 插入或覆盖，insert 只插入，下标赋值失败会抛 LockFreeMapError
+//        // set 插入或覆盖，insert 只插入，下标赋值失败会抛 LockFreeMapError
 //        if (!map.set(10, 100) || !map.insert(30, 300) || map.insert(10, 999))
 //        {
 //            return 3;
@@ -89,7 +93,7 @@
 //            return 6;
 //        }
 //
-//        // 默认按键升序；maxLevel 仅保留旧模板参数兼容，不表示当前实现使用跳表
+//        // 默认按键升序；maxLevel 返回模板层数参数，实际查找使用有序索引
 //        int32_t key = 0;
 //        if (!map.first(key, value) || key != 10 || value != 100 ||
 //            !map.last(key, value) || key != 30 || value != 300)

@@ -21,7 +21,8 @@ class SemaphoreAPI Semaphore
 {
 // 普通分开调用的接口，以及可选的等待记录池管理和资源诊断
 public:
-    /** 初始化本地原子状态与系统等待后端，资源或原子能力错误由initializationResult报告
+    /** 初始化本地原子状态与系统等待后端，完成构造后由initializationResult报告后端或原子能力错误
+        对象存储或标准库成员构造抛出的分配异常由构造调用者处理
     */
     Semaphore();
 
@@ -44,8 +45,8 @@ public:
     */
     SemaphoreResult initializationResult() const;
 
-    /** 信号量的通知，通知几次wait允许通过几次，wait之前通知一次则wait执行时允许通过，一对一，不允许一对多
-    本地积压计数为64位；竞争和满载内部重试，其他错误返回false
+    /** 提交一个本地许可，恰好可供一次等待消费。可先发布后等待
+    竞争或满载时内部重试，满载时必须有其他执行者能释放容量。需要观察提示失败时使用trySignal
     @return true已提交，系统提示失败但许可已提交时也返回true
     */
     bool signal();
@@ -70,7 +71,7 @@ public:
     bool wait(uint32_t timeout);
 
     /** 有结果的无限计数等待
-    @return 成功消费许可或返回系统错误/宿主不支持
+    @return committed表示已消费，失败可由容量、分配、策略、系统或宿主不支持引起
     */
     SemaphoreResult waitResult();
 
@@ -141,7 +142,7 @@ public:
     */
     SemaphoreResult maintainEventPool(size_t& released);
 
-    /** 可选地查询事件等待记录池容量，包含不可复用退役记录及扩容预留
+    /** 可选地查询事件池快照，capacity包含退役记录，尚未发布的预留单列在reservedCapacity
     只用于观测，不配置或创建池，不是普通接口或组合接口的调用前提
     未显式配置时，首次事件等待建立默认池之前各项记录统计为0
     @return 观测快照
@@ -168,7 +169,7 @@ public:
 
     /** 移动端宿主在首次跨进程通知前配置共享目录，各参与进程须传入同一路径
     Android使用应用内部专用目录，iOS使用App Group容器中的专用目录；必须已存在且属于当前UID
-    配置期间不能并发创建/打开通知；首次使用后仅接受原路径。桌面原生后端只接受空路径
+    配置期间不能并发设置目录或创建、打开通知；设好有效路径并首次尝试建连后仅接受原路径。桌面原生后端只接受空路径
     @param [in] directory 各参与进程约定的共享目录
     @return 配置成功返回true；移动端空路径、非法目录或使用后改路径返回false
     */
@@ -180,25 +181,25 @@ public:
     */
     void createProcessSemaphore(const std::string& name, int32_t signalCount = 800000000);
 
-    /** 有结果的创建/加入；初始化异常转为NO_MEMORY，局部资源完整清理
+    /** 创建或加入命名对象，分配失败返回NO_MEMORY。加入时沿用已有上限与许可
     @param [in] name 名称，沿平台命名限制，禁止NUL和/；桌面原生命名空间沿旧接口处理
     @param [in] signalCount 最大计数，非初始许可；POSIX仍使用系统上限
-    @return OK已打开；失败未取得对象，允许重试
+    @return OK已打开。已连接时返回INVALID且保留原连接，其他失败不新增连接
     */
     SemaphoreResult createProcessResult(const std::string& name, int32_t signalCount = 800000000);
 
-    /** 外部静止期仅打开已有命名对象；兼容入口忽略逐次结果，新代码用openProcessResult
+    /** 外部静止期打开已有命名对象，已连接时忽略名称。需要结果时用openProcessResult
     @param [in] name 非空逻辑名称，不含NUL和/；移动端最多30字节，已连接时保持原连接
     */
     void openProcessSemaphore(const std::string& name);
 
-    /** 打开已有进程信号量，不创建不存在对象
+    /** 打开已有进程信号量，不创建不存在对象。已连接时沿用当前连接，忽略名称
     @param [in] name 现有对象名称，不创建新信号量
     @return true打开成功；不存在或错误为false
     */
     bool tryOpenProcessSemaphore(const std::string& name);
 
-    /** 有结果的打开既有对象，不创建名称
+    /** 有结果的打开既有对象，不创建名称。已连接时直接成功，换名须先关闭
     @param [in] name 逻辑名称
     @return OK已打开；失败未取得对象
     */
@@ -210,7 +211,7 @@ public:
     void closeProcessSemaphore();
 
     /** 静止期关闭本实例，检查撤名和系统关闭结果
-    @return OK释放完成；系统失败仍清理其他资源，未释放映射/引用保留供重试
+    @return OK释放完成。失败后调用方须停止收发及重新建连，可重试清理仍持有的资源，已交还系统的描述符不再关闭
     */
     SemaphoreResult closeProcessResult();
 
@@ -274,17 +275,19 @@ public:
 // 通知后立即等待回执时使用的性能组合接口
 public:
     /** 外部静止期为频繁请求/回执准备组合等待，两个参与对象分别调用；失败保留原后端
-    冷唤醒的请求/回执往返优先准备后使用signalAndWaitResult，减少系统调用及调度开销
+    关注冷唤醒长尾时，可在独立实例上准备后实测单程和往返；单程P95改善不保证往返或中位数改善
     Windows准备成功会切换该对象以后所有等待的后端；普通计数热路径可能变慢，应单独建对象
     Windows准备一个系统事件并使用组合系统调用，其余平台保留原等待机制；不启动线程
     计数仍为64位，事件仍非积存；既有signal/wait/event接口继续可用
+    两端均用Windows系统事件，目标为空且仍有等待预算时，组合等待立即申请计数记录，不等升级期
+    目标池为零或记录不足可在发送已提交后返回CAPACITY，须核对signalState且不可重复发布
     @return OK或系统错误/宿主不能阻塞；与等待/通知并发调用属于生命周期错误
     */
     SemaphoreResult prepareSignalAndWait();
 
     /** 本地发布一个64位许可后无限等待另一对象的计数许可，不承诺两阶段原子完成
-    通知后立即等待回执的冷唤醒场景优先使用本组合接口，以降低往返延迟
-    两端prepareSignalAndWait成功时可采用组合系统调用；未准备仍按先发布后等待执行
+    通知后立即等待回执时可用本组合接口统一判断两阶段结果，后端选择见prepareSignalAndWait
+    始终先发布后等待。Windows两端均用系统事件时可采用组合系统调用，缺少地址等待能力时无需显式预备
     只适用于发送后紧接等待回执的调用链；回执与请求的代次由上层关联
     @param [in,out] waitOn 目标本地对象，两端须活到调用结束，可为当前对象
     @return 分别报告发布和消费；发送已提交后等待失败/超时不可重新发送
@@ -292,7 +295,7 @@ public:
     SemaphoreSignalWaitResult signalAndWaitResult(Semaphore& waitOn);
 
     /** 本地发布后有限等待，沿用一个单调总预算
-    通知后立即等待回执时优先使用本接口；准备方法及热路径代价见prepareSignalAndWait
+    通知后立即等待回执且需共享总预算时优先使用本接口；准备方法及热路径代价见prepareSignalAndWait
     @param [in,out] waitOn 目标本地对象，生命周期与无限版本相同
     @param [in] timeout 发送竞争重试与接收共用的毫秒预算；0尝试一次发送，成功后立即探测目标
     @return 发布/消费状态及错误，不能根据等待失败重发已经发布的许可
@@ -312,6 +315,14 @@ public:
     SemaphoreSignalWaitResult processSignalAndWaitResult(Semaphore& waitOn, int32_t timeout = -1);
 
 private:
+    /** 每次只发布一个许可，提交后即使提示失败也不再重试
+    @param [in] process 为真发布命名许可，否则发布本地计数
+    @param [in] retryContention 遇到竞争时是否退让并重试
+    @param [in] retryCapacity 满载时是否重试，本地还有记录池容量或暂时无法取得记录的情形
+    @return 本次提交状态或重试等待的错误
+    */
+    SemaphoreResult publishWithRetry(bool process, bool retryContention, bool retryCapacity);
+
     /** 发布计数并可选延迟系统提示，延迟仅供本地组合系统调用使用
     @param [in] notify 是否立即发出系统提示
     @return 许可提交及提示结果；未提交的竞争由调用方决定是否重试
@@ -334,10 +345,11 @@ private:
 
     /** bool等待的慢路径；单独承载完整结果，避免影响已有许可的直接消费
     @param [in] infinite 是否无限等待
-    @param [in] timeout 有限等待毫秒，沿用waitCount的总预算
+    @param [in] timeout 有限等待毫秒，正超时在首次消费前建立总预算
+    @param [in] observedEmpty 无限等待入口刚读到计数为零时为真
     @return 是否真实消费许可，包括提交后出现提示错误的情况
     */
-    bool waitCountCommitted(bool infinite, uint32_t timeout);
+    bool waitCountCommitted(bool infinite, uint32_t timeout, bool observedEmpty);
 
     /** 按需发布独立计数记录池，失败不改变许可
     @param [out] pool 当前实例的计数池
@@ -356,10 +368,13 @@ private:
     /** 等待已登记记录，退出时与交付竞争取消并归还记录
     @param [in] record 本次登记记录
     @param [in] deadline 整次调用共用的截止预算
+    @param [in] eventPool 事件登记所属池，计数等待时传空指针
+    @param [in] countPool 计数登记所属池，事件等待时传空指针
     @param [in] entered 是否已登记公共系统等待，函数负责撤销
     @return 交付状态及系统错误
     */
-    SemaphoreResult waitCountRecord(SemaphoreEventRecord* record, const SemaphoreDeadline& deadline, bool entered = false);
+    SemaphoreResult waitRecord(SemaphoreEventRecord* record, const SemaphoreDeadline& deadline,
+        SemaphoreEventPool* eventPool, SemaphoreCount* countPool = nullptr, bool entered = false);
 
     /** 取得命名资源，只有成功的独占创建取得撤名权；失败由局部候选回收
     @param [in] name 已有命名规则中的逻辑名称
@@ -381,18 +396,24 @@ private:
     */
     SemaphoreResult prepareEventPool(SemaphoreEventPool*& pool);
 
-    /** 计数等待入口，普通积存许可直接消费，不分配记录或读取时钟
+    /** 计数等待入口，普通积存许可直接消费，无限等待和零预算探测不读时钟
     @param [in] infinite 是否无限等待
     @param [in] timeout 有限等待毫秒
     @return 真实谓词结果或系统错误
     */
     SemaphoreResult waitCount(bool infinite, uint32_t timeout);
 
+    /** 首次消费失败后的最后一次零预算探测，不登记等待者
+    @return 已消费、超时或大计数路径错误
+    */
+    SemaphoreResult probeCount();
+
     /** 登记计数等待者，再次核对许可后进入系统等待
     @param [in] deadline 原调用的总预算，组合调用也不重建预算
+    @param [in] observedEmpty 无限等待入口刚读到零时跳过紧邻的重复探测，其他入口须按预算首次消费
     @return 本次等待的状态及消费标记；退出前撤销系统等待登记
     */
-    SemaphoreResult waitCountRegistered(const SemaphoreDeadline& deadline);
+    SemaphoreResult waitCountRegistered(const SemaphoreDeadline& deadline, bool observedEmpty = false);
 
     /** 短时竞争沿用系统阻塞，持续达到配置期限未取得许可则请求转入优先交付登记
     @param [in] deadline 原调用总预算，阶段切换不重新开始计时
@@ -416,24 +437,18 @@ private:
     */
     SemaphoreSignalWaitResult signalAndWaitLocal(Semaphore& waitOn, bool infinite, uint32_t timeout);
 
-    /** 普通bool等待先尝试单次消费，竞争和空许可分别转入对应慢路径
+    /** 普通bool等待，正超时先计时，其他调用先尝试单次消费
     @param [in] infinite 是否无限等待
     @param [in] timeout 有限等待的总预算毫秒，0仅探测
     @return 是否已消费许可
     */
     bool waitCountQuick(bool infinite, uint32_t timeout);
 
-    /** 尝试消费一次许可
-    @param [in] deadline 空指针只尝试一次，否则竞争重试服从原调用期限
+    /** 尝试消费一次，竞争重试和升级期限由调用者统一控制
+    @param [out] observed 可选，失败时返回本次实际观察的计数或登记状态
     @return true取得一个许可
     */
-    bool consumeCount(const SemaphoreDeadline* deadline = nullptr);
-
-    /** 普通计数消费遇到竞争后有界退避并重试；无许可、切入记录状态或预算用尽时退出
-    @param [in] deadline 原调用的总预算
-    @return true消费一个许可；false由调用方继续原有等待/记录协议
-    */
-    bool consumeCountContended(const SemaphoreDeadline& deadline);
+    bool consumeCount(uint64_t* observed = nullptr);
 
     /** 一次命名发布；不在原生失败或CAS竞争时重试
     @return 已提交、满载、竞争或系统错误
@@ -474,7 +489,7 @@ private:
 #pragma warning(push)
 #pragma warning(disable : 4251)
 #endif
-    // 默认按首次事件等待创建；configure静止期显式预建；计数/通知不分配池
+    // 默认首次需要等待事件时创建，也可预建。计数操作和事件发布都不创建此事件池。
     std::atomic<SemaphoreEventPool*> m_eventPool;
 #if defined(_MSC_VER) && !defined(STATIC_LIB)
 #pragma warning(pop)
@@ -483,7 +498,7 @@ private:
 #pragma warning(push)
 #pragma warning(disable : 4251)
 #endif
-    // 计数等待单独登记并直接接收许可；普通积存热路径不创建此池。
+    // 优先计数登记和极大计数表示共用计数池，按需创建或显式预建，普通积存热路径不建池。
     std::atomic<SemaphoreCount*> m_countPool;
 #if defined(_MSC_VER) && !defined(STATIC_LIB)
 #pragma warning(pop)
@@ -507,7 +522,7 @@ private:
 #pragma warning(push)
 #pragma warning(disable : 4251)
 #endif
-    // POSIX名称撤销责任，成功撤名后清空，禁止旧代重复删除
+    // POSIX名称撤销责任，成功撤名后清空。非POSIX后端保留空字段以保持对象布局。
     std::string m_processName;
 #if defined(_MSC_VER) && !defined(STATIC_LIB)
 #pragma warning(pop)

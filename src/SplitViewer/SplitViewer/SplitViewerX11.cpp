@@ -34,9 +34,11 @@ struct Display : QAbstractNativeEventFilter {
         if (QGuiApplication::platformName() != QStringLiteral("xcb")) return;
         // Use the connection selected by Qt, including its -display argument and screen.
         auto* native = QGuiApplication::platformNativeInterface();
+        if (!native) return;
         connection = static_cast<xcb_connection_t*>(native->nativeResourceForIntegration("connection"));
+        if (!connection || xcb_connection_has_error(connection)) return;
         root = static_cast<xcb_window_t>(reinterpret_cast<quintptr>(native->nativeResourceForIntegration("rootwindow")));
-        if (!connection || !root) return;
+        if (!root) return;
         qApp->installNativeEventFilter(this);
         const auto setup = xcb_get_setup(connection);
         const int count = setup->max_keycode - setup->min_keycode + 1;
@@ -130,9 +132,10 @@ struct Display : QAbstractNativeEventFilter {
     xcb_window_t client(xcb_window_t top) {
         if (!top) return XCB_NONE;
         auto clients = property(root, "_NET_CLIENT_LIST_STACKING", XCB_ATOM_WINDOW);
+        if (clients.contains(top)) return top;
         for (auto it = clients.constEnd(); it != clients.constBegin();) {
             const xcb_window_t w = *--it;
-            if (w == top || frame(w) == top) return w;
+            if (frame(w) == top) return w;
         }
         return XCB_NONE;
     }
@@ -163,32 +166,43 @@ private:
     WId source = 0;
     QPoint lastPoint;
     QRect original;
+    void cancelDrag() {
+        const bool notify = source != 0;
+        source = 0;
+        pressed = false;
+        if (notify) {
+            const auto callback = send;
+            callback(0, QPoint(), 0);
+        }
+    }
     void sample() {
         if (!host->isVisible() || host->isMinimized() || QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
-            if (source) send(0, QPoint(), 0);
-            source = 0;
-            pressed = false;
+            cancelDrag();
             return;
         }
         auto& d = display();
         auto q = reply(xcb_query_pointer_reply(d.connection, xcb_query_pointer(d.connection, d.root), nullptr));
-        if (!q || !q->same_screen) return;
+        if (!q || !q->same_screen) { cancelDrag(); return; }
         const bool down = (q->mask & XCB_BUTTON_MASK_1) != 0;
         if (!down && !pressed) return;
+        const bool started = down && !pressed;
+        pressed = down;
         const QPoint point = QCursor::pos();
         const WId own = host->winId();
-        if (down && !pressed) {
+        if (started) {
             source = d.client(q->child);
             if (source == own && !d.pointerOverEmbedded(q->child)) source = 0;
             if (source && source != own && !SplitViewerX11::external(source, own)) source = 0;
             if (source) {
                 original = d.bounds(source);
                 lastPoint = point;
-                send(1, point, source);
+                const auto callback = send;
+                callback(1, point, source);
             }
         } else if (down && source && point != lastPoint) {
             lastPoint = point;
-            send(2, point, source);
+            const auto callback = send;
+            callback(2, point, source);
         } else if (!down && source) {
             // A file or text drag must never take its source application's window.
             bool accept = true;
@@ -209,10 +223,11 @@ private:
                     }
                 }
             }
-            send(accept ? 3 : 0, point, source);
+            const WId released = source;
             source = 0;
+            const auto callback = send;
+            callback(accept ? 3 : 0, point, released);
         }
-        pressed = down;
     }
 };
 }
@@ -238,7 +253,7 @@ WId underCursor(WId host) {
 }
 
 QWidget* embed(WId w, QWidget* parent) {
-    if (!external(w, parent->window()->winId())) return nullptr;
+    if (!parent || !external(w, parent->window()->winId())) return nullptr;
     auto& d = display();
     const QRect rect = d.bounds(w);
     if (!rect.isValid()) return nullptr;
@@ -246,12 +261,22 @@ QWidget* embed(WId w, QWidget* parent) {
     container->setAttribute(Qt::WA_NativeWindow);
     container->setFocusPolicy(Qt::StrongFocus);
     const xcb_window_t host = container->winId();
+    const xcb_atom_t marker = d.atom("_SPLITVIEWER_EMBED_HOST");
+    if (!host || !marker) return nullptr;
     if (!d.checked(xcb_change_save_set_checked(d.connection, XCB_SET_MODE_INSERT, w))) return nullptr;
+    if (!d.checked(xcb_change_property_checked(d.connection, XCB_PROP_MODE_REPLACE, w, marker,
+            XCB_ATOM_WINDOW, 32, 1, &host))) {
+        xcb_change_save_set(d.connection, XCB_SET_MODE_DELETE, w);
+        xcb_flush(d.connection);
+        return nullptr;
+    }
     // Withdraw the top-level from the window manager before adopting its client.
     // Reparenting alone lets a reparenting WM (e.g. Mutter) frame the client again.
     const uint32_t bypassWm = 1;
     if (!d.checked(xcb_change_window_attributes_checked(d.connection, w, XCB_CW_OVERRIDE_REDIRECT, &bypassWm))) {
+        xcb_delete_property(d.connection, w, marker);
         xcb_change_save_set(d.connection, XCB_SET_MODE_DELETE, w);
+        xcb_flush(d.connection);
         return nullptr;
     }
     xcb_unmap_window(d.connection, w);
@@ -266,11 +291,11 @@ QWidget* embed(WId w, QWidget* parent) {
         const uint32_t managed = 0;
         xcb_change_window_attributes(d.connection, w, XCB_CW_OVERRIDE_REDIRECT, &managed);
         xcb_map_window(d.connection, w);
+        xcb_delete_property(d.connection, w, marker);
         xcb_change_save_set(d.connection, XCB_SET_MODE_DELETE, w);
+        xcb_flush(d.connection);
         return nullptr;
     }
-    xcb_change_property(d.connection, XCB_PROP_MODE_REPLACE, w, d.atom("_SPLITVIEWER_EMBED_HOST"),
-        XCB_ATOM_WINDOW, 32, 1, &host);
     xcb_map_window(d.connection, w);
     xcb_flush(d.connection);
     container->setProperty("foreignId", uint(w));
@@ -306,8 +331,10 @@ void resize(QWidget* host) {
         xcb_change_window_attributes(d.connection, w, XCB_CW_OVERRIDE_REDIRECT, &managed);
         host->setProperty("withdrawing", false);
     }
-    auto actual = reply(xcb_get_geometry_reply(d.connection, xcb_get_geometry(d.connection, w), nullptr));
-    auto target = reply(xcb_get_geometry_reply(d.connection, xcb_get_geometry(d.connection, host->winId()), nullptr));
+    const auto clientGeometry = xcb_get_geometry(d.connection, w);
+    const auto hostGeometry = xcb_get_geometry(d.connection, host->winId());
+    auto actual = reply(xcb_get_geometry_reply(d.connection, clientGeometry, nullptr));
+    auto target = reply(xcb_get_geometry_reply(d.connection, hostGeometry, nullptr));
     if (actual && target && (actual->x || actual->y || actual->width != target->width || actual->height != target->height)) {
         const uint32_t values[] = {0, 0, target->width, target->height};
         xcb_configure_window(d.connection, w, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
@@ -353,10 +380,17 @@ void moveDetached(WId w, const QPoint& center) {
 
 void watch(QObject* owner, const std::function<void(int, const QPoint&, WId)>& callback) {
     QWidget* host = qobject_cast<QWidget*>(owner);
+    unwatch(owner);
     if (host && callback && display().root) new DragWatcher(host, callback);
 }
 void unwatch(QObject* owner) {
-    if (owner) delete owner->findChild<QTimer*>(QLatin1String(timerName), Qt::FindDirectChildrenOnly);
+    if (!owner) return;
+    QTimer* timer = owner->findChild<QTimer*>(QLatin1String(timerName), Qt::FindDirectChildrenOnly);
+    if (timer) {
+        timer->stop();
+        timer->setObjectName(QString());
+        timer->deleteLater();
+    }
 }
 }
 #endif

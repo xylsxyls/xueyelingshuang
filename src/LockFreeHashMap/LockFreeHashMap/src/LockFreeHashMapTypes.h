@@ -1,11 +1,30 @@
 ﻿#pragma once
 #include "LockFreeHashMapPolicy.h"
-#include <functional>
 #include <memory>
 #include <type_traits>
 #include <exception>
 #include <stdint.h>
 #include <stddef.h>
+
+/** 一轮扫桶开始前观察到的请求，只能在完整覆盖所有桶后尝试确认
+*/
+struct LockFreeHashMapSweep
+{
+    // 开始扫描之前已确认的代次
+    uint64_t m_swept;
+    // 本轮可确认的清空代次上界
+    uint64_t m_generation;
+    // 待摘除终态节点的版本
+    uint64_t m_token;
+    // 跨代发布的节点版本
+    uint64_t m_late;
+    // 同一次保护内首次扫描到的最小保护代际，下次借用保护记录时重置为零
+    uint64_t m_minimum;
+    // 本轮是否遇到仍受保护的删除前缀或中断的桶
+    bool m_pending;
+    // 当前轮已处理的桶数，零表示下次开始新一轮，实际下标还需加上固定起点偏移
+    size_t m_bucket;
+};
 
 /** 只有标准共享指针复制不执行用户值复制或分配，释放旧对象仍须移到保护外
 */
@@ -41,9 +60,9 @@ enum LockFreeHashMapStatus
     LockFreeHashMapReservationBusy,
     // 扩容策略返回 0，拒绝本次增长
     LockFreeHashMapGrowthDeclined,
-    // 系统内存申请失败
+    // 系统内存申请失败，或查找、修改等数据路径捕获 std::bad_alloc
     LockFreeHashMapNoMemory,
-    // 用户哈希、比较、复制或回调抛出异常
+    // 用户函数异常，增长和缩容策略异常也归此类；数据路径捕获的 std::bad_alloc 见 NoMemory
     LockFreeHashMapUserException,
     // 池配置或桶数量不合法
     LockFreeHashMapInvalidArgument,
@@ -231,7 +250,7 @@ public:
     bool inlineScalarValues;
     // 固定缓存格数量，必须是 2 的幂，0 关闭缓存
     size_t lookupCacheCapacity;
-    // 扩容策略所有权句柄，空表示默认 max(64, 当前容量/2)
+    // 扩容策略所有权句柄，空时取 64、当前容量一半与初始容量缺口三者最大值，再按单块和总上限裁剪
     LockFreeHashMapGrowPolicy growPolicy;
     // 缩容策略所有权句柄，空表示关闭自动缩容
     LockFreeHashMapShrinkPolicy shrinkPolicy;
@@ -335,7 +354,7 @@ struct LockFreeHashMapPoolStats
     size_t retired;
     // 使用中或已退役但尚未析构的键槽数
     size_t keyNodes;
-    // 使用中或已退役但尚未析构的外置值版本槽数
+    // 外置值版本槽数，表内键值共用一个节点槽，因此本表恒为零
     size_t valueVersions;
     // 保留的块数量，包含等待安全释放的关闭块
     size_t blockCount;

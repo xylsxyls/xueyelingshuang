@@ -53,7 +53,7 @@ public:
 
     /** 静止且未初始化时选择外部载荷专用额度，不构造或领取逐项载荷节点
     @param [in] enabled 是否只使用外部载荷
-    @return 配置结果；已初始化拒绝改变模式
+    @return 已初始化或现有配置超出目标模式寻址上限时拒绝改变模式
     */
     LockFreeQueueResult configureEntryOnly(bool enabled);
 
@@ -132,8 +132,9 @@ public:
 
     /** 归还当前独占登记槽中的未用节点；槽必须已取得租约
     @param [in,out] record 本次操作独占的登记槽；借用至返回
+    @return 实际归还的节点或外部额度数，空缓存返回零
     */
-    void releaseCache(Record& record);
+    size_t releaseCache(Record& record);
 
     /** 申请独占发布段；初始化或唯一消费者可仅使用初始块
     @param [in,out] record 生产者独占登记，initialOnly时允许唯一消费者使用临时记录；借用至返回
@@ -177,7 +178,7 @@ public:
     LockFreeQueuePoolStatistics statistics() const;
 
     /** 观察唯一消费者提交的模计数；与生产者基数配合计算容量和 size
-    @return 唯一消费者累计归还数量的size_t模计数；固定EntryOnly池从初始块读取
+    @return 唯一消费者累计归还数量的size_t模计数；固定池从初始块读取
     */
     size_t consumed() const;
 
@@ -216,6 +217,11 @@ public:
     */
     Block* fixedEntryBlock() const;
 
+    /** 判断已初始化的池是否只有一个固定块，批量归还时可直接按地址计算槽号
+    @return 固定池返回 true，未初始化或可增长池返回 false
+    */
+    bool fixedCapacity() const;
+
     /** Observe whether free capacity can absorb a progress quantum per registered producer
     @return Scheduling hint only; false keeps short CPU contention backoff
     */
@@ -247,8 +253,6 @@ private:
     Auxiliary* m_auxiliary;
     // 辅助段槽数，4 倍生产者上限加 4
     size_t m_auxiliaryCount;
-    // 辅助段登记表字节数，独立于已申请段的字节
-    size_t m_auxiliaryBytes;
     // 唯一消费者的辅助槽维护游标
     size_t m_auxiliaryScan;
     // 已使用登记槽下标上界；生命周期内单调增加
@@ -257,17 +261,17 @@ private:
     LockFreeQueueAtomic<Block*> m_blocks;
     // 不可自动摘除的初始块身份或指针
     Block* m_initial;
-    // 静止初始化时确定的唯一外部额度块；可扩容或普通模式为 nullptr
-    Block* m_fixedEntryBlock;
+    // 固定池的唯一块，同时提供全池空闲量和累计归还量；可增长或未初始化时为空
+    Block* m_fixedBlock;
     // 已发布且尚保留的物理节点数，或块内节点数
     std::atomic<size_t> m_capacity;
-    // 全局生产者空闲基数，批次领取或回滚时更新
+    // 可增长池的跨块空闲基数，批次领取或回滚时更新
     std::atomic<size_t> m_availableBase;
     // The consumer is the sole writer of returned; producers update base only
     // when claiming a batch or rolling back. Unsigned lifetime wrap is intended.
     // 缓存行隔离填充，不承载业务状态
     char m_returnPadding[64 - sizeof(Block*)];
-    // 非固定池的消费者累计归还量；固定 Entry 单块直接复用该块的 externalReturns
+    // 可增长池的跨块累计归还量；固定池直接读取唯一块
     LockFreeQueueAtomic<size_t> m_returned;
     // 缓存行隔离填充，不承载业务状态
     char m_returnEndPadding[64];
@@ -289,6 +293,8 @@ private:
     std::atomic<uint64_t> m_lastGrow;
     // 发布段代次来源，耗尽显式拒绝且不回绕
     std::atomic<uint64_t> m_segmentSequence;
+    // 每个登记最多批量领取其均分容量的四分之一，回收扫描也用此比例计算边界。
+    enum { kBatchDivisor = 4 };
     // 校验后的有效物理节点上限
     size_t m_limit;
     // 唯一消费者拥有的待安全回收段链头
@@ -299,6 +305,8 @@ private:
     Block* m_retiredBlocks;
     // 唯一消费者拥有的待物理释放块链尾
     Block* m_retiredBlockTail;
+    // 已摘除、尚未释放的块数，由唯一消费者维护，限定每轮扫描次数
+    size_t m_retiredBlockCount;
     // 唯一消费者的块维护游标
     Block* m_scan;
     // 维护游标前驱；仅唯一消费者可摘除
@@ -309,6 +317,11 @@ private:
     size_t m_maintenanceTurn;
 
 private:
+    /** 将刚摘除或仍受保护的块排到退役链尾，由唯一消费者调用，计数由调用方维护
+    @param [in,out] block 已脱离所有链表的有效块，入链后由节点池负责回收
+    */
+    void appendRetiredBlock(Block* block);
+
     /** Complete a lease scan after the preferred slot was attempted
     @param [in] wait Retry observed CAS competition, never wait for an occupied lease
     @param [out] result Optional result destination, borrowed until return
@@ -358,10 +371,11 @@ private:
 
     /** 校验节点数、负上限、登记规模与寻址溢出
     @param [in] config 节点数配置，最大容量仅允许 -1 或不小于初始容量；借用至返回
+    @param [in] entryOnly 外部模式不预留逐项载荷节点空间
     @param [out] limit 本机寻址与配置共同限制的最大物理节点数
     @return true表示配置可寻址且limit有效；false表示配置不合法
     */
-    static bool validate(const LockFreeQueuePoolConfig& config, size_t& limit);
+    static bool validate(const LockFreeQueuePoolConfig& config, bool entryOnly, size_t& limit);
 
     /** 一次申请块描述、节点和发布段存储；仅初始化分配位图
     @param [in] amount 待申请的物理节点数，已取得相同数量的额度
@@ -382,6 +396,21 @@ private:
     */
     Node* takeCached(Record& record);
 
+    /** 从已领取的值节点位图取一项，只将余下位写回缓存
+    @param [in,out] record 独占登记，已保存批次所属块及位图字下标
+    @param [in] cached 当前登记独占的非零位图
+    @return 本次占用且尚未构造载荷的值节点
+    */
+    static Node* takeValue(Record& record, uint32_t cached);
+
+    /** 唯一消费者按位图字合并归还值池额度，Fixed 为 true 时所有节点均在唯一块
+    @param [in,out] nodes 本次归还的不同值节点，外部载荷借用的额度仍以节点地址表示
+    @param [in] count 归还数，2 至 64
+    @param [in] externalOwners 可为空，非空元素标记外部载荷，不可按内部值析构
+    */
+    template <bool Fixed>
+    void releaseValueNodes(Node* const* nodes, size_t count, Block* const* externalOwners);
+
     /** 从受保护的开放块领取有界节点批次；关闭竞争必须回滚
     @param [in,out] block 受保护或调用者独占的块；借用至返回
     @param [in,out] record 本次操作独占的登记槽；借用至返回
@@ -389,27 +418,24 @@ private:
     */
     Node* takeBlock(Block* block, Record& record);
 
-    /** 沿受保护块链查找实际可用位图；不将一次 CAS 失败当作满池
+    /** 固定池直取唯一块，可增长池沿受保护块链领取；遍历中断写入 record 的竞争状态
     @param [in,out] record 本次操作独占的登记槽；借用至返回
-    @param [out] interrupted 是否因拓扑验证失效或 try 竞争预算耗尽而中断，调用前置为false
     @return 已领取的节点或额度标识；遍历中断或未发现可领取存储时返回nullptr
     */
-    Node* findNode(Record& record, bool& interrupted);
+    Node* findNode(Record& record);
 
     /** 发布保护并验证块链头；重试只依赖竞争进展
     @param [in,out] record 本次操作独占的登记槽；借用至返回
-    @param [out] interrupted 是否因链头验证失效或 try 竞争预算耗尽而中断，调用前置为false
     @return 由record主保护覆盖的链头；无块或验证被竞争中断时返回nullptr
     */
-    Block* protectedFirst(Record& record, bool& interrupted);
+    Block* protectedFirst(Record& record);
 
     /** 先保护后继，再验证仍连接的前驱；次保护向主保护转交
     @param [in,out] block 受保护或调用者独占的块；借用至返回
     @param [in,out] record 本次操作独占的登记槽；借用至返回
-    @param [out] interrupted 是否因前驱已摘除或后继链接改变而中断，调用前置为false
     @return 由record主保护接手的后继块；链尾或验证被中断时返回nullptr
     */
-    Block* protectedNext(Block* block, Record& record, bool& interrupted);
+    Block* protectedNext(Block* block, Record& record);
 
     /** 按次保护、主保护顺序扫描；避免遗漏保护转交窗口
     @param [in,out] block 受保护或调用者独占的块；借用至返回
@@ -435,11 +461,6 @@ private:
     */
     bool reclaimCaches(Record& caller);
 
-    /** 节点申请未成功时区分已用满预算与尚不能安全复用的存储
-    @return CapacityLimit 或 ResourceUnavailable；不把资源占用当作 Busy
-    */
-    LockFreeQueueResult unavailableResult() const;
-
     /** 调用一次策略、原子预留额度并发布增长块；失败退还预留
     @param [in,out] record 本次操作独占的生产者登记；指定 push 或 tryPush 的竞争重试方式
     @param [in] required 已实际领取失败时为true；只有观察到新的容量或消费进展且空闲量超过阈值，才取消本次必要扩容并重新领取
@@ -459,13 +480,12 @@ private:
     */
     Segment* acquireAuxiliary(Record& record, LockFreeQueueResult* result);
 
-    /** 领取不回绕的发布段代次；耗尽显式拒绝新发布
-    @param [in,out] segment 受保护或独占的发布段；借用至返回
+    /** 为本次段领取保留不回绕的序号，耗尽显式拒绝新发布
     @param [out] result 申请结果；指针形式允许 nullptr 表示忽略结果
     @param [in,out] record 本次操作独占的生产者登记；指定竞争重试方式
-    @return true表示已写入非零新代次；false表示竞争中断或序号耗尽，并按需填写result
+    @return true 表示已成功递增序号；false表示竞争中断或序号耗尽，并按需填写result
     */
-    bool assignGeneration(Segment* segment, LockFreeQueueResult* result, Record& record);
+    bool reserveGeneration(LockFreeQueueResult* result, Record& record);
 
     /** 禁止复制或移动；所有权、登记与原子状态不能按位转移
     @param [in] other 禁止复制或移动的源对象

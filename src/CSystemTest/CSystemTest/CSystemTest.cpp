@@ -6,6 +6,9 @@
 #include <exception>
 #include <cstring>
 #include <algorithm>
+#ifdef __linux__
+#include <fstream>
+#endif
 #ifndef _WIN32
 #include <cerrno>
 #include <time.h>
@@ -324,6 +327,31 @@ static int TestCommon()
 }
 
 #if CSYSTEM_HAS_NATIVE_API
+#if defined(__linux__)
+/** 读取内核当前的提交策略，受限环境无法读取时返回 -1
+@return overcommit_memory 的值或 -1
+*/
+static int ReadOvercommitPolicy()
+{
+    std::ifstream setting("/proc/sys/vm/overcommit_memory");
+    int policy;
+    return setting >> policy ? policy : -1;
+}
+
+/** 独立检查受限 procfs 是否公开了严格模式所需的两个计数。 */
+static bool HasCommitCounters()
+{
+    std::ifstream info("/proc/meminfo");
+    bool limit = false, used = false;
+    std::string line;
+    while (std::getline(info, line))
+    {
+        limit = limit || line.compare(0, 12, "CommitLimit:") == 0;
+        used = used || line.compare(0, 13, "Committed_AS:") == 0;
+    }
+    return limit && used;
+}
+#endif
 /** 在本次独占文件上核对系统资源、目录配置和文件操作
 @return 系统观察和文件字节与预期一致时返回 0
 */
@@ -345,6 +373,49 @@ static int TestNative()
 #else
     CHECK(virtualSpace == UINT64_MAX);
 #endif
+    // 每种重叠都从非零哨兵开始，失败后所有传入的输出均应被清零。
+    for (unsigned first = 0; first < 3; ++first)
+    {
+        for (unsigned second = first + 1; second < 4; ++second)
+        {
+            uint64_t values[] = {1, 2, 3, 4};
+            uint64_t* outputs[] = {values, values + 1, values + 2, values + 3};
+            outputs[second] = outputs[first];
+            CHECK(!CSystem::queryMemoryAvailability(*outputs[0], *outputs[1], *outputs[2], *outputs[3]));
+            CHECK(!*outputs[0] && !*outputs[1] && !*outputs[2] && !*outputs[3]);
+        }
+    }
+#ifdef __linux__
+    const int policy = ReadOvercommitPolicy();
+#endif
+    uint64_t commitHeadroom = 0;
+    const bool queried = CSystem::queryMemoryAvailability(physical, available, virtualSpace, commitHeadroom);
+#ifdef __linux__
+    if (!queried)
+    {
+        CHECK(policy == 2 && !HasCommitCounters());
+        CHECK(!physical && !available && !virtualSpace && !commitHeadroom);
+    }
+    else if (policy == ReadOvercommitPolicy())
+    {
+        CHECK((commitHeadroom != UINT64_MAX) == (policy == 2));
+    }
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+    CHECK(RunLinuxMemoryTests() == 0);
+#endif
+#else
+    CHECK(queried);
+#endif
+    if (queried)
+    {
+        CHECK(physical > 0 && available <= physical);
+#ifndef _WIN32
+        CHECK(virtualSpace == UINT64_MAX);
+#endif
+#ifdef __APPLE__
+        CHECK(commitHeadroom == UINT64_MAX);
+#endif
+    }
     const auto wallStart = std::chrono::steady_clock::now();
     const uint64_t firstMs = CSystem::monotonicMilliseconds();
     std::this_thread::sleep_for(std::chrono::milliseconds(40));

@@ -37,7 +37,7 @@ public:
     bool operator()(const std::string& left, const std::string& right) const;
 };
 
-/** 通过重载检查遍历实际交付的键和值是否只读，两个分支都只记录调用次数
+/** 通过重载检查遍历实际交付的键和值是否只读，各分支只记录调用次数
 */
 struct LockFreeHashMapTestVisitAccess
 {
@@ -51,6 +51,18 @@ public:
     */
     void operator()(const int& key, const int& value) const;
 
+    /** 记录仅暴露可写键的错误访问
+    @param [in] key 遍历中的键
+    @param [in] value 同一节点的值
+    */
+    void operator()(int& key, const int& value) const;
+
+    /** 记录仅暴露可写值的错误访问
+    @param [in] key 遍历中的键
+    @param [in] value 同一节点的值
+    */
+    void operator()(const int& key, int& value) const;
+
     /** 记录错误暴露的可写访问
     @param [in] key 遍历中的键
     @param [in] value 同一节点的值
@@ -58,19 +70,13 @@ public:
     void operator()(int& key, int& value) const;
 };
 
-/** 无需分配内存的用例失败信号，由最外层入口捕获并正常返回
-*/
-enum LockFreeHashMapTestFailure
-{
-    // 独立预期未满足，停止当前用例，防止继续解引用失败结果
-    LockFreeHashMapTestCheckFailed = 1
-};
-
-/** 确定性的全键碰撞哈希，用于独立模型和并发压力测试，无共享状态
+/** 确定性的全键碰撞哈希，用于独立模型和并发压力测试，串行设置历史用例的入场计数
 */
 struct LockFreeHashMapCollisionHash
 {
 public:
+    // 历史模型最后一轮让三个线程进入真实哈希调用，负数关闭。
+    static std::atomic<int> s_entered;
     /** 将所有整数放入同一哈希值
     @param [in] value 未使用的整数键
     @return 始终为 0
@@ -122,12 +128,12 @@ public:
 struct LockFreeHashMapTestHash
 {
 public:
-    // 仅由夹具按约定设置的异常注入开关
-    static std::atomic<bool> s_fail;
+    // 0 正常，1 抛出运行时异常，2 模拟用户回调分配失败
+    static std::atomic<int> s_fail;
 public:
     /** 按开关注入哈希异常
     @param [in] key 待查询整数键，不影响碰撞结果
-    @return 正常为 0，故障时抛运行时异常供被测库捕获
+    @return 正常为 0，故障时抛运行时或分配异常供被测库捕获
     */
     size_t operator()(int key) const;
 };
@@ -137,13 +143,13 @@ public:
 struct LockFreeHashMapTestEqual
 {
 public:
-    // 仅由夹具按约定设置的异常注入开关
-    static std::atomic<bool> s_fail;
+    // 0 正常，1 抛出运行时异常，2 模拟用户回调分配失败
+    static std::atomic<int> s_fail;
 public:
     /** 按开关注入比较异常
     @param [in] left 左键
     @param [in] right 右键
-    @return 正常为整数相等结果，故障时抛运行时异常
+    @return 正常为整数相等结果，故障时抛运行时或分配异常
     */
     bool operator()(int left, int right) const;
 };
@@ -336,9 +342,25 @@ public:
     /** 校验弱计数的唯一记账、跨代迟到及紧凑表示耗尽回退 */
     static void countOptimizations();
 
+    /** 核对错开起点的分段清理，区分物理回绕、完整覆盖与并发请求确认
+    */
+    static void staggeredSweep();
+
+    /** 检查大块满载回收、跨字复用以及纯插入首次增长的查找次数
+    */
+    static void recoveryHints();
+
+    /** 检查限定值回退、跨步键副本和按键域配置的缓存占用
+    */
+    static void cachePatterns();
+
     /** 检查同键全碰撞、clear、条件修改及维护并发时的共享所有权
     */
     static void sharedContention();
+
+    /** 在真实 get 赋值期间暂停，验证保护旧载荷且恢复后可以回收
+    */
+    static void pausedGet();
 
     /** 仅在静止期跳转值版本并丢弃未使用的本地版本范围
     @param [in,out] map 独占且外部静止的被测表
@@ -416,8 +438,12 @@ public:
     LOCKFREEHASHMAP_TEST_ALIGN_64 static std::atomic<long long> s_liveAllocations;
     // 申请暂停倒计数，-1 关闭注入
     LOCKFREEHASHMAP_TEST_ALIGN_64 static std::atomic<long long> s_pauseAllocation;
+    // 暂停点限定的载荷字节，零允许任意大小
+    static std::atomic<size_t> s_pauseSize;
     // 内存申请已到达暂停点的通知
     static std::atomic<bool> s_allocationEntered;
+    // 仅由命中暂停点且恢复后实际取得内存的申请置位
+    static std::atomic<bool> s_allocationCompleted;
     // 允许暂停申请继续的通知
     static std::atomic<bool> s_allocationResume;
 public:
@@ -460,7 +486,7 @@ public:
     */
     static void configuration();
 
-    /** 编号 2，固定种子下将新旧接口与独立 std::map 模型比较，包含全碰撞
+    /** 编号 2，固定种子下将公开接口与独立 std::map 模型比较，包含全碰撞
     */
     static void model();
 

@@ -30,9 +30,9 @@ enum LockFreeQueueResult
     LockFreeQueueInvalidConfiguration,
     // A required atomic width is not lock-free on this platform.
     LockFreeQueueAtomicUnavailable,
-    // Maintenance could not read its monotonic clock; no shrinking was attempted.
+    // 本轮至少一次读取单调时钟失败，其他块仍可能释放，实际释放量见 releasedCapacity。
     LockFreeQueueClockUnavailable,
-    // Publication segment generation exhausted before wrap; drain and externally quiescent init.
+    // 发布段代次或外部额度序号耗尽，排空后由外部保证静止并重新初始化。
     LockFreeQueueSequenceExhausted,
     // Storage is not safely reusable, or this host cannot perform the requested capacity wait.
     LockFreeQueueResourceUnavailable,
@@ -135,7 +135,7 @@ struct LockFreeQueuePoolStatistics
     uint64_t successfulGrowCount;
     // 向系统申请池存储的累计尝试次数，包含失败申请
     uint64_t allocationCalls;
-    // Publication CAS losses and tail-protection retries; excludes other pool/allocator CAS operations.
+    // 引起发布重试的槽位争用和尾保护重试，不含跳过已发布前缀、普通封口及池内 CAS。
     uint64_t casRetries;
 };
 

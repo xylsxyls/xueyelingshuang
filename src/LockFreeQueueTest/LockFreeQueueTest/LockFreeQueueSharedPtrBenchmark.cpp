@@ -1,11 +1,14 @@
-﻿#include "LockFreeQueueSharedPtrBenchmark.h"
+﻿#include "LockFreeQueueTestEnvironment.h"
+#include "LockFreeQueueSharedPtrBenchmark.h"
 #include "LockFreeQueue.h"
 #include "LockFreeQueueBenchmarkPush.h"
+#include "LockFreeQueueTestClock.h"
 #include "LockFreeQueueThreadGroup.h"
 #include "LockFreeQueueBenchmarkAffinity.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -21,14 +24,7 @@
 
 double LockFreeQueueSharedPtrBenchmark::now()
 {
-#if defined(_WIN32)
-    LARGE_INTEGER frequency, counter;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&counter);
-    return static_cast<double>(counter.QuadPart) / static_cast<double>(frequency.QuadPart);
-#else
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-#endif
+    return static_cast<double>(LockFreeQueueNanoseconds(LockFreeQueueRawTicks())) / 1e9;
 }
 
 uint32_t LockFreeQueueSharedPtrBenchmark::processor()
@@ -50,7 +46,7 @@ uint64_t LockFreeQueueSharedPtrBenchmark::cpuTicks()
             (static_cast<uint64_t>(user.dwHighDateTime) << 32) + user.dwLowDateTime;
     }
 #endif
-    return 0;
+    return UINT64_MAX;
 }
 
 int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bound, bool prefix, bool distributed, bool reserved)
@@ -68,9 +64,8 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
     {
         for (size_t sequence = 0; sequence < perProducer; ++sequence)
         {
-            Value node = std::make_shared<LockFreeQueueSharedPtrNode>();
-            node->m_identity = (static_cast<uint64_t>(lane) << 48) | sequence;
-            owners.push_back(node);
+            owners.push_back(std::make_shared<LockFreeQueueSharedPtrNode>());
+            owners.back()->m_identity = (static_cast<uint64_t>(lane) << 48) | sequence;
         }
     }
     // All 20 million objects remain distinct and owned throughout both phases.
@@ -99,6 +94,9 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
         return 4;
     }
     const LockFreeQueuePoolStatistics initial = queue.poolStatistics();
+#ifndef _WIN32
+    std::cout << "ENV cpu_metrics_available=0" << std::endl;
+#endif
     std::cout << std::setprecision(12) << "SETUP case=46 items=" << items << " producers=" << producers
         << " node_bytes=" << sizeof(LockFreeQueueSharedPtrNode) << " shared_ptr_bytes=" << sizeof(Value)
         << " queue_object_bytes=" << sizeof(Queue)
@@ -117,14 +115,14 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
     for (int phase = 0; phase < 2; ++phase)
     {
         std::atomic<bool> start(false), stop(false);
-        std::atomic<size_t> ready(0);
+        std::atomic<size_t> ready(0), completed(0);
         std::atomic<int32_t> failure(0);
         std::vector<double> finished(producers, 0.0);
         std::vector<size_t> sent(producers, 0), expected(producers, 0);
         std::vector<uint32_t> processorBegin(producers + 1, 0), processorEnd(producers + 1, 0);
         std::vector<uint64_t> cpuUsed(producers + 1, 0);
-        size_t consumed = 0, emptyPolls = 0;
-        double consumerFinished = 0, started = 0;
+        size_t consumed = 0, emptyPolls = 0, maintenanceCalls = 0;
+        double consumerFinished = 0, firstPop = 0, started = 0;
         LockFreeQueueThreadGroup threads(stop, &start);
         // Allocate slots before any joinable thread exists; partial creation is cancelled by the group.
         threads.m_threads.reserve(producers + (phase == 1 ? 1 : 0));
@@ -176,10 +174,11 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
                     ++submitted;
                 }
                 finished[lane] = now();
-                cpuUsed[lane] = cpuTicks() - cpuStarted;
+                cpuUsed[lane] = LockFreeQueueCpuDelta(cpuStarted, cpuTicks());
                 processorEnd[lane] = processor();
                 sent[lane] = submitted;
                 producer.release();
+                completed.fetch_add(1, std::memory_order_release);
             });
         }
         /** Consume and verify per-producer identity/FIFO inside the separate and concurrent timing windows
@@ -189,7 +188,9 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
         const auto consume = [&]()
         {
             Value output[64];
-            size_t localConsumed = 0, localEmptyPolls = 0;
+            size_t localConsumed = 0, localEmptyPolls = 0, maintained = 0;
+            const double deadline = now() + 300;
+            bool producersDone = false;
             processorBegin[producers] = processor();
             const uint64_t cpuStarted = cpuTicks();
             while (localConsumed < items && !stop.load(std::memory_order_relaxed))
@@ -197,15 +198,53 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
                 size_t count = 0;
                 if (prefix)
                 {
-                    queue.popReadyPrefix(output, 64, count);
+                    const bool popped = queue.popReadyPrefix(output, 64, count);
+                    if (count > 64 || popped != (count != 0))
+                    {
+                        failure.store(-5);
+                        stop.store(true);
+                        break;
+                    }
                 }
                 else
                 {
                     count = queue.pop(output) ? 1 : 0;
                 }
+                if (prefix && (localConsumed - maintained >= 1024 || (count == 0 && (localEmptyPolls & 1023) == 0)))
+                {
+                    if (queue.maintain(64).result != LockFreeQueueSuccess)
+                    {
+                        failure.store(-6);
+                        stop.store(true);
+                        break;
+                    }
+                    ++maintenanceCalls;
+                    maintained = localConsumed;
+                }
                 if (count == 0)
                 {
                     ++localEmptyPolls;
+                    // 第一次看到全部完成后重新取数，避免漏掉先前空读与完成标记之间的发布。
+                    if (producersDone && queue.empty())
+                    {
+                        failure.store(-3);
+                        stop.store(true);
+                        break;
+                    }
+                    if ((localEmptyPolls & 4095) == 0)
+                    {
+                        producersDone = completed.load(std::memory_order_acquire) == producers;
+                        if (now() >= deadline)
+                        {
+                            failure.store(-4);
+                            stop.store(true);
+                            break;
+                        }
+                    }
+                }
+                if (count != 0 && localConsumed == 0)
+                {
+                    firstPop = now();
                 }
                 for (size_t index = 0; index < count; ++index)
                 {
@@ -236,7 +275,7 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
             consumed = localConsumed;
             emptyPolls = localEmptyPolls;
             consumerFinished = now();
-            cpuUsed[producers] = cpuTicks() - cpuStarted;
+            cpuUsed[producers] = LockFreeQueueCpuDelta(cpuStarted, cpuTicks());
             processorEnd[producers] = processor();
         };
         if (phase == 1)
@@ -271,8 +310,20 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
             consume();
         }
         const double consumerSeconds = consumerFinished - consumerStarted;
+        if (!std::isfinite(producerSeconds) || !std::isfinite(consumerSeconds) ||
+            producerSeconds <= 0 || consumerSeconds <= 0)
+        {
+            std::cerr << "FAIL id=46 invalid_clock_interval" << std::endl;
+            return 3;
+        }
         const LockFreeQueuePoolStatistics after = queue.poolStatistics();
-        bool valid = failure.load() == 0 && consumed == items && queue.empty() && queue.size() == 0 &&
+        const double firstPopSeconds = firstPop - consumerStarted;
+        const bool overlap = phase == 1 && firstPopSeconds < producerSeconds;
+        bool valid = firstPopSeconds >= 0 && firstPopSeconds <= consumerSeconds &&
+            (phase == 0 || items != 20000000 || overlap) &&
+            (prefix ? (maintenanceCalls >= (items - 1) / 1087 &&
+                maintenanceCalls <= (items - 1) / 1024 + emptyPolls / 1024 + (emptyPolls % 1024 != 0)) : maintenanceCalls == 0) &&
+            failure.load() == 0 && consumed == items && queue.empty() && queue.size() == 0 &&
             after.activeProducers == 0 && after.currentCapacity == before.currentCapacity &&
             after.allocationCalls == before.allocationCalls && after.successfulGrowCount == before.successfulGrowCount;
         for (size_t lane = 0; lane < producers; ++lane)
@@ -281,7 +332,9 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
         }
         std::cout << "RESULT case=46 phase=" << (phase == 0 ? "separate" : "concurrent") << " items=" << items
             << " producers=" << producers << " producer_seconds=" << producerSeconds
-            << " consumer_seconds=" << consumerSeconds << " producer_items_per_second=" << items / producerSeconds
+            << " consumer_seconds=" << consumerSeconds << " first_pop_seconds=" << firstPopSeconds
+            << " overlap=" << overlap << " prefix_maintenance_calls=" << maintenanceCalls
+            << " producer_items_per_second=" << items / producerSeconds
             << " consumer_items_per_second=" << items / consumerSeconds << " empty_polls=" << emptyPolls
             << " pool_allocations=" << after.allocationCalls - before.allocationCalls
             << " pool_grows=" << after.successfulGrowCount - before.successfulGrowCount
@@ -290,8 +343,17 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
         for (size_t lane = 0; lane <= producers; ++lane)
         {
             std::cout << "LANE phase=" << (phase == 0 ? "separate" : "concurrent") << " index=" << lane
-                << " consumer=" << (lane == producers) << " cpu_begin=" << processorBegin[lane]
-                << " cpu_end=" << processorEnd[lane] << " cpu_milliseconds=" << cpuUsed[lane] / 10000.0 << std::endl;
+                << " consumer=" << (lane == producers);
+            if (cpuUsed[lane] != UINT64_MAX)
+            {
+                std::cout << " cpu_begin=" << processorBegin[lane] << " cpu_end=" << processorEnd[lane]
+                    << " cpu_milliseconds=" << cpuUsed[lane] / 10000.0;
+            }
+            else
+            {
+                std::cout << " cpu_metrics_available=0";
+            }
+            std::cout << std::endl;
         }
         if (!valid)
         {
@@ -308,10 +370,19 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
 */
 int main(int argc, char** argv)
 {
+    LockFreeQueueReportTarget();
     if ((argc != 7 && argc != 8) || std::string(argv[1]) != "46")
     {
         std::cerr << "Usage: benchmark 46 producers items bound prefix distributed [reserved]" << std::endl;
         return 2;
+    }
+    for (int index = 2; index <= 3; ++index)
+    {
+        const std::string integer(argv[index]);
+        if (integer.empty() || integer.find_first_not_of("0123456789") != std::string::npos)
+        {
+            return 2;
+        }
     }
     char* end = nullptr;
     const unsigned long producers = std::strtoul(argv[2], &end, 10);

@@ -61,9 +61,10 @@ void SemaphoreNativeIpc::createProcessSemaphore(const std::string& name, int32_t
         throw std::system_error(std::make_error_code(std::errc::invalid_argument));
     }
     m_nativeHandle = ::CreateSemaphoreA(nullptr, 0, maximum, name.c_str());
-    if (m_nativeHandle == nullptr)
+    const DWORD error = ::GetLastError();
+    if (m_nativeHandle == nullptr || error == ERROR_ALREADY_EXISTS)
     {
-        throw std::system_error(static_cast<int32_t>(::GetLastError()), std::system_category());
+        throw std::system_error(static_cast<int32_t>(error), std::system_category());
     }
 }
 
@@ -81,7 +82,7 @@ int32_t SemaphoreNativeIpc::tryProcessSignal()
 {
     if (m_nativeRelease != nullptr)
     {
-        typedef LONG(NTAPI * SemaphoreNativeReleaseFunction)(HANDLE, LONG, LONG*);
+        typedef LONG(NTAPI * SemaphoreNativeReleaseFunction)(HANDLE handle, LONG count, LONG* previous);
         const LONG status = reinterpret_cast<SemaphoreNativeReleaseFunction>(m_nativeRelease)(m_nativeHandle, 1, nullptr);
         return status == 0 ? 0 : (static_cast<uint32_t>(status) == 0xc0000047 ? 1 : -1);
     }
@@ -96,7 +97,7 @@ bool SemaphoreNativeIpc::processWait(int32_t timeout)
 {
     if (m_nativeWait != nullptr)
     {
-        typedef LONG(NTAPI * SemaphoreNativeWaitFunction)(HANDLE, BOOLEAN, LARGE_INTEGER*);
+        typedef LONG(NTAPI * SemaphoreNativeWaitFunction)(HANDLE handle, BOOLEAN alertable, LARGE_INTEGER* interval);
         LARGE_INTEGER limit;
         limit.QuadPart = -static_cast<int64_t>(timeout) * 10000;
         const LONG status = reinterpret_cast<SemaphoreNativeWaitFunction>(m_nativeWait)(

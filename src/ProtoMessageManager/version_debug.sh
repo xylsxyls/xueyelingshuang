@@ -1,1 +1,1 @@
-"$CLOUD_REBUILD" ProtoMessageManager 32 dll debug same
+"$CLOUD_REBUILD" ProtoMessageManager "${1:-32}" dll debug same

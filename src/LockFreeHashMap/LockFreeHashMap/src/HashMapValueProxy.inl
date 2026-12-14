@@ -10,20 +10,6 @@ m_key(key)
 }
 
 template <typename KeyType, typename ValueType, typename HashType, typename EqualType>
-HashMapValueProxy<KeyType, ValueType, HashType, EqualType>::HashMapValueProxy(const HashMapValueProxy& other) :
-m_map(other.m_map),
-m_key(other.m_key)
-{
-
-}
-
-template <typename KeyType, typename ValueType, typename HashType, typename EqualType>
-HashMapValueProxy<KeyType, ValueType, HashType, EqualType>::~HashMapValueProxy()
-{
-
-}
-
-template <typename KeyType, typename ValueType, typename HashType, typename EqualType>
 HashMapValueProxy<KeyType, ValueType, HashType, EqualType>& HashMapValueProxy<KeyType, ValueType, HashType, EqualType>::operator=(const ValueType& value)
 {
     LockFreeHashMapResult result = m_map == nullptr ? LockFreeHashMapResult(LockFreeHashMapInvalidArgument) :
@@ -43,7 +29,7 @@ HashMapValueProxy<KeyType, ValueType, HashType, EqualType>& HashMapValueProxy<Ke
     {
         return *this;
     }
-    if (other.m_map == nullptr)
+    if (m_map == nullptr || other.m_map == nullptr)
     {
         throw LockFreeHashMapAssignmentError(LockFreeHashMapInvalidArgument);
     }
@@ -64,7 +50,9 @@ HashMapValueProxy<KeyType, ValueType, HashType, EqualType>& HashMapValueProxy<Ke
 template <typename KeyType, typename ValueType, typename HashType, typename EqualType>
 HashMapValueProxy<KeyType, ValueType, HashType, EqualType>::operator ValueType() const
 {
-    return value(ValueType());
+    ValueType result{};
+    get(result);
+    return result;
 }
 
 template <typename KeyType, typename ValueType, typename HashType, typename EqualType>
@@ -81,10 +69,7 @@ template <typename KeyType, typename ValueType, typename HashType, typename Equa
 ValueType HashMapValueProxy<KeyType, ValueType, HashType, EqualType>::value(const ValueType& defaultValue) const
 {
     ValueType result = defaultValue;
-    if (m_map != nullptr)
-    {
-        m_map->get(m_key, result);
-    }
+    get(result);
     return result;
 }
 

@@ -70,7 +70,7 @@ enum SemaphoreCommitState
 struct SemaphoreAPI SemaphoreSignalWaitResult
 {
 public:
-    // 整次调用的结果，OK同时要求发送和消费均完成
+    // 组合接口实际返回OK时，发送和消费均已完成。仅默认构造的占位值尚未执行操作
     SemaphoreStatus status;
     // 当前对象的许可发布状态
     SemaphoreCommitState signalState;
@@ -80,7 +80,7 @@ public:
     int32_t nativeError;
 
 public:
-    /** 构造组合操作结果
+    /** 构造组合操作结果。默认值为OK、NONE、NONE，只供赋值前占位，不能据此认定已完成调用
     @param [in] value 操作状态
     @param [in] signal 当前对象发布状态
     @param [in] wait 目标对象消费状态

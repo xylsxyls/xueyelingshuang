@@ -9,6 +9,21 @@ elif [[ -f $base/$product.vcxproj ]]; then
 else
     root=
 fi
+# Both packaging paths use the ELF header, independent of the host CPU.
+linux_deb_arch() {
+    local header flags
+    header=$(od -An -tx1 -N20 "$1" | tr -d '[:space:]')
+    case "$header" in
+        7f454c460201*3e00) echo amd64 ;;
+        7f454c460101*0300) echo i386 ;;
+        7f454c460201*b700) echo arm64 ;;
+        7f454c460101*2800)
+            flags=$(od -An -tu1 -j37 -N1 "$1")
+            [[ -n $flags ]] && (( flags & 4 )) || return 1
+            echo armhf ;;
+        *) return 1 ;;
+    esac
+}
 if [[ -z $root || ${1:-} == --package-only || ${PDFREADER_PACKAGE_ONLY:-0} == 1 ]]; then
     [[ ${1:-} != --package-only ]] || shift
     set -eu
@@ -133,15 +148,15 @@ pack_windows()
 pack_linux()
 {
     require_tool dpkg-deb
+    require_tool dpkg
     require_tool ldd
     deploy=${LINUXDEPLOYQT:-linuxdeployqt}
     require_tool "$deploy"
     executable="$base/PdfReader1.1"
     [ -s "$executable" ] || executable="$base/PdfReader"
     require_file "$executable"
-    [ "$(od -An -tx1 -N4 "$executable" | tr -d ' \r\n')" = 7f454c46 ] || fail 'Expected native ELF executable'
-    machine=$(od -An -tx1 -j18 -N2 "$executable" | tr -d ' \r\n')
-    case "$machine" in 3e00) arch=amd64 ;; b700) arch=arm64 ;; *) fail "Unsupported ELF machine: $machine" ;; esac
+    arch=$(linux_deb_arch "$executable") || fail "Unsupported Linux ELF or ABI: $executable"
+    [[ $(dpkg --print-architecture) == "$arch" ]] || fail "--package-only requires a native $arch environment; use the repository setup.sh to cross-package"
     stage=$(mktemp -d "$base/.pdfreader-setup.XXXXXX") || fail 'Cannot prepare package staging'
     package="$stage/package"
     app="$package/opt/PdfReader"
@@ -154,7 +169,7 @@ pack_linux()
         done
     done
     require_file "$app/lib/libpdfium.so"
-    printf '[Desktop Entry]\nType=Application\nName=PDF阅读器\nExec=PdfReader %%f\nIcon=PdfReader\nTerminal=false\nCategories=Office;Viewer;\n' > "$package/usr/share/applications/PdfReader.desktop" || fail 'Cannot write desktop entry'
+    printf '[Desktop Entry]\nType=Application\nName=PDF阅读器\nExec=PdfReader -- %%f\nIcon=PdfReader\nTerminal=false\nCategories=Office;Viewer;\n' > "$package/usr/share/applications/PdfReader.desktop" || fail 'Cannot write desktop entry'
     LD_LIBRARY_PATH="$app/lib:$base${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$deploy" "$app/bin/PdfReader" -bundle-non-qt-libs -no-strip -always-overwrite || fail 'Linux runtime deployment failed'
     for binary in "$app/bin/PdfReader" "$app/lib/"*.so*; do
         [ -e "$binary" ] || continue
@@ -237,6 +252,7 @@ Android: android32, android64
 iOS: iOS-arm64, iOS-intel-simulator64, iOS-apple-silicon-simulator64
 Windows: windows-x64 (VS2013, Qt 5.5.1, existing CloudRebuild and Inno Setup)
 Use PDFREADER_QMAKE or a per-target variable, e.g. PDFREADER_QMAKE_ARM64.
+32-bit Linux build hosts need a native CLOUD_REBUILD. For linux-i386 supply a matching PDFium SDK.
 Linux cross kits need a target Debian sysroot (Qt kit or PDFREADER_SYSROOT_ARM64).
 Android requires SDK, NDK, release keystore (PDFREADER_ANDROID_KEYSTORE, optionally
 PDFREADER_ANDROID_KEY_ALIAS, PDFREADER_ANDROID_STOREPASS, PDFREADER_ANDROID_KEYPASS).
@@ -271,7 +287,7 @@ qt_dir() {
 }
 verify_elf() {
     local identity
-    identity=$(od -An -tx1 -N20 "$1" | tr -d ' \n')
+    identity=$(od -An -tx1 -N20 "$1" | tr -d '[:space:]')
     [[ $identity == 7f454c46"$elf_class"01*"$elf_machine" ]] || fail "$1 does not match $target"
 }
 select_kit() {
@@ -320,7 +336,7 @@ select_kit() {
             return ;;
     esac
     need cmake; need make; need python3; need patch
-    if [[ $target == arm32 || $target == arm64 ]]; then
+    if [[ $target == arm* && $target != "$(native_target)" ]]; then
         fallback="$root/lib/lumaplayer-toolchains/$arch/qt5.5.1"
         if [[ -z $hint && -x $fallback/bin/qmake ]]; then hint=$fallback; fi
     fi
@@ -334,20 +350,29 @@ select_kit() {
     spec=$("$qmake" -query QMAKE_XSPEC)
     case "$target:$spec" in
         arm*:linux*|arm*:devices/*|linux-*:linux*)
-            verify_elf "$qtlib/libQt5Core.so.5"
+            [[ $(linux_deb_arch "$qtlib/libQt5Core.so.5") == "$arch" ]] || fail "Qt kit does not match $arch"
             need dpkg-deb; need dpkg-query; need readelf
             sysroot=$(setting PDFREADER_SYSROOT)
             sysroot=${sysroot:-$("$qmake" -query QT_SYSROOT)}
             sysroot=${sysroot:-/}
+            sysroot=$(cd "$sysroot" && pwd -P) || fail "Invalid target sysroot"
             [[ -f $sysroot/var/lib/dpkg/status ]] && dpkg-query --admindir="$sysroot/var/lib/dpkg" -W -f='${Status}' "libc6:$arch" 2>/dev/null | grep -q 'install ok installed' || fail "Missing $arch Debian sysroot (PDFREADER_SYSROOT)"
             if [[ -n $fallback && $qmake == "$fallback/bin/qmake" ]]; then
                 export PATH="$root/lib/lumaplayer-toolchains/gcc/usr/bin:$PATH"
             fi
-            if [[ $target != "$(native_target)" && $target != linux-i386 ]]; then
-                need "$triple-gcc"; need "$triple-g++"
-                cmake_args+=(-DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${triple%%-*}" "-DCMAKE_C_COMPILER=$triple-gcc" "-DCMAKE_CXX_COMPILER=$triple-g++")
-            elif [[ $target == linux-i386 ]]; then cmake_args+=(-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32); fi
-            [[ $sysroot == / ]] || cmake_args+=("-DCMAKE_SYSROOT=$sysroot")
+            linux_cc=
+            linux_cxx=
+            linux_x86_flags=
+            if [[ -z ${CMAKE_TOOLCHAIN_FILE:-} && $target != "$(native_target)" ]]; then
+                case "$(native_target):$target" in
+                    linux-amd64:linux-i386) linux_x86_flags=-m32 ;;
+                    *)
+                        local compiler_triple=$triple
+                        [[ $target != linux-i386 ]] || compiler_triple=i686-linux-gnu
+                        linux_cc="$compiler_triple-gcc"; linux_cxx="$compiler_triple-g++"
+                        need "$linux_cc"; need "$linux_cxx" ;;
+                esac
+            fi
             ;;
         android*:android*)
             # Match the STL linked by the target Qt kit.
@@ -399,15 +424,22 @@ build_linux_sdk() {
     done
     ln -s "$tools" "$work/tools"
     export XUEYELINGSHUANG="$work/" CLOUD_REBUILD_SDK_ROOT="$work"
-    export CLOUD_REBUILD=${CLOUD_REBUILD:-$root/common/CloudRebuild/CloudRebuild1.2}
+    if [[ -z ${CLOUD_REBUILD:-} ]]; then
+        case "$(native_target)" in
+            linux-amd64) CLOUD_REBUILD="$root/common/CloudRebuild/CloudRebuild1.2" ;;
+            arm64) CLOUD_REBUILD="$root/common/CloudRebuild/CloudRebuild1.2_arm64" ;;
+            *) fail "Set CLOUD_REBUILD to a build driver executable for $(uname -m)" ;;
+        esac
+    fi
+    export CLOUD_REBUILD
     [[ -x $CLOUD_REBUILD ]] || fail "Missing host build driver: $CLOUD_REBUILD"
     if [[ -z ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
         export CMAKE_TOOLCHAIN_FILE="$work/toolchain.cmake"
         printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR %s)\n' "$processor" > "$CMAKE_TOOLCHAIN_FILE"
-        if [[ $target == arm* && $target != "$(native_target)" ]]; then
-            printf 'set(CMAKE_C_COMPILER %s-gcc)\nset(CMAKE_CXX_COMPILER %s-g++)\n' "$triple" "$triple" >> "$CMAKE_TOOLCHAIN_FILE"
-        elif [[ $bit == 32 ]]; then
-            printf 'set(CMAKE_C_FLAGS_INIT -m32)\nset(CMAKE_CXX_FLAGS_INIT -m32)\n' >> "$CMAKE_TOOLCHAIN_FILE"
+        if [[ -n $linux_cc ]]; then
+            printf 'set(CMAKE_C_COMPILER %s)\nset(CMAKE_CXX_COMPILER %s)\n' "$linux_cc" "$linux_cxx" >> "$CMAKE_TOOLCHAIN_FILE"
+        elif [[ -n $linux_x86_flags ]]; then
+            printf 'set(CMAKE_C_FLAGS_INIT %s)\nset(CMAKE_CXX_FLAGS_INIT %s)\n' "$linux_x86_flags" "$linux_x86_flags" >> "$CMAKE_TOOLCHAIN_FILE"
         fi
     fi
     local sysroot_args=()
@@ -415,8 +447,15 @@ build_linux_sdk() {
         export CMAKE_SYSROOT="$sysroot"
         sysroot_args+=("-DCMAKE_SYSROOT=$sysroot")
     fi
+    # QtGui's .prl links -lGL. Runtime-only Debian sysroots retain its SONAME.
+    local gl="$sysroot/usr/lib/$triple/libGL.so.1"
+    if [[ -f $gl && ! -e ${gl%.1} ]]; then
+        [[ $(linux_deb_arch "$gl") == "$arch" ]] || fail "libGL does not match $arch"
+        ln -s "$gl" "$work/lib/libGL.so"
+    fi
     kit=$(qt_dir QT_INSTALL_PREFIX)
-    export QT5GCC64="$kit" QT5GCC32="$kit" CMAKE_PREFIX_PATH="$kit${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+    export QT5_TARGET_CMAKE_DIR="$qtlib/cmake"
+    export QT5GCC64="$kit" QT5GCC32="$kit" QT5GCCARM32="$kit" QT5GCCARM64="$kit" CMAKE_PREFIX_PATH="$kit${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
     bash -e "$root/src/$product/version_release.sh" "$bit" </dev/null
     cmake -S "$client" -B "$ui" -DCMAKE_BUILD_TYPE=Release -DDEBUGRELEASE=release "-DBIT=$bit" \
         "-DSDK_ROOT=$work" "-DQt5_DIR=$qtlib/cmake/Qt5" "-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE" "${sysroot_args[@]}"
@@ -653,10 +692,7 @@ build_ui() {
 package_linux() {
     local package="$work/package" qtplugins plugin dest
     local app="$package/opt/PdfReader"
-    # QtGui's .prl links -lGL. Runtime-only Debian sysroots retain its SONAME.
-    local gl="$sysroot/usr/lib/$triple/libGL.so.1"
-    if [[ -f $gl && ! -e ${gl%.1} ]]; then ln -s "$gl" "$work/lib/libGL.so"; fi
-    verify_elf "$work/ui/PdfReader"
+    [[ $(linux_deb_arch "$work/ui/PdfReader") == "$arch" ]] || fail "Built PdfReader does not match $arch"
     mkdir -p "$app/bin" "$app/lib" "$package/DEBIAN" "$package/usr/bin" "$package/usr/share/applications" "$package/usr/share/pixmaps"
     install -m755 "$work/ui/PdfReader" "$app/bin/PdfReader"
     resources "$app/bin"

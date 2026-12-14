@@ -1,5 +1,6 @@
 ﻿#include "SemaphoreTest.h"
 #include "Semaphore.h"
+#include "SemaphoreTests.h"
 #include "LockFreeQueue/LockFreeQueueAPI.h"
 #include "LockFreeMap/LockFreeMapAPI.h"
 #include "LockFreeHashMap/LockFreeHashMapAPI.h"
@@ -27,13 +28,12 @@ int32_t SemaphoreQueueTests()
         std::atomic<int32_t> errors(0);
         std::atomic<int32_t> retries(0);
         std::vector<unsigned char> seen(8000, 0);
-        std::vector<std::thread> producers;
-        producers.reserve(4);
+        SemaphoreTestThreads producers;
         try
         {
             for (int32_t producer = 0; producer < 4; ++producer)
             {
-                producers.emplace_back(
+                producers.start(
                     /** 执行当前测试的线程步骤，捕获状态必须活到线程回收
                     */
                     [&, producer]()
@@ -96,16 +96,13 @@ int32_t SemaphoreQueueTests()
         {
             errors.fetch_add(1);
         }
-        for (size_t index = 0; index < producers.size(); ++index)
-        {
-            producers[index].join();
-        }
-        if (consumed != 8000 || errors.load() != 0 || wake.wait(0) || !queue.empty())
+        producers.join();
+        if (consumed != 8000 || errors.load() != 0 || !SemaphoreTests::countEmpty(wake) || !queue.empty())
         {
             std::printf("FAIL id=47 consumed=%d errors=%d\n", consumed, errors.load());
             return 1;
         }
-        std::printf("PASS id=47 four headers; true MPSC Queue; committed=8000 consumed=8000 retry_uncommitted=%d\n",
+        std::printf("DETAIL id=47 four headers; true MPSC Queue; committed=8000 consumed=8000 retry_uncommitted=%d\n",
             retries.load());
         return 0;
     }

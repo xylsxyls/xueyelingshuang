@@ -3,23 +3,6 @@
 #include "SemaphoreWake.h"
 #include <Windows.h>
 
-int nanosleep(const timespec* requested, timespec* remaining)
-{
-    if (requested == nullptr || requested->tv_sec != 0 || requested->tv_nsec < 0 ||
-        requested->tv_nsec >= 1000000000)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    ::Sleep(static_cast<DWORD>((requested->tv_nsec + 999999) / 1000000));
-    if (remaining != nullptr)
-    {
-        remaining->tv_sec = 0;
-        remaining->tv_nsec = 0;
-    }
-    return 0;
-}
-
 SemaphoreProcessMemory::SemaphoreProcessMemory() :
 m_words(nullptr),
 m_handle(nullptr)
@@ -40,14 +23,25 @@ int32_t SemaphoreProcessMemory::load(int32_t* value)
     return static_cast<int32_t>(::InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(value), 0, 0));
 }
 
-bool SemaphoreProcessMemory::compareExchange(int32_t* value, int32_t expected, int32_t desired)
+bool SemaphoreProcessMemory::compareExchange(int32_t* value, int32_t& expected, int32_t desired)
 {
-    // 模拟另一参与者赢得一次消费CAS，保留许可用于检查超时后能否正常消费。
+    // 34和35先由竞争者真实改变共享计数，再让原调用执行强CAS并读回新值。
+    if ((desired > expected && SemaphoreTestFault(34) != 0) || (desired < expected && SemaphoreTestFault(35) != 0))
+    {
+        ::InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(value), desired, expected);
+    }
+    // 20和23仅强制控制流失败，保留原许可以单独检验零预算和竞争重试开关。
     if ((desired < expected && SemaphoreTestFault(20) != 0) || (desired > expected && SemaphoreTestFault(23) != 0))
     {
         return false;
     }
-    return ::InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(value), desired, expected) == expected;
+    const LONG previous = ::InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(value), desired, expected);
+    if (previous == expected)
+    {
+        return true;
+    }
+    expected = static_cast<int32_t>(previous);
+    return false;
 }
 
 SemaphoreResult SemaphoreProcessMemory::open(const std::string& logicalName, int32_t limit)
@@ -69,7 +63,8 @@ SemaphoreResult SemaphoreProcessMemory::open(const std::string& logicalName, int
     }
     if (created)
     {
-        compareExchange(m_words + 1, 0, limit);
+        int32_t empty = 0;
+        compareExchange(m_words + 1, empty, limit);
     }
     const int32_t maximum = load(m_words + 1);
     const int32_t count = load(m_words);

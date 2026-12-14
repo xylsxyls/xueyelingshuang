@@ -267,6 +267,10 @@ int NetClientGuardCommand::run(const std::vector<std::string>& arguments, const 
     const char* name = "NetClientManager1.2";
 #endif
     m_manager = CSystem::joinPath(CSystem::parentDirectoryUtf8(m_executable), name);
+#if defined(__linux__) && defined(__aarch64__)
+    const std::string armManager = m_manager + "_arm64";
+    if (CSystem::plainFileUtf8(armManager)) { m_manager = armManager; }
+#endif
     if (m_executable.empty() || !CSystem::plainFileUtf8(m_manager))
     {
         return 1;

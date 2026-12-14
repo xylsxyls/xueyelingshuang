@@ -20,7 +20,12 @@ SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -O2 -g")
 SET(CMAKE_BUILD_TYPE "Release")
 endif()
 
-if(${BIT} STREQUAL "32")
+include("${CMAKE_CURRENT_LIST_DIR}/../../../props/SplitViewerLinux.cmake")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+        (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_SYSTEM_NAME AND NOT ANDROID))
+    # An explicit toolchain selects its compiler when project() loads it.
+    splitviewer_select_linux_compiler()
+elseif(${BIT} STREQUAL "32")
     MESSAGE(STATUS "using 32bits (x86)")
     SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
     SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
@@ -50,6 +55,7 @@ endif()
 
 #建立项目
 PROJECT(${PROJECT_NAME})
+splitviewer_check_linux_abi()
 
 #MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
 #${PROJECT_SOURCE_DIR}="xueyelingshuang/src/SplitViewerCore/scripts"

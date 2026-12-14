@@ -37,9 +37,10 @@
 
 /** 运行
 构建时单独编译 MysqlCppPublicHeaders.cpp，只提供公开 SDK 搜索路径。公开入口应能包含配套内联文件，并保持调用方的驱动构建宏未定义。
-Test 使用目标 SDK 中的 MysqlCpp 静态库、匹配 CRT 的 Connector/C++、C 客户端运行库、Semaphore 和 PlatformTest。
+Test 使用目标 SDK 中的 MysqlCpp 静态库、匹配目标 ABI 的 Connector/C++、C 客户端、Semaphore 和 PlatformTest。
 白盒用例的 Helper 声明由测试工程从同版本 MysqlCpp 源码暂存到构建目录，配置类型取自公开 SDK。匹配目标的 Connector/C++ 头由测试工程的 version 脚本单独准备在 仓库的 src/temp/MysqlCppTest/driver/<平台和位宽>/<配置>/include。
 macOS 11 及以上分别传入 mac-intel64 或 mac-apple-silicon64。用同一目标准备依赖并配置测试 CMake，在各自的 SDK 和构建目录运行。空环境测试在 macOS 上用 posix_spawnp 启动不带环境变量的本程序，再验证工具收到独立密码。
+Linux x86-64 与 AArch64 的测试程序链接随库的两个 MySQL 静态归档以及目标 OpenSSL 3、zlib。32 位 x86 和 ARMv7 的第三方二进制尚缺。
 Windows 使用 VS2013。Linux x86 和 ARM 使用相同 C++ 用例。BIT 可指定 32、64、arm32、arm64，每种 ABI 使用单独的构建目录和匹配的 SDK。
 依赖准备脚本 version_debug.sh、version_release.sh 以首个参数指定上述目标，省略时沿用 32。脚本为同一目标准备 MysqlCpp 静态库与 PlatformTest 动态库。
 MysqlCppTest 无参数或 --all 先运行全部瞬时用例，再运行全部压力用例。--instant 选 1、3、7，--stress 选 2、4、5、6、8，--cases 1,3 或 --cases 1-8 指定编号。
@@ -76,7 +77,7 @@ x64 Release 在独立服务实例上依次单选 1 至 8，每项退出码均为
 设置非法测试端口 9x 后，离线 1、3、7 通过，在线 2、4、5、6、8 各自报告失败，整批返回 1。
 x64 Release 通过 ::1 和 [::1] 分别全量运行，导入、导出和数据核对均成功。启用 MysqlCpp.cpp 示例，通过 [::1] 读回订单 101、客户 Ada、数量 3 和汇总 3。
 Windows Bash 单独核对两个依赖脚本在 32、64、arm32、arm64 及缺省目标下对两项依赖的实参。首个构建失败时均返回其错误码 9。
-Linux x86 与 Linux ARM 仅检查源码、工具链和链接输入，缺少相应 Connector/C++ 与 libmysqlclient 二进制。Linux 清空环境用例和子进程变量传递分支未经实跑。
+Linux x86 与 Linux ARM 的运行结果待实机验证。Linux 清空环境用例和子进程变量传递分支未经实跑。
 独立 x64 Release 应用使用 SDK 分发头、导入库和 DLL，经 IPv6 建立池连接。在池析构后仍能通过外借会话读取别名 N 的值 73、关闭结果、提交并释放连接。
 Windows CMake 3.31.6 使用 NMake 和 VS2013 构建 x64 Release、Win32 Debug。两个独立输出目录中的 PlatformTest 和 libmysql DLL 均与 SDK 一致，两套程序直接运行三个瞬时用例成功，经 CTest 全量运行八项也成功。
 

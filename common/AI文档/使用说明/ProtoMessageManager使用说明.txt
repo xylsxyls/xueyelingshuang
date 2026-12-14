@@ -51,11 +51,12 @@ API.h已经带入四种消息、工厂、枚举和所需Variant声明。调用�
 
 Linux ARM32 的发布归档由 Arm GNU Toolchain 13.3.Rel1 构建，目标为 armv7 hard-float。ProtoMessageManager 与归档应采用相同的 C++ 参数传递约定。更换工具链后，运行 NetInterfaceTest --cases 4 检验字符串字段的编码及解码。
 before 默认使用 tools/protobuf-3.3.0，Windows、Linux x86/x64、Linux ARMv7 hard-float/AArch64 及 wasm32/64 都使用该包的 3.3.0 头文件和运行库。将 before_ProtoMessageManager.sh 内的 version=3.3.0 改为 version=3.19.3 即选择 tools/protobuf-3.19.3，该包目前提供 arm32 和 arm64 的运行库。version 只从所选包准备头库。缺少目标库或头目录为空、缺失时会显示路径并暂停。按一个键跳过此次复制，保留现有 SDK，继续生成和编译。标准输入已关闭时返回失败。
-before 通过 thirdparty.sh --host-tool 从同一个包取宿主 protoc。64 位宿主先查 x64，再查同平台 x86；均缺失时显示路径，按键跳过生成。工具可用时，两种版本都直接从 src/ProtoMessageManager/ProtoMessageManager/src/ProtoMessage.proto 在同目录生成 ProtoMessage.pb.h 和 ProtoMessage.pb.cc。不同版本并行构建使用不同源码工作区和 SDK。
+before 通过 thirdparty.sh --host-tool 从同一个包取宿主 protoc。64 位宿主先查 x64，再查同平台 x86；均缺失时显示路径，按键跳过生成。工具可用时，两种版本都直接从 src/ProtoMessageManager/ProtoMessageManager/src/ProtoMessage.proto 在同目录生成 ProtoMessage.pb.h 和 ProtoMessage.pb.cc。不同版本并行构建使用不同源码工作区和 SDK。Linux i386 目标可从 x86-64 Linux 交叉生成。若宿主本身是 i386，仓内未提供该宿主的 protoc，须用 PROTOC 指向可执行的同版本宿主程序。
 在 Windows 上手工恢复时，把同版本的头文件放入目标 SDK/include/protobuf，把匹配位数、CRT 和 Debug/Release 的库放入 SDK/lib。若也跳过了 protoc，须备齐同版本的两个生成文件。之后可直接在 VS 重新编译。下次运行 version 时仍会检查 tools。
 Windows 的 Debug 默认链接 libprotobuf-lited.lib。Wasm32 和 Wasm64 各只交付一份 Release 的 libprotobuf-lite.a；Debug 工程按约定回退到相同位宽的 Release 归档。原生 SDK 的第三方头在 include/protobuf；Wasm 的 3.3.0 头在 include/protobuf-3.3.0，与 vendor 回执一致。原生发布的公开头由 ProtoMessageManagerAPI.h 引入，白盒测试需要的 ProtoMessage.pb.h 和 ProtoMessageProtobuf.h 由测试工程在依赖发布后准备。
 
 Linux ARM 构建（从仓库根目录运行）
+version_debug.sh 和 version_release.sh 可用第一个参数指定 32、64、arm32 或 arm64，省略时沿用 32；例如 bash src/ProtoMessageManager/version_release.sh arm64。对应测试工程的 version 脚本接受相同的目标参数。
     abi=arm64                          # ARMv7 hard-float 使用 arm32
     export CLOUD_REBUILD_SDK_ROOT="$PWD/src/temp/ProtoMessageManager/sdk-linux-$abi-lib-release"
     build="$PWD/src/temp/ProtoMessageManager/build-linux-$abi-lib-release"

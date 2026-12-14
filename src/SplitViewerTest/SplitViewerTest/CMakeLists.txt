@@ -20,7 +20,16 @@ SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -O2 -g")
 SET(CMAKE_BUILD_TYPE "Release")
 endif()
 
-if(${BIT} STREQUAL "32")
+include("${CMAKE_CURRENT_LIST_DIR}/../../../props/SplitViewerLinux.cmake")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+        (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_SYSTEM_NAME AND NOT ANDROID))
+    # An explicit toolchain selects its compiler when project() loads it.
+    splitviewer_select_linux_compiler()
+    if(NOT QT5_GCC)
+        string(TOUPPER "${BIT}" sv_qt_bit)
+        set(QT5_GCC "$ENV{QT5GCC${sv_qt_bit}}")
+    endif()
+elseif(${BIT} STREQUAL "32")
     MESSAGE(STATUS "using 32bits (x86)")
     SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
     SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
@@ -50,6 +59,7 @@ endif()
 
 #建立项目
 PROJECT(${PROJECT_NAME})
+splitviewer_check_linux_abi()
 
 #MESSAGE("PROJECT_SOURCE_DIR = ${PROJECT_SOURCE_DIR}")
 #${PROJECT_SOURCE_DIR}="xueyelingshuang/src/SplitViewerTest/SplitViewerTest"
@@ -70,9 +80,11 @@ SET(CMAKE_AUTOMOC ON)
 SET(CMAKE_AUTORCC ON)
 SET(CMAKE_AUTOUIC ON)
 
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 SET(Qt5_DIR "${QT5_GCC}/lib/cmake/Qt5")
 
 INCLUDE_DIRECTORIES("${QT5_GCC}/include/")
+endif()
 
 #添加Qt依赖库
 SET(QTRELY Widgets;Core;Gui;Test)
@@ -81,11 +93,18 @@ if(WIN32)
 endif()
 
 list(APPEND QTRELYLIST ${QTRELY})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(QT5_GCC)
+        list(INSERT CMAKE_PREFIX_PATH 0 "${QT5_GCC}")
+    endif()
+    find_package(Qt5 5.5.1 EXACT REQUIRED COMPONENTS ${QTRELYLIST})
+else()
 foreach (EVERYQTRELY ${QTRELYLIST})
 SET(Qt5${EVERYQTRELY}_DIR "${QT5_GCC}/lib/cmake/Qt5${EVERYQTRELY}")
 FIND_PACKAGE(Qt5${EVERYQTRELY} REQUIRED)
 INCLUDE_DIRECTORIES("${QT5_GCC}/include/Qt${EVERYQTRELY}/")
 endforeach ()
+endif()
 
 if(NOT DEFINED LIBRARIESRELY OR "${LIBRARIESRELY}" STREQUAL "")
 if(DEBUGRELEASE STREQUAL "debug")

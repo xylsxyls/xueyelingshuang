@@ -18,23 +18,34 @@ public:
 
     /** Resolve the stable case registry
     @param [in] text all/instant/stress or comma-separated IDs/ranges
+    @param [out] retired Optional flag for an explicit selection of the retired ID
     @return Unique ascending IDs; invalid selections throw
     */
-    static std::set<int32_t> select(const std::string& text);
+    static std::set<int32_t> select(const std::string& text, bool* retired = nullptr);
 
     /** Identify cases executed by the core binary
     @param [in] id Stable case ID
-    @return Whether the ID belongs to the 39-case core
+    @return Whether the ID belongs to the 40-case core
     */
     static bool core(int32_t id);
 
     /** Identify the registered pressure cases
     @param [in] id Stable case ID
-    @return Whether the case belongs to the 15-case pressure selection
+    @return Whether the case belongs to the 17-case pressure selection
     */
     static bool pressure(int32_t id);
 
+    /** Parse a nonzero CPU mask without narrowing on a 32-bit host
+    @param [in] text Unsigned decimal or hexadecimal mask
+    @return Valid mask; malformed/overflowing values throw
+    */
+    static uint64_t cpuMask(const std::string& text);
+
 private:
+    /** 统计有用例编号的子进程，失败批次仍保留未执行原因，不参与性能汇总
+    */
+    void reportCases() const;
+
     /** Freeze a library revision and the unchanged workload sources
     @param [in] version Private input directory name
     @param [in] source Read-only library source directory
@@ -47,15 +58,12 @@ private:
     */
     void freeze(const std::string& path, const std::string& bytes);
 
-    /** Recheck every frozen source and executable SHA256, throwing on any mismatch
-    */
-    void verifyFrozen() const;
 
     /** Register a private compiler script without executing it
     @param [in] arch Win32 or x64
     @param [in] configuration Debug or Release
     @param [in] version Isolated build-directory name
-    @param [in] target Executable stem
+    @param [in] target Output stem or project-dll, project-lib, project-test
     @param [in] commands Compiler/linker argv arrays, each expected to exit zero
     */
     void build(const std::string& arch, const std::string& configuration, const std::string& version,
@@ -126,12 +134,6 @@ private:
     std::vector<std::string> validatedList(const std::string& option, const std::string& defaults,
         const std::string& allowed) const;
 
-    /** Parse a nonzero CPU mask without narrowing on a 32-bit host
-    @param [in] text Unsigned decimal or hexadecimal mask
-    @return Valid mask; malformed/overflowing values throw
-    */
-    static uint64_t cpuMask(const std::string& text);
-
 private:
     // Borrowed synchronous options; never owned or modified
     const LockFreeQueueTestTool* m_tool;
@@ -139,6 +141,8 @@ private:
     std::string m_batch;
     // Complete ordered command list, fixed before execution
     Json::Value m_plan;
+    // 已登记的命令标签，拒绝重复任务，避免反复遍历计划
+    std::set<std::string> m_labels;
     // SHA256 identities of frozen source, scripts and binaries
     Json::Value m_hashes;
     // Completed command evidence, including retained failures

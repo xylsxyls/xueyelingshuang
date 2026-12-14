@@ -236,6 +236,7 @@ pack_windows()
 
 pack_linux()
 {
+    require_tool dpkg
     require_tool dpkg-deb
     require_tool ldd
     deploy=${LINUXDEPLOYQT:-linuxdeployqt}
@@ -245,20 +246,27 @@ pack_linux()
     require_file "$executable"
     [ "$(od -An -tx1 -N4 "$executable" | tr -d ' \r\n')" = 7f454c46 ] ||
         fail 'Linux packaging requires a native ELF product'
-    [ "$(od -An -tx1 -j4 -N2 "$executable" | tr -d ' \r\n')" = 0201 ] ||
-        fail 'Linux packaging requires a 64-bit little-endian ELF product'
+    identity=$(od -An -tx1 -j4 -N2 "$executable" | tr -d ' \r\n')
     machine=$(od -An -tx1 -j18 -N2 "$executable" | tr -d ' \r\n')
-    case "$machine" in
-        3e00) architecture=amd64 ;;
-        b700) architecture=arm64 ;;
-        *) fail "Unsupported ELF machine: $machine" ;;
+    case "$identity:$machine" in
+        0201:3e00) architecture=amd64 ;;
+        0201:b700) architecture=arm64 ;;
+        0101:0300) architecture=i386 ;;
+        0101:2800)
+            flags=$(od -An -tu1 -j37 -N1 "$executable")
+            [ "$((flags & 6))" -eq 4 ] || fail 'Expected ARM hard-float ABI'
+            architecture=armhf ;;
+        *) fail "Unsupported ELF class, byte order or machine: $identity:$machine" ;;
     esac
+    [ "$architecture" = "$(dpkg --print-architecture)" ] ||
+        fail 'Package-only deployment uses native linuxdeployqt and ldd; use the source build for cross-packaging'
     require_file "$base/SplitViewer.png"
     stage=$(mktemp -d "$base/.splitviewer-setup.XXXXXX")
     appdir="$stage/AppDir"
     appbin="$appdir/usr/bin"
     mkdir -p "$appbin" "$appdir/usr/lib" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
     copy_file "$executable" "$appbin/SplitViewer"
+    chmod 755 "$appbin/SplitViewer"
     copy_resources "$appbin"
     for name in $libraries; do
         for library in "$base/lib$name.so"*; do
@@ -281,6 +289,7 @@ pack_linux()
     mkdir -p "$package/opt/SplitViewer" "$package/usr/bin" "$package/usr/share/applications" \
         "$package/usr/share/icons/hicolor/256x256/apps" "$package/DEBIAN"
     cp -pR "$appdir/." "$package/opt/SplitViewer/"
+    ln -s ../../NetClientManager "$package/opt/SplitViewer/usr/NetClientManager"
     cp -p "$appdir/usr/share/icons/hicolor/256x256/apps/SplitViewer.png" "$package/usr/share/icons/hicolor/256x256/apps/"
     cp -p "$appdir/usr/share/applications/SplitViewer.desktop" "$package/usr/share/applications/"
     # Convert relative file arguments before changing the resource working directory.
@@ -404,6 +413,11 @@ verify_elf() {
     header=$(od -An -tx1 -N20 "$1" | tr -d ' \n\r')
     [[ ${header:0:12} == "7f454c46${elf_class}01" && ${header:36:4} == "$machine" ]] ||
         fail "Expected $target ELF in $1. Select a matching Qt 5.5.1 kit with SPLITVIEWER_QMAKE."
+    if [[ $target == arm32 ]]; then
+        local flags
+        flags=$(od -An -tu1 -j37 -N1 "$1")
+        (( (flags & 6) == 4 )) || fail "Expected ARM hard-float ABI in $1"
+    fi
 }
 select_kit() {
     local hint= default= core candidate
@@ -508,7 +522,7 @@ prepare_proto() {
     if [[ -z $compiler ]]; then
         compiler="$tools/protobuf-3.3.0/$(bash "$tools/thirdparty.sh" --host-tool protobuf-3.3.0 protoc)"
         if [[ ! -x $compiler ]]; then
-            if ! cmp -s "$compiler" "$cache/protoc"; then install -m755 "$compiler" "$cache/protoc"; fi
+            if [[ ! -x $cache/protoc ]] || ! cmp -s "$compiler" "$cache/protoc"; then install -m755 "$compiler" "$cache/protoc"; fi
             compiler="$cache/protoc"
         fi
     fi
@@ -644,14 +658,19 @@ build_linux() {
     need cmake; need rsync; need flock
     local cc=${CC:-gcc} cxx=${CXX:-g++} p cache_key
     local args=(-DCMAKE_BUILD_TYPE=Release "-DBIT=$bit")
-    if [[ $target == arm* && $target != "$(native_target)" ]]; then
-        cc=${CC:-$triplet-gcc}; cxx=${CXX:-$triplet-g++}
-        local processor=arm
-        [[ $target != arm64 ]] || processor=aarch64
-        args+=(-DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=$processor")
+    local native processor= compiler_prefix=$triplet
+    native=$(native_target)
+    if [[ $native != "$target" && ! ( $native == linux-* && $target == linux-* ) ]]; then
+        case "$target" in
+            arm32) processor=arm ;;
+            arm64) processor=aarch64 ;;
+            linux-amd64) processor=x86_64 ;;
+            linux-i386) processor=i686; compiler_prefix=i686-linux-gnu ;;
+        esac
+        cc=${CC:-$compiler_prefix-gcc}; cxx=${CXX:-$compiler_prefix-g++}
     fi
     if [[ $sysroot != / ]]; then args+=("-DCMAKE_SYSROOT=$sysroot"); fi
-    if [[ $target == linux-i386 ]]; then args+=(-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32); fi
+    if [[ $target == linux-* ]]; then args+=("-DCMAKE_C_FLAGS=${CFLAGS:-} -m$bit" "-DCMAKE_CXX_FLAGS=${CXXFLAGS:-} -m$bit"); fi
     need "$cc"; need "$cxx"
     cc=$(command -v "$cc"); cxx=$(command -v "$cxx")
     cache_key=$(printf '%s\n' "$qmake" "$qtlib" "$sysroot" "$cc" "$cxx" "${CFLAGS:-}" "${CXXFLAGS:-}" "${LDFLAGS:-}" | sha256sum | cut -c1-16)
@@ -659,6 +678,10 @@ build_linux() {
     mkdir -p "$cache"
     exec 9>"$cache/build.lock"
     flock 9
+    if [[ -n $processor ]]; then
+        printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR %s)\n' "$processor" > "$cache/target-toolchain.cmake"
+        args+=("-DCMAKE_TOOLCHAIN_FILE=$cache/target-toolchain.cmake")
+    fi
     local sdk="$cache/sdk"
     mkdir -p "$sdk/include" "$sdk/lib" "$cache/include"
     for p in protobuf-3.3.0 mbedtls zstandard; do
@@ -670,11 +693,8 @@ build_linux() {
     kit=$(qt_dir QT_INSTALL_PREFIX)
     export QT5GCC64="$kit" QT5GCC32="$kit"
     echo "CMake Release build directory: $cache"
-    # The generated build system reconfigures itself when a CMake input changes.
-    if [[ ! -f $cache/Makefile ]]; then
-        cmake -G 'Unix Makefiles' -S "$app" -DSPLITVIEWER_RELEASE_SDK=ON -B "$cache" "${args[@]}" "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" \
-            "-DCMAKE_PREFIX_PATH=$kit" "-DQt5_DIR=$qtlib/cmake/Qt5" "-DQT5_GCC=$kit" "-DSDK_ROOT=$sdk"
-    fi
+    cmake -G 'Unix Makefiles' -S "$app" -DSPLITVIEWER_RELEASE_SDK=ON -B "$cache" "${args[@]}" "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" \
+        "-DCMAKE_PREFIX_PATH=$kit" "-DQt5_DIR=$qtlib/cmake/Qt5" "-DQT5_GCC=$kit" "-DSDK_ROOT=$sdk"
     cmake --build "$cache" --parallel "$jobs" --target SplitViewer
     mkdir -p "$work/app"
     cp "$cache/SplitViewer" "$work/app/"
@@ -710,6 +730,7 @@ pack_linux() {
     verify_elf "$work/app/SplitViewer"
     mkdir -p "$prefix/bin" "$package/DEBIAN" "$package/usr/bin" "$package/$desktop" "$package/$icon"
     install -m 755 "$work/app/SplitViewer" "$prefix/bin/"
+    ln -s ../../NetClientManager "$prefix/NetClientManager"
     copy_assets "$prefix/bin"
     plugins=$(qt_dir QT_INSTALL_PLUGINS)
     file_needed "$plugins/platforms/libqxcb.so"

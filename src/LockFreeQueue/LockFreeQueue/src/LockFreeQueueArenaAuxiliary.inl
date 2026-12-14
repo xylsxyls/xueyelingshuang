@@ -2,11 +2,11 @@
 #define LOCK_FREE_QUEUE_ARENA_AUXILIARY_INL
 
 template <class T>
-bool LockFreeQueueArena<T>::assignGeneration(Segment* segment, LockFreeQueueResult* result, Record& record)
+bool LockFreeQueueArena<T>::reserveGeneration(LockFreeQueueResult* result, Record& record)
 {
     uint64_t generation = m_segmentSequence.load(std::memory_order_relaxed);
     while (generation != UINT64_MAX &&
-           !m_segmentSequence.compare_exchange_weak(generation, generation + 1, std::memory_order_relaxed))
+           !m_segmentSequence.compare_exchange_strong(generation, generation + 1, std::memory_order_relaxed))
     {
         if (!record.m_progress.retry())
         {
@@ -25,7 +25,6 @@ bool LockFreeQueueArena<T>::assignGeneration(Segment* segment, LockFreeQueueResu
         }
         return false;
     }
-    segment->m_generation = generation + 1;
     if (result != nullptr)
     {
         *result = LockFreeQueueSuccess;
@@ -75,14 +74,15 @@ typename LockFreeQueueArena<T>::Segment* LockFreeQueueArena<T>::acquireAuxiliary
                     return nullptr;
                 }
                 segment->m_poolIndex = index;
-                // Null owner distinguishes the bounded auxiliary arena from
-                // segment storage embedded in a payload block.
-                segment->m_owner = nullptr;
+                // 新段的构造函数已清空槽位，空 owner 标识独立分配的辅助段。
                 m_bytes.fetch_add(sizeof(Segment));
             }
-            segment->m_idleSince = 0;
-            segment->reset();
-            if (!assignGeneration(segment, result, record))
+            else
+            {
+                segment->m_idleSince = 0;
+                segment->reset();
+            }
+            if (!reserveGeneration(result, record))
             {
                 slot.m_bits.store(reinterpret_cast<uintptr_t>(segment), std::memory_order_release);
                 return nullptr;

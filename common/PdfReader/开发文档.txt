@@ -1,7 +1,7 @@
 2026-12-10　Qt 5.5.1 Release 安装包
 
 在仓库中执行 ./common/PdfReader/setup.sh 会按本机系统和架构构建。一次生成多个包可执行 ./common/PdfReader/setup.sh arm32 arm64。运行 --help 查看全部目标及签名参数。mac-intel 与 mac-intel64 都选择 macOS x86-64。安装包写入 common/PdfReader。
-Linux、macOS、Android 和 iOS 流程逐目标检查 Qt 5.5.1 工具链，编译产品、仓库依赖、Protobuf 3.3.0、Mbed TLS 和 Zstandard。通过 PDFREADER_QMAKE_ARM64 等变量可指定各目标的 qmake。Linux 使用目标 Debian 根文件系统解析运行库及其版权文件。Android 使用 SDK、NDK 和发布签名，Apple 平台使用相应 Xcode SDK。Windows 沿用现有 CloudRebuild 可执行文件和 Inno Setup。
+Linux、macOS、Android 和 iOS 流程逐目标检查 Qt 5.5.1 工具链，编译产品、仓库依赖、Protobuf 3.3.0、Mbed TLS 和 Zstandard。通过 PDFREADER_QMAKE_ARM64 等变量可指定各目标的 qmake。Linux 使用目标 Debian 根文件系统解析运行库及其版权文件。CloudRebuild 按构建主机选取，32 位构建主机须通过 CLOUD_REBUILD 指定本机可执行文件。无参 version 脚本按 Linux 主机架构准备依赖，交叉构建可传 32、64、arm32 或 arm64。i386 缺少仓内配套 PDFium，需提供匹配的 PDFIUM_LIBRARY 和 PDFIUM_HEADERS。Android 使用 SDK、NDK 和发布签名，Apple 平台使用相应 Xcode SDK。Windows 沿用现有 CloudRebuild 可执行文件和 Inno Setup。
 PDFium 固定为 Chromium 8035。Linux 打包由已有的 CloudRebuild 运行各库的 CMake 和发布钩子，再由应用 CMakeLists.txt 编译 PdfReader。PdfReaderCore 只依赖 PdfEngine 的公开 SDK。PDFium 头文件仅供 PdfEngine 编译，安装包按动态依赖收集运行库。缺少目标库时报告查找路径并停止。Linux x86-64、ARM32、ARM64 的目录、来源和 SHA-256 见 common/AI文档/使用说明/PdfEngine使用说明.txt。安装包随附 Qt、PDFium、静态第三方依赖和随包系统库的许可。Linux 的 glibc、系统图形库和基础字体由 Debian 包依赖提供。
 Ubuntu 24.04 x86-64 实测 amd64、armhf 和 arm64 三个安装包。分别在临时 dpkg 根目录安装后打开中文文件名 PDF，检查渲染像素及窗口退出，ARM 使用 QEMU。Linux 首次生成的账号设备标识保存在原配置旁的独立文件中；已存在的 desktopDevice 优先读取。旧版 Qt 5.5.1 的 xcb 插件遇到 Xvfb 零时序的 RandR 模式会异常退出，虚拟屏幕验证使用 Xvfb -extension RANDR。
 

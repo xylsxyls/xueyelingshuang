@@ -35,17 +35,26 @@ public:
     uint32_t m_index;
     // 零为尚未构造；一为键节点，二为外置值，用于资源观测
     std::atomic<uint32_t> m_kind;
+    // 某些标准库会降低扩展对齐，初始化前需检查实际存储类型
+    typedef typename std::aligned_storage<sizeof(PayloadType), std::alignment_of<PayloadType>::value>::type Storage;
+    // 对齐不足时禁止构造槽数组
+    static const bool kAligned = std::alignment_of<Storage>::value >= std::alignment_of<PayloadType>::value;
     // 原始对齐存储，不要求有效载荷可默认构造
-    typename std::aligned_storage<sizeof(PayloadType), std::alignment_of<PayloadType>::value>::type m_payload;
+    Storage m_payload;
 public:
     /** 构造元数据，不构造用户对象
     */
     LockFreeHashMapPoolSlot();
 
-    /** 返回有效载荷地址，调用方必须拥有槽位或持有保护
-    @return 对齐后的存储地址，不代表对象已经构造
+    /** 取得独占空槽的构造地址或已经发布的载荷地址
+    @return m_kind 为零时只允许定位构造，不可解引用。载荷存活时须持有所有权或有效保护
     */
     PayloadType* payload();
+
+    /** 直接取得已构造的载荷，供已经确定对象存活的路径使用
+    @return 受保护或独占的存活对象地址，构造前不得调用
+    */
+    PayloadType* livePayload();
 };
 
 /** 一批固定槽位及两个位图，空闲分配不使用可发生地址 ABA 的链栈
@@ -67,10 +76,10 @@ public:
     size_t m_words;
     // 将只读目录信息与频繁更新的借用计数隔开，不依赖跨端的超对齐new支持
     unsigned char m_metadataPadding[64];
-    // 低三十二位为占用和预留，高三十一位为不回绕活动序号，最高位永久关闭
+    // 低三十二位为占用和预留，高三十一位为饱和活动序号，空闲重置时重新计时，最高位永久关闭
     LOCKFREEHASHMAP_ALIGN_64 std::atomic<uint64_t> m_leases;
-    // 整块关闭代际，零为尚未关闭，最大值为释放者独占
-    LOCKFREEHASHMAP_ALIGN_64 std::atomic<uint64_t> m_retired;
+    // 唯一维护者记录的整块关闭代际，达到最大值时仅在外部静止后释放
+    LOCKFREEHASHMAP_ALIGN_64 uint64_t m_retired;
     // 唯一维护者保存的连续空闲起点，零为尚未观察到空闲
     uint64_t m_idle;
     // 对应空闲起点的完整活动序号，重用后重新计时
@@ -79,7 +88,16 @@ public:
     size_t m_allocationAttempts;
     // 每块独立推进有界回收位置，避免大块尾部永久得不到扫描
     std::atomic<size_t> m_reclaimCursor;
+    // 非零时为建议优先扫描的位图字下标加一，不授予回收权
+    std::atomic<size_t> m_retiredHint;
+    // 大块在发布位前登记，安全析构后扣减，包含正在领取和推迟的槽。小块不更新此计数。
+    std::atomic<size_t> m_pendingSlots;
 public:
+    /** 获取优先扫描的退役字，跳过未出现退役的块及退役责任已全部结束的大块
+    @return 零表示本轮可跳过，否则为提示字下标加一，回收前仍须核实位图和代际
+    */
+    size_t retiredHint() const;
+
     /** 初始化空批次，不执行系统申请
     */
     LockFreeHashMapPoolBlock();
@@ -113,13 +131,13 @@ public:
     /** 按本池的实际槽大小校验容量、目录、保护记录和缓存参数，不分配存储或执行策略
     @param [in] config 将用于初始化的配置
     @param [in] required 启动时须能同时持有的槽数，默认 0。自定义增长策略只按单块物理上限估算
-    @return 参数有效且硬上限、目录和默认增长步长可达到 required 时返回 true；实际分配和用户策略仍可失败
+    @return 载荷对齐受支持、参数有效且硬上限、目录和默认增长步长可达到 required 时返回 true；实际分配和用户策略仍可失败
     */
     static bool validConfig(const LockFreeHashMapPoolConfig& config, size_t required = 0);
 
     /** 外部静止时一次性初始化配置和保护域
     @param [in] config 容量、策略及保护记录配置，复制仅共享策略句柄
-    @return 明确的初始化状态，失败可安全析构
+    @return 明确的初始化状态，载荷对齐不足返回 Unsupported，失败可安全析构
     */
     LockFreeHashMapStatus initialize(const LockFreeHashMapPoolConfig& config);
 
@@ -134,6 +152,16 @@ public:
     @return 成功取得槽位，否则为空；失败不隐式等待暂停线程
     */
     LockFreeHashMapPoolSlot<PayloadType>* acquire(LockFreeHashMapEpochRecord& record, LockFreeHashMapStatus& status);
+
+    /** 表写入时申请候选槽，增长前可让外层先退出保护并回收旧槽
+    @param [in,out] record 本次写入独占的保护记录
+    @param [out] status 实际申请结果，推迟增长时临时返回 LockFreeHashMapGrowthDeclined，由 deferred 与真实策略拒绝区分
+    @param [in] recoverCapacity 耗尽时允许主动回收已退役槽
+    @param [out] deferred 非空允许退出保护后回收，返回是否推迟增长；直接借槽传空
+    @return 取得未构造槽或空指针，推迟增长后由外层保证再次申请
+    */
+    LockFreeHashMapPoolSlot<PayloadType>* acquireForWrite(LockFreeHashMapEpochRecord& record,
+        LockFreeHashMapStatus& status, bool recoverCapacity, bool* deferred);
 
     /** 归还从未发布的候选或已独占的安全退休槽
     @param [in] slot 调用者唯一拥有的槽，空值无操作
@@ -152,10 +180,15 @@ public:
     size_t reclaim(size_t wordLimit = 0);
 
     /** 由外部唯一维护者评估动态缩容，不触发增长；可与数据操作并发
-    @note 同一池的 shrink 不允许彼此并发；未安装策略也会完成此前关闭块的释放
+    @note 同一池的 shrink 不允许彼此并发；未安装策略或策略抛异常也会处理此前关闭的块
     @return 策略异常或维护结果，m_count 表示本次实际释放的容量
     */
     LockFreeHashMapResult shrink();
+
+    /** 在保护内按位图统计占用，不读取每个槽的类型及退役代际
+    @return 候选、使用中和待回收的占用槽数，无法取得保护时为零
+    */
+    size_t occupied();
 
     /** 取得包含元数据及暂存责任的弱一致观测
     @return 保护失败返回全零观测；budget 单独来自合并预算原子
@@ -165,6 +198,11 @@ public:
     /** 外部静止时释放全部块，保留固定目录和保护域以便再次使用
     */
     void freeBlocks();
+
+    /** 观察合并预算，不扫描目录，也不借用池块
+    @return 已发布及正在预留的槽数，零表示没有待回收节点
+    */
+    size_t budget() const;
 
     /** 查询固定配置，仅允许在池存活期间借用
     @return 初始化后的配置引用
@@ -176,7 +214,23 @@ public:
     @param [in] shrink 缩容策略，空句柄关闭新的自动缩容
     */
     void setPolicies(const LockFreeHashMapGrowPolicy& grow, const LockFreeHashMapShrinkPolicy& shrink);
+protected:
+    /** 在新池上安装已通过 validConfig 的参数，保留原子能力与分配失败检查
+    @param [in] config 已校验的初始配置
+    @return 初始化状态
+    */
+    LockFreeHashMapStatus initializeValidated(const LockFreeHashMapPoolConfig& config);
+
 private:
+    /** 取得扫描上界，忽略唯一维护者的裁剪标记
+    @return 目录连续扫描的排他上界
+    */
+    size_t scanLimit() const;
+
+    /** 唯一维护者释放整块后缩短目录扫描范围，有并发增长时允许放弃本次裁剪
+    */
+    void trimDirectory();
+
     /** 在一个已经受保护的块内尝试取得槽位
     @param [in] block 目录中读取到的非空块
     @param [in,out] record 当前记录独占的位图起点及固定槽缓存
@@ -190,16 +244,15 @@ private:
     */
     LockFreeHashMapPoolSlot<PayloadType>* transfer(LockFreeHashMapEpochRecord& record);
 
-    /** 析构安全槽并优先放回当前记录的固定缓存，满缓存才归还位图
-    @param [in] slot 已独占或安全退休的槽
-    @param [in,out] record 当前独占记录
-    */
-    void recycle(LockFreeHashMapPoolSlot<PayloadType>* slot, LockFreeHashMapEpochRecord& record);
-
     /** 唯一所有者析构载荷并清理状态，不提前发布可复用位
     @param [in] slot 已独占或已经安全领取的退役槽，析构不得抛异常
     */
     void destroyPayload(LockFreeHashMapPoolSlot<PayloadType>* slot);
+
+    /** 发布一个已清空的槽并归还借用计数
+    @param [in] slot 元数据已清理且当前仍独占的槽
+    */
+    void releaseEmpty(LockFreeHashMapPoolSlot<PayloadType>* slot);
 
     /** 将当前独占记录的原始缓存槽归回块，供缩容和容量回收使用
     @param [in,out] record 当前独占或已经成功借用的空闲记录
@@ -208,34 +261,64 @@ private:
 
     /** 扫描当前可见目录，不调用策略或分配
     @param [in,out] record 当前独占保护记录
+    @param [out] capacity 仅完整扫描失败时有效，供增长策略复用观察到的已发布容量
     @return 已取得的槽位，否则为空
     */
-    LockFreeHashMapPoolSlot<PayloadType>* scan(LockFreeHashMapEpochRecord& record);
+    LockFreeHashMapPoolSlot<PayloadType>* scan(LockFreeHashMapEpochRecord& record, size_t& capacity);
 
+protected:
+    /** 在当前保护内检查已发布的退役位，仅用于判定是否值得退出保护发起回收
+    @return 当前看见待回收位时为 true，不代表槽位已可安全复用
+    */
+    bool hasRetired() const;
+
+    /** 申请槽，耗尽时才检查表的清理请求和退役位
+    @tparam Pending 不抛异常的清理请求查询
+    @param [in,out] record 当前独占记录
+    @param [out] status 申请状态
+    @param [in] recoverCapacity 允许尝试回收
+    @param [out] deferred 可空，非空时指示调用方需要退出保护再回收
+    @param [in] needsSweep 判断表内是否还有未摘除的节点
+    @return 取得的槽或空指针
+    */
+    template <typename Pending>
+    LockFreeHashMapPoolSlot<PayloadType>* acquireImpl(LockFreeHashMapEpochRecord& record,
+        LockFreeHashMapStatus& status, bool recoverCapacity, bool* deferred, const Pending& needsSweep);
+
+    /** 共用一次代际保护和位图领取流程
+    @param [in] wordLimit 访问字数上限，零为不限
+    @param [in] pressure 无字数上限的写入缺槽恢复，取得安全槽后即可重试申请
+    @return 实际归还槽数
+    */
+    size_t reclaimImpl(size_t wordLimit, bool pressure);
+
+private:
     /** 扩容预留、申请并发布一个批次，失败完整退回额度
     @param [in] requested 期望新增槽数，实际还受单块和总额度限制
-    @param [in] initial 是否属于初始化批次
+    @param [in,out] record 初始化时为空，运行时设置独占记录的下一次申请起点
     @return 发布成功或明确的失败结果
     */
-    LockFreeHashMapStatus grow(size_t requested, bool initial);
+    LockFreeHashMapStatus grow(size_t requested, LockFreeHashMapEpochRecord* record);
+
+    /** 判断内置增长策略是否已无可用预算，不跳过用户策略事件
+    @return 采用内置策略且达到明确的总容量上限时为 true
+    */
+    bool defaultGrowthLimited() const;
 
     /** 在需求触发点评估用户或默认增长策略
-    @param [in] exhausted 已完整扫描并尝试转移后仍未取得槽时为 true
+    @param [in,out] record 调用方独占的保护记录
+    @param [in] capacity 申请或预增长时完整扫描得到的已发布容量
     @return 增长结果，不代表调用者必定取得新增槽
     */
-    LockFreeHashMapStatus evaluateGrowth(bool exhausted);
+    LockFreeHashMapStatus evaluateGrowth(LockFreeHashMapEpochRecord& record, size_t capacity);
 
-    /** 在保护下求和已发布容量和可复用槽数
-    @param [out] capacity 包含关闭待释放块，不含预留中的批次
-    @param [out] available 当前可复用槽数的弱一致观测
+    /** 在保护下统计已发布容量、关闭容量和可复用槽数
+    @tparam Detailed 详细统计复用同一次保护记录、目录和位图扫描，计入载荷及保留字节
+    @param [in,out] result 初值为全零；只求容量或提前结束时不使用占用统计
+    @param [in] freeLimit 非零时一旦空闲数超过此阈值即可结束，容量只在完整扫描后有效
     */
-    void observe(size_t& capacity, size_t& available);
-
-    /** 帮助把已关闭块标记到目录中并发布退休代际
-    @param [in] index 固定目录下标
-    @param [in] block 当前受保护且永久关闭的块
-    */
-    void close(size_t index, LockFreeHashMapPoolBlock<PayloadType>* block);
+    template <bool Detailed>
+    void observe(LockFreeHashMapPoolStats& result, size_t freeLimit = 0);
 
     /** 取得稳态单调毫秒数，异常时禁用本次空闲计时
     @return 非零时间戳；时钟失败为零
@@ -276,7 +359,9 @@ private:
     LockFreeHashMapEpoch m_epoch;
     // 固定目录，只有唯一缩容维护者可以解引用奇数关闭地址
     LockFreeHashMapPoolEntry* m_directory;
-    // 曾经使用的目录上界，仅用于缩短扫描，不作为身份
+    // 目录项至少含两个机器字，合法目录长度不会占用最高位
+    static const size_t kTrimming = size_t(1) << (sizeof(size_t) * 8 - 1);
+    // 目录扫描上界，最高位表示维护者正在检查空尾，增长可直接取消该标记
     std::atomic<size_t> m_high;
     // 已保留及尚未发布预留的统一预算
     std::atomic<size_t> m_budget;
@@ -290,6 +375,8 @@ private:
     LOCKFREEHASHMAP_ALIGN_64 std::atomic<uint64_t> m_lastGrow;
     // 有界回收的目录轮转位置
     std::atomic<size_t> m_cursor;
+    // 待安全释放的整块数，仅唯一缩容维护者及外部静止的清理操作访问
+    size_t m_closedBlocks;
 };
 
 /** 未发布候选的独占归还器，供标准 unique_ptr 在所有异常路径归还池槽

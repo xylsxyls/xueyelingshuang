@@ -1,8 +1,19 @@
 ﻿#pragma once
 #include <thread>
 #include <chrono>
-#if defined(_WIN32) && defined(_MSC_VER) && _MSC_VER < 1900
-#include <Windows.h>
+#if defined(_WIN32)
+// Windows 的相对休眠可能跨时钟刻度提前结束，使用系统性能计数器复核。隔离默认套接字头和最值宏，不覆盖调用方已有设置。
+#pragma push_macro("WIN32_LEAN_AND_MEAN")
+#pragma push_macro("NOMINMAX")
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#pragma pop_macro("NOMINMAX")
+#pragma pop_macro("WIN32_LEAN_AND_MEAN")
 #endif
 
 inline bool LockFreeHashMapContention::waitCapacity(uint32_t& retries)
@@ -14,8 +25,8 @@ inline bool LockFreeHashMapContention::waitCapacity(uint32_t& retries)
     }
     try
     {
-#if defined(_WIN32) && defined(_MSC_VER) && _MSC_VER < 1900
-        // 旧工具链把相对休眠换算成系统日历时钟截止点；用独立单调计数器复核，避免跨时钟刻度提前结束。
+#if defined(_WIN32)
+        // 仅显式容量等待饱和后检查实际经过时间，普通竞争不进入此路径。
         LARGE_INTEGER begin = {}, frequency = {}, current = {};
         if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0 ||
             !QueryPerformanceCounter(&begin) || begin.QuadPart < 0)

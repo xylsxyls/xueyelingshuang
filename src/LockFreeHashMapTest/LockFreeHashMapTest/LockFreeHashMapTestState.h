@@ -13,7 +13,17 @@ public:
     typedef LockFreeHashMapValueCache<int32_t, int32_t, std::equal_to<int32_t>> PackedCache;
     typedef std::atomic<uint64_t> IntMap::* IntCounter;
     typedef std::atomic<uint64_t> CollisionMap::* CollisionCounter;
-    typedef IntMap::Storage* IntMap::* StoragePointer;
+    typedef IntMap::Storage* (*StoragePointer)(IntMap&);
+
+    /** 显式实例化时绑定实际池类型和成员，只向用例借出公共基类
+    @param [in] map 在整个检查期内存活的表
+    @return 表内池的非拥有指针
+    */
+    template <typename Actual, Actual* IntMap::* Member>
+    static IntMap::Storage* readStorage(IntMap& map)
+    {
+        return map.*Member;
+    }
     typedef std::atomic<bool> IntMap::* ValidPointer;
     typedef std::shared_ptr<const LockFreeHashMapIdentity> IntMap::* IdentityPointer;
     typedef void (IntMap::* AccountPointer)(LockFreeHashMapEpochRecord& record, uint64_t generation, int64_t difference);
@@ -38,6 +48,12 @@ public:
     @return 真实清空代次
     */
     static std::atomic<uint64_t>& generation(IntMap& map);
+
+    /** 静止时观察尚未确认的桶清理请求
+    @param [in] map 由本线程独占的整数表
+    @return 请求的条目序号，无请求时为零
+    */
+    static uint64_t sweepToken(IntMap& map);
 
     /** 借用现有池，不转移所有权，不申请替身资源
     @param [in,out] map 已初始化的被测表
@@ -92,9 +108,11 @@ private:
     static IntCounter s_sequence;
     // 清空代次成员指针
     static IntCounter s_generation;
+    // 桶清理请求成员指针
+    static IntCounter s_sweepToken;
     // 全碰撞实例的版本成员指针
     static CollisionCounter s_historySequence;
-    // 真实池的成员指针
+    // 获取实际池基类的测试函数指针
     static StoragePointer s_storage;
     // 计数有效标志的成员指针
     static ValidPointer s_countValid;

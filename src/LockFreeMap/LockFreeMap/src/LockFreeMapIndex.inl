@@ -60,6 +60,7 @@ template <typename K, typename V>
 LockFreeMapIndex<K, V>::LockFreeMapIndex() :
 m_state(0),
 m_entries(nullptr),
+m_generation(0),
 m_count(0),
 m_reclaimed(0),
 m_decision(0),
@@ -102,7 +103,8 @@ m_maintenanceBudget(config.maintenanceBudget),
 m_maintenanceInterval(config.maintenanceInterval),
 m_capacityFastRetries(config.capacityFastRetries),
 m_capacitySleepMilliseconds(config.capacitySleepMilliseconds),
-m_nodeMaximum(config.nodes.maximumCapacity),
+m_entryLimit(0),
+m_boundedPools(config.nodes.maximumCapacity >= 0 || config.values.maximumCapacity >= 0),
 m_boundedValues(config.values.maximumCapacity >= 0),
 m_domain(config.operationRecordLimit),
 m_nodes(config.nodes, m_domain),
@@ -118,9 +120,18 @@ m_buffers(new (std::nothrow) LockFreeMapIndexBuffer<K, V>[config.operationRecord
 m_indexCount(m_indices == nullptr || m_buffers == nullptr ? 0 : config.operationRecordLimit * 4 + 4),
 m_cursor(0),
 m_span(0),
-m_bufferSpan(0)
+m_bufferSpan(0),
+m_bufferCursor(0)
 {
-
+    if (m_indexCount != 0)
+    {
+        // 新旧数组扩容时短暂共存，所有目录的峰值字节数也必须能由 size_t 表示。
+        const size_t indexLimit = (std::numeric_limits<size_t>::max)() / 2 / sizeof(LockFreeMapIndexEntry<K, V>) / m_indexCount;
+        const size_t nodeLimit = m_nodes.capacityLimit();
+        const size_t valueLimit = m_values.capacityLimit();
+        const size_t poolLimit = nodeLimit < valueLimit ? nodeLimit : valueLimit;
+        m_entryLimit = indexLimit < poolLimit ? indexLimit : poolLimit;
+    }
 }
 
 template <typename K, typename V, typename Less>
@@ -403,6 +414,7 @@ size_t LockFreeMapIndexStore<K, V, Less>::rankHint(LockFreeMapIndex<K, V>* index
             const uint64_t distance = static_cast<uint64_t>(index->rawEntry(lastRaw).m_key->value().m_key) - record->m_rankOrigin;
             record->m_rankStep = distance % last == 0 ? distance / last : 0;
             record->m_rankCount = count;
+            record->m_rankMiss = 0;
         }
         if (record->m_rankStep != 0)
         {
@@ -437,9 +449,11 @@ size_t LockFreeMapIndexStore<K, V, Less>::rankHint(LockFreeMapIndex<K, V>* index
                     }
                 }
             }
-            // 稀疏或变更后的分布失配一次即停止预测，避免每次查找都增加除法和无效访存。
+            // 稀疏或变更后的分布失配即暂停预测，避免每次查找都增加除法和无效访存。
             record->m_rankStep = 0;
         }
+        // 同规模重建或替换首尾键后，最多回退 256 次再重新估算。只保存数字，不保留旧根。
+        record->rankMiss();
     }
 #else
     (void)index;
@@ -497,6 +511,8 @@ LockFreeMapPoolSlot<LockFreeMapKey<K, V>>* LockFreeMapIndexStore<K, V, Less>::fi
             const size_t count = rawCount - (removed ? 1 : 0);
             if (record->m_rankCount == count)
             {
+                // 本分支跳过 rankHint，也计入同一个重新估算周期。
+                record->rankMiss();
                 const size_t omitted = removed ? index->m_omitted : count;
                 size_t begin = 0;
                 size_t end = count;
@@ -623,12 +639,7 @@ LockFreeMapIndexBuffer<K, V>* LockFreeMapIndexStore<K, V, Less>::buffer(size_t c
     {
         return nullptr;
     }
-    // 扩容时新旧数组短暂共存，把该峰值也纳入字节溢出上限
-    size_t maximum = (std::numeric_limits<size_t>::max)() / 2 / sizeof(LockFreeMapIndexEntry<K, V>) / m_indexCount;
-    if (m_nodeMaximum >= 0 && static_cast<uint64_t>(m_nodeMaximum) < maximum)
-    {
-        maximum = static_cast<size_t>(m_nodeMaximum);
-    }
+    const size_t maximum = m_entryLimit;
     if (count > maximum)
     {
         status = LOCK_FREE_MAP_CAPACITY;
@@ -645,6 +656,24 @@ LockFreeMapIndexBuffer<K, V>* LockFreeMapIndexStore<K, V, Less>::buffer(size_t c
         }
         if (record.m_capacity < count)
         {
+            // 扩容前检查已使用目录中的其他缓存。只有领取成功后才能读取非原子容量。
+            const size_t span = m_bufferSpan.load(std::memory_order_acquire);
+            for (size_t next = slot + 1; next < span; ++next)
+            {
+                LockFreeMapIndexBuffer<K, V>& cached = m_buffers[next];
+                expected = 0;
+                if (cached.m_references.load(std::memory_order_relaxed) != 0 ||
+                    !cached.m_references.compare_exchange_strong(expected, 1, std::memory_order_acquire, std::memory_order_relaxed))
+                {
+                    continue;
+                }
+                if (cached.m_capacity >= count)
+                {
+                    record.m_references.store(0, std::memory_order_release);
+                    return &cached;
+                }
+                cached.m_references.store(0, std::memory_order_release);
+            }
             size_t capacity = record.m_capacity == 0 ? 1 : record.m_capacity;
             while (capacity < count)
             {
@@ -869,6 +898,8 @@ LockFreeMapIndex<K, V>* LockFreeMapIndexStore<K, V, Less>::build(LockFreeMapInde
         candidate->m_added = key;
     }
     // 私有状态和构造者的源保护共同覆盖借用，完成转换前不能开放回收
+    // 构建时只有当前写者能修改该记录，发布代数不需要额外的读改写指令。
+    candidate->m_generation.store(candidate->m_generation.load(std::memory_order_relaxed) + 1, std::memory_order_release);
     return candidate;
 }
 
@@ -899,6 +930,7 @@ template <typename K, typename V, typename Less>
 void LockFreeMapIndexStore<K, V, Less>::complete(LockFreeMapIndex<K, V>* candidate,
     LockFreeMapIndex<K, V>* source, LockFreeMapGuard& guard)
 {
+    const size_t count = candidate->m_count.load();
     bool transferred = source == nullptr;
     if (source != nullptr)
     {
@@ -938,7 +970,7 @@ void LockFreeMapIndexStore<K, V, Less>::complete(LockFreeMapIndex<K, V>* candida
         {
             candidate->m_buffer->m_references.fetch_add(1);
         }
-        for (size_t position = 0; position < candidate->m_count.load(); ++position)
+        for (size_t position = 0; position < count; ++position)
         {
             LockFreeMapPoolSlot<LockFreeMapKey<K, V>>* key = candidate->rawEntry(position).m_key;
             if (key != candidate->m_added)
@@ -949,7 +981,7 @@ void LockFreeMapIndexStore<K, V, Less>::complete(LockFreeMapIndex<K, V>* candida
     }
     candidate->m_added = nullptr;
     candidate->m_borrowedBuffer = false;
-    if (candidate->m_overridePosition < candidate->m_count.load() && candidate->m_buffer->m_references.load() == 1)
+    if (candidate->m_overridePosition < count && candidate->m_buffer->m_references.load() == 1)
     {
         // 旧的独立数组拥有者已全部退出，现有借用者只能通过覆盖描述访问该位置
         // 补写后以 release 开放后继直接读取；已有视图仍使用自己的不可变覆盖条目
@@ -984,16 +1016,17 @@ void LockFreeMapIndexStore<K, V, Less>::discard(LockFreeMapIndex<K, V>* candidat
 }
 
 template <typename K, typename V, typename Less>
-void LockFreeMapIndexStore<K, V, Less>::collectForWrite(size_t count, LockFreeMapHazardRecord* completed)
+bool LockFreeMapIndexStore<K, V, Less>::collectForWrite(size_t count, LockFreeMapHazardRecord* completed)
 {
     const size_t maximum = (std::numeric_limits<size_t>::max)();
-    collect(count > maximum - m_maintenanceBudget ? maximum : count + m_maintenanceBudget, completed);
+    return collect(count > maximum - m_maintenanceBudget ? maximum : count + m_maintenanceBudget, completed);
 }
 
 template <typename K, typename V, typename Less>
-size_t LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHazardRecord* completed, bool releaseBuffers)
+bool LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHazardRecord* completed, bool releaseBuffers)
 {
     size_t reclaimed = 0;
+    bool releasedPlan = false;
     const size_t span = m_span.load();
     size_t position = span == 0 ? 0 : m_cursor.fetch_add(1, std::memory_order_relaxed) % span;
     for (size_t visit = 0; visit < span && reclaimed < budget; ++visit)
@@ -1011,7 +1044,13 @@ size_t LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHaza
         uint32_t expected = 2;
         if (index.m_state.compare_exchange_strong(expected, 4, std::memory_order_acquire, std::memory_order_relaxed))
         {
+            // 省略条目可以先于计划引用归还。即使本轮只归还计划，池内也可能多出空槽。
+            const bool hadPlan = index.m_target != nullptr;
             reclaimed += clean(&index, completed);
+            if (hadPlan && index.m_target == nullptr)
+            {
+                releasedPlan = true;
+            }
             if (m_root.load() == &index || m_domain.protectsRoot(&index))
             {
                 index.m_state.store(2, std::memory_order_release);
@@ -1026,7 +1065,8 @@ size_t LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHaza
                 continue;
             }
         }
-        while (index.m_reclaimed < index.m_count.load() && reclaimed < budget)
+        const size_t count = index.m_count.load();
+        while (index.m_reclaimed < count && reclaimed < budget)
         {
             if (!index.m_omittedReleased || index.m_reclaimed != index.m_omitted)
             {
@@ -1042,8 +1082,12 @@ size_t LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHaza
             }
             ++index.m_reclaimed;
         }
-        if (index.m_reclaimed == index.m_count.load())
+        if (index.m_reclaimed == count)
         {
+            if (index.m_target != nullptr)
+            {
+                releasedPlan = true;
+            }
             m_nodes.release(index.m_target, completed);
             m_values.release(index.m_expected, completed);
             index.m_target = nullptr;
@@ -1067,8 +1111,11 @@ size_t LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHaza
     if (releaseBuffers && budget != 0 && m_indexBytes.load() != 0)
     {
         const size_t bufferSpan = m_bufferSpan.load(std::memory_order_acquire);
-        for (size_t slot = 0; slot < bufferSpan; ++slot)
+        const size_t visits = budget < bufferSpan ? budget : bufferSpan;
+        const size_t start = visits == bufferSpan ? 0 : m_bufferCursor.fetch_add(visits, std::memory_order_relaxed) % bufferSpan;
+        for (size_t visit = 0; visit < visits; ++visit)
         {
+            const size_t slot = visit < bufferSpan - start ? start + visit : visit - (bufferSpan - start);
             LockFreeMapIndexBuffer<K, V>& record = m_buffers[slot];
             size_t expected = 0;
             if (record.m_references.load(std::memory_order_relaxed) == 0 &&
@@ -1082,7 +1129,7 @@ size_t LockFreeMapIndexStore<K, V, Less>::collect(size_t budget, LockFreeMapHaza
             }
         }
     }
-    return reclaimed;
+    return releasedPlan || reclaimed != 0;
 }
 
 template <typename K, typename V, typename Less>
@@ -1090,7 +1137,6 @@ void LockFreeMapIndexStore<K, V, Less>::freeMemory()
 {
     // 本入口要求外部静止并完成跨线程交接；资源销毁与元数据复位不承担并发发布。
     m_root.store(nullptr, std::memory_order_relaxed);
-    m_domain.clearIndexCaches();
     // 外部静止时仅已登记索引、数组可能拥有资源；两个目录分别保留自己的高水位。
     const size_t span = m_span.load(std::memory_order_relaxed);
     const size_t bufferSpan = m_bufferSpan.load(std::memory_order_relaxed);
@@ -1118,8 +1164,11 @@ void LockFreeMapIndexStore<K, V, Less>::freeMemory()
     m_indexBytes.store(0, std::memory_order_relaxed);
     m_span.store(0, std::memory_order_relaxed);
     m_bufferSpan.store(0, std::memory_order_relaxed);
+    m_bufferCursor.store(0, std::memory_order_relaxed);
     m_nodes.freeMemory(true);
     m_values.freeMemory();
+    // 两池已按原登记范围清空槽缓存，此时才可缩短保护扫描范围。
+    m_domain.resetAfterRelease();
 }
 
 #endif

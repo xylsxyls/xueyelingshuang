@@ -22,11 +22,11 @@ public:
     /** 拷贝构造函数
     @param [in] other 被拷贝的代理对象
     */
-    MapValueProxy(const MapValueProxy& other);
+    MapValueProxy(const MapValueProxy& other) = default;
 
     /** 析构函数，不释放被代理的Map对象
     */
-    ~MapValueProxy();
+    ~MapValueProxy() = default;
 
     /** 通过下标代理写入值
     @param [in] value 要写入的值
@@ -38,12 +38,14 @@ public:
     /** 通过另一个下标代理的当前值写入
     @param [in] other 另一个下标代理
     @return 返回当前代理对象
-    @note other不存在对应值时写入ValueType默认值
+    @note 同一代理对象自赋值直接返回，两个不同代理之间赋值时若源键缺失则写入ValueType默认值
+    @note 先检查两端容器指针，内部临时值默认构造失败抛LockFreeMapError(USER_EXCEPTION)
     */
     MapValueProxy& operator=(const MapValueProxy& other);
 
     /** 转换为值副本
     @return 返回当前键对应的值，不存在时返回ValueType默认值
+    @note 赋值抛异常时可能返回部分修改的副本，默认构造和复制的异常可传播。需要明确状态时使用容器的lockFreeMapGet
     */
     operator ValueType() const;
 

@@ -10,20 +10,6 @@ m_key(key)
 }
 
 template <typename KeyType, typename ValueType, typename LessType, size_t MaxLevel>
-MapValueProxy<KeyType, ValueType, LessType, MaxLevel>::MapValueProxy(const MapValueProxy& other) :
-m_map(other.m_map),
-m_key(other.m_key)
-{
-
-}
-
-template <typename KeyType, typename ValueType, typename LessType, size_t MaxLevel>
-MapValueProxy<KeyType, ValueType, LessType, MaxLevel>::~MapValueProxy()
-{
-
-}
-
-template <typename KeyType, typename ValueType, typename LessType, size_t MaxLevel>
 #ifdef _MSC_VER
 __forceinline
 #else
@@ -50,18 +36,36 @@ MapValueProxy<KeyType, ValueType, LessType, MaxLevel>& MapValueProxy<KeyType, Va
     {
         return *this;
     }
-    if (other.m_map == nullptr)
+    if (m_map == nullptr || other.m_map == nullptr)
     {
         throw LockFreeMapError(LOCK_FREE_MAP_INVALID);
     }
-    ValueType otherValue = ValueType();
-    LockFreeMapToken token;
-    const LockFreeMapStatus status = other.m_map->lockFreeMapGet(other.m_key, otherValue, token);
-    if (status != LOCK_FREE_MAP_OK && status != LOCK_FREE_MAP_NOT_FOUND)
+    LockFreeMapStatus status;
+    try
+    {
+        // 即使命中也需先准备接收值，默认构造异常与用户复制异常使用相同的错误合同。
+        ValueType otherValue{};
+        /** 在源值的保护范围内复制一次，代理不需要创建版本凭据
+        @param [in] source 仅供本次赋值读取的值
+        */
+        status = other.m_map->lockFreeMapVisit(other.m_key, [&otherValue](const ValueType& source)
+        {
+            otherValue = source;
+        });
+        if (status == LOCK_FREE_MAP_OK || status == LOCK_FREE_MAP_NOT_FOUND)
+        {
+            status = m_map->lockFreeMapSet(m_key, otherValue);
+        }
+    }
+    catch (...)
+    {
+        status = LOCK_FREE_MAP_USER_EXCEPTION;
+    }
+    if (status != LOCK_FREE_MAP_COMMITTED)
     {
         throw LockFreeMapError(status);
     }
-    return operator=(otherValue);
+    return *this;
 }
 
 template <typename KeyType, typename ValueType, typename LessType, size_t MaxLevel>

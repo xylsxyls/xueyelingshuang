@@ -6,6 +6,7 @@
 #include <vector>
 
 /** 仅供公平性能对照的标准容器适配器，一张表共用一个 std::mutex
+标准库异常由工作线程或用例入口捕获并判定失败，不能按重复键或缺键统计。
 所有公开操作完整持锁；读取复制值后才解锁，遍历不把迭代器借出锁外
 保留 unordered_map 默认负载因子及自动扩桶，不添加自定义池、缓存或版本协议
 */
@@ -21,14 +22,14 @@ public:
     /** 覆盖已有值或插入新键
     @param [in] key 键
     @param [in] value 候选值
-    @return 成功为 true，锁或标准容器异常为 false
+    @return 成功为 true，锁或标准容器异常交给测试入口
     */
     bool set(const KeyType& key, const ValueType& value);
 
     /** 仅插入不存在的键，已有键不构造无用候选
     @param [in] key 键
     @param [in] value 候选值
-    @return 插入成功为 true，已存在或异常为 false
+    @return 插入成功为 true，已存在为 false
     */
     bool insert(const KeyType& key, const ValueType& value);
 
@@ -41,7 +42,7 @@ public:
 
     /** 在锁内判断键是否存在
     @param [in] key 查询键
-    @return 存在为 true，缺失或异常为 false
+    @return 存在为 true，缺失为 false
     */
     bool contains(const KeyType& key);
 
@@ -71,7 +72,7 @@ public:
 
     /** 整次遍历持锁，测试回调禁止重入同一适配器
     @param [in] function 借用当前键值的回调
-    @return 已完成回调数量，回调异常时返回已完成数量
+    @return 已完成回调数量，回调异常释放锁后交给测试入口
     */
     template <typename FunctionType>
     size_t forEach(const FunctionType& function);

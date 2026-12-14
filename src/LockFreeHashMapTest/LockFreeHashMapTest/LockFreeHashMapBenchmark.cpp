@@ -97,10 +97,17 @@ void operator delete[](void* pointer) throw()
 }
 
 /** 执行独立对照或组合测试，所需资源在返回前释放
+@param [in] argc 参数数量
+@param [in] argv 此入口不接受参数
 @return 0 通过，非零表示数据、资源或设施失败
 */
-int main()
+int main(int argc, char** argv)
 {
+    (void)argv;
+    if (argc != 1)
+    {
+        return 2;
+    }
     std::cout << "BENCH pairs=10000 keys=64 single_thread=1 requested_heap_bytes=1 warm_numeric=" << 0.0 << uint64_t(0) << size_t(0) << std::endl;
     LockFreeHashMapBenchmark::s_tracking = true;
     try
@@ -141,7 +148,7 @@ int main()
                 map.clear();
                 std::cout << "BENCH mode=" << mode << " buckets=" << buckets << " cycles_per_second=" << 10000 / elapsed
                     << " calls_per_cycle=" << (mode == 3 ? 3 : 2) << " ops_per_second=" << 10000 * (mode == 3 ? 3 : 2) / elapsed
-                    << " p50_us=" << latencies[5000] << " p95_us=" << latencies[9500] << " p99_us=" << latencies[9900]
+                    << " p50_us=" << latencies[4999] << " p95_us=" << latencies[9499] << " p99_us=" << latencies[9899]
                     << " retained_units=" << occupied << " retained_bytes=" << bytes << " peak_bytes=" << peak
                     << " allocations=" << allocations << " after_clear_units=" << map.retainedNodeCount()
                     << " after_clear_bytes=" << LockFreeHashMapBenchmark::s_bytes - before << std::endl;
@@ -158,5 +165,5 @@ int main()
         std::cerr << "BENCH unexpected exception" << std::endl;
         return 3;
     }
-    return 0;
+    return std::cout.flush().good() ? 0 : 1;
 }

@@ -111,7 +111,7 @@ int32_t NetSenderIpc::createClient(NetSenderGatewayState*& client)
     return NetSenderDesktopBackend::createClient(client, NetSenderDesktopConfig());
 }
 
-int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
+int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client, bool useMemoryProfile)
 {
     if (client == nullptr)
     {
@@ -125,7 +125,7 @@ int32_t NetSenderIpc::prepareGateway(NetSenderGatewayState* client)
     {
         if (!client->m_receiverLease)
         {
-            const int32_t acquired = NetSenderLocalHub::instance().acquire();
+            const int32_t acquired = NetSenderLocalHub::instance().acquire(useMemoryProfile);
             if (acquired != NI_OK)
             {
                 return SenderResult(client, acquired);

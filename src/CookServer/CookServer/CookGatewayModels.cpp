@@ -19,6 +19,7 @@ m_type(frame.m_messageType),
 m_epoch(0),
 m_deadline(nowMs + rpc.m_value),
 m_acceptedAt(nowMs),
+m_enqueuedAt(nowMs),
 m_origin(origin),
 m_cancelled(false), m_resultStatus(NI_RPC_FAILED), m_resultReady(false)
 {

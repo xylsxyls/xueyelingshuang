@@ -1,12 +1,13 @@
 ﻿#include "LockFreeHashMapPerformance.h"
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <cerrno>
 
 void LockFreeHashMapPerformance::prepareOutput(std::string& output)
 {
     // 本负载的字符串长度不超过七十字节；扩大申请范围而不改变内容及参与计时的读取次数。
-    // 两版使用相同准备，业务字符串的首次分配仍在计时外；自然小缓冲区另由 read-costs string 诊断。
+    // 两个后端使用相同准备，业务字符串的首次分配仍在计时外；自然小缓冲区另由 read-costs string 诊断。
     if (output.capacity() < 512)
     {
         output.reserve(512);
@@ -79,6 +80,13 @@ int main(int argc, char** argv)
 #if !defined(LOCKFREEHASHMAP_PERF_MEMORY)
         std::cout << "PERF_OUTPUT_PREPARATION string_capacity_min=512" << std::endl;
 #endif
+        for (int i = 1; i < argc; ++i)
+        {
+            if (argv[i][0] < '1' || argv[i][0] > '9' || std::strspn(argv[i], "0123456789") != std::strlen(argv[i]))
+            {
+                return 2;
+            }
+        }
         char* end = nullptr;
         errno = 0;
         long encoded = std::strtol(argv[1], &end, 10);
@@ -87,7 +95,7 @@ int main(int argc, char** argv)
             return 2;
         }
 #if defined(LOCKFREEHASHMAP_PERF_MEMORY)
-        if (argc != 2)
+        if (argc != 2 || encoded / 1000 != 1)
         {
             return 2;
         }
@@ -122,7 +130,8 @@ int main(int argc, char** argv)
 #else
         std::cout << "BACKEND LockFreeHashMap" << std::endl;
 #endif
-        return LockFreeHashMapPerformance::dispatch(specs[id - 1], static_cast<int32_t>(encoded / 1000)) ? 0 : 1;
+        std::cout << "SPEC " << LockFreeHashMapPerfModels::describe(specs[id - 1]) << std::endl;
+        return LockFreeHashMapPerformance::dispatch(specs[id - 1], static_cast<int32_t>(encoded / 1000)) && std::cout.flush().good() ? 0 : 1;
     }
     catch (...)
     {

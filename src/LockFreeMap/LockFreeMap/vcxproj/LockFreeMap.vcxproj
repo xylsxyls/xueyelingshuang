@@ -24,8 +24,6 @@
     <ClInclude Include="..\src\LockFreeMapMacroDll.h" />
     <ClInclude Include="..\src\LockFreeMapMacroLib.h" />
     <ClInclude Include="..\src\LockFreeMap.h" />
-    <ClInclude Include="..\src\MapNode.h" />
-    <ClInclude Include="..\src\MapValueHolder.h" />
     <ClInclude Include="..\src\MapValueProxy.h" />
   </ItemGroup>
   <ItemGroup>
@@ -33,8 +31,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\src\LockFreeMap.inl" />
-    <None Include="..\src\MapNode.inl" />
-    <None Include="..\src\MapValueHolder.inl" />
     <None Include="..\src\MapValueProxy.inl" />
   </ItemGroup>
   <PropertyGroup Label="Globals">

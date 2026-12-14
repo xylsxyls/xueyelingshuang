@@ -298,6 +298,8 @@ public:
 	std::string m_videoSegmentCacheDirectoryName;
 	// 单次时间片段请求的最大秒数
 	int32_t m_videoSegmentMaxSeconds;
+    int32_t m_videoWarmInitialSeconds;
+    int32_t m_videoWarmNextSeconds;
 	// 单个MP4时间片段最大响应字节数
 	int64_t m_videoSegmentMaxBytes;
 	// 视频第一帧图片下载接口路径
@@ -366,6 +368,7 @@ public:
 	int32_t m_logCheckFileSizeInterval;
 	// 是否同步输出日志到控制台
 	bool m_logOutputConsole;
+    bool m_traceRequests;
 	// 启动时是否归档上一次进程留下的旧日志
 	bool m_logArchiveOldLog;
 	// 当前配置是否已经完成init

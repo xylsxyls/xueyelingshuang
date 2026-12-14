@@ -2,6 +2,8 @@
 #include "SemaphoreResult.h"
 #include <atomic>
 
+class SemaphoreDeadline;
+
 /** 仅作睡眠提示的系统后端，不拥有业务许可，不用通知原语保护临界区
     没有等待记录或线程登记池；对象必须活到全部等待/通知退出
 */
@@ -69,9 +71,11 @@ public:
     @param [in,out] waitOn 已准备并登记的目标后端
     @param [in] expected 目标提示字快照，取得后调用方已重查目标业务谓词
     @param [in] milliseconds 单次等待预算，单位毫秒，由实例等待策略和剩余期限共同决定
+    @param [in] deadline 原调用总预算，复位目标事件后据此裁剪片段。空指针表示仅有单次预算
     @return 原生提示/超时/错误，不代表业务许可消费；失败不可重发业务许可
     */
-    SemaphoreResult signalAndSleep(SemaphoreWake& waitOn, uint32_t expected, uint32_t milliseconds);
+    SemaphoreResult signalAndSleep(SemaphoreWake& waitOn, uint32_t expected, uint32_t milliseconds,
+        const SemaphoreDeadline* deadline = nullptr);
 
     /** 登记慢速等待；成功后必须重新检查业务谓词，再决定睡眠
     @return OK或宿主/容量错误
@@ -86,9 +90,11 @@ public:
     @param [in] expected 睡眠前快照
     @param [in] milliseconds 本次相对预算，单位毫秒，由实例等待策略和剩余期限共同决定
     @param [in] address 非空时在该稳定事件记录地址等待，等待者持有记录引用；否则使用公共比较字
+    @param [in] deadline 原调用总预算，Windows 事件复位后重新核对。空指针表示仅有单次预算
     @return 提示/分片超时/系统错误，不表示业务成功
     */
-    SemaphoreResult sleep(uint32_t expected, uint32_t milliseconds, std::atomic<uint32_t>* address = nullptr);
+    SemaphoreResult sleep(uint32_t expected, uint32_t milliseconds, std::atomic<uint32_t>* address = nullptr,
+        const SemaphoreDeadline* deadline = nullptr);
 
     /** 判断当前调用线程能否阻塞
     @return Wasm主线程/普通模块为false，原生为true
@@ -105,11 +111,11 @@ public:
     static void recordCleanupFailure();
 
 private:
-    /** 冷路径解析并发布完整地址等待函数对，缺少任一导出则清空；首次竞争者各自查询，不相互等待
+    /** 冷路径解析并发布完整地址等待函数对，仅缓存主模块明确缺少导出的结果，临时错误可重试，首次竞争者互不等待
     */
     void loadAddressFunctions();
 
-    /** 调用者已观察到登记等待者，递增提示字，饱和后不回绕
+    /** 调用者已观察到登记等待者，递增循环提示字，业务交付另由计数和记录状态确认
     */
     void publishHint();
 
@@ -139,18 +145,22 @@ private:
     SemaphoreWake& operator=(const SemaphoreWake& other);
 
 private:
-    // 只增不回绕的提示比较字，饱和后仍有有界系统等待补查
+    // 循环提示比较字，跨完整一圈仍由有限片段补查业务谓词
     std::atomic<uint32_t> m_word;
     // 慢速等待参与数；登记后重查谓词，发布后无人等待可省略整个提示更新
     std::atomic<uint32_t> m_sleepers;
+#if defined(_WIN32) || defined(__APPLE__)
     // Windows兼容事件或Apple dispatch信号量
     void* m_handle;
+#endif
+#ifdef _WIN32
     // 动态解析的Windows地址等待函数
     void* m_waitAddress;
     // 动态解析的Windows单个地址等待者提示函数
     void* m_wakeAddress;
+#endif
 #ifdef __APPLE__
-    // Apple未消费提示至多一个；不是互斥门，其余后端无需保留本字段。
+    // Apple待发或未消费的系统提示数，共用队列的提示最多补足至发布时的登记人数。
     std::atomic<uint32_t> m_hint;
 #endif
     // 构造后只读；初始化不提交许可，无需存储恒为false的committed。
@@ -159,10 +169,12 @@ private:
     int32_t m_initializationError;
     // 析构失败的无分配诊断
     static std::atomic<uint32_t> s_cleanupFailures;
+#ifdef _WIN32
     // 已成功解析的Windows系统函数缓存；并发首次解析互不等待，只发布同一系统地址
     static std::atomic<void*> s_cachedWaitAddress;
     // 先发布wake地址，再以release发布wait地址，读取者用acquire取得完整函数对
     static std::atomic<void*> s_cachedWakeAddress;
+#endif
 };
 
 #include "SemaphoreWake.inl"

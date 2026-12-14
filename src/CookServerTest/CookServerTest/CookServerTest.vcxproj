@@ -269,7 +269,7 @@
     </Link>
   </ItemDefinitionGroup>
   <Target Name="CheckPreparedClientGatewaySdk" BeforeTargets="PrepareForBuild" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneAutoPrepareDependencies)'=='false' and '$(StandaloneLibraryProducer)'!='true'">
-    <Error Condition="('$(StandaloneScope)'=='cook' or '$(StandaloneScope)'=='account') and (!Exists('$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll') or !Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).lib'))" Text="缺少MysqlCpp动态SDK。请先运行对应version脚本，准备DLL及其导入库；不要使用旧MysqlCpp静态归档。" />
+    <Error Condition="'$(Configuration)'=='Debug' and ('$(StandaloneScope)'=='cook' or '$(StandaloneScope)'=='account') and (!Exists('$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll') or !Exists('$(StandaloneLibraryDir)MysqlCpp$(StandaloneSuffix).lib'))" Text="缺少MysqlCpp动态SDK。请先运行对应version脚本，准备DLL及其导入库；不要使用旧MysqlCpp静态归档。" />
     <Error Condition="!Exists('$(StandaloneLibraryDir)$(StandaloneZstdName)')" Text="缺少与本SDK运行库匹配的 $(StandaloneZstdName)。请先运行 $(StandaloneVersionScript) (x64)；VS不会自动编译依赖。" />
     <Error Condition="!Exists('$(StandaloneHeaderDir)CSystem\CSystemAPI.h') or !Exists('$(StandaloneHeaderDir)NetSender\NetSenderAPI.h')" Text="静态SDK未准备完整。请先运行应用目录的 $(StandaloneVersionScript) (x64)，再在VS中编译当前工程。SDK目录：$(PreparedSdkRoot)" />
     <ItemGroup>
@@ -280,22 +280,24 @@
     <Error Condition="!Exists('$(StandaloneLibraryDir)%(ClientGatewayPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="缺少静态依赖 $(StandaloneLibraryDir)%(ClientGatewayPreparedLibrary.Identity)$(StandaloneSuffix).lib。请先运行 $(StandaloneVersionScript) (x64)；VS不会自动编译依赖。" />
   </Target>
   <Target Name="CopyStandaloneCookRuntime" AfterTargets="Build" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneLibraryProducer)'!='true' and '$(StandaloneScope)'=='cook'">
-    <Copy SourceFiles="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(Configuration)'=='Debug'" SourceFiles="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\MysqlCpp$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(Configuration)'!='Debug' and '$(Configuration)|$(Platform)'!='Release|x64'" SourceFiles="$(PreparedSdkRoot)lib\libmysql.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <ItemGroup>
-      <StandaloneFfmpegRuntime Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
+      <StandaloneFfmpegRuntime Condition="'$(Configuration)|$(Platform)'!='Release|x64'" Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
     </ItemGroup>
-    <Copy SourceFiles="@(StandaloneFfmpegRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(Configuration)|$(Platform)'!='Release|x64'" SourceFiles="@(StandaloneFfmpegRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="CheckPreparedCookSdk" BeforeTargets="PrepareForBuild" Condition="'$(StandaloneStatic)'=='true' and '$(StandaloneAutoPrepareDependencies)'=='false'">
     <ItemGroup>
       <CookPreparedLibrary Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
       <CookPreparedHeader Include="Cini;IntDateTime;LogManager;RapidJsonCpp;HttpService;MysqlCpp;FFmpegCpp;HiRedis" />
-      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" />
-      <CookPreparedRuntime Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
+      <CookPreparedRuntime Condition="'$(Configuration)'=='Debug'" Include="$(PreparedSdkRoot)lib\HiRedis$(StandaloneSuffix).dll;$(PreparedSdkRoot)lib\libmysql.dll" />
+      <CookPreparedRuntime Condition="'$(Configuration)'!='Debug' and '$(Configuration)|$(Platform)'!='Release|x64'" Include="$(PreparedSdkRoot)lib\libmysql.dll" />
+      <CookPreparedRuntime Condition="'$(Configuration)|$(Platform)'!='Release|x64'" Include="$(PreparedSdkRoot)lib\avcodec-60.dll;$(PreparedSdkRoot)lib\avformat-60.dll;$(PreparedSdkRoot)lib\avutil-58.dll;$(PreparedSdkRoot)lib\swresample-4.dll;$(PreparedSdkRoot)lib\swscale-7.dll" />
     </ItemGroup>
     <Error Condition="!Exists('$(StandaloneHeaderDir)%(CookPreparedHeader.Identity)\%(CookPreparedHeader.Identity)API.h')" Text="Cook headers missing. Run the existing version script before building this project; VS does not build dependencies." />
     <Error Condition="!Exists('$(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib')" Text="Cook dependency missing: $(StandaloneLibraryDir)%(CookPreparedLibrary.Identity)$(StandaloneSuffix).lib. Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
-    <Error Condition="!Exists('%(CookPreparedRuntime.Identity)')" Text="Cook runtime missing: %(CookPreparedRuntime.Identity). Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
+    <Error Condition="'@(CookPreparedRuntime)'!='' and !Exists('%(CookPreparedRuntime.Identity)')" Text="Cook runtime missing: %(CookPreparedRuntime.Identity). Run $(StandaloneVersionScript) (x64) in src/CookServer or src/CookServerTest first. VS does not build dependencies." />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
@@ -315,4 +317,10 @@
     <None Include="video_optimization_test.js" />
     <None Include="voice_fixture.js" />
   </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Link>
+      <AdditionalDependencies>avformat-static.lib;avcodec-static.lib;swscale-static.lib;swresample-static.lib;avutil-static.lib;openh264.lib;zlibstatic.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <IgnoreSpecificDefaultLibraries>avformat.lib;avcodec.lib;swscale.lib;swresample.lib;avutil.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+    </Link>
+  </ItemDefinitionGroup>
 </Project>

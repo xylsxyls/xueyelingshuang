@@ -2,13 +2,12 @@
 cmake_minimum_required(VERSION 3.15)
 SET(CMAKE_CXX_STANDARD 11)
 
-# Wasm: prepare dependencies, compile, then publish. Native CMake follows below.
-if(BIT MATCHES "^wasm" OR DLLLIB STREQUAL "wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
-    cmake_minimum_required(VERSION 3.15)
+# Wasm 只发布 C++ 静态库。平台由位宽或工具链决定，链接方式必须明确选择 lib。
+if(BIT MATCHES "^wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
     set(WASM_SDK_KIND static)
-    # 六端共用同一套C++接口，不提供Wasm专用C或JS包装
+    # 七端共用同一套C++接口，不提供Wasm专用C或JS包装
     set(WASM_SDK_LINKAGES lib)
-    if(DLLLIB STREQUAL "dll")
+    if(NOT DLLLIB STREQUAL "lib")
         message(FATAL_ERROR "Semaphore Wasm is a C++ static library; use DLLLIB=lib")
     endif()
     if(NOT DEFINED BIT)
@@ -37,8 +36,8 @@ if(BIT MATCHES "^wasm" OR DLLLIB STREQUAL "wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAI
             set(ALLSAME only)
         endif()
     endif()
-    if(NOT DLLLIB MATCHES "^(dll|lib)$" OR NOT DEBUGRELEASE MATCHES "^(debug|release)$" OR NOT ALLSAME MATCHES "^(same|only|librely)$")
-        message(FATAL_ERROR "Use DLLLIB=dll/lib, DEBUGRELEASE=debug/release and ALLSAME=same/only/librely")
+    if(NOT DEBUGRELEASE MATCHES "^(debug|release)$" OR NOT ALLSAME MATCHES "^(same|only|librely)$")
+        message(FATAL_ERROR "Use DEBUGRELEASE=debug/release and ALLSAME=same/only/librely")
     endif()
     if(DEBUGRELEASE STREQUAL "debug")
         set(wasm_configuration Debug)
@@ -1133,7 +1132,8 @@ if __name__ == '__main__':
             lockfile = destination / 'lib/WasmBuild.lock'
             lockfile.parent.mkdir(parents=True, exist_ok=True)
             lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            stage_sdk(directory / 'sdk')
+            # 即使首次配置时目标 SDK 为空，也记录本库各输出缺失的状态，拒绝覆盖并行发布的归档。
+            stage_sdk(directory / 'sdk', [library])
             SDK_ROOT = directory / 'sdk'
             marker = lockfile
             if options.prepare_only:
@@ -1203,13 +1203,28 @@ if __name__ == '__main__':
         string(REPLACE ";" "\\;" wasm_librariesrely "${LIBRARIESRELY}")
         list(APPEND wasm_prepare "--librariesrely=${wasm_librariesrely}")
     endif()
-    execute_process(COMMAND ${wasm_prepare} --output-root "${WASM_SDK_ROOT}"
+    # 本库没有上游归档。独立且不发布的本地构建只在本构建目录取空基线。
+    # 继承会话或正式发布时仍按 SDK 的回执及并发版本校验流程执行。
+    set(wasm_prepare_root "${WASM_SDK_ROOT}")
+    if(NOT WASM_SDK_PUBLISH AND NOT DEFINED ENV{CLOUD_WASM_SESSION})
+        set(wasm_prepare_root "${CMAKE_CURRENT_BINARY_DIR}/private-origin")
+    endif()
+    execute_process(COMMAND ${wasm_prepare} --output-root "${wasm_prepare_root}"
         --prepare-only "${CMAKE_CURRENT_BINARY_DIR}" RESULT_VARIABLE wasm_status)
     if(NOT wasm_status EQUAL 0)
         message(FATAL_ERROR "Wasm parameter, toolchain or dependency preparation failed")
     endif()
     include("${CMAKE_CURRENT_BINARY_DIR}/Semaphore-inputs.cmake")
+    # 配置阶段生成供下游使用的私有头。源码变化后重新准备本轮发布基线。
+    set(wasm_local_source "${wasm_root}/src/Semaphore/Semaphore/src")
+    file(GLOB wasm_local_headers CONFIGURE_DEPENDS "${wasm_local_source}/*.h" "${wasm_local_source}/*.hpp"
+        "${wasm_local_source}/*.inl" "${wasm_local_source}/*.hh" "${wasm_local_source}/*.inc")
+    file(GLOB wasm_local_units CONFIGURE_DEPENDS "${wasm_local_source}/*.cpp" "${wasm_local_source}/*.cc"
+        "${wasm_local_source}/*.cxx" "${wasm_local_source}/*.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${wasm_local_headers} ${wasm_local_units})
     add_library(Semaphore STATIC ${wasm_sources})
+    # 单改入口头也要重新生成归档，触发构建后的 SDK 发布。
+    set_property(SOURCE "${wasm_local_source}/Semaphore.cpp" APPEND PROPERTY OBJECT_DEPENDS "${wasm_local_headers}")
     add_library(SemaphoreWasmCore ALIAS Semaphore)
     set_target_properties(Semaphore PROPERTIES PREFIX "" SUFFIX ".a")
     set_target_properties(Semaphore PROPERTIES DEBUG_POSTFIX "" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
@@ -1227,9 +1242,9 @@ if __name__ == '__main__':
         set(wasm_optimization -O2)
     endif()
     target_compile_features(Semaphore PUBLIC cxx_std_11)
+    list(REMOVE_ITEM wasm_definitions STATIC_LIB)
     target_compile_definitions(Semaphore PUBLIC STATIC_LIB PRIVATE ${wasm_definitions})
     # Keep local quoted headers separate from system <...> lookup on Windows hosts.
-    set(wasm_local_source "${wasm_root}/src/Semaphore/Semaphore/src")
     list(REMOVE_ITEM wasm_includes "${wasm_local_source}")
     target_include_directories(Semaphore PUBLIC ${wasm_includes})
     target_compile_options(Semaphore PRIVATE "-iquote${wasm_local_source}")
@@ -1247,8 +1262,7 @@ if __name__ == '__main__':
     return()
 endif()
 
-# Native SDK entry: before/version prepares dependencies; CMake builds this library only.
-cmake_minimum_required(VERSION 3.15)
+# 原生依赖由 before 和 version 阶段准备，此处只构建 Semaphore。
 if(NOT BIT MATCHES "^(32|64|arm32|arm64)$")
     message(FATAL_ERROR "Set BIT to 32, 64, arm32 or arm64")
 endif()
@@ -1371,7 +1385,12 @@ if(BIT STREQUAL "32")
 elseif(BIT STREQUAL "64")
     set(native_arch_condition "defined(__x86_64__) || defined(_M_X64)")
 elseif(BIT STREQUAL "arm32")
-    set(native_arch_condition "defined(__arm__) || defined(_M_ARM)")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Linux arm32 使用 ARMv7 及以上的硬浮点调用约定，Android 单独以 NDK ABI 为准。
+        set(native_arch_condition "defined(__arm__) && defined(__ARM_PCS_VFP) && __ARM_ARCH >= 7")
+    else()
+        set(native_arch_condition "defined(__arm__) || defined(_M_ARM)")
+    endif()
 else()
     set(native_arch_condition "defined(__aarch64__) || defined(_M_ARM64)")
 endif()
@@ -1451,6 +1470,8 @@ endif()
 
 # Publish this library's headers only; before/CloudRebuild remains responsible for dependencies.
 file(GLOB native_headers CONFIGURE_DEPENDS "${native_source}/*.h" "${native_source}/*.hpp" "${native_source}/*.inl")
+# 入口头不一定被实现包含。使用 Make 或 Ninja 时，单改入口头也要触发构建后的复制。
+set_property(SOURCE "${native_source}/Semaphore.cpp" APPEND PROPERTY OBJECT_DEPENDS "${native_headers}")
 if(DLLLIB STREQUAL "lib")
     set(native_macro "${native_source}/SemaphoreMacroLib.h")
 else()
@@ -1464,12 +1485,6 @@ add_custom_command(TARGET Semaphore POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_headers} "${SDK_ROOT}/include/Semaphore"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/Semaphore/SemaphoreMacro.h"
     VERBATIM)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(CMAKE_CXX_FLAGS_DEBUG "$ENV{CXXFLAGS} -Wl,-rpath=. -O0 -g -ggdb ")
-    # Release保留正常优化；后续Linux原始版对照也须显式使用相同的-O2，不能混比优化级别
-    set(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -Wl,-rpath=. -O2")
-endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(Semaphore PUBLIC Threads::Threads)

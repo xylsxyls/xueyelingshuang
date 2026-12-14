@@ -36,10 +36,6 @@
     </None>
   </ItemGroup>
   <ItemGroup>
-  </ItemGroup>
-  <ItemGroup>
-  </ItemGroup>
-  <ItemGroup>
     <ClInclude Include="..\src\LockFreeQueueEntry.h">
       <Filter>头文件</Filter>
     </ClInclude>

@@ -85,7 +85,7 @@ int AccountGatewayRelay::run(const std::vector<std::string>& arguments)
     NetExecutionScope hostScope(execution);
     NetSenderExecutionScope senderScope(execution);
     NetSenderLocalInbox inbox;
-    ProcessWork& work = ProcessWork::instance();
+    ProcessWork& work = NetSenderDesktopBackend::processWork();
     if (!work.canStartExclusiveReceive() || !work.addProcessReceiveCallback(&inbox))
     {
         return 3;

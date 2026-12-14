@@ -93,6 +93,8 @@ public:
     std::atomic<uint32_t> m_state;
     // 拥有的有序引用数组，发布期间不修改可见条目
     LockFreeMapIndexEntry<K, V>* m_entries;
+    // 每次构建完成时更新，防止无借用计数跨越同一目录地址的两次发布
+    std::atomic<uint64_t> m_generation;
     // 原始条目数，逻辑计数跳过已提交删除项
     std::atomic<size_t> m_count;
     // 扫描器已经释放的条目引用数
@@ -160,8 +162,10 @@ public:
     uint32_t m_capacityFastRetries;
     // 容量等待每次休眠的正毫秒数
     int32_t m_capacitySleepMilliseconds;
-    // 键池保留容量上限，同时约束索引数组容量，-1表示无配置上限
-    int64_t m_nodeMaximum;
+    // 初始化时合并索引可表示条目数及两池容量上限，避免满表申请无效候选
+    size_t m_entryLimit;
+    // 任一池有配置上限时，缺键写入须优先回收旧索引
+    bool m_boundedPools;
     // 值池是否有配置上限，决定无输出删除是否需要关闭旧值
     bool m_boundedValues;
     // 每实例有界操作登记域
@@ -200,6 +204,8 @@ public:
     std::atomic<size_t> m_span;
     // 曾成功领取的缓冲区上界；维护不扫描从未使用的预留记录
     std::atomic<size_t> m_bufferSpan;
+    // 显式维护按预算轮转访问缓冲目录，不影响退役索引的回收位置
+    std::atomic<size_t> m_bufferCursor;
 
 public:
     /** 申请有界元数据
@@ -317,16 +323,17 @@ public:
     /** 写入期间按可见键数加维护预算回收索引，求和超过 size_t 上限时取上限
     @param [in] count 本次写入所保护根的可见键数
     @param [in] completed 已完成帮助的写入记录，调用期间保持有效
+    @return 本轮已归还条目或删除计划的引用时为真
     */
-    void collectForWrite(size_t count, LockFreeMapHazardRecord* completed);
+    bool collectForWrite(size_t count, LockFreeMapHazardRecord* completed);
 
     /** 在预算内释放退役索引引用，不等待读者
     @param [in] budget 最多释放的条目引用数
     @param [in] completed 已完成 help 的调用记录，仅释放计划字段时可忽略其保护
     @param [in] releaseBuffers 是否释放零引用数组缓存，显式维护时启用
-    @return 实际释放的条目引用数
+    @return 本轮已归还条目或删除计划的引用时为真，额外计划引用不占条目预算
     */
-    size_t collect(size_t budget, LockFreeMapHazardRecord* completed = nullptr, bool releaseBuffers = false);
+    bool collect(size_t budget, LockFreeMapHazardRecord* completed = nullptr, bool releaseBuffers = false);
 
     /** 静止期清空并释放内存，保留版本计数
     */

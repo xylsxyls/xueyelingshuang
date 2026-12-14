@@ -22,8 +22,36 @@ int LockFreeMapContentionProtocol()
             {
                 paused.conflict();
             }
+            // 单记录顺序失效不累计退避，不能把过期凭据直接当成并发。
+            for (unsigned attempt = 0; attempt < 31; ++attempt)
+            {
+                domain.conditionalMiss(*paused.m_record);
+            }
+            if (paused.m_record->m_conditionalMisses != 0)
+            {
+                return 1;
+            }
             // 请求者保持暂停，其他线程仍须消耗有限退避提示并持续推进
-            domain.requestConditional();
+            {
+                LockFreeMapGuard overlap(domain);
+                if (!overlap.m_record)
+                {
+                    return 1;
+                }
+                for (unsigned attempt = 0; attempt < 31; ++attempt)
+                {
+                    domain.conditionalMiss(*paused.m_record);
+                }
+                if (paused.m_record->m_conditionalMisses != 31)
+                {
+                    return 1;
+                }
+                domain.conditionalMiss(*paused.m_record);
+                if (paused.m_record->m_conditionalMisses != 0 || paused.m_record->m_writeFailures != 0)
+                {
+                    return 1;
+                }
+            }
             /** 在请求者暂停时反复领取记录并响应退避提示，记录实际完成数
             */
             LockFreeMapTestThread worker([&domain, &completed]()
@@ -87,28 +115,46 @@ int LockFreeMapContentionProtocol()
             return 1;
         }
         // 失败计数不具有资源所有权，暂停者退出后全部记录必须可以重新取得
-        LockFreeMapGuard first(domain), second(domain), full(domain);
-        if (first.m_record == nullptr || second.m_record == nullptr)
+        {
+            LockFreeMapGuard first(domain), second(domain), full(domain);
+            if (first.m_record == nullptr || second.m_record == nullptr || full.m_record != nullptr)
+            {
+                return 1;
+            }
+            // 独占写者合并统计须保留累计值，单记录及跨记录求和均不能回绕
+            first.m_record->addValueRetries(7);
+            first.m_record->addValueRetries(32);
+            second.m_record->addValueRetries(3);
+            if (domain.valueRetries() != 42)
+            {
+                return 1;
+            }
+        }
+        domain.resetAfterRelease();
+        if (domain.multipleRecords() || domain.active() != 0 || domain.valueRetries() != 42)
         {
             return 1;
         }
-        // 独占写者合并统计须保留累计值，单记录及跨记录求和均不能回绕
-        first.m_record->addValueRetries(7);
-        first.m_record->addValueRetries(32);
-        second.m_record->addValueRetries(3);
-        if (domain.valueRetries() != 42)
+        LockFreeMapGuard first(domain), second(domain), full(domain);
+        if (first.m_record == nullptr || second.m_record == nullptr || full.m_record != nullptr ||
+            !domain.multipleRecords() || domain.valueRetries() != 42)
         {
             return 1;
         }
         const uint64_t maximum = (std::numeric_limits<uint64_t>::max)();
         first.m_record->m_valueRetries.store(maximum - 10);
+        second.m_record->addValueRetries(11);
+        if (domain.valueRetries() != maximum)
+        {
+            return 1;
+        }
         first.m_record->addValueRetries(32);
         first.m_record->addValueRetries(1);
         if (first.m_record->m_valueRetries.load() != maximum || domain.valueRetries() != maximum)
         {
             return 1;
         }
-        return first.m_record != nullptr && second.m_record != nullptr && full.m_record == nullptr ? 0 : 1;
+        return 0;
     }
     catch (...)
     {
@@ -129,11 +175,75 @@ int LockFreeMapConcurrentProgress()
     return result;
 }
 
+/** 在两轮比较之间切换根，新根比较器内维护旧值并立即复用有限的值槽
+@return 旧借用已经撤销、维护只剩一个值且两种边界查询均取得新值时为真
+*/
+static bool CheckBoundaryRetry()
+{
+    for (unsigned mode = 0; mode < 2; ++mode)
+    {
+        std::function<void()> replace, reclaim;
+        LockFreeMap<LockFreeMapProgressKey, int> map(false);
+        LockFreeMapConfig config;
+        if (config.values.setCapacity(2, 2) != LOCK_FREE_MAP_OK ||
+            map.lockFreeMapConfigure(config) != LOCK_FREE_MAP_OK)
+        {
+            return false;
+        }
+        bool armed = false, changed = false, published = false, observed = false, reused = false;
+        /** 新根首次参与重试比较时执行，避免维护及覆盖重入本段
+        */
+        reclaim = [&]()
+        {
+            if (published && !observed)
+            {
+                observed = true;
+                size_t released = 0;
+                reused = map.lockFreeMapMaintain(4096, released) == LOCK_FREE_MAP_OK &&
+                    map.retainedValueCount() == 1 && map.set(LockFreeMapProgressKey(7), 71);
+            }
+        };
+        /** 在旧根仍受保护时清空并发布另一把键，强制边界查询复核后重来
+        */
+        replace = [&]()
+        {
+            if (armed && !changed)
+            {
+                changed = true;
+                map.clear();
+                published = map.set(LockFreeMapProgressKey(7, &reclaim), 70);
+            }
+        };
+        if (!map.set(LockFreeMapProgressKey(5, &replace), 50))
+        {
+            return false;
+        }
+        armed = true;
+        const LockFreeMapProgressKey query(4);
+        LockFreeMapProgressKey key(0);
+        int value = 0;
+        const bool found = mode == 0 ? map.lowerBound(query, key, value) : map.upperBound(query, key, value);
+        if (!found || !changed || !published || !observed || !reused || key.m_value != 7 || value != 71 ||
+            map.size() != 1 || map.lockFreeMapStats().activeOperations != 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 int LockFreeMapQueryProgress()
 {
+    if (!CheckBoundaryRetry())
+    {
+        return 1;
+    }
     std::ostringstream report;
     const unsigned changes = LockFreeMapProgressTest::queryChurn(report);
-    if (changes == 0 || changes > 4)
+    const std::string text = report.str();
+    if (LockFreeMapTestReport::m_file == nullptr || !report ||
+        std::fwrite(text.data(), 1, text.size(), LockFreeMapTestReport::m_file) != text.size() ||
+        changes == 0 || changes > 4)
     {
         return 1;
     }
@@ -157,8 +267,16 @@ int LockFreeMapQueryProgress()
     };
     const LockFreeMapProgressKey query(5, &replace);
     int value = 0;
-    LockFreeMapToken old;
+    const LockFreeMapProgressKey plain(5);
+    LockFreeMapToken old, before, replaced, during, finalToken;
+    if (map.lockFreeMapGet(plain, value, before) != LOCK_FREE_MAP_OK || value != 7 ||
+        !before.m_identity || before.m_version == 0)
+    {
+        return 1;
+    }
+    value = -1;
     if (map.lockFreeMapGet(query, value, old) != LOCK_FREE_MAP_OK || value != 7 || !changed ||
+        old.m_identity != before.m_identity || old.m_version != before.m_version ||
         map.lockFreeMapUpdate(LockFreeMapProgressKey(5), old, 8) != LOCK_FREE_MAP_CONFLICT)
     {
         return 1;
@@ -176,8 +294,17 @@ int LockFreeMapQueryProgress()
             errors += map.set(LockFreeMapProgressKey(5), 101) ? 0 : 1;
         }
     };
-    if (map.lockFreeMapGet(query, value, old) != LOCK_FREE_MAP_OK || value != 99 || !changed ||
-        map.lockFreeMapErase(LockFreeMapProgressKey(5), old) != LOCK_FREE_MAP_CONFLICT)
+    if (map.lockFreeMapGet(plain, value, replaced) != LOCK_FREE_MAP_OK || value != 99 ||
+        replaced.m_identity != before.m_identity || replaced.m_version == 0 || replaced.m_version == before.m_version)
+    {
+        return 1;
+    }
+    value = -1;
+    if (map.lockFreeMapGet(query, value, during) != LOCK_FREE_MAP_OK || value != 99 || !changed ||
+        during.m_identity != replaced.m_identity || during.m_version != replaced.m_version ||
+        map.lockFreeMapErase(plain, during) != LOCK_FREE_MAP_CONFLICT ||
+        map.lockFreeMapGet(plain, value, finalToken) != LOCK_FREE_MAP_OK || value != 101 ||
+        finalToken.m_identity != replaced.m_identity || finalToken.m_version == 0 || finalToken.m_version == replaced.m_version)
     {
         return 1;
     }

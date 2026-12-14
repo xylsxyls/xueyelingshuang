@@ -52,17 +52,34 @@ if [[ $4 != only ]]; then
 fi
 librariesrely+=($'project\tSemaphore\t'"$Semaphore_dlllib")
 
-records=$(THIRDPARTY_INCLUDE_NAME=mysql-connector-cpp bash "$thirdparty" --print-rely mysqlcpp "$1" lib "$3" "$4") || exit 1
+# VS2013 x64 Release static clients use direct C API binding. DLL consumers retain their loader.
+mysqlcpp_files=${THIRDPARTY_FILES:-}
+static_windows_client=false
+if [[ $platform == windows && $1 == 64 && $3 == release ]]; then
+    mysqlcpp_files=mysqlcppconnstatic.lib
+    if [[ $2 == lib ]]; then
+        mysqlcpp_files=mysqlcppconn-direct.lib
+        static_windows_client=true
+    fi
+fi
+records=$(THIRDPARTY_FILES="$mysqlcpp_files" THIRDPARTY_INCLUDE_NAME=mysql-connector-cpp bash "$thirdparty" --print-rely mysqlcpp "$1" lib "$3" "$4") || exit 1
 while IFS= read -r record; do
     if [[ -n $record ]]; then librariesrely+=("$record"); fi
 done <<< "$records"
 
-# Windows 的连接器在运行时加载客户端 DLL，仅发布；Linux 和 macOS 还需要链接客户端。
-if [[ $platform == windows ]]; then
+if [[ $static_windows_client == true ]]; then
+    for vendor in mysqlclient openssl zlib; do
+        records=$(bash "$thirdparty" --libraries-only --print-rely "$vendor" "$1" lib "$3" "$4") || exit 1
+        while IFS= read -r record; do
+            if [[ -n $record ]]; then librariesrely+=("$record"); fi
+        done <<< "$records"
+    done
+elif [[ $platform == windows ]]; then
     THIRDPARTY_CRT=md bash "$thirdparty" mysqlclient "$1" dll "$3" "$4" || exit 1
 else
     mysqlclient_link=dll
-    if [[ ($platform == linux || $platform == arm) && $2 == lib && $3 == release && ($1 == 64 || $1 == arm64) ]]; then
+    # 两种 64 位 Linux SDK 都提供 PIC 静态客户端；Debug 由 thirdparty 按同架构回退到 Release。
+    if [[ ($platform == linux || $platform == arm) && ($1 == 64 || $1 == arm64) ]]; then
         mysqlclient_link=lib
     fi
     records=$(bash "$thirdparty" --print-rely mysqlclient "$1" "$mysqlclient_link" "$3" "$4") || exit 1

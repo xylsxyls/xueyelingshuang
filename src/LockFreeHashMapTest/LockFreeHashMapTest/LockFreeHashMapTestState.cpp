@@ -3,6 +3,7 @@
 
 LockFreeHashMapTestState::IntCounter LockFreeHashMapTestState::s_sequence = nullptr;
 LockFreeHashMapTestState::IntCounter LockFreeHashMapTestState::s_generation = nullptr;
+LockFreeHashMapTestState::IntCounter LockFreeHashMapTestState::s_sweepToken = nullptr;
 LockFreeHashMapTestState::CollisionCounter LockFreeHashMapTestState::s_historySequence = nullptr;
 LockFreeHashMapTestState::StoragePointer LockFreeHashMapTestState::s_storage = nullptr;
 LockFreeHashMapTestState::ValidPointer LockFreeHashMapTestState::s_countValid = nullptr;
@@ -18,10 +19,13 @@ template class LockFreeHashMapTestBinding<LockFreeHashMapTestState::IntCounter,
     &LockFreeHashMapTestState::IntMap::m_sequence, &LockFreeHashMapTestState::s_sequence>;
 template class LockFreeHashMapTestBinding<LockFreeHashMapTestState::IntCounter,
     &LockFreeHashMapTestState::IntMap::m_generation, &LockFreeHashMapTestState::s_generation>;
+template class LockFreeHashMapTestBinding<LockFreeHashMapTestState::IntCounter,
+    &LockFreeHashMapTestState::IntMap::m_sweepToken, &LockFreeHashMapTestState::s_sweepToken>;
 template class LockFreeHashMapTestBinding<LockFreeHashMapTestState::CollisionCounter,
     &LockFreeHashMapTestState::CollisionMap::m_sequence, &LockFreeHashMapTestState::s_historySequence>;
 template class LockFreeHashMapTestBinding<LockFreeHashMapTestState::StoragePointer,
-    &LockFreeHashMapTestState::IntMap::m_storage, &LockFreeHashMapTestState::s_storage>;
+    &LockFreeHashMapTestState::readStorage<LockFreeHashMapTestState::IntMap::TableStorage,
+        &LockFreeHashMapTestState::IntMap::m_storage>, &LockFreeHashMapTestState::s_storage>;
 template class LockFreeHashMapTestBinding<LockFreeHashMapTestState::ValidPointer,
     &LockFreeHashMapTestState::IntMap::m_countValid, &LockFreeHashMapTestState::s_countValid>;
 
@@ -62,11 +66,18 @@ std::atomic<uint64_t>& LockFreeHashMapTestState::generation(IntMap& map)
     return map.*s_generation;
 }
 
+uint64_t LockFreeHashMapTestState::sweepToken(IntMap& map)
+{
+    require(s_sweepToken != nullptr);
+    return (map.*s_sweepToken).load();
+}
+
 LockFreeHashMapTestState::IntMap::Storage& LockFreeHashMapTestState::storage(IntMap& map)
 {
     require(s_storage != nullptr);
-    require(map.*s_storage != nullptr);
-    return *(map.*s_storage);
+    IntMap::Storage* result = s_storage(map);
+    require(result != nullptr);
+    return *result;
 }
 
 std::atomic<bool>& LockFreeHashMapTestState::countValid(IntMap& map)

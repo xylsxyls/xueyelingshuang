@@ -33,8 +33,17 @@ Component({
         const rate = Math.max(0, Number(result.mediaKbps) || 0) / 1000
         const capacity = Math.max(0, Number(result.capacityKbps) || 0) / 1000
         const timing = getApp().globalData.networkTiming
-        const suffix = timing ? ` · 接口 ${timing.totalMs}ms` : ''
-        const phase = timing ? `最近接口：核验/排队 ${timing.queueMs}ms，业务 ${timing.workMs}ms，往返 ${timing.totalMs}ms。` : ''
+        const suffix = timing ? ` · 最近接口 ${timing.totalMs}ms` : ''
+        const stages = []
+        if (timing) {
+          stages.push(`客户端排队 ${timing.localQueueMs}ms`)
+          if (timing.serverAdmissionMs != null && timing.serverDispatchMs != null) {
+            stages.push(`接入及核验 ${timing.serverAdmissionMs}ms`, `工作线程排队 ${timing.serverDispatchMs}ms`)
+          } else if (timing.queueMs != null) stages.push(`核验及排队 ${timing.queueMs}ms`)
+          if (timing.workMs != null) stages.push(`业务 ${timing.workMs}ms`)
+          stages.push(`总计 ${timing.totalMs}ms`)
+        }
+        const phase = timing ? `${timing.route}（${Math.max(0, Math.floor((Date.now() - timing.sampledAt) / 1000))}秒前），${stages.join('，')}。` : ''
         this.setData({ label: `媒体出口 ${rate.toFixed(2)} Mbps${capacity ? ' / ' + capacity + ' Mbps' : ''}${suffix}`,
           details: `约1秒采样，${result.connections || 0}个媒体连接。仅统计此HTTP进程已发送字节，不含网关、协议开销及其他程序；右侧容量来自服务器配置。${phase}` })
       } catch (error) {

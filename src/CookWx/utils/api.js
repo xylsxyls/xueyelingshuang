@@ -327,11 +327,17 @@ function request(options) {
           return
         }
         const responseHeaders = res.header || {}
-        const headerNumber = name => Number(responseHeaders[name] || responseHeaders[name.toLowerCase()] || 0)
+        const headerNumber = name => {
+          const raw = responseHeaders[name] == null ? responseHeaders[name.toLowerCase()] : responseHeaders[name]
+          return raw != null && /^\d+$/.test(String(raw)) ? Number(raw) : null
+        }
         const serverQueueMs = headerNumber('X-Cook-Queue-Ms')
         const serverWorkMs = headerNumber('X-Cook-Work-Ms')
-        if (purpose !== 'network_diagnostics') appState().networkTiming = { totalMs: durationMilliseconds, queueMs: serverQueueMs, workMs: serverWorkMs }
-        debugLog.info('API', 'REQUEST_DONE', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, method, url: safeOptions.url, statusCode: res.statusCode, durationMilliseconds, queueWaitMilliseconds, totalMilliseconds, serverQueueMs, serverWorkMs })
+        const serverAdmissionMs = headerNumber('X-Cook-Admission-Ms')
+        const serverDispatchMs = headerNumber('X-Cook-Dispatch-Ms')
+        if (purpose !== 'network_diagnostics') appState().networkTiming = { totalMs: totalMilliseconds, localQueueMs: queueWaitMilliseconds, queueMs: serverQueueMs,
+          workMs: serverWorkMs, serverAdmissionMs, serverDispatchMs, route: safeOptions.url.split('?')[0], sampledAt: Date.now() }
+        debugLog.info('API', 'REQUEST_DONE', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, method, url: safeOptions.url, statusCode: res.statusCode, durationMilliseconds, queueWaitMilliseconds, totalMilliseconds, serverQueueMs, serverWorkMs, serverAdmissionMs, serverDispatchMs })
         if (res.statusCode === 401) {
           debugLog.warn('API', 'UNAUTHORIZED', { runId: REQUEST_RUN_ID, requestId, attempt, traceId, purpose, url: safeOptions.url })
           // Account SDK has already verified the gateway envelope. A business

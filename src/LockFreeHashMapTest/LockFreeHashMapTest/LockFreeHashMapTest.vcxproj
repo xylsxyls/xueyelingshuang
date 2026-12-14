@@ -68,24 +68,27 @@
   <PropertyGroup>
     <LockFreeHashMapTestMode Condition="'$(LockFreeHashMapTestMode)'==''">cases</LockFreeHashMapTestMode>
     <LockFreeHashMapPerfStdMutex Condition="'$(LockFreeHashMapPerfStdMutex)'==''">false</LockFreeHashMapPerfStdMutex>
+    <LockFreeHashMapTestSubdir Condition="'$(LockFreeHashMapPerfStdMutex)'=='true'">std-mutex\</LockFreeHashMapTestSubdir>
+    <SDK_ROOT Condition="'$(SDK_ROOT)'=='' And '$(CLOUD_REBUILD_SDK_ROOT)'!=''">$(CLOUD_REBUILD_SDK_ROOT)</SDK_ROOT>
+    <LockFreeHashMapSource Condition="'$(SDK_ROOT)'!=''">$(SDK_ROOT)\include\LockFreeHashMap</LockFreeHashMapSource>
     <LockFreeHashMapSource Condition="'$(LockFreeHashMapSource)'==''">$(ProjectDir)..\..\LockFreeHashMap\LockFreeHashMap\src</LockFreeHashMapSource>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
-    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\</OutDir>
+    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\$(LockFreeHashMapTestSubdir)</OutDir>
     <IntDir>$(OutDir)obj\</IntDir>
     <TargetName>$(ProjectName)d</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
-    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\</OutDir>
+    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\$(LockFreeHashMapTestSubdir)</OutDir>
     <IntDir>$(OutDir)obj\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\</OutDir>
+    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\$(LockFreeHashMapTestSubdir)</OutDir>
     <IntDir>$(OutDir)obj\</IntDir>
     <TargetName>$(ProjectName)d</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\</OutDir>
+    <OutDir>$(ProjectDir)..\..\temp\LockFreeHashMapTest\$(Platform)\$(Configuration)\$(LockFreeHashMapTestMode)\$(LockFreeHashMapTestSubdir)</OutDir>
     <IntDir>$(OutDir)obj\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -155,6 +158,20 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
     </Link>
+  </ItemDefinitionGroup>
+  <Target Name="VerifyHashMapTestMode" BeforeTargets="PrepareForBuild">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(LockFreeHashMapTestMode)', '^(cases|module-host|perf-runner|single-thread|perf-memory|rewrite|crash-runner|progress|std-checks|epoch|read-costs|pool|performance|benchmark|composition|runner|control|workloads)$'))" Text="未知的 LockFreeHashMapTestMode，未生成测试程序" />
+  </Target>
+  <Target Name="VerifyHashMapSdk" BeforeTargets="ClCompile" Condition="'$(SDK_ROOT)'!=''">
+    <Error Condition="!Exists('$(SDK_ROOT)\include\LockFreeHashMap\LockFreeHashMapAPI.h')" Text="目标 SDK 缺少 LockFreeHashMap 头文件" />
+    <Error Condition="'$(LockFreeHashMapSource)'!='$(SDK_ROOT)\include\LockFreeHashMap'" Text="SDK 模式不能同时指定工作区源码目录" />
+  </Target>
+  <ItemDefinitionGroup Condition="'$(SDK_ROOT)'!='' And ('$(LockFreeHashMapTestMode)'=='cases' Or '$(LockFreeHashMapTestMode)'=='module-host')">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(SDK_ROOT)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>LOCKFREEHASHMAP_PLATFORM_TEST;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link><AdditionalLibraryDirectories>$(SDK_ROOT)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories></Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(LockFreeHashMapTestMode)'=='perf-runner' Or '$(LockFreeHashMapTestMode)'=='single-thread'">
     <ClCompile><PreprocessorDefinitions>LOCKFREEHASHMAP_RUNNER_NO_MAIN;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>

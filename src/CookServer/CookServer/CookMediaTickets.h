@@ -12,6 +12,9 @@ public:
     */
     static void init(const std::string& directory, bool authorizationAvailable = false);
 
+    /** 由进程维护循环回收过期票据，避免签发请求承担磁盘删除。 */
+    static void collectExpired();
+
     /** 所有签发任务收敛后清理本进程签发的描述，不删除媒体正文 */
     static void uninit();
 

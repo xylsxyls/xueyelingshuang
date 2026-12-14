@@ -7,6 +7,12 @@
 #include <sstream>
 #include <stdexcept>
 
+LockFreeQueueTestMetrics::LockFreeQueueTestMetrics() :
+m_rounds(0)
+{
+
+}
+
 double LockFreeQueueTestResults::whole(const Json::Value& values, const char* key, double maximum)
 {
     const double value = number(values, key, false);
@@ -130,10 +136,29 @@ Json::Value LockFreeQueueTestResults::fields(const std::string& line)
         {
             throw std::runtime_error("Nonfinite evidence number: " + line);
         }
+        // 保留原始十进制拼写的判定。微小尾数经 strtod 舍入后可能与合法整数相同。
+        const bool decimal = !value.empty() && value.find_first_not_of("0123456789") == std::string::npos;
+        if (!decimal && (key == "id" || key == "executed" || key == "failed" ||
+            (key == "case" && (line.compare(0, 6, "SETUP ") == 0 || line.compare(0, 7, "RESULT ") == 0))))
+        {
+            throw std::runtime_error("Malformed case number or count: " + key);
+        }
         char* end = nullptr;
         double number = std::strtod(value.c_str(), &end);
-        if (!value.empty() && end && !*end)
+        if (!value.empty() && end == value.c_str() + value.size())
         {
+            // 计数、容量、编号和纳秒原始样本由整数输出。只有速率、均值、秒和毫秒读数可为浮点数。
+            const bool signedPriority = key == "priority" && value.size() > 1 && value[0] == '-' &&
+                value.find_first_not_of("0123456789", 1) == std::string::npos;
+            if (!decimal && !signedPriority && !(key == "finite_limit" && value == "-1") &&
+                key != "items_per_second" && key != "producer_items_per_second" && key != "consumer_items_per_second" &&
+                key != "producer_seconds" && key != "consumer_seconds" && key != "first_pop_seconds" &&
+                key != "ns_per_operation" && key != "median_ns" && key != "q1_ns" && key != "q3_ns" &&
+                key != "cpu_ms" && key != "cpu_milliseconds" && key != "active_ms" && key != "drain_ms" &&
+                key != "max_cpu_gap_ms" && key != "sampled_progress_gap_ms" && key != "sampled_cpu_gap_ms")
+            {
+                throw std::runtime_error("Malformed integer field: " + key);
+            }
             if (!std::isfinite(number))
             {
                 throw std::runtime_error("Nonfinite evidence number: " + line);
@@ -153,8 +178,8 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
     typedef LockFreeQueueTestTool IO;
     std::string kind = meta["kind"].asString();
     Json::Value output;
-    const char* tables[] = {"samples", "latencies", "resources", "pools", "maintenance", "lanes"};
-    for (size_t i = 0; i < 6; ++i)
+    const char* tables[] = {"samples", "latencies", "resources", "pools", "maintenance", "lanes", "cases"};
+    for (size_t i = 0; i < sizeof(tables) / sizeof(tables[0]); ++i)
     {
         output[tables[i]] = Json::Value(Json::arrayValue);
     }
@@ -162,14 +187,105 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
     std::string currentCase;
     Json::Value cycle;
     int32_t high = 0, verification = 0, waveStages = 0, shrink = 0;
-    bool pass = false, sawNotification = false;
+    bool pass = false, sawNotification = false, targetSeen = false;
+    const std::string cpuPlan = meta["expected_cpu_plan"].asString();
+    bool affinitySeen = false;
     size_t completions = 0;
     std::map<std::string, std::set<size_t>> sharedLanes;
     std::set<int32_t> passed;
     bool reference = meta["reference"].asBool();
     std::string suite = meta["suite"].asString(), profile = meta["profile"].asString();
     bool sufficient = profile == "fixed" || profile == "dynamic" || profile == "grown_reuse";
-    const bool backlog = kind == "core" && meta["ids"].size() == 1 && meta["ids"][0u].asInt() == 22;
+    const int32_t measurement = kind == "core" && meta["ids"].size() == 1 ? meta["ids"][0u].asInt() : 0;
+    const bool supplemental = kind == "performance" && suite == "extra";
+    const bool backlog = measurement == 22 || supplemental;
+    // 每个快照只能匹配所属的场景、周期与阶段，不能用其他周期的重复记录补齐。
+    std::set<std::string> resources;
+    if (measurement == 5 || measurement == 22 || measurement == 33 || measurement == 35 || suite == "35")
+    {
+        resources.insert("/before");
+        resources.insert("/after_destroy");
+    }
+    else if (supplemental)
+    {
+        resources.insert("/before_extra");
+        resources.insert("/after_extra");
+        resources.insert("clear_65536/before_clear_65536");
+        resources.insert("clear_65536/after_clear_65536");
+    }
+    double measuredGrows = 0, policyGrows = 0, fullBytes = 0, fullAllocations = 0;
+    double minimumCalls = 0;
+    std::string previousPolicy;
+    int32_t previousCycle = -1;
+    std::map<std::string, size_t> requiredLatencies;
+    std::map<std::string, size_t> requiredRows;
+    if (measurement == 5 || measurement == 33 || measurement == 35)
+    {
+        if (measurement == 5)
+        {
+            requiredRows["BURST1"] = 200000;
+            requiredRows["BURST4096"] = 122880;
+        }
+        for (size_t p = 1; p <= 8; p *= 2)
+        {
+            const std::string count = IO::integer(p);
+            if (measurement != 33)
+            {
+                requiredRows[(measurement == 5 ? "MPSC" : "REGISTERED_MPSC") + count] = 50000 * p;
+            }
+            if (measurement != 5)
+            {
+                requiredRows[(measurement == 33 ? "PRODUCERS_ONLY" : "REGISTERED_PRODUCERS") + count] = 250000 * p;
+            }
+        }
+    }
+    bool expectShrink = !reference && (supplemental || (measurement == 5 && !meta["preallocated"].asBool()));
+    if (supplemental || (measurement == 5 && !meta["preallocated"].asBool()))
+    {
+        if (!reference)
+        {
+            requiredLatencies["growth_allocate_publish"] = 50;
+            requiredLatencies["full_pool_reject"] = 50;
+            requiredLatencies["shrink_detach_free_budget256"] = 50;
+        }
+        requiredLatencies["direct_destroy_256kb_payload"] = 64;
+        requiredLatencies["pop_destroy_256kb_payload"] = 64;
+    }
+    const bool prepared = measurement == 33 || measurement == 35 || (measurement == 5 && meta["preallocated"].asBool());
+    std::map<std::string, double> pendingPools;
+    std::map<std::string, size_t> snapshots;
+    std::set<std::string> configured;
+    double previousGrows = 0, largestCapacity = 0, lastCapacity = 0;
+    size_t waveStep = 0;
+    bool preallocated = false;
+    double steadyNs = 0, poolCapacity = 0, baselineCalls = 0, preparedBytes = 0;
+    const bool timed = meta.isMember("steady_seconds");
+    const bool ordinaryPair = measurement == 25 || measurement == 36;
+    const int32_t windows = ordinaryPair && timed ? 1 :
+        (ordinaryPair || measurement == 18 || measurement == 37 ? 2 : 0);
+    int32_t completedWindows = 0;
+    double sampleNs = -1, sampleReceived = 0, sampleAllocations = 2;
+    size_t sampleCount = 0;
+    double scenarioSlots = 0, initialGrows = 0;
+    bool scenarioPrepared = false;
+    // 独立测量与完整基准均按实际启用的分配跟踪模式核验计数。
+    const auto checkAllocations = [](const Json::Value& fields, bool enabled)
+    {
+        if (fields["allocation_tracking"].asString() != (enabled ? "enabled" : "disabled") ||
+            (!enabled && (fields.isMember("allocations") || fields.isMember("allocated_bytes"))))
+        {
+            throw std::runtime_error("Allocation tracking differs from the requested pass");
+        }
+        if (enabled)
+        {
+            const double calls = whole(fields, "allocations", 9007199254740991.0);
+            const double bytes = whole(fields, "allocated_bytes", 9007199254740991.0);
+            if (calls == 0 && bytes != 0)
+            {
+                throw std::runtime_error("Allocated bytes without allocation calls");
+            }
+        }
+    };
     std::set<int32_t> remainingBacklogs;
     if (backlog)
     {
@@ -180,15 +296,231 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
     std::set<std::string> measured, verified, stages, shrunk, reclaimed;
     const std::map<std::string, double> expected = kind == "performance" ? scenarios(suite, reference) :
         std::map<std::string, double>();
+    if (measurement == 5)
+    {
+        for (const auto& item : requiredRows)
+        {
+            resources.insert(item.first + (item.first.find("BURST") == 0 ? "/drained" : "/joined"));
+        }
+    }
+    for (const auto& item : expected)
+    {
+        const std::string& name = item.first;
+        if (suite == "35")
+        {
+            resources.insert(name + (name.find("producer") == 0 ? "/timed_filled" : "/timed_drained"));
+            resources.insert(name + "/after_validation");
+        }
+        else if (suite == "38")
+        {
+            resources.insert(name + (name.find("bounded") == 0 ? "/bounded_after_join" : "/policy_drained"));
+            if (!reference && name.find("shrink_regrow_") == 0)
+            {
+                resources.insert(name + "/policy_after_shrink");
+            }
+        }
+        else if (suite == "40")
+        {
+            resources.insert(name + "/wave_before");
+            resources.insert(name + "/wave_after");
+        }
+        else if (supplemental && name.find("burst") == 0)
+        {
+            resources.insert(name + "/drained");
+        }
+    }
     for (size_t i = 0; i < lines.size(); ++i)
     {
         const std::string& line = lines[i];
-        std::string tag = line.substr(0, line.find(' '));
-        Json::Value values = fields(line), row = meta;
-        std::vector<std::string> keys = values.getMemberNames();
-        for (size_t k = 0; k < keys.size(); ++k)
+        const size_t head = line.find_first_not_of(" \t\r");
+        if (head == std::string::npos)
         {
-            row[keys[k]] = values[keys[k]];
+            continue;
+        }
+        const size_t end = line.find_first_of(" \t\r", head);
+        const std::string tag = line.substr(head, end - head);
+        if ((tag == "FAIL" || tag == "CHECK_FAIL" || tag == "HARNESS_FAIL" || tag == "EXCEPTION") &&
+            kind != "build" && kind != "cli")
+        {
+            throw std::runtime_error("Workload reported failure: " + line);
+        }
+        if ((head != 0 || (end < line.size() && line[end] == '\t')) &&
+            (tag == "PASS" || tag == "SUMMARY" || tag == "TARGET"))
+        {
+            throw std::runtime_error("Malformed completion record");
+        }
+        if (tag == "AFFINITY")
+        {
+            // 保留计划的原始拼写。首个 CPU 的输出是无前导零的十进制。
+            const std::string first = cpuPlan.substr(0, cpuPlan.find(','));
+            const size_t digit = first.find_first_not_of('0');
+            const std::string cpu = digit == std::string::npos ? "0" : first.substr(digit);
+            if (cpuPlan.empty() || affinitySeen || line != "AFFINITY plan=" + cpuPlan + " consumer=" + cpu + " valid=1")
+            {
+                throw std::runtime_error("Wrong or duplicate CPU plan confirmation");
+            }
+            affinitySeen = true;
+            continue;
+        }
+        Json::Value values = fields(line), row;
+        if (tag == "TARGET" && meta["require_target"].asBool())
+        {
+            const std::string arch = meta["arch"].asString();
+            if (targetSeen || (arch != "Win32" && arch != "x64") ||
+                whole(values, "pointer_bytes", 8) != (arch == "x64" ? 8 : 4) ||
+                values["config"] != meta["configuration"] || whole(values, "threads", 1) != 1)
+            {
+                throw std::runtime_error("Wrong or duplicate Windows target");
+            }
+            targetSeen = true;
+        }
+        // 只有实际导出的记录才合入报告。计划字段、派生字段与各类样本的归组字段分别校验。
+        const bool producerRow = tag == "MPSC" || tag == "PRODUCERS_ONLY" ||
+            tag == "REGISTERED_MPSC" || tag == "REGISTERED_PRODUCERS";
+        const bool reportRow = producerRow || (tag == "PASS" && kind == "core") || tag == "LANE" || tag == "SCHEDULE" ||
+            tag == "RESULT" || tag == "LATENCY" || tag == "RESOURCE" || tag == "MAINTENANCE" ||
+            tag == "POLICY_POOL" || tag == "POOL" || tag == "SHRINK" || tag == "WAVE_STAGE" ||
+            tag == "EXTRA" || tag == "POLICY_RESULT" || tag == "WAVE_RESULT" || tag == "BURST" || tag == "BACKLOG";
+        if (reportRow)
+        {
+            row = meta;
+            const std::vector<std::string> keys = values.getMemberNames();
+            for (size_t k = 0; k < keys.size(); ++k)
+            {
+                const std::string& key = keys[k];
+                // RESULT、SCHEDULE 重报的请求参数在下方与计划逐项核对。
+                const bool schedule = tag == "SCHEDULE" && (key == "mode" || key == "cancelable" ||
+                    key == "capacity" || key == "negative_control" || key == "producers");
+                const bool shared = tag == "RESULT" && (key == "items" || key == "producers");
+                if (schedule || shared)
+                {
+                    row[key] = values[key];
+                    continue;
+                }
+                if (meta.isMember(key) || key == "phase_group" || key == "exclude_from_concurrent" ||
+                    key == "counted" || key == "case_id" || key == "reference" || key == "kind" || key == "version" ||
+                    key == "arch" || key == "configuration" || key == "mask" || key == "call" || key == "stalled_lane" ||
+                    key == "round" || key == "preallocated" || key == "profile" || key == "suite" ||
+                    key == "mode" || key == "cancelable" || key == "negative_control" ||
+                    (key == "cycle" && tag != "WAVE_STAGE") || (key == "case" && tag != "RESULT") ||
+                    (key == "producers" && !producerRow) ||
+                    ((key == "index" || key == "consumer") && tag != "LANE") ||
+                    (key == "capacity" && tag != "POOL" && tag != "POLICY_POOL" && tag != "WAVE_STAGE") ||
+                    (key == "phase" && tag != "RESOURCE" && tag != "MAINTENANCE" && tag != "WAVE_STAGE" &&
+                        tag != "RESULT" && !(kind == "shared-ptr" && tag == "LANE")) ||
+                    (key == "operation" && tag != "LATENCY" && tag != "EXTRA") ||
+                    (key == "actual_call" && (tag != "EXTRA" || values["operation"].asString() != "full_pool_failure")))
+                {
+                    throw std::runtime_error("Unexpected grouping field in " + tag + ": " + key);
+                }
+                row[key] = values[key];
+            }
+            if (measurement != 0)
+            {
+                row["case_id"] = measurement;
+            }
+        }
+        // 一个结果只能使用约定的计数单位，禁止同时携带矛盾的项数和操作数。
+        const bool operationRow = tag == "EXTRA" || tag == "POLICY_RESULT" || tag == "WAVE_RESULT";
+        if (values.isMember(operationRow ? "items" : "operations"))
+        {
+            throw std::runtime_error("Unexpected count field for " + tag);
+        }
+        // 两个入口都要求突发宽度、轮数与实际项数一致，避免错误分组仍能得到合理吞吐。
+        if (tag == "BURST" && ((measurement != 5 && !supplemental) ||
+            whole(values, "width", 65536) * whole(values, "rounds", 2000000) != whole(values, "items", 2000000)))
+        {
+            throw std::runtime_error("Inconsistent burst width, rounds or item count");
+        }
+        // 独立用例和完整基准都要校验起止窗口，防止只改分项时间却保留正确的总吞吐。
+        if (((measurement == 5 || measurement == 35 || (kind == "performance" && suite == "35")) &&
+                (tag == "MPSC" || tag == "REGISTERED_MPSC" || tag == "REGISTERED_PRODUCERS")) ||
+            (suite == "38" && tag == "POLICY_RESULT" && currentCase.find("bounded") == 0))
+        {
+            number(values, "items_per_second", true);
+            const double producer = number(values, "producer_elapsed_ns", true);
+            const double consumer = number(values, "consumer_elapsed_ns", tag != "REGISTERED_PRODUCERS");
+            if (number(values, "elapsed_ns", true) != (std::max)(producer, consumer) ||
+                (tag != "REGISTERED_PRODUCERS" && (std::max)(producer, consumer) >= 30000000000.0) ||
+                (tag == "REGISTERED_PRODUCERS" && (consumer != 0 || whole(values, "first_pop_ns", 0) != 0)) ||
+                (tag != "REGISTERED_PRODUCERS" && (whole(values, "first_pop_ns", consumer) >= producer)))
+            {
+                throw std::runtime_error("Inconsistent measurement timing window");
+            }
+        }
+        if (measurement == 5 || measurement == 33 || measurement == 35)
+        {
+            if (tag == "PREPARED")
+            {
+                if (!prepared || poolCapacity != 0 || whole(values, "valid", 1) != 1 ||
+                    whole(values, "grow_count", 0))
+                {
+                    throw std::runtime_error("Invalid or duplicate prepared pool");
+                }
+                poolCapacity = whole(values, "capacity", 2100000);
+                baselineCalls = whole(values, "allocation_calls", 9e15);
+                preparedBytes = whole(values, "retained_bytes", 9e15);
+                if (!preparedBytes || baselineCalls < 2 || whole(values, "reusable", 2100000) + 1 != poolCapacity)
+                {
+                    throw std::runtime_error("Invalid pool preparation counts");
+                }
+            }
+            if (tag == "PREALLOC_VERIFY")
+            {
+                if (!poolCapacity || preallocated || whole(values, "capacity", poolCapacity) != poolCapacity ||
+                    whole(values, "allocation_before", baselineCalls) != baselineCalls ||
+                    whole(values, "allocation_after", baselineCalls) != baselineCalls || whole(values, "allocation_delta", 0) != 0 ||
+                    whole(values, "grow_count", 0) != 0 || whole(values, "valid", 1) != 1)
+                {
+                    throw std::runtime_error("Invalid preallocation evidence");
+                }
+                preallocated = true;
+            }
+            if (tag == "BURST" || tag == "MPSC" || tag == "PRODUCERS_ONLY" ||
+                tag == "REGISTERED_MPSC" || tag == "REGISTERED_PRODUCERS")
+            {
+                const size_t width = static_cast<size_t>(whole(values, tag == "BURST" ? "width" : "producers", 4096));
+                currentCase = tag + IO::integer(width);
+                if (tag != "BURST")
+                {
+                    whole(values, "rejected_retries", 9e15);
+                    const bool registered = tag == "REGISTERED_MPSC" || tag == "REGISTERED_PRODUCERS";
+                    if (values.isMember("retry_metrics_available") ||
+                        (registered ? whole(values, "capacity_rejections", 0) != 0 : values.isMember("capacity_rejections")))
+                    {
+                        throw std::runtime_error("Unexpected standalone retry fields");
+                    }
+                }
+                const size_t items = static_cast<size_t>(whole(values, "items", 2000000));
+                const bool counted = meta["counted"].asBool();
+                checkAllocations(values, counted);
+                const size_t slots = tag == "BURST" ? width : items + width * 64;
+                if ((prepared && poolCapacity != slots + 1) ||
+                    (measurement != 5 && whole(values, "capacity_items", 2100000) != slots) ||
+                    !requiredRows.count(currentCase) || requiredRows[currentCase] != items ||
+                    preallocated != prepared || (prepared && counted && whole(values, "allocations", 0) != 0) || whole(values, "valid", 1) != 1 ||
+                    std::abs(number(values, "items_per_second", true) * number(values, "elapsed_ns", true) / (items * 1e9) - 1) > 0.00001)
+                {
+                    throw std::runtime_error("Wrong measurement row or throughput");
+                }
+                requiredRows.erase(currentCase);
+                preallocated = false;
+                pendingPools[currentCase] = prepared ? poolCapacity : 0;
+                poolCapacity = 0;
+                const size_t lanes = tag == "BURST" ? 1 : width;
+                requiredLatencies[currentCase + "/push"] = lanes * ((items / lanes + 63) / 64);
+                if (tag == "BURST" || tag == "MPSC" || tag == "REGISTERED_MPSC")
+                {
+                    requiredLatencies[currentCase + "/pop"] = tag == "BURST" ?
+                        requiredLatencies[currentCase + "/push"] : (items + 63) / 64;
+                }
+                row["case"] = currentCase;
+                output["samples"].append(row);
+            }
+        }
+        if (!backlog && tag == "BACKLOG")
+        {
+            throw std::runtime_error("Unexpected backlog measurement");
         }
         if (backlog && tag == "BACKLOG")
         {
@@ -199,10 +531,14 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             }
             firstPop = whole(values, "first_pop_ns", 9007199254740991.0);
             pendingCount = count;
-            row["case"] = "backlog" + IO::integer(pendingCount);
-            output["samples"].append(row);
+            currentCase = "backlog" + IO::integer(pendingCount);
+            row["case"] = currentCase;
+            if (!supplemental)
+            {
+                output["samples"].append(row);
+            }
         }
-        if (backlog && tag == "LATENCY")
+        if (backlog && tag == "LATENCY" && (!supplemental || pendingCount || values["operation"].asString() == "pop_backlog"))
         {
             if (!pendingCount || values["operation"].asString() != "pop_backlog" ||
                 whole(values, "samples", 262144) != pendingCount)
@@ -221,13 +557,112 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
                 previous = current;
             }
             row["case"] = "backlog" + IO::integer(pendingCount);
+            row["first_pop_ns"] = firstPop;
             output["latencies"].append(row);
             pendingCount = 0;
+            continue;
+        }
+        if (tag == "LATENCY" && (kind == "performance" || measurement == 5 || measurement == 33 || measurement == 35))
+        {
+            const std::string op = values["operation"].asString();
+            const std::string scope = currentCase + (cycle.isNull() ? "" : "#" + IO::integer(cycle.asInt()));
+            const std::string key = requiredLatencies.count(op) ? op : scope + "/" + op;
+            const double p95 = whole(values, "p95_ns", 9e15), p99 = whole(values, "p99_ns", 9e15);
+            if (!requiredLatencies.count(key) || whole(values, "samples", 4000000) != requiredLatencies[key] ||
+                whole(values, "p50_ns", 9e15) > p95 || p95 > p99 || p99 > whole(values, "max_ns", 9e15))
+            {
+                throw std::runtime_error("Wrong latency distribution or sample count: " + key);
+            }
+            requiredLatencies.erase(key);
+            row["case"] = key == op ? op : currentCase;
+            row["cycle"] = cycle;
+            if (currentCase == "full_pool_failure" && key != op)
+            {
+                row["actual_call"] = meta["expected_variant"].asInt() >= 3 ? "producer_tryPush" : "tryPush";
+            }
+            output["latencies"].append(row);
+            continue;
+        }
+        if (kind == "core" && (tag == "STEADY" || tag == "STEADY_SAMPLE"))
+        {
+            if (completedWindows >= windows || !passed.empty())
+            {
+                throw std::runtime_error("Unexpected steady stress evidence");
+            }
+            const bool second = completedWindows != 0;
+            const bool prefix = ordinaryPair && second;
+            const bool largePool = measurement == 37 || prefix;
+            const double capacity = largePool ? 8192 : 256;
+            const double seconds = timed ? number(meta, "steady_seconds", true) : 1;
+#ifdef _WIN32
+            if (tag == "STEADY_SAMPLE")
+            {
+                if (!whole(values, "private_bytes", 9e15) || !whole(values, "handles", UINT32_MAX - 1))
+                {
+                    throw std::runtime_error("Invalid pressure resource probe");
+                }
+            }
+            else if (!whole(values, "final_private_bytes", 9e15) || !whole(values, "immediate_handles", UINT32_MAX - 1) ||
+                !whole(values, "before_handles", UINT32_MAX - 1) ||
+                whole(values, "after_handles", UINT32_MAX - 1) != values["before_handles"].asDouble())
+            {
+                throw std::runtime_error("Invalid final pressure resource probe");
+            }
+#endif
+            if (tag == "STEADY_SAMPLE")
+            {
+                const double elapsed = whole(values, "elapsed_ns", 9e15);
+                const double received = whole(values, "received", 9e15);
+                // 首样本须落在首个采样周期内，以后不允许连续漏掉一个完整周期。
+                if (sampleNs < 0 ? elapsed >= 10e9 : elapsed >= sampleNs + 20e9)
+                {
+                    throw std::runtime_error("Pressure sample missed an entire observation interval");
+                }
+                const double allocations = whole(values, "allocations", 70);
+                if (whole(values, "index", 8641) != sampleCount ||
+                    (sampleNs >= 0 && elapsed < sampleNs + 10e9) || received < sampleReceived ||
+                    whole(values, "capacity", 8192) != capacity || !whole(values, "retained_bytes", 9e15) ||
+                    allocations < sampleAllocations)
+                {
+                    throw std::runtime_error("Invalid pressure checkpoint");
+                }
+                ++sampleCount;
+                sampleAllocations = allocations;
+                sampleNs = elapsed;
+                sampleReceived = received;
+                continue;
+            }
+            const double active = whole(values, "active_ns", 9e15);
+            const double received = whole(values, "received", 9e15);
+            const double calls = whole(values, "prefix_calls", 9e15);
+            const bool bound = ordinaryPair ? measurement == 36 : second;
+            // 末次采样可以落在排空期。活动期若跨过下一采样点，至少还应留下一条记录。
+            if (sampleNs < 0 || sampleNs >= (seconds + 10) * 1e9 || active >= sampleNs + 10e9 ||
+                whole(values, "observations", 8642) != sampleCount || received < 8 || received < sampleReceived ||
+                whole(values, "data_and_resource_valid", 1) != 1 || whole(values, "producer_failed", 0) ||
+                whole(values, "seconds", 86400) != seconds || active < seconds * 1e9 || active >= (seconds + 10) * 1e9 ||
+                whole(values, "producer_context", 1) != (bound ? 1 : 0) ||
+                whole(values, "positive_threshold", 1) != (measurement == 18 ? 1 : 0) ||
+                whole(values, "prefix_pool", 1) != (largePool ? 1 : 0) ||
+                (prefix ? calls * 64 < received : calls != 0) ||
+                whole(values, "used_nodes", 1) != 1 || whole(values, "free_nodes", 8191) != capacity - 1 ||
+                whole(values, "retired_nodes", 0) || whole(values, "active_producers", 0) ||
+                !whole(values, "retained_bytes", 9e15) || whole(values, "allocations", 70) < sampleAllocations)
+            {
+                throw std::runtime_error("Invalid steady stress window");
+            }
+            ++completedWindows;
+            steadyNs += (std::max)(active, sampleNs);
+            sampleAllocations = 2;
+            sampleCount = 0;
+            sampleNs = -1;
+            sampleReceived = 0;
         }
         if (kind == "core" && tag == "NOTIFICATION")
         {
             if (sawNotification || whole(values, "received", 6000) != 6000 || whole(values, "wake_permits", 191) != 191 ||
                 whole(values, "coalesced_batch", 32) != 32 || whole(values, "finite_wait_ms", 5) != 5 ||
+                whole(values, "waited_ns", 9e15) < 4000000 || whole(values, "committed", 0) ||
                 whole(values, "valid", 1) != 1)
             {
                 throw std::runtime_error("Wrong or duplicate notification evidence");
@@ -277,6 +712,20 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             {
                 throw std::runtime_error("Core PASS requires an ID");
             }
+            if (kind == "core")
+            {
+                if (meta["require_summary"].asBool() || windows)
+                {
+                    if (whole(values, "elapsed_ns", 9007199254740991.0) < steadyNs ||
+                        completedWindows != windows)
+                    {
+                        throw std::runtime_error("Completion outside the measured steady window");
+                    }
+                }
+                row["case_id"] = id;
+                row["verdict"] = "PASS";
+                output["cases"].append(row);
+            }
             if (kind == "performance" && (pass || (suite == "extra" ? values["suite"].asString() != "extra" :
                 id != std::atoi(suite.c_str()))))
             {
@@ -294,10 +743,11 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             const bool prefix = mode == "prefix" || mode == "distributed" || mode == "reserved";
             const bool distributed = mode == "distributed" || mode == "distributed_pop" || mode == "reserved";
             const bool known = mode == "plain" || mode == "bound" || prefix || distributed;
-            if (++completions != 1 || !known || whole(values, "case", 46) != 46 ||
+            preparedBytes = whole(values, "retained_bytes", 9e15);
+            if (!preparedBytes || whole(values, "initial_allocations", 2) != 2 || ++completions != 1 || !known || whole(values, "case", 46) != 46 ||
                 whole(values, "items", 20000000) != number(meta, "items", true) ||
                 whole(values, "producers", 16) != number(meta, "producers", true) ||
-                whole(values, "capacity", 9007199254740991.0) <= number(meta, "items", true) ||
+                whole(values, "capacity", 9007199254740991.0) != number(meta, "items", true) + 64 * number(meta, "producers", true) + 1 ||
                 (whole(values, "bound", 1) != 0) != (mode != "plain") || (whole(values, "prefix", 1) != 0) != prefix ||
                 (whole(values, "distributed", 1) != 0) != distributed || (whole(values, "reserved", 1) != 0) != (mode == "reserved"))
             {
@@ -314,7 +764,14 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             {
                 throw std::runtime_error("Wrong or duplicate shared-ptr lane");
             }
-            number(values, "cpu_milliseconds", false);
+            if (!values.isMember("cpu_metrics_available") || whole(values, "cpu_metrics_available", 1) != 0)
+            {
+                number(values, "cpu_milliseconds", false);
+            }
+            else if (values.isMember("cpu_milliseconds") || values.isMember("cpu_begin") || values.isMember("cpu_end"))
+            {
+                throw std::runtime_error("Contradictory CPU availability");
+            }
             output["lanes"].append(row);
         }
         if (kind == "shared-ptr" && tag == "RESULT")
@@ -333,10 +790,30 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
                     throw std::runtime_error("Shared-ptr count/time/rate disagree");
                 }
             }
+            const std::string mode = meta["mode"].asString();
+            const bool prefix = mode == "prefix" || mode == "distributed" || mode == "reserved";
+            const double maintenance = whole(values, "prefix_maintenance_calls", 9e15);
+            const double polls = whole(values, "empty_polls", 9e15);
+            whole(values, "cas_retries", 9e15);
+            // 每次消费最多 64 项，距上次维护累计 1024 项后在下一次取数时维护。
+            if (!preparedBytes || whole(values, "retained_bytes", 9e15) != preparedBytes || (!prefix && maintenance) ||
+                (prefix && (maintenance < std::floor((items - 1) / 1087) ||
+                    maintenance > std::floor((items - 1) / 1024) + std::ceil(polls / 1024))))
+            {
+                throw std::runtime_error("Shared-ptr maintenance evidence differs from consumer mode");
+            }
+            const double firstPop = number(values, "first_pop_seconds", false);
+            const bool concurrent = values["phase"].asString() == "concurrent";
+            const bool overlap = concurrent && firstPop < number(values, "producer_seconds", true);
+            if (firstPop > number(values, "consumer_seconds", true) || whole(values, "overlap", 1) != (overlap ? 1 : 0) ||
+                (concurrent && items == 20000000 && !overlap))
+            {
+                throw std::runtime_error("Shared-ptr consumer overlap not demonstrated");
+            }
+            row["exclude_from_concurrent"] = concurrent && !overlap;
             if (whole(values, "case", 46) != 46 || whole(values, "status", 0) != 0 || values["valid"].asDouble() != 1 ||
                 values["items"] != meta["items"] || values["producers"] != meta["producers"] ||
-                values["pool_allocations"].asDouble() != 0 || values["pool_grows"].asDouble() != 0 ||
-                !values.isMember("pool_allocations") || !values.isMember("pool_grows"))
+                whole(values, "pool_allocations", 0) || whole(values, "pool_grows", 0))
             {
                 throw std::runtime_error("Shared-ptr oracle/zero-allocation window failed");
             }
@@ -350,6 +827,18 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             }
             if (tag == "SCHEDULE")
             {
+                if (whole(values, "negative_control", 1) != (meta.get("negative_control", false).asBool() ? 1 : 0) ||
+                    whole(values, "progress_valid", 1) != (meta.get("negative_control", false).asBool() ? 0 : 1))
+                {
+                    throw std::runtime_error("Missing or inconsistent scheduling verdict");
+                }
+                if (meta.isMember("expected_mask") &&
+                    (values["cpu_mask"].asString() != "m" + meta["expected_mask"].asString() ||
+                    whole(values, "consumer_interval", 65536) !=
+                    ((meta["mode"].asInt() == 6 || meta["mode"].asInt() == 7) ? 65536 : 4096)))
+                {
+                    throw std::runtime_error("Scheduling affinity or consumer interval mismatch");
+                }
                 // Compare the emitted configuration before merging it with metadata.
                 const char* settings[] = {"producers", "mode", "capacity", "cancelable"};
                 for (size_t setting = 0; setting < 4; ++setting)
@@ -363,6 +852,88 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
                 }
                 output["samples"].append(row);
             }
+        }
+        const bool coreMeasurement = measurement == 5 || measurement == 22 || measurement == 33 || measurement == 35;
+        if ((kind == "performance" || coreMeasurement) && tag == "RESOURCE")
+        {
+#if !defined(_WIN32)
+            if (values["NOT_RUN"].asString() != "native_resource_probe")
+#endif
+            {
+                if (whole(values, "memory_ok", 1) != 1 || whole(values, "handles_ok", 1) != 1 ||
+                    whole(values, "threads_ok", 1) != 1 || whole(values, "threads", UINT32_MAX) == 0 ||
+                    !whole(values, "handles", UINT32_MAX) || !whole(values, "private_bytes", 9e15) ||
+                    !whole(values, "working_set", 9e15) || !whole(values, "peak_working_set", 9e15))
+                {
+                    throw std::runtime_error("Resource probe failed");
+                }
+            }
+            row["case"] = currentCase;
+            row["cycle"] = cycle;
+            const std::string phase = values["phase"].asString();
+
+            if (phase == "before_clear_65536" || phase == "after_clear_65536")
+            {
+                row["case"] = "clear_65536";
+            }
+            else if (phase == "before" || phase == "before_extra" || phase == "after_extra" || phase == "after_destroy")
+            {
+                row["case"] = "";
+            }
+            const std::string key = row["case"].asString() +
+                (cycle.isNull() ? "" : "#" + IO::integer(cycle.asInt())) + "/" + phase;
+            if (!resources.erase(key))
+            {
+                throw std::runtime_error("Unexpected or duplicate resource phase: " + key);
+            }
+            output["resources"].append(row);
+        }
+        if (tag == "SHRINK")
+        {
+            if (!expectShrink || whole(values, "valid", 1) != 1 ||
+                whole(values, "initial_capacity", 2) != 2 || whole(values, "drained_capacity", 2) != 2 ||
+                !whole(values, "after_retained_bytes", 9e15) ||
+                whole(values, "before_retained_bytes", 9e15) <= values["after_retained_bytes"].asDouble())
+            {
+                throw std::runtime_error("Unexpected shrink or missing memory reduction");
+            }
+            expectShrink = false;
+            row["case"] = "supplement_shrink";
+            output["pools"].append(row);
+        }
+        else if (tag == "POOL")
+        {
+            const auto expectedPool = pendingPools.find(currentCase);
+            if (expectedPool == pendingPools.end())
+            {
+                throw std::runtime_error("Unexpected or duplicate pool statistics");
+            }
+            if (reference)
+            {
+                if (values["NOT_APPLICABLE"].asString() != "list_has_no_node_pool" ||
+                    !whole(values, "container_object_bytes", 9e15) || values.isMember("capacity"))
+                {
+                    throw std::runtime_error("Inapplicable container pool statistics");
+                }
+            }
+            else
+            {
+                const double capacity = whole(values, "capacity", 9e15);
+                const double protection = whole(values, "protection_bytes", 9e15);
+                const double retained = whole(values, "retained_bytes", 9e15);
+                whole(values, "retries", 9e15);
+                if (whole(values, "active_producers", 0) || !protection ||
+                    retained <= protection || (preparedBytes && retained != preparedBytes) || values.isMember("NOT_APPLICABLE") ||
+                    (expectedPool->second ? capacity != expectedPool->second : (capacity < 64 ||
+                        (currentCase == "BURST4096" && capacity <= 4096))))
+                {
+                    throw std::runtime_error("Inconsistent pool statistics");
+                }
+            }
+            pendingPools.erase(expectedPool);
+            preparedBytes = 0;
+            row["case"] = currentCase;
+            output["pools"].append(row);
         }
         if (kind != "performance")
         {
@@ -379,7 +950,20 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
         }
         if (tag == "WAVE")
         {
+            previousGrows = largestCapacity = 0;
+            lastCapacity = 750;
+            waveStep = 0;
             currentCase = values["case"].asString();
+            if (suite != "40" || !expected.count(currentCase) || !configured.insert(currentCase).second ||
+                whole(values, "initial", 750) != 750 || whole(values, "peak_items", 1000) != 1000 ||
+                whole(values, "valley_items", 500) != 500 || whole(values, "maximum", 1500) != 1500 ||
+                whole(values, "grow_step", 128) != 128 || whole(values, "cycles", 4) != 4 ||
+                whole(values, "threshold", 8) != (currentCase.find("_t8_") == std::string::npos ? 0 : 8) ||
+                whole(values, "owner_budget", 64) != 64 || whole(values, "idle_ms", 10) != 10 ||
+                whole(values, "owner_interval_ms", 1) != 1)
+            {
+                throw std::runtime_error("Wave configuration differs from the requested scenario");
+            }
         }
         else if (tag == "SCENARIO")
         {
@@ -388,7 +972,56 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             {
                 throw std::runtime_error("Invalid scenario producer count");
             }
+            if (suite != "35" || scenarioSlots != 0)
+            {
+                throw std::runtime_error("Unexpected or unfinished benchmark scenario");
+            }
             currentCase = values["phase"].asString() + IO::integer(values["producers"].asInt());
+            scenarioSlots = (values["phase"].asString() == "producer" ? 4000000 : 1000000) + 64 * producers;
+        }
+        else if (tag == "BURST_BEGIN")
+        {
+            if (!supplemental || scenarioSlots || scenarioPrepared)
+            {
+                throw std::runtime_error("Unexpected burst pool setup");
+            }
+            scenarioSlots = whole(values, "width", 65536);
+            currentCase = "burst" + IO::integer(static_cast<int64_t>(scenarioSlots));
+        }
+        else if (tag == "PREPARED" && (suite == "35" || (supplemental && scenarioSlots)))
+        {
+            const double warm = profile == "grown_reuse" ? (std::max)(64.0, scenarioSlots) :
+                (sufficient ? scenarioSlots : (std::min)(scenarioSlots, profile == "default" ? 63.0 : 54.0));
+            if (scenarioSlots == 0 || scenarioPrepared || whole(values, "valid", 1) != 1 ||
+                whole(values, reference ? "baseline_warm_items" : "warm", 4100000) != warm)
+            {
+                throw std::runtime_error("Wrong or duplicate benchmark warm-up");
+            }
+            if (!reference)
+            {
+                poolCapacity = whole(values, "capacity", 9e15);
+                initialGrows = whole(values, "grow_count", 9e15);
+                baselineCalls = whole(values, "allocation_calls", 9e15);
+                preparedBytes = whole(values, "retained_bytes", 9e15);
+                double expectedCapacity = sufficient ? scenarioSlots + 1 : 64;
+                double expectedGrows = 0;
+                if (profile == "grown_reuse")
+                {
+                    // 单生产者预热，从 64 开始翻倍，另需一个保留节点。
+                    expectedCapacity = 64;
+                    while (expectedCapacity <= warm)
+                    {
+                        expectedCapacity *= 2;
+                        ++expectedGrows;
+                    }
+                }
+                if (!preparedBytes || baselineCalls < 2 + expectedGrows ||
+                    poolCapacity != expectedCapacity || initialGrows != expectedGrows)
+                {
+                    throw std::runtime_error("Wrong prepared capacity or allocation evidence");
+                }
+            }
+            scenarioPrepared = true;
         }
         else if (tag == "OBSERVER")
         {
@@ -401,16 +1034,29 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             {
                 throw std::runtime_error("Invalid policy cycle");
             }
-            currentCase = values["case"].asString() + "." + values["phase"].asString();
+            const std::string policy = values["case"].asString();
+            if (round > 0 && (policy != previousPolicy || round != previousCycle + 1))
+            {
+                throw std::runtime_error("Discontinuous pool policy cycle");
+            }
+            previousPolicy = policy;
+            previousCycle = static_cast<int32_t>(round);
+            currentCase = policy + "." + values["phase"].asString();
             cycle = values["cycle"];
-        }
-        else if (tag == "BACKLOG")
-        {
-            currentCase = "backlog" + IO::integer(values["count"].asInt());
         }
         if (tag == "BURST")
         {
-            currentCase = "burst" + IO::integer(static_cast<int64_t>(whole(values, "width", 65536)));
+            if (!supplemental || !scenarioPrepared || (!reference && !verified.count(currentCase)) ||
+                whole(values, "width", 65536) != scenarioSlots)
+            {
+                throw std::runtime_error("Missing or mismatched burst pool evidence");
+            }
+            if (reference)
+            {
+                pendingPools[currentCase] = 0;
+            }
+            scenarioPrepared = false;
+            poolCapacity = scenarioSlots = 0;
         }
         if (tag == "EXTRA")
         {
@@ -421,11 +1067,26 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             }
         }
         row["case"] = currentCase;
-        if (!values.isMember("cycle"))
+        if (tag != "WAVE_STAGE")
         {
             row["cycle"] = cycle;
         }
         const std::string scenario = currentCase + (cycle.isNull() ? "" : "#" + IO::integer(cycle.asInt()));
+        if (tag == "POLICY")
+        {
+            const bool bounded = currentCase.find("bounded") == 0;
+            const int growth = currentCase.find("finite_fixed") == 0 ? 1 :
+                (currentCase.find("finite_proportional") == 0 ? 2 : (currentCase.find("shrink_regrow") == 0 ? 3 : 0));
+            const int threshold = bounded ? (currentCase.find("bounded1") == 0 ? 1 : 0) :
+                (currentCase.find("_positive") != std::string::npos || growth == 2 ? 8 : 0);
+            if (suite != "38" || !expected.count(scenario) || !configured.insert(scenario).second ||
+                whole(values, "threshold", 8) != threshold || whole(values, "growth_policy", 3) != growth ||
+                !values["finite_limit"].isNumeric() || values["finite_limit"].asDouble() != (reference ? -1 : (bounded ? 256 : (growth ? 4096 : -1))) ||
+                whole(values, "items", 200000) != expected.at(scenario))
+            {
+                throw std::runtime_error("Pool policy differs from the requested scenario");
+            }
+        }
         if (tag == "WAVE_STAGE")
         {
             const double phase = number(values, "phase", false), round = number(values, "cycle", false);
@@ -435,9 +1096,20 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             {
                 throw std::runtime_error("Wrong/duplicate wave stage");
             }
+            const double grows = whole(values, "grows", 9007199254740991.0);
+            const double capacity = whole(values, "capacity", 1500);
+            if (waveStep != round * 3 + phase || grows < previousGrows ||
+                (reference ? (capacity != 0 || grows != 0) : (capacity < (phase == 0 ? 1001 : 750) ||
+                    grows - previousGrows < std::ceil((capacity - lastCapacity) / 128))))
+            {
+                throw std::runtime_error("Invalid wave order, growth or capacity");
+            }
+            largestCapacity = (std::max)(largestCapacity, capacity);
+            previousGrows = grows;
+            lastCapacity = capacity;
+            ++waveStep;
             ++waveStages;
-            if (whole(values, "backlog", 1000) != (phase == 0 ? 1000 : 500) ||
-                (!reference && whole(values, "capacity", 1500) < 750))
+            if (whole(values, "backlog", 1000) != (phase == 0 ? 1000 : 500))
             {
                 throw std::runtime_error("Wrong wave backlog/capacity");
             }
@@ -448,29 +1120,52 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             if (suite == "35")
             {
                 const std::string phase = tag == "REGISTERED_PRODUCERS" ? "producer" : "mpsc";
-                if ((tag != "REGISTERED_PRODUCERS" && tag != "REGISTERED_MPSC") ||
+                if (!scenarioPrepared || (!reference && !verified.count(scenario)) ||
+                    whole(values, "capacity_items", 4100000) != scenarioSlots ||
+                    (tag != "REGISTERED_PRODUCERS" && tag != "REGISTERED_MPSC") ||
                     phase + IO::integer(static_cast<int64_t>(whole(values, "producers", 16))) != currentCase)
                 {
                     throw std::runtime_error("Measured producer count or phase differs from the requested scenario");
                 }
+                scenarioPrepared = false;
+                poolCapacity = 0;
+                scenarioSlots = 0;
             }
             else if ((suite == "38" && tag != "POLICY_RESULT") || (suite == "40" && tag != "WAVE_RESULT") ||
                 (suite == "extra" && tag != "BURST" && tag != "EXTRA"))
             {
                 throw std::runtime_error("Result row belongs to a different benchmark suite");
             }
-            const double count = number(values, values.isMember("items") ? "items" : "operations", true);
-            const double elapsed = number(values, "elapsed_ns", true);
-            if (suite == "35")
+            const bool counted = meta["counted"].asBool();
+            checkAllocations(values, counted);
+            if (suite == "35" || suite == "40" || (suite == "38" && currentCase.find(".pressure") != std::string::npos))
             {
-                const double producerElapsed = number(values, "producer_elapsed_ns", true);
-                const double rate = number(values, "items_per_second", true);
-                // Allow default ostream precision while checking independently against the work count.
-                if ((tag == "REGISTERED_PRODUCERS" && producerElapsed != elapsed) ||
-                    std::abs(rate * elapsed / (count * 1e9) - 1.0) > 0.00001)
+                const int32_t variant = meta["expected_variant"].asInt();
+                if (variant == 2 || variant == 3)
                 {
-                    throw std::runtime_error("Inconsistent throughput or producer timing window");
+                    const double rejected = whole(values, "rejected_retries", 9e15);
+                    whole(values, "capacity_rejections", suite == "38" || profile == "finite_positive" ? rejected : 0);
+                    if (values.isMember("retry_metrics_available"))
+                    {
+                        throw std::runtime_error("Conflicting retry evidence for a nonblocking call");
+                    }
                 }
+                else if (values.isMember("capacity_rejections") || values.isMember("rejected_retries") ||
+                    whole(values, "retry_metrics_available", 0))
+                {
+                    throw std::runtime_error("Unexpected retry counters for a blocking call");
+                }
+            }
+            const double count = number(values, operationRow ? "operations" : "items", true);
+            const double elapsed = number(values, "elapsed_ns", true);
+            if (tag == "EXTRA" && std::abs(number(values, "ns_per_operation", true) * count / elapsed - 1) > 0.00001)
+            {
+                throw std::runtime_error("Duration per operation does not match measured time");
+            }
+            if ((tag == "BURST" || suite == "38" || values.isMember("items_per_second")) &&
+                std::abs(number(values, "items_per_second", true) * elapsed / (count * 1e9) - 1.0) > 0.00001)
+            {
+                throw std::runtime_error("Rate does not match time and operation count");
             }
             if (!expected.count(scenario) || expected.find(scenario)->second != count || !measured.insert(scenario).second)
             {
@@ -480,28 +1175,147 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             {
                 throw std::runtime_error("Missing explicit workload validation");
             }
-            if (suite == "35" && sufficient)
+            if (!reference && (suite == "35" || suite == "38" || suite == "40" || tag == "BURST"))
             {
-                if (values.get("rejected_retries", 0).asDouble() != 0 && meta["version"].asString().find("tryPush") == std::string::npos)
+                // 只比较同一计时窗口内的增长。峰谷预填 500 项时未超过初始容量。
+                const bool preparedPool = suite == "35" || tag == "BURST";
+                double grows = suite == "40" ? previousGrows : measuredGrows;
+                if (suite == "38")
                 {
-                    throw std::runtime_error("Unexpected rejection in sufficient/reused capacity");
+                    size_t required = 0;
+                    if (currentCase.find(".growth") != std::string::npos)
+                    {
+                        // 默认池翻倍和按当前容量一半增长分别从 64 到 65536、4096，均需 10 次。
+                        required = currentCase.find("finite_fixed") == 0 ? 16 : 10;
+                        if (currentCase.find("shrink_regrow_") == 0)
+                        {
+                            size_t initial = 64;
+                            if (cycle.asInt() > 0)
+                            {
+                                const auto previous = snapshots.find(currentCase + "#" + IO::integer(cycle.asInt() - 1) + "/after");
+                                if (previous == snapshots.end())
+                                {
+                                    throw std::runtime_error("Missing previous shrink capacity");
+                                }
+                                initial = previous->second;
+                            }
+                            required = (4096 - initial + 511) / 512;
+                        }
+                    }
+                    grows = whole(values, "grow_delta", 9e15);
+                    minimumCalls = (cycle.asInt() ? fullAllocations : 2) + required;
+                    policyGrows = (cycle.asInt() ? policyGrows : 0) + required;
+                    if (grows != required)
+                    {
+                        throw std::runtime_error("Growth differs from the selected pool cycle");
+                    }
                 }
-                if (!reference && meta["counted"].asBool() && (!values.isMember("allocations") || values["allocations"].asDouble() != 0))
+                if (counted)
                 {
-                    throw std::runtime_error("Timed allocation in sufficient pool");
+                    const double calls = whole(values, "allocations", 9e15);
+                    if ((preparedPool && sufficient && calls) || calls < grows || (grows && !whole(values, "allocated_bytes", 9e15)))
+                    {
+                        throw std::runtime_error("Allocation counters disagree with pool growth");
+                    }
                 }
             }
-            if (suite == "40" && values["operations"].asDouble() != 1182148)
+            if (suite == "40")
             {
-                throw std::runtime_error("Wrong wave operation count");
+                const double calls = whole(values, "explicit_maintenance_calls", 9e15);
+                const double released = whole(values, "explicit_released", 9e15);
+                const double duration = whole(values, "explicit_maintenance_ns", elapsed);
+                const double peak = whole(values, "peak_capacity", 1500);
+                if (elapsed >= 60000000000.0 || whole(values, "timed_pushes", count) != count - 500 || whole(values, "timed_pops", count) != count ||
+                    waveStep != 12 || peak < largestCapacity || (reference && (peak != 0 || calls != 0)) ||
+                    // 最后一阶段后只排空。自动维护可能另有释放，预留峰值则可能包含尚未发布的申请。
+                    (!reference && released + (lastCapacity - 750) > previousGrows * 128) ||
+                    calls * 1000000 > elapsed || (calls && duration > elapsed - 1000000) ||
+                    (calls == 0 && (released != 0 || duration != 0)))
+                {
+                    throw std::runtime_error("Invalid wave maintenance or peak capacity");
+                }
+            }
+            const size_t items = static_cast<size_t>(count);
+            if (suite == "35" || suite == "38" || suite == "40" || tag == "BURST")
+            {
+                const bool pressure = currentCase.find(".pressure") != std::string::npos;
+                size_t lanes = 1;
+                if (suite == "35")
+                {
+                    lanes = values["producers"].asUInt();
+                }
+                else if (pressure || suite == "40")
+                {
+                    lanes = static_cast<size_t>(std::atoi(currentCase.c_str() + currentCase.rfind("_p") + 2));
+                }
+                const size_t batch = 64 * lanes;
+                const size_t pushCount = suite == "40" ? 4 * (lanes * ((500 + batch - 1) / batch) + 4608)
+                    : lanes * ((items + batch - 1) / batch);
+                requiredLatencies[scenario + (pressure ? "/push_including_retry" : "/push")] = pushCount;
+                if (!pressure && tag != "REGISTERED_PRODUCERS")
+                {
+                    requiredLatencies[scenario + "/pop"] = (items + 63) / 64;
+                }
+            }
+            else if (currentCase.find("payload_") == 0)
+            {
+                requiredLatencies[scenario + "/payload_push"] = items / 64;
+                requiredLatencies[scenario + "/payload_pop"] = items / 64;
+            }
+            else if (currentCase.find("push_pop_empty_cycle") == 0)
+            {
+                requiredLatencies[scenario + "/pop_empty_after_activity"] = items;
+                requiredLatencies[scenario + "/pop_empty_poll_burst16"] = items * 16;
+            }
+            else if (currentCase == "full_pool_failure")
+            {
+                if (values["actual_call"].asString() != (meta["expected_variant"].asInt() >= 3 ? "producer_tryPush" : "tryPush"))
+                {
+                    throw std::runtime_error("Wrong full-pool rejection API");
+                }
+                requiredLatencies[scenario + "/full_pool_failure"] = items;
             }
             output["samples"].append(row);
         }
         if (tag == "POOL_VERIFY")
         {
-            if (suite == "35" && (!expected.count(scenario) || !verified.insert(scenario).second))
+            if (reference || whole(values, "valid", 1) != 1)
             {
-                throw std::runtime_error("Wrong/duplicate pool verification scenario");
+                throw std::runtime_error("Invalid or inapplicable pool verification");
+            }
+            if (suite == "35" || supplemental)
+            {
+                if (!scenarioPrepared || !expected.count(scenario) || !verified.insert(scenario).second)
+                {
+                    throw std::runtime_error("Wrong/duplicate pool verification scenario");
+                }
+                const double capacity = whole(values, "capacity", 9e15);
+                const double peak = whole(values, "peak_capacity", 9e15);
+                pendingPools[currentCase] = capacity;
+                const double delta = whole(values, "allocation_delta", 9e15);
+                const double grown = whole(values, "grow_delta", 9e15);
+                const bool pure = currentCase.find("producer") == 0;
+                measuredGrows = grown;
+                // 并发增长可以小于翻倍，单次增长不会超过申请时的已发布容量。
+                double upper = poolCapacity;
+                for (double step = 0; step < grown && upper < capacity; ++step)
+                {
+                    upper *= 2;
+                }
+                if (delta != 0)
+                {
+                    preparedBytes = 0;
+                }
+                if ((supplemental && capacity <= scenarioSlots) || (pure && (capacity <= 4000000 || (!sufficient && (!grown || !delta)))) ||
+                    (capacity > poolCapacity) != (grown > 0) || delta < grown ||
+                    whole(values, "allocation_before", 9e15) != baselineCalls ||
+                    whole(values, "allocation_after", 9e15) != baselineCalls + delta ||
+                    whole(values, "grow_count", 9e15) != initialGrows + grown ||
+                    capacity < poolCapacity || capacity > upper || peak < capacity || (sufficient && capacity != poolCapacity) ||
+                    (profile == "finite_positive" && peak > scenarioSlots + 1))
+                {
+                    throw std::runtime_error("Inconsistent capacity or allocation snapshots");
+                }
             }
             ++verification;
             if (sufficient && (!values.isMember("allocation_delta") || !values.isMember("grow_delta") || values["allocation_delta"].asDouble() != 0 || values["grow_delta"].asDouble() != 0))
@@ -509,34 +1323,46 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
                 throw std::runtime_error("Sufficient pool allocated or grew");
             }
         }
-        if (tag == "LATENCY")
+
+        if (tag == "POLICY_POOL")
         {
-            std::string operation = values["operation"].asString();
-            if (operation == "growth_allocate_publish" || operation == "full_pool_reject" || operation == "shrink_detach_free_256_visits" || operation == "direct_destroy_256kb_payload" || operation == "pop_destroy_256kb_payload")
+            const size_t capacity = static_cast<size_t>(whole(values, "capacity", UINT32_MAX));
+            const bool after = shrunk.count(scenario) != 0;
+            const size_t required = currentCase.find("bounded") == 0 ? 256 :
+                (currentCase.find("default") == 0 ? 65536 : 4096);
+            const double used = whole(values, "used", capacity);
+            const double bytes = whole(values, "retained_bytes", 9e15);
+            const double allocations = whole(values, "allocations", 9e15);
+            whole(values, "retries", 9e15);
+            if (reference || suite != "38" || !measured.count(scenario) || whole(values, "active", 0) != 0 ||
+                whole(values, "reserved", 0) || whole(values, "retired", 0) || whole(values, "pending", 0) ||
+                !used || ((after || required == 256) && used != 1) ||
+                used + whole(values, "free", capacity) != capacity || whole(values, "peak", required) != required ||
+                !bytes || whole(values, "grows", 9e15) != policyGrows ||
+                // 256 节点固定池只有两次初始化分配和最多 4 * 1024 + 4 个辅助段。
+                (required == 256 && allocations > 2 + 4 * 1024 + 4) ||
+                allocations < minimumCalls || (!after && capacity != required) ||
+                (currentCase.find(".reuse") != std::string::npos &&
+                    (allocations != fullAllocations || bytes != fullBytes)) ||
+                (after && (snapshots[scenario + "/after"] != capacity || bytes >= fullBytes || allocations != fullAllocations)) ||
+                !snapshots.insert(std::make_pair(scenario + (after ? "/shrunk" : "/full"), capacity)).second)
             {
-                row["case"] = operation;
+                throw std::runtime_error("Unexpected policy pool snapshot");
             }
-            output["latencies"].append(row);
-        }
-        if (tag == "RESOURCE")
-        {
-            if (line.find("NOT_RUN=") == std::string::npos && (values["memory_ok"].asDouble() != 1 || values["handles_ok"].asDouble() != 1))
+            if (!after)
             {
-                throw std::runtime_error("Resource probe failed");
-            }
-            output["resources"].append(row);
-        }
-        if (tag == "POOL" || tag == "POLICY_POOL" || tag == "SHRINK")
-        {
-            if (tag == "SHRINK")
-            {
-                row["case"] = "supplement_shrink";
+                fullBytes = bytes;
+                fullAllocations = allocations;
             }
             output["pools"].append(row);
         }
         if (tag == "MAINTENANCE" && values.isMember("phase"))
         {
             number(values, "elapsed_ns", false);
+            if (whole(values, "valid", 1) != 1 || suite != "38" || reference)
+            {
+                throw std::runtime_error("Invalid maintenance result");
+            }
             if (values["phase"].asString() == "shrink")
             {
                 if (currentCase.compare(0, 14, "shrink_regrow_") != 0 ||
@@ -544,6 +1370,14 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
                 {
                     throw std::runtime_error("Wrong/duplicate shrink cycle");
                 }
+                const size_t before = static_cast<size_t>(whole(values, "before_capacity", 4096));
+                const size_t after = static_cast<size_t>(whole(values, "after_capacity", 576));
+                if (after < 64 || before <= after || snapshots[scenario + "/full"] != before ||
+                    whole(values, "released", before) != before - after)
+                {
+                    throw std::runtime_error("Inconsistent released capacity");
+                }
+                snapshots[scenario + "/after"] = after;
                 ++shrink;
             }
             else if (values["phase"].asString() == "reclaim")
@@ -560,17 +1394,33 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             output["maintenance"].append(row);
         }
     }
+    if (!cpuPlan.empty() && !affinitySeen)
+    {
+        throw std::runtime_error("Missing CPU plan confirmation");
+    }
+    if (meta["require_target"].asBool() && !targetSeen)
+    {
+        throw std::runtime_error("Missing Windows target evidence");
+    }
+    if (expectShrink || !pendingPools.empty() || !requiredLatencies.empty() || !requiredRows.empty() || poolCapacity || scenarioSlots || preallocated || pendingCount || !remainingBacklogs.empty())
+    {
+        throw std::runtime_error("Missing measurements or latency samples");
+    }
+    if (!resources.empty())
+    {
+        throw std::runtime_error("Missing resource phase: " + *resources.begin());
+    }
     if (kind == "performance")
     {
         if (completions != 1 || measured.size() != expected.size() || !pass || code != 0)
         {
             throw std::runtime_error("Missing benchmark rows/PASS; got " + IO::integer(output["samples"].size()));
         }
-        if (suite == "35" && !reference && verification != 10)
+        if (!reference && ((suite == "35" && verification != 10) || (supplemental && verification != 3)))
         {
             throw std::runtime_error("Missing pool verification windows");
         }
-        if (suite == "38" && !reference && (shrink != 16 || reclaimed.size() != expected.size()))
+        if (suite == "38" && !reference && (shrink != 16 || reclaimed.size() != expected.size() || snapshots.size() != expected.size() + 2 * shrink))
         {
             throw std::runtime_error("Missing shrink/regrow/reclamation cycles");
         }
@@ -596,6 +1446,15 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
         {
             throw std::runtime_error("Invalid shared-ptr phases");
         }
+        if (output["samples"][0u]["exclude_from_concurrent"].asBool() ||
+            output["samples"][1u]["exclude_from_concurrent"].asBool())
+        {
+            for (Json::Value::UInt index = 0; index < output["lanes"].size(); ++index)
+            {
+                Json::Value& lane = output["lanes"][index];
+                lane["exclude_from_concurrent"] = lane["phase"].asString() == "concurrent";
+            }
+        }
     }
     else if (kind == "scheduling")
     {
@@ -617,6 +1476,13 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
         }
         std::set<int32_t> indices;
         const double duration = number(meta, "duration_ms", true);
+        const double activeMs = number(summary, "active_ms", true);
+        const double drainMs = number(summary, "drain_ms", false);
+        if (activeMs < duration || std::abs(number(summary, "items_per_second", true) *
+            (activeMs + drainMs) / (number(summary, "items", true) * 1000) - 1) > 0.00002)
+        {
+            throw std::runtime_error("Invalid active window or scheduling rate");
+        }
         const double gapLimit = (std::max)(100.0, (std::min)(1000.0, std::floor(duration / 4)));
         if (number(summary, "max_cpu_gap_ms", true) != gapLimit)
         {
@@ -626,6 +1492,8 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
         double produced = 0, consumed = 0;
         const Json::Value& priority = output["lanes"][0u]["priority"];
         bool observedProgress = true;
+        bool expectedStall = false;
+        const int32_t stalled = control ? static_cast<int32_t>(whole(meta, "stalled_lane", meta["producers"].asInt())) : -1;
         for (Json::Value::UInt i = 0; i < output["lanes"].size(); ++i)
         {
             const Json::Value& lane = output["lanes"][i];
@@ -647,23 +1515,61 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
             const int32_t mode = summary["mode"].asInt();
             const bool capacityWait = !admission && (mode == 0 || mode == 1 || mode == 5 || mode == 7);
             const double gap = number(lane, "sampled_cpu_gap_ms", false);
+            const double progressGap = number(lane, "sampled_progress_gap_ms", false);
+            number(lane, "cpu_ms", false);
+            if (lane["progress_basis"].asString() != (admission ? "success" : "returned_calls"))
+            {
+                throw std::runtime_error("Scheduling progress basis disagrees with pool and lane");
+            }
             const double attempts = whole(lane, "active_attempts", exactLimit), cycles = whole(lane, "cycles", exactLimit);
             const double active = whole(lane, "active_count", exactLimit), count = whole(lane, "count", exactLimit);
-            if (lane["consumer"].asInt())
+            const double totalAttempts = whole(lane, "attempts", exactLimit);
+            const double full = whole(lane, "capacity_failures", totalAttempts);
+            const double busy = whole(lane, "busy", totalAttempts);
+            const double unavailable = whole(lane, "unavailable", totalAttempts);
+            const double empty = whole(lane, "empty", totalAttempts);
+            // 生产者和单项消费者仅在首次成功及 64 的倍数上报。批量消费可以跨过采样点。
+            const bool consumer = lane["consumer"].asInt() != 0;
+            const double batch = !consumer ? 1 : (mode == 6 ? 256 :
+                ((mode == 4 || mode == 5 || mode == 8 || mode == 9) ? 64 : 1));
+            if ((batch == 1 && active > 1 && std::fmod(active, 64) != 0) ||
+                gap > activeMs || progressGap > activeMs || attempts > totalAttempts || active > count ||
+                (attempts > 1 && std::fmod(attempts, 64) != 0))
             {
+                throw std::runtime_error("Scheduling snapshot outside sampling bounds");
+            }
+            if (consumer)
+            {
+                const double nonempty = totalAttempts - empty;
+                // 求上报时已完成的非空批次数范围。第一次上报就是首批，之后必须跨过 64 的倍数。
+                // 上报后非空批次仍须能容纳剩余项，不能用最终排空数伪造活动进展。
+                const double tail = count - active;
+                const double lower = (std::max)(std::ceil(active / batch), nonempty - tail);
+                const double crossed = active < 64 ? 1 : active - std::fmod(active, 64);
+                const double upper = (std::min)(crossed, nonempty - std::ceil(tail / batch));
+                if (full || busy || unavailable || count < nonempty || count > batch * nonempty ||
+                    (active > 0 && lower > upper))
+                {
+                    throw std::runtime_error("Scheduling consumer count disagrees with nonempty calls");
+                }
                 consumed = count;
             }
             else
             {
+                if (empty || totalAttempts - full - busy - unavailable != count ||
+                    ((mode == 0 || mode == 1 || mode == 5 || mode == 7) && totalAttempts != count))
+                {
+                    throw std::runtime_error("Scheduling producer count disagrees with returned statuses");
+                }
                 if (count > exactLimit - produced)
                 {
                     throw std::runtime_error("Scheduling producer sum exceeds exact integer range");
                 }
                 produced += count;
             }
-            if (active > count)
+            if (index == stalled)
             {
-                throw std::runtime_error("Scheduling active count exceeds final count");
+                expectedStall = gap > gapLimit;
             }
             observedProgress = observedProgress && gap <= gapLimit && (capacityWait ? count > 0 : attempts > 0) && cycles > 0 &&
                 (!admission || (active > 0 && count > 0));
@@ -673,7 +1579,7 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
         {
             throw std::runtime_error("Scheduling totals or final verdict disagree with lane evidence");
         }
-        if (observedProgress != (summary["progress_valid"].asDouble() == 1))
+        if ((control && !expectedStall) || observedProgress != (summary["progress_valid"].asDouble() == 1))
         {
             throw std::runtime_error("Scheduling lane progress disagrees with summary");
         }
@@ -685,8 +1591,8 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
         {
             expected.insert(meta["ids"][i].asInt());
         }
-        if (code || expected.empty() || passed != expected || pendingCount || !remainingBacklogs.empty() ||
-            sawNotification != (expected.count(9) != 0) ||
+        if (code || expected.empty() || passed != expected ||
+            sawNotification != (expected.count(9) != 0) || completedWindows != windows || (timed && !ordinaryPair) ||
             (meta["require_summary"].asBool() && completions != 1))
         {
             throw std::runtime_error("Core selection and PASS IDs disagree");
@@ -703,10 +1609,18 @@ Json::Value LockFreeQueueTestResults::parse(const std::string& text, const Json:
     {
         throw std::runtime_error("Unexpected child exit");
     }
+    // 同一个命令的阶段、线程、子场景均已核验，整个计时用例只登记一次。
+    if (kind == "shared-ptr" || (kind == "performance" && suite != "extra"))
+    {
+        Json::Value entry = meta;
+        entry["case_id"] = kind == "shared-ptr" ? 46 : std::atoi(suite.c_str());
+        entry["verdict"] = "PASS";
+        output["cases"].append(entry);
+    }
     return output;
 }
 
-double LockFreeQueueTestResults::median(std::vector<double> values)
+double LockFreeQueueTestResults::median(std::vector<double>& values)
 {
     if (values.empty())
     {
@@ -734,12 +1648,15 @@ const char* LockFreeQueueTestResults::rangeEvidence(size_t leftCount, double lef
     return leftMin > rightMax || rightMin > leftMax ? "separate_ranges" : "overlapping_ranges";
 }
 
-Json::Value LockFreeQueueTestResults::rates(const Json::Value& input, double extra)
+void LockFreeQueueTestResults::rates(Json::Value& row, double extra)
 {
-    Json::Value row(input);
     if (!row.isMember("elapsed_ns"))
     {
-        return row;
+        return;
+    }
+    if (row.isMember("items") == row.isMember("operations"))
+    {
+        throw std::runtime_error("Expected exactly one workload count");
     }
     const double count = number(row, row.isMember("items") ? "items" : "operations", true);
     const double elapsed = number(row, "elapsed_ns", true);
@@ -747,14 +1664,29 @@ Json::Value LockFreeQueueTestResults::rates(const Json::Value& input, double ext
     {
         throw std::runtime_error("Invalid timed operation count/duration");
     }
+    if (row.isMember("producer_elapsed_ns"))
+    {
+        row["producer_rate_per_second"] = count * 1e9 / number(row, "producer_elapsed_ns", true);
+        if (number(row, "consumer_elapsed_ns", false) > 0)
+        {
+            row["consumer_rate_per_second"] = count * 1e9 / number(row, "consumer_elapsed_ns", true);
+        }
+    }
     row["rate_per_second"] = count * 1e9 / elapsed;
     row["complete_rate_per_second"] = count * 1e9 / (elapsed + extra);
     row["extra_maintenance_ns"] = extra;
+    double operations = count;
+    if (row.isMember("timed_pushes") && row.isMember("timed_pops"))
+    {
+        // 峰谷场景初始积压不计入生产量，只计入出队量。
+        operations = number(row, "timed_pushes", false) + number(row, "timed_pops", true);
+        row["timed_transfers"] = operations;
+        row["dequeue_rate_per_second"] = number(row, "timed_pops", true) * 1e9 / elapsed;
+    }
     if (row.isMember("cpu_ns"))
     {
-        row["cpu_ns_per_operation"] = number(row, "cpu_ns", false) / count;
+        row["cpu_ns_per_operation"] = number(row, "cpu_ns", false) / operations;
     }
-    return row;
 }
 
 void LockFreeQueueTestResults::csv(const std::string& path, const Json::Value& rows)
@@ -817,7 +1749,21 @@ void LockFreeQueueTestResults::csv(const std::string& path, const Json::Value& r
     LockFreeQueueTestTool::write(path, output.str());
 }
 
-void LockFreeQueueTestResults::summarize(const std::string& batch)
+void LockFreeQueueTestResults::verifyFrozen(const std::string& batch, const Json::Value& hashes)
+{
+    std::vector<std::string> names = hashes.getMemberNames();
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        std::string file = LockFreeQueueTestTool::join(batch, names[i]);
+        LockFreeQueueTestTool::inside(file, batch);
+        if (LockFreeQueueTestTool::digest(LockFreeQueueTestTool::read(file)) != hashes[names[i]].asString())
+        {
+            throw std::runtime_error("Frozen input/binary changed: " + names[i]);
+        }
+    }
+}
+
+void LockFreeQueueTestResults::summarize(const std::string& batch, const Json::Value* frozen)
 {
     typedef LockFreeQueueTestTool IO;
     Json::Value plan = IO::load(IO::join(batch, "plan.json"));
@@ -832,15 +1778,28 @@ void LockFreeQueueTestResults::summarize(const std::string& batch)
     {
         throw std::runtime_error("Parser identity differs; run the frozen host/LockFreeQueueTestTool.exe summarize");
     }
-    std::vector<std::string> files = identities.getMemberNames();
-    for (size_t i = 0; i < files.size(); ++i)
+    if (frozen && *frozen != identities)
     {
-        if (IO::digest(IO::read(IO::join(batch, files[i]))) != identities[files[i]].asString())
+        throw std::runtime_error("Frozen manifest changed before export");
+    }
+    verifyFrozen(batch, identities);
+    std::map<std::string, Json::Value::UInt> planned;
+    for (Json::Value::UInt j = 0; j < plan.size(); ++j)
+    {
+        if (!planned.emplace(plan[j]["label"].asString(), j).second)
         {
-            throw std::runtime_error("Frozen source/binary changed: " + files[i]);
+            throw std::runtime_error("Duplicate planned command");
         }
     }
-    std::set<std::string> labels;
+    // 每个场景只保留计算中位数所需的数值序列，原始行按表分段导出。
+    typedef std::map<std::string, LockFreeQueueTestMetrics> Versions;
+    std::map<std::string, Versions> groups;
+    std::map<std::string, size_t> parts;
+    std::set<int32_t> distinct;
+    size_t executions = 0;
+    std::string reports = IO::join(batch, "reports");
+    std::map<std::string, Json::Value> keys;
+    const char* keyFields[] = {"kind", "case_id", "arch", "configuration", "profile", "preallocated", "suite", "case", "cycle", "phase", "mode", "producers", "mask", "cancelable", "capacity", "call", "actual_call", "operation", "index", "consumer"};
     for (Json::Value::UInt i = 0; i < commands.size(); ++i)
     {
         const Json::Value& record = commands[i];
@@ -849,19 +1808,15 @@ void LockFreeQueueTestResults::summarize(const std::string& batch)
             throw std::runtime_error("Failed evidence cannot be summarized");
         }
         std::string label = record["label"].asString();
-        if (!labels.insert(label).second)
+        const auto command = planned.find(label);
+        if (command == planned.end())
         {
-            throw std::runtime_error("Duplicate completed command");
+            throw std::runtime_error("Unknown or duplicate completed command");
         }
-        const Json::Value* expected = nullptr;
-        for (Json::Value::UInt j = 0; j < plan.size(); ++j)
-        {
-            if (plan[j]["label"].asString() == label)
-            {
-                expected = &plan[j];
-            }
-        }
-        if (!expected || record["meta"] != (*expected)["meta"] || record["command"] != (*expected)["command"])
+        const Json::Value& expected = plan[command->second];
+        planned.erase(command);
+        if (record["meta"] != expected["meta"] || record["command"] != expected["command"] ||
+            record["relative_log"] != label + ".raw.log")
         {
             throw std::runtime_error("Recorded command differs from matrix");
         }
@@ -873,102 +1828,149 @@ void LockFreeQueueTestResults::summarize(const std::string& batch)
             throw std::runtime_error("Raw log identity changed");
         }
         Json::Value parsed = parse(raw, record["meta"], record["exit"].asInt());
-        // Preserve the exact canonical text: this repository's legacy JSON writer uses 16
-        // significant digits, so loading/re-serializing a double may change its last bit.
-        if (!record["parsed"].isString() || Json::FastWriter().write(parsed) != record["parsed"].asString())
+        // 对原始日志重新解析，逐项核对首次规范序列化的摘要，避免大量重复明细。
+        if (IO::digest(Json::FastWriter().write(parsed)) != record["parsed_sha256"].asString())
         {
             throw std::runtime_error("Raw log and stored parsed evidence disagree");
         }
-        std::vector<std::string> tables = parsed.getMemberNames();
-        for (size_t j = 0; j < tables.size(); ++j)
+        // 维护时间只归入同一进程、同一场景和同一周期，空周期与第零周期分开。
+        typedef std::pair<Json::Value, Json::Value> MaintenanceKey;
+        std::map<MaintenanceKey, double> costs;
+        const Json::Value& maintenance = parsed["maintenance"];
+        for (Json::Value::UInt m = 0; m < maintenance.size(); ++m)
         {
-            for (Json::Value::UInt k = 0; k < parsed[tables[j]].size(); ++k)
-            {
-                data[tables[j]].append(parsed[tables[j]][k]);
-            }
+            const Json::Value& cost = maintenance[m];
+            costs[MaintenanceKey(cost["case"], cost["cycle"])] += cost["elapsed_ns"].asDouble();
         }
-    }
-    std::string reports = IO::join(batch, "reports");
-    std::vector<std::string> tables = data.getMemberNames();
-    for (size_t i = 0; i < tables.size(); ++i)
-    {
-        csv(IO::join(reports, tables[i] + "-raw.csv"), data[tables[i]]);
-    }
-    // Key by semantic scenario, including cycle/phase, never by version or round.
-    std::map<std::string, std::map<std::string, std::vector<Json::Value>>> groups;
-    std::map<std::string, Json::Value> keys;
-    const char* keyFields[] = {"arch", "configuration", "profile", "suite", "case", "cycle", "phase", "mode", "producers", "mask", "cancelable", "capacity", "call", "operation", "index", "consumer"};
-    for (size_t t = 0; t < tables.size(); ++t)
-    {
-        if (tables[t] == "maintenance" || tables[t] == "pools")
+        const std::vector<std::string> tables = parsed.getMemberNames();
+        for (size_t t = 0; t < tables.size(); ++t)
         {
-            continue;
-        }
-        for (Json::Value::UInt i = 0; i < data[tables[t]].size(); ++i)
-        {
-            Json::Value row = data[tables[t]][i], key;
-            if (row["phase_group"].asString() == "preflight")
+            const std::string& table = tables[t];
+            Json::Value& rows = parsed[table];
+            for (Json::Value::UInt j = 0; j < rows.size(); ++j)
             {
-                continue;
-            }
-            key["table"] = tables[t];
-            key["counted"] = row["counted"];
-            for (size_t k = 0; k < sizeof(keyFields) / sizeof(keyFields[0]); ++k)
-            {
-                key[keyFields[k]] = row[keyFields[k]];
-            }
-            if (tables[t] == "samples")
-            {
-                double extra = 0;
-                for (Json::Value::UInt j = 0; j < data["maintenance"].size(); ++j)
+                Json::Value& page = data[table];
+                if (page.size() == 8192)
                 {
-                    const Json::Value& m = data["maintenance"][j];
-                    if (m["arch"] == row["arch"] && m["configuration"] == row["configuration"] && m["version"] == row["version"] &&
-                        m["profile"] == row["profile"] && m["suite"] == row["suite"] &&
-                        m["case"] == row["case"] && m["cycle"] == row["cycle"] && m["round"] == row["round"] && m["counted"] == row["counted"] && m["phase_group"] == row["phase_group"])
+                    csv(IO::join(reports, table + "-raw-" + IO::integer(++parts[table]) + ".csv"), page);
+                    page.clear();
+                }
+                page.append(rows[j]);
+                if (table == "cases")
+                {
+                    ++executions;
+                    distinct.insert(rows[j]["case_id"].asInt());
+                    continue;
+                }
+                if (table == "maintenance" || table == "pools")
+                {
+                    continue;
+                }
+                // page 已保留原始记录，派生指标只写入待汇总的本进程副本。
+                const Json::Value& row = rows[j];
+                Json::Value key;
+                if (row["phase_group"].asString() == "preflight" || row.get("exclude_from_concurrent", false).asBool())
+                {
+                    continue;
+                }
+                key["table"] = table;
+                key["counted"] = row["counted"];
+                for (size_t k = 0; k < sizeof(keyFields) / sizeof(keyFields[0]); ++k)
+                {
+                    key[keyFields[k]] = row[keyFields[k]];
+                }
+                if (row["suite"].asString() == "38" && row["reference"].asBool())
+                {
+                    // 加锁列表没有容量上限和池策略，保留原始观测，不计算有界池相对倍率。
+                    key["profile"] = "unbounded_list";
+                }
+                if (table == "samples")
+                {
+                    double extra = 0;
+                    if (!costs.empty())
                     {
-                        extra += m.get("elapsed_ns", 0).asDouble();
+                        const auto cost = costs.find(MaintenanceKey(row["case"], row["cycle"]));
+                        if (cost != costs.end())
+                        {
+                            extra = cost->second;
+                        }
+                    }
+                    rates(rows[j], extra);
+                }
+                // 观察、生命周期及补充路径固定调用同一接口，不能按入队变体制造差异。
+                const std::string scenarioName = row["case"].isString() ? row["case"].asString() : "";
+                if (scenarioName == "default_construct_destroy")
+                {
+                    // 每个对象都核对有效性。标准列表无池快照，不给出不同观测成本的倍率。
+                    key["construction_checks"] = row["reference"].asBool() ? "empty" : "capacity_and_empty";
+                }
+                const bool sharedOperation = row["suite"].asString() == "extra" &&
+                    scenarioName.find("burst") != 0 && scenarioName.find("payload_") != 0;
+                std::string encoded = Json::FastWriter().write(key), version = row["version"].asString();
+                if (sharedOperation && version != "std_list_mutex")
+                {
+                    version = "current";
+                }
+                if (row.isMember("actual_call") && !row["actual_call"].isNull())
+                {
+                    version = row["actual_call"].asString();
+                }
+                keys.emplace(encoded, key);
+                LockFreeQueueTestMetrics& series = groups[encoded][version];
+                ++series.m_rounds;
+                for (const auto& name : row.getMemberNames())
+                {
+                    if (row[name].isNumeric() && !key.isMember(name) && name != "round" && name != "expected_variant" &&
+                        name != "expected_profile" && name != "cpu_begin" && name != "cpu_end" && name != "cpu_metrics_available")
+                    {
+                        series.m_values[name].push_back(row[name].asDouble());
                     }
                 }
-                row = rates(row, extra);
             }
-            std::string encoded = Json::FastWriter().write(key), version = row["version"].asString();
-            keys[encoded] = key;
-            groups[encoded][version].push_back(row);
         }
     }
+    for (const std::string& table : data.getMemberNames())
+    {
+        const std::string suffix = parts[table] ? "-" + IO::integer(parts[table] + 1) : "";
+        csv(IO::join(reports, table + "-raw" + suffix + ".csv"), data[table]);
+    }
+    if (executions)
+    {
+        std::cout << "CASES distinct=" << distinct.size() << " executions=" << executions << " failed=0" << std::endl;
+    }
     Json::Value summary(Json::arrayValue);
-    for (std::map<std::string, std::map<std::string, std::vector<Json::Value>>>::const_iterator group = groups.begin(); group != groups.end(); ++group)
+    for (auto group = groups.begin(); group != groups.end(); ++group)
     {
         Json::Value out = keys[group->first];
         std::set<std::string> metrics;
         std::map<std::string, std::map<std::string, double>> medians;
-        for (std::map<std::string, std::vector<Json::Value>>::const_iterator version = group->second.begin(); version != group->second.end(); ++version)
+        for (Versions::iterator version = group->second.begin(); version != group->second.end(); ++version)
         {
-            std::vector<std::string> names = version->second[0].getMemberNames();
-            out[version->first + "_samples"] = static_cast<int32_t>(version->second.size());
-            for (size_t i = 0; i < names.size(); ++i)
+            const size_t rounds = version->second.m_rounds;
+            out[version->first + "_round_count"] = static_cast<int32_t>(rounds);
+            for (auto& field : version->second.m_values)
             {
-                const std::string& metric = names[i];
-                if (!version->second[0][metric].isNumeric() || out.isMember(metric) || metric == "round")
+                const std::string& metric = field.first;
+                std::vector<double>& values = field.second;
+                if (metric == "cpu_milliseconds" || metric == "cpu_ns" || metric == "cpu_ns_per_operation")
                 {
-                    continue;
+                    out[version->first + "_" + metric + "_valid_rounds"] = static_cast<int32_t>(values.size());
                 }
-                std::vector<double> values;
-                for (size_t r = 0; r < version->second.size(); ++r)
+                else if (values.size() != rounds)
                 {
-                    if (!version->second[r][metric].isNumeric())
-                    {
-                        throw std::runtime_error("Metric missing in one round");
-                    }
-                    values.push_back(version->second[r][metric].asDouble());
+                    throw std::runtime_error("Metric missing in one round: " + metric);
                 }
                 double value = median(values);
                 medians[version->first][metric] = value;
                 metrics.insert(metric);
                 out[version->first + "_" + metric] = value;
-                out[version->first + "_" + metric + "_min"] = *std::min_element(values.begin(), values.end());
-                out[version->first + "_" + metric + "_max"] = *std::max_element(values.begin(), values.end());
+                out[version->first + "_" + metric + "_min"] = values.front();
+                out[version->first + "_" + metric + "_max"] = values.back();
+                if (values.size() > 1 && value > 0)
+                {
+                    const double spread = values.back() - values.front();
+                    out[version->first + "_" + metric + "_spread_percent"] = 100 * spread / value;
+                }
             }
         }
         std::string candidate = medians.count("current") ? "current" : "push";
@@ -987,9 +1989,9 @@ void LockFreeQueueTestResults::summarize(const std::string& batch)
                     {
                         out[label] = (medians[candidate][*metric] / reference->second.find(*metric)->second - 1) * 100;
                         const std::string left = candidate + "_" + *metric, right = reference->first + "_" + *metric;
-                        out[label + "_evidence"] = rangeEvidence(out[candidate + "_samples"].asUInt(),
+                        out[label + "_evidence"] = rangeEvidence(group->second.at(candidate).m_values.at(*metric).size(),
                             out[left + "_min"].asDouble(), out[left + "_max"].asDouble(),
-                            out[reference->first + "_samples"].asUInt(), out[right + "_min"].asDouble(), out[right + "_max"].asDouble());
+                            group->second.at(reference->first).m_values.at(*metric).size(), out[right + "_min"].asDouble(), out[right + "_max"].asDouble());
                     }
                     else
                     {

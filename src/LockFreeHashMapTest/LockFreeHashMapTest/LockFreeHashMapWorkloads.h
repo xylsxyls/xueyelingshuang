@@ -22,7 +22,7 @@ public:
     size_t operator()(int key) const;
 };
 
-/** 原版、整改前版及当前版共用的负载，大部分操作不插入逐次计时
+/** 当前表的读写诊断负载，大部分操作不插入逐次计时
 */
 class LockFreeHashMapWorkloads
 {
@@ -44,10 +44,11 @@ public:
     @param [in] iterations 每线程操作次数
     @param [in] writeEvery 写入周期，0 表示只读
     @param [in] hotHistory 计时前对热键覆盖的次数
+    @param [in] cache 启用整数副本缓存，为 false 时强制从桶链读取
     @return 所有值核对和提交均成功为 true，设施异常由 main 捕获
     */
     template <typename HashType = std::hash<int>>
-    static bool run(const char* name, size_t buckets, int threads, int iterations, int writeEvery, int hotHistory);
+    static bool run(const char* name, size_t buckets, int threads, int iterations, int writeEvery, int hotHistory, bool cache = true);
 
     /** 预构造共享所有权值模拟缓存和注册表，计时内不分配业务对象
     @param [in] name 报告负载名称，同步借用

@@ -1242,6 +1242,10 @@ CaseResult runCase(int id, const QString& root)
     }
     if (id == BatchPrinterTestLocalRuntime)
     {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        result.detail = "Linux diagnostics and device settings must stay beside the executable";
+        if (Config::instance().runtimeDirectory() != QCoreApplication::applicationDirPath()) return result;
+#endif
         const QString runtime = QDir(folder).filePath(QStringLiteral("程序目录"));
         const QString cwd = QDir(folder).filePath(QStringLiteral("other-working-directory"));
         result.detail = "Cannot create storage fixtures";

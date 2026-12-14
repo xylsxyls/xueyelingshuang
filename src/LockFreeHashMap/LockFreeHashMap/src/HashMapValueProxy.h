@@ -1,5 +1,4 @@
 ﻿#pragma once
-#include "LockFreeHashMapMacro.h"
 #include "LockFreeHashMapTypes.h"
 
 template <typename KeyType, typename ValueType, typename HashType, typename EqualType>
@@ -21,11 +20,11 @@ public:
     /** 拷贝构造函数
     @param [in] other 复制键并共享表的借用关系，不延长表寿命；键复制异常向调用方传播
     */
-    HashMapValueProxy(const HashMapValueProxy& other);
+    HashMapValueProxy(const HashMapValueProxy& other) = default;
 
     /** 析构函数，不释放被代理的Map对象
     */
-    ~HashMapValueProxy();
+    ~HashMapValueProxy() = default;
 
     /** 通过下标代理写入值
     @param [in] value 要写入的值

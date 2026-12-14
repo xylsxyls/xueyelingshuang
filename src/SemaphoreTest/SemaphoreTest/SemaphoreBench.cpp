@@ -1,11 +1,11 @@
 ﻿#include "SemaphoreTest.h"
-#include "Semaphore.h"
-#include <Windows.h>
+#include "SemaphoreTests.h"
+#include "SemaphoreTestProcess.h"
+#include "PlatformTest/PlatformTestAPI.h"
 #include <atomic>
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
-#include <thread>
 
 /** 用公共接口执行固定工作量的往返和积存烟测
 */
@@ -16,12 +16,7 @@ int32_t SemaphoreBench()
     */
     auto now = []() -> double
     {
-        LARGE_INTEGER ticks, frequency;
-        if (!::QueryPerformanceCounter(&ticks) || !::QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
-        {
-            throw std::runtime_error("QPC unavailable");
-        }
-        return static_cast<double>(ticks.QuadPart) * 1000000.0 / frequency.QuadPart;
+        return SemaphoreTestProcess::now() * 1000.0;
     };
     try
     {
@@ -29,7 +24,8 @@ int32_t SemaphoreBench()
         Semaphore reply;
         double latency[1000] = {};
         std::atomic<bool> failed(false);
-        std::thread worker(
+        SemaphoreTestThreads worker;
+        worker.start(
             /** 执行当前测试的线程步骤，捕获状态必须活到线程回收
             */
             [&]()
@@ -73,7 +69,7 @@ int32_t SemaphoreBench()
             failed.store(true);
         }
         worker.join();
-        if (failed.load() || request.wait(0) || reply.wait(0))
+        if (failed.load() || !SemaphoreTests::countEmpty(request) || !SemaphoreTests::countEmpty(reply))
         {
             return 1;
         }
@@ -94,9 +90,36 @@ int32_t SemaphoreBench()
             }
         }
         const double elapsed = now() - started;
-        std::printf("METRIC bulk_permits_per_second=%.0f roundtrip_us p50=%.3f p95=%.3f p99=%.3f\n",
+        if (elapsed <= 0 || !SemaphoreTests::countEmpty(request))
+        {
+            return 3;
+        }
+        // 固定轮数只用于烟测。另由统一计时器校准批量，输出九轮原值和四分位数。
+        LibraryBenchmark::run("local_signal_wait_pair",
+            /** 对同一空实例交替发布和消费，按完整许可对计时
+            @param [in] count 本批许可对数
+            @return 各次成功消费的总数
+            */
+            [&](uint32_t count) -> uint64_t
+            {
+                uint32_t completed = 0;
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    if (!request.signal() || !request.wait(0))
+                    {
+                        throw std::runtime_error("local pair failed");
+                    }
+                    ++completed;
+                }
+                if (!SemaphoreTests::countEmpty(request))
+                {
+                    throw std::runtime_error("local batch balance");
+                }
+                return completed;
+            });
+        std::printf("SMOKE bulk_permits_per_second=%.0f roundtrip_us p50=%.3f p95=%.3f p99=%.3f\n",
             50000000000.0 / elapsed, latency[499], latency[949], latency[989]);
-        return request.wait(0) ? 3 : 0;
+        return SemaphoreTests::countEmpty(request) ? 0 : 3;
     }
     catch (const std::exception& error)
     {

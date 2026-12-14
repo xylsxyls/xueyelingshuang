@@ -11,10 +11,14 @@ inline LockFreeQueueThreadGroup::~LockFreeQueueThreadGroup()
     {
         m_start->store(true);
     }
+}
+
+inline LockFreeQueueTestThreads::~LockFreeQueueTestThreads()
+{
     join();
 }
 
-inline void LockFreeQueueThreadGroup::join()
+inline void LockFreeQueueTestThreads::join()
 {
     for (size_t i = 0; i < m_threads.size(); ++i)
     {

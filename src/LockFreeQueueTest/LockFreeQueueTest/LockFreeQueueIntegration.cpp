@@ -1,7 +1,9 @@
-﻿#include "LockFreeQueueIntegration.h"
+﻿#include "LockFreeQueueTestEnvironment.h"
+#include "LockFreeQueueIntegration.h"
 #include "LockFreeQueueInterfaceContract.h"
 #include "LockFreeQueueThreadGroup.h"
 #include "LockFreeQueueBenchmarkPush.h"
+#include "LockFreeQueueTestClock.h"
 #include <LockFreeMap/LockFreeMap.h>
 #include <LockFreeHashMap/LockFreeHashMap.h>
 #include <Semaphore/Semaphore.h>
@@ -22,7 +24,15 @@ bool LockFreeQueueIntegration::fourHeaders()
         hashed.set(2, 9) && hashed.get(2, b) && b == 9 && queue.pop(&a) && a == 5;
     const bool sharedQueued = shared.push(std::make_shared<int32_t>(8));
     std::shared_ptr<int32_t> value;
-    return passed && sharedQueued && shared.pop(&value) && value && *value == 8;
+    Semaphore permit;
+    if (permit.initializationResult().status != SEMAPHORE_OK || !permit.trySignal().committed)
+    {
+        return false;
+    }
+    const SemaphoreResult taken = permit.waitResult(0);
+    const SemaphoreResult exhausted = permit.waitResult(0);
+    return passed && sharedQueued && shared.pop(&value) && value && *value == 8 &&
+        taken.committed && taken.status == SEMAPHORE_OK && !exhausted.committed && exhausted.status == SEMAPHORE_TIMEOUT;
 }
 
 bool LockFreeQueueIntegration::notification()
@@ -91,7 +101,7 @@ bool LockFreeQueueIntegration::notification()
     while ((done.load() != producers || !queue.empty()) && std::chrono::steady_clock::now() < deadline)
     {
         uint64_t value = 0;
-        while (queue.pop(&value))
+        while (std::chrono::steady_clock::now() < deadline && queue.pop(&value))
         {
             const size_t lane = static_cast<size_t>(value >> 32);
             if (lane >= producers || uint32_t(value) != next[lane]++)
@@ -99,6 +109,15 @@ bool LockFreeQueueIntegration::notification()
                 valid = false;
             }
             ++received;
+        }
+        if (done.load() == producers && queue.empty())
+        {
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            valid = false;
+            break;
         }
         // Always recheck the real queue after a bounded wait, including timeout.
         const SemaphoreResult result = notification.waitResult(5);
@@ -108,6 +127,7 @@ bool LockFreeQueueIntegration::notification()
         }
         valid = (result.status == SEMAPHORE_OK || result.status == SEMAPHORE_TIMEOUT) && valid;
     }
+    valid = valid && std::chrono::steady_clock::now() < deadline && done.load() == producers && queue.empty();
     stop.store(true);
     valid = notification.trySignal(true, false).committed && valid;
     group.join();
@@ -127,8 +147,12 @@ bool LockFreeQueueIntegration::notification()
     valid = notification.trySignal().committed && valid;
     valid = notification.wait(0) && notification.wait(0) && !notification.wait(0) && queue.empty() && valid;
     // A published item remains discoverable even if its producer has not signalled.
-    valid = queue.tryPush(42) == LockFreeQueueSuccess &&
-        notification.waitResult(5).status == SEMAPHORE_TIMEOUT && valid;
+    valid = queue.tryPush(42) == LockFreeQueueSuccess && valid;
+    const uint64_t started = LockFreeQueueRawTicks();
+    const SemaphoreResult timeout = notification.waitResult(5);
+    const uint64_t waited = LockFreeQueueElapsed(started);
+    // 单调时间向下取整和毫秒截止点最多容许 1 毫秒误差，调度延迟由外层超时约束。
+    valid = timeout.status == SEMAPHORE_TIMEOUT && !timeout.committed && waited >= 4000000 && valid;
     uint64_t value = 0;
     valid = queue.pop(&value) && value == 42 && valid;
     // Failed enqueue must not manufacture a notification.
@@ -140,7 +164,8 @@ bool LockFreeQueueIntegration::notification()
     }
     valid = rejected == LockFreeQueueNotInitialized && !notification.wait(0) && valid;
     std::cout << "NOTIFICATION received=" << received << " wake_permits=" << wakes
-        << " coalesced_batch=" << batchSize << " finite_wait_ms=5 valid=" << valid << std::endl;
+        << " coalesced_batch=" << batchSize << " finite_wait_ms=5 waited_ns=" << waited
+        << " committed=" << timeout.committed << " valid=" << valid << std::endl;
     return valid;
 }
 
@@ -151,6 +176,7 @@ bool LockFreeQueueIntegration::notification()
 */
 int main(int argc, char** argv)
 {
+    LockFreeQueueReportTarget();
     if (argc != 2)
     {
         return 2;

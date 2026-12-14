@@ -48,7 +48,7 @@ public:
     */
     LockFreeQueueResult tryInit();
 
-    /** 唯一消费者逐项丢弃直到观察为空；可与 push 并发，持续生产时不保证有限结束
+    /** 唯一消费者逐项丢弃直到观察为空；无需载荷可赋值，可与 push 并发，持续生产时不保证有限结束
     */
     void clear();
 
@@ -83,13 +83,13 @@ public:
     LockFreeQueueResult configureCapacityWait(uint32_t retriesBeforeSleep, uint32_t sleepMilliseconds);
 
     /** 设置唯一消费者的协作让步间隔；仅限未初始化且外部静止时调用
-    @param [in] operations 协作记账阈值，1..65536，默认4096；按单项或整批结算，批次可越过阈值
-    批次达到剩余额度时只yield一次并重置预算，超额不结转；不承诺每N项或固定时间让步
+    @param [in] operations 协作记账阈值，1..65536，默认4096。首项探测和其余已消费前缀分别结算
+    每次结算达到剩余额度时让步一次，超额不结转。预约扫描也计费，不承诺每N项或固定时间让步
     @return Success表示设置完成；已初始化返回InvalidState，越界返回InvalidConfiguration，失败保留原值
     */
     LockFreeQueueResult configureConsumerYieldInterval(uint32_t operations);
 
-    /** 静止且未初始化时选择可取消预约的 FIFO；默认关闭，旧发布 CAS 排序保持不变
+    /** 静止且未初始化时选择可取消预约的 FIFO；默认关闭，关闭时以槽位发布 CAS 排序
     @param [in] enabled true 时重叠投递按最终有效预约排序，未填充预约可被消费者取消并由投递方重试
     @return 已初始化则拒绝；两种方式均保持非重叠操作 FIFO，不等待某个暂停生产者
     */
@@ -97,7 +97,7 @@ public:
 
     /** 静止且未初始化时选择仅借用外部载荷模式；默认关闭
     @param [in] enabled true 时初始化成功后只接纳 Entry 入队，值 push 返回 false，值 tryPush 返回 InvalidConfiguration
-    @return 配置结果；容量和扩缩容规则保持不变，每个外部载荷仍占一个池额度
+    @return 每个外部载荷占一个额度。改回值模式若现有容量超出寻址上限，返回 InvalidConfiguration 并保持原模式
     */
     LockFreeQueueResult configureEntryOnly(bool enabled);
 
@@ -231,7 +231,7 @@ public:
     uint64_t size() const;
 
     /** 唯一消费者执行有预算回收；不启动后台线程，纯空闲需要 owner 主动调用
-    @param [in] workBudget 本轮维护访问次数上限，零不做工作
+    @param [in] workBudget 池内轮转检查次数上限。正预算时封段、推进消费游标与对应段回收另计，零不做工作
     @return 策略或时钟结果、实际归还缓存节点数及物理释放容量
     */
     LockFreeQueueMaintenanceResult maintain(size_t workBudget = 64);
@@ -262,18 +262,41 @@ private:
     */
     bool consumeEntryPrefix(Node* node, LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed);
 
+    /** 唯一消费者判断普通前缀是否走单项路径，尚有单项预算时扣减一次
+    @param [in] maximum 调用方提供的非零消费预算
+    @return 显式只取一项或尚有单项预算时返回 true
+    */
+    bool preferSingle(size_t maximum);
+
+    /** 根据普通前缀实际消费量更新单项预算，显式探测不参与
+    @param [in] taken 本次实际取出项数
+    @param [in] maximum 调用方提供的非零消费预算
+    */
+    void notePrefix(size_t taken, size_t maximum);
+
     /** 消费可能跨多个额度块的外部前缀，临时归还数组只占用本分支的栈
+    @param [in] node 由 front 确认的首项地址，已带外部标记
     @param [out] output 可为空，接收原有顺序的外部 Entry 地址
     @param [in] maximum 本次最多消费数量，内部截断为 64
     @param [out] consumed 已提交消费数量
     */
-    void consumeVariableEntryPrefix(LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed);
+    void consumeVariableEntryPrefix(Node* node, LockFreeQueueEntry<T>** output, size_t maximum, size_t& consumed);
+
+    /** 只读预取已发布的载荷，去除外部 Entry 标记
+    @param [in] node 已发布的非空槽位值，借用期间不得释放
+    @return 原始载荷地址，所有权不变
+    */
+    static void* prefetchPayload(Node* node);
+
+    /** 静止时清除队列游标与累计值，保留配置；池内资源由销毁或初始化入口释放
+    */
+    void resetState();
 
     /** 成功发布后补足完整屏障；已由后端发布 CAS 完成时只保留编译器屏障
     */
     static void publicationFence();
 
-    /** 申请并构造载荷后在槽位 CAS 发布；失败回滚节点及私有缓存
+    /** 申请并构造载荷后用槽位 CAS 发布。未提交时归还本次节点，纯竞争失败可保留私有缓存
     @param [in] value 待复制的载荷；借用至本次调用返回
     @param [in] wait true 持续重试纯竞争，false 可在第一次竞争失败时返回
     @param [in,out] retained 可空的已绑定登记槽；非空时调用者保留租约
@@ -287,26 +310,28 @@ private:
     @param [in] wait 是否内部持续重试CAS竞争
     @return 发布或具体失败状态；成功后不再访问 entry
     */
-    LockFreeQueueResult pushEntryImpl(LockFreeQueueEntry<T>& entry, Record* retained, bool wait);
+    LockFreeQueueResult pushImpl(LockFreeQueueEntry<T>& entry, bool wait, Record* retained);
 
-    /** 按独立开关重试复制入队；容量等待发生在单次操作已释放保护之后
-    @param [in] value 调用期间借用的载荷
+    /** 值与外部载荷共用重试开关，按实参类型选择单次发布路径
+    @param [in,out] value 借用的只读值或独占的外部 Entry，成功后不再访问
     @param [in] retryContention 是否持续重试竞争
     @param [in] retryCapacity 是否持续等待容量
     @param [in,out] retained 可空的已绑定生产者记录
     @return 成功或未提交的具体错误
     */
-    LockFreeQueueResult pushRetry(const T& value, bool retryContention, bool retryCapacity, Record* retained);
+    template <class Payload>
+    LockFreeQueueResult pushRetry(Payload& value, bool retryContention, bool retryCapacity, Record* retained);
 
     /** 处理首次未提交后的重试，不让等待计数和退避状态进入成功路径
-    @param [in] value 调用期间借用的载荷
+    @param [in,out] value 借用的只读值或外部 Entry，仅在未提交时再次尝试发布
     @param [in] retryContention 是否持续重试竞争
     @param [in] retryCapacity 是否持续等待容量
     @param [in,out] retained 可空的已绑定生产者记录
     @param [in] result 首次操作的未提交结果
     @return 成功或未提交的具体错误
     */
-    LockFreeQueueResult retryPushFailure(const T& value, bool retryContention, bool retryCapacity,
+    template <class Payload>
+    LockFreeQueueResult retryPushFailure(Payload& value, bool retryContention, bool retryCapacity,
         Record* retained, LockFreeQueueResult result);
 
     /** 登记槽已满且允许等待时重试，隔离正常绑定路径与容量等待路径
@@ -316,26 +341,6 @@ private:
     */
     LockFreeQueueResult retryAcquireProducer(LockFreeQueueProducer<T>& producer, bool retryContention);
 
-    /** 按独立开关重试外部载荷发布，提交成功后不再接触entry
-    @param [in,out] entry 调用者独占且未入队的载荷
-    @param [in] retryContention 是否持续重试竞争
-    @param [in] retryCapacity 是否持续等待容量
-    @param [in,out] retained 可空的已绑定生产者记录
-    @return 成功或未提交的具体错误
-    */
-    LockFreeQueueResult pushEntryRetry(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity, Record* retained);
-
-    /** 处理外部载荷首次未提交后的重试，成功后不再接触entry
-    @param [in,out] entry 调用者独占且未入队的载荷
-    @param [in] retryContention 是否持续重试竞争
-    @param [in] retryCapacity 是否持续等待容量
-    @param [in,out] retained 可空的已绑定生产者记录
-    @param [in] result 首次操作的未提交结果
-    @return 成功或未提交的具体错误
-    */
-    LockFreeQueueResult retryEntryFailure(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity,
-        Record* retained, LockFreeQueueResult result);
-
     /** 共同的发布记账与失败回滚，发布地址可为带外部载荷标志的地址
     @param [in] address 发布到通道的地址
     @param [in,out] credit 本次独占的节点池额度
@@ -344,13 +349,28 @@ private:
     */
     LockFreeQueueResult publishNode(Node* address, Node* credit, Record& record);
 
+    /** 执行单项消费和空轮询维护，clear 传入块指针以跳过载荷赋值
+    @param [in,out] output 值输出指针，或 clear 预先查询的固定外部额度块
+    @return 是否成功消费一项
+    */
+    template <class Output>
+    bool popImpl(Output output);
+
+    /** 仅解析首项所属的节点池额度，不构造或赋值载荷
+    @param [in] address 通道中的完整发布地址
+    @param [in] fixed 固定外部专用池的额度块，其余配置传 nullptr
+    @param [out] externalOwner 外部载荷的额度所属块，普通载荷为 nullptr
+    @return 本项占用的真实节点池额度
+    */
+    Node* copyFront(Node* address, Block* fixed, Block*& externalOwner);
+
     /** 读取一个完整发布项，外部载荷只复制并直接返回额度所属块
     @param [in] address 通道中的完整发布地址
     @param [out] output 可空输出；赋值异常时不提交消费
     @param [out] externalOwner 外部载荷的额度所属块；普通载荷为 nullptr
     @return 本项占用的真实节点池额度
     */
-    static Node* copyFront(Node* address, T* output, Block*& externalOwner);
+    Node* copyFront(Node* address, T* output, Block*& externalOwner);
 
     /** 复制外部载荷到临时值，再按普通 pop 的赋值规则输出；不移动或修改源对象
     @param [out] output 接收值
@@ -360,11 +380,12 @@ private:
 
     /** 完成已取得首项的输出、消费和有界维护；空返回路径不进入此函数
     @param [in,out] node 唯一消费者借用的非空首节点
-    @param [out] output 可为空的输出；赋值失败时保留首项
+    @param [in,out] output 可空的值输出指针，赋值失败时保留首项。clear 传入块指针，仅归还额度
     @param [out] consumed 可空；成功提交后写1，输出赋值异常时不写入
     @return 成功消费一项
     */
-    bool consumeNode(Node* node, T* output, size_t* consumed = nullptr);
+    template <class Output>
+    bool consumeNode(Node* node, Output output, size_t* consumed = nullptr);
 
     /** Issue one bounded CPU hint after four empty observations when publisher parking is eligible
     Sole-consumer state only; neither a scheduler sleep nor a wait for publication
@@ -372,12 +393,13 @@ private:
     void relaxEmpty();
 
     /** 消费已确认非空的同段前缀；异常边界不进入空队列热路径
+    @param [in] node 由 front 确认的首项地址，可能带外部标记
     @param [out] output 可为空，接收成功赋值的前缀
     @param [in] maximum 非零消费预算，至多 64
-    @param [in,out] consumed 初始为 0，异常时仍返回已提交的数量
+    @param [out] consumed 返回已提交的数量，输出赋值异常时也写回
     @return 是否成功消费至少一项
     */
-    bool consumeBatch(T* output, size_t maximum, size_t& consumed);
+    bool consumeBatch(Node* node, T* output, size_t maximum, size_t& consumed);
 
     /** 合并归还已提交前缀，并将异常前提交的项也计入自动维护预算
     @param [in] nodes 本消费者拥有的节点数组，不与其他消费调用重入

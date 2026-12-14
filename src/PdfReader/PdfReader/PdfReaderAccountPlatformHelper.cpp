@@ -74,10 +74,7 @@ QString PdfReaderAccountPlatformHelper::startup(const QStringList& arguments, bo
 }
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
-// Qt 5.5.1's Unix QSettings writer can abort inside QLockFile::tryLock on
-// fortified Qt builds. Publish the UUID once and read the winning file when
-// multiple instances start together. Existing QSettings identities take priority.
-static QUuid linuxDeviceId(const QSettings& settings, const QString& key)
+QUuid PdfReaderAccountPlatformHelper::linuxDeviceId(const QSettings& settings, const QString& key)
 {
     const QString path = settings.fileName() + "." + QString::fromLatin1(QUrl::toPercentEncoding(key));
     QFile saved(path);
@@ -94,7 +91,7 @@ static QUuid linuxDeviceId(const QSettings& settings, const QString& key)
             && !saved.exists()) return QUuid();
     }
     if (!saved.open(QIODevice::ReadOnly) || saved.size() != 38) return QUuid();
-    return QUuid(QString::fromLatin1(saved.readAll()));
+    return QUuid(QString::fromLatin1(saved.read(38)));
 }
 #endif
 

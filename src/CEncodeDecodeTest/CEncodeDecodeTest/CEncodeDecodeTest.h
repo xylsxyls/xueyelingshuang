@@ -100,7 +100,7 @@ await require('./LibraryTestHost')(require('./CEncodeDecodeTest'), { wasmPath: '
 
 /** Linux 与 macOS 的 CMake 入口
 从本工程目录执行 cmake -S . -B build -DSDK_ROOT=<当前系统及架构的SDK> -DBIT=<目标位宽或架构> -DCMAKE_BUILD_TYPE=Release，
-执行 cmake --build build，再在 build 内运行 ctest --output-on-failure。交叉编译时需另传目标工具链。
+执行 cmake --build build。本机目标可在 build 内运行 ctest --output-on-failure；交叉编译时，可通过 CMAKE_CROSSCOMPILING_EMULATOR 指定模拟器及其参数。在 x86 Linux 上，BIT=arm32 或 arm64 会为 C 和 C++ 选择对应的 GNU 交叉编译器。自定义工具链可用 CMAKE_TOOLCHAIN_FILE 指定。
 Linux ARMv7-A 硬浮点使用 arm32，AArch64 使用 arm64。先用同一目标工具链与配置准备
 PlatformTest 和 CEncodeDecode 到同一 SDK，再构建本测试工程。交叉编译后可将 CEncodeDecodeTest
 复制到对应 Linux 系统执行 ./CEncodeDecodeTest --all；共享链接还需让加载器能找到同一 SDK 的 libCEncodeDecode.so。
@@ -152,6 +152,8 @@ libc++ 和 Debian arm64 的 glibc，模拟 Cortex-A53。两端各用独立 SDK �
 本次未在 ARM 真机运行，未采集 ARM 性能数据。
 Windows x64 Release 公开接口组另核对 --instant、--stress、单组 4、单组 10 和 --cases 1,6-8 的选择结果。倒序范围和当前构建未登记的编号返回 2。
 本轮未运行浏览器、微信或移动设备。
+2026-12-12 Windows 回归（VS2013，mbedTLS）：Win32、x64 的 Debug 动态库各通过 ID 1 至 10；两种架构的 Release 静态库各通过 ID 1 至 19 和 21。
+x64 Release 静态库另经 CMake 与 CTest 运行同一组 20 个用例，全部通过。ID 20 需要启用 OpenSSL，此轮配置未登记。Linux x64、ARMv7-A 和 AArch64 此轮仅检查构建配置及依赖归档，未运行目标程序。
 */
 #ifdef CENCODE_TEST_PRIVATE_CASES
 /** 使用静态 SDK 的私有算法实现验证兼容性。用例11至21对应散列、AES、畸形输入、

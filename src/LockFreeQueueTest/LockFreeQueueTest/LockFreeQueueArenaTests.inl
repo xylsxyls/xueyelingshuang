@@ -207,6 +207,13 @@ static bool LockFreeQueueArenaConcurrentClaims()
     }
     std::atomic<size_t> errors(0), ready(0);
     std::atomic<bool> go(false), stop(false);
+    // 每个生产者只写自己的地址槽，顺序一致的登记和扫描先于任何载荷写入。
+    std::atomic<LockFreeQueueArenaNode<uint64_t>*> held[16];
+    for (size_t p = 0; p < 16; ++p)
+    {
+        held[p].store(nullptr);
+    }
+    std::atomic<size_t> holding(0);
     LockFreeQueueThreadGroup group(stop, &go);
     std::vector<std::thread>& workers = group.m_threads;
     workers.reserve(16);
@@ -224,16 +231,43 @@ static bool LockFreeQueueArenaConcurrentClaims()
                 if (!record)
                 {
                     errors.fetch_add(1);
-                    return;
+                    stop.store(true);
+                        return;
                 }
                 for (uint64_t i = 0; i < 100000 && !stop.load(); ++i)
                 {
                     LockFreeQueueResult result = LockFreeQueueSuccess;
                     auto node = pool.acquireNode(*record, result);
-                    if (!node)
+                    if (!node || result != LockFreeQueueSuccess)
                     {
                         errors.fetch_add(1);
-                        continue;
+                        stop.store(true);
+                        break;
+                    }
+                    held[p].store(node);
+                    if (i == 0)
+                    {
+                        holding.fetch_add(1);
+                        while (holding.load() != 16 && !stop.load())
+                        {
+                            std::this_thread::yield();
+                        }
+                    }
+                    bool duplicate = false;
+                    for (size_t other = 0; other < 16; ++other)
+                    {
+                        if (other != p && held[other].load() == node)
+                        {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (duplicate)
+                    {
+                        errors.fetch_add(1);
+                        stop.store(true);
+                        held[p].store(nullptr);
+                        break;
                     }
                     const uint64_t value = (uint64_t(p) << 48) | i;
                     node->construct(value);
@@ -241,6 +275,7 @@ static bool LockFreeQueueArenaConcurrentClaims()
                     {
                         errors.fetch_add(1);
                     }
+                    held[p].store(nullptr);
                     pool.releaseNode(node, record);
                 }
                 pool.releaseCache(*record);
@@ -388,8 +423,7 @@ static bool LockFreeQueueArenaAuxiliaryBound()
 */
 static bool LockFreeQueueGrowthPublicationRace()
 {
-    LockFreeQueue<uint64_t> queue;
-    queue.destroy();
+    LockFreeQueue<uint64_t> queue(false);
     LockFreeQueuePoolConfig config;
     config.initialCapacity = 64;
     config.maximumCapacity = 128;

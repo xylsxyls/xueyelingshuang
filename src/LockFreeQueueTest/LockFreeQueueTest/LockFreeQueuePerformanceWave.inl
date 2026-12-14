@@ -2,9 +2,10 @@
 
 inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t threshold)
 {
+#ifdef LOCK_FREE_QUEUE_LIST_MUTEX
     LockFreeQueue<uint64_t> queue;
-#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
-    queue.destroy();
+#else
+    LockFreeQueue<uint64_t> queue(false);
     LockFreeQueuePoolConfig config;
     config.initialCapacity = 750;
     config.maximumCapacity = 1500;
@@ -28,9 +29,10 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
     const size_t cycles = 4;
     const size_t counts[3] = {500, 32768, 262144};
     const size_t stages = cycles * 3;
+    const size_t timedPops = 500 + cycles * (counts[0] + counts[1] + counts[2]);
     std::atomic<bool> start(false), stop(false), failed(false);
     std::atomic<size_t> ready(0), epoch(0), completed(0), finished(0), issued(500), committed(500), consumed(0);
-    std::vector<uint64_t> expected(producers, 0), sent(producers, 0), rejected(producers, 0);
+    std::vector<uint64_t> expected(producers, 0), sent(producers, 0);
     std::vector<std::vector<uint64_t>> pushSamples(producers);
     std::vector<uint64_t> popSamples;
     std::vector<size_t> capacities(stages, 0), grows(stages, 0), live(stages, 0);
@@ -41,6 +43,8 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
     {
         pushSamples[lane].reserve(20000 / producers + 64);
         group.m_threads.emplace_back([&, lane]() {
+            std::vector<uint64_t> localSamples;
+            localSamples.swap(pushSamples[lane]);
             if (!LockFreeQueueBenchmarkAffinity::pin(lane + 1))
             {
                 failed.store(true);
@@ -61,6 +65,7 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
                         std::this_thread::yield();
                     }
                     const size_t count = counts[stage % 3] / producers + (lane < counts[stage % 3] % producers ? 1 : 0);
+                    LockFreeQueueLatencySampler pushSampler(count);
                     const size_t window = stage % 3 == 2 ? 600 : 1000;
                     for (size_t i = 0; i < count && !stop.load(); ++i)
                     {
@@ -75,37 +80,12 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
                         {
                             break;
                         }
-                        const uint64_t stamp = i % 64 == 0 ? LockFreeQueueMeasurements::ticks() : 0;
-                        for (;;)
+                        const bool sample = pushSampler.selected(i);
+                        const uint64_t stamp = sample ? LockFreeQueueRawTicks() : 0;
+                        LockFreeQueueBenchmarkPush::checked(queue, (uint64_t(lane) << 48) | sequence);
+                        if (sample)
                         {
-                            const int32_t result = LockFreeQueueBenchmarkPush::submit(queue, (uint64_t(lane) << 48) | sequence);
-                            if (result == 0)
-                            {
-                                break;
-                            }
-#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
-                            if (!LockFreeQueueBenchmarkPush::transient(result) && result != LockFreeQueueCapacityLimit)
-                            {
-                                if (result < 0)
-                                {
-                                    throw std::runtime_error("Queue push returned false");
-                                }
-                                throw LockFreeQueueError(static_cast<LockFreeQueueResult>(result));
-                            }
-#else
-                            throw std::runtime_error("Baseline push failed");
-#endif
-                            ++rejected[lane];
-                            if (stop.load())
-                            {
-                                finished.fetch_add(1);
-                                return;
-                            }
-                            std::this_thread::yield();
-                        }
-                        if (i % 64 == 0)
-                        {
-                            pushSamples[lane].push_back(LockFreeQueueMeasurements::ticks() - stamp);
+                            localSamples.push_back(LockFreeQueueElapsed(stamp));
                         }
                         ++sequence;
                         committed.fetch_add(1, std::memory_order_release);
@@ -120,6 +100,7 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
                 stop.store(true);
             }
             finished.fetch_add(1);
+            pushSamples[lane].swap(localSamples);
         });
     }
     const uint64_t readyDeadline = LockFreeQueueMeasurements::ticks() + 5000000000ULL;
@@ -128,6 +109,7 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
         std::this_thread::yield();
     }
     bool valid = ready.load() == producers && !stop.load();
+    LockFreeQueueLatencySampler popSampler(timedPops);
     size_t received = 0, released = 0, maintenanceCalls = 0, capacityPeak = 0;
     uint64_t maintenanceNs = 0;
     std::cout << "WAVE case=wave750_t" << threshold << "_p" << producers << " initial=750 peak_items=1000 valley_items=500"
@@ -150,15 +132,16 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
             if (stage % 3 != 0 && committed.load(std::memory_order_acquire) > received + 500)
             {
                 uint64_t value = UINT64_MAX;
-                const uint64_t stamp = received % 64 == 0 ? LockFreeQueueMeasurements::ticks() : 0;
+                const bool sample = popSampler.selected(received);
+                const uint64_t stamp = sample ? LockFreeQueueRawTicks() : 0;
                 if (queue.pop(&value))
                 {
+                    if (sample)
+                    {
+                        popSamples.push_back(LockFreeQueueElapsed(stamp));
+                    }
                     const size_t lane = static_cast<size_t>(value >> 48);
                     valid = lane < producers && (value & 0x0000ffffffffffffULL) == expected[lane]++ && valid;
-                    if (received % 64 == 0)
-                    {
-                        popSamples.push_back(LockFreeQueueMeasurements::ticks() - stamp);
-                    }
                     consumed.store(++received, std::memory_order_release);
                 }
             }
@@ -198,13 +181,19 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
             }
         }
         live[stage] = committed.load() - received;
-        valid = live[stage] == (stage % 3 == 0 ? 1000 : 500) && valid;
+        valid = queue.size() == live[stage] && live[stage] == (stage % 3 == 0 ? 1000 : 500) && valid;
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
         const LockFreeQueuePoolStatistics state = queue.poolStatistics();
         capacities[stage] = state.currentCapacity;
         grows[stage] = static_cast<size_t>(state.successfulGrowCount);
         capacityPeak = (std::max)(capacityPeak, state.peakReservedCapacity);
-        valid = state.currentCapacity >= 750 && state.peakReservedCapacity <= 1500 && valid;
+        // 每阶段结束后生产者已收敛。容量回升只能由新增长解释，每次最多 128。
+        const size_t prior = stage ? capacities[stage - 1] : 750;
+        const size_t previous = stage ? grows[stage - 1] : 0;
+        const size_t increase = state.currentCapacity > prior ? state.currentCapacity - prior : 0;
+        valid = state.currentCapacity >= 750 && state.currentCapacity > live[stage] &&
+            state.successfulGrowCount >= previous && state.successfulGrowCount - previous >= (increase + 127) / 128 &&
+            state.peakReservedCapacity >= state.currentCapacity && state.peakReservedCapacity <= 1500 && valid;
 #endif
     }
     if (!valid || stop.load() || failed.load())
@@ -213,14 +202,19 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
         group.cancelAndDrain(queue, finished);
     }
     stop.store(true);
-    group.join();
     while (valid && received < committed.load())
     {
         uint64_t value = UINT64_MAX;
+        const bool sample = popSampler.selected(received);
+        const uint64_t stamp = sample ? LockFreeQueueRawTicks() : 0;
         if (!queue.pop(&value))
         {
             valid = false;
             break;
+        }
+        if (sample)
+        {
+            popSamples.push_back(LockFreeQueueElapsed(stamp));
         }
         const size_t lane = static_cast<size_t>(value >> 48);
         valid = lane < producers && (value & 0x0000ffffffffffffULL) == expected[lane]++ && valid;
@@ -228,15 +222,12 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
     }
     const uint64_t elapsed = LockFreeQueueMeasurements::ticks() - began;
     g_lockFreeQueueMeasureAllocations.store(false);
-    const uint64_t cpuElapsed = LockFreeQueueMeasurements::cpu() - cpuStart;
-    valid = !failed.load() && received == 500 + cycles * (counts[0] + counts[1] + counts[2]) && queue.empty() && valid;
-    std::vector<uint64_t> combined;
-    size_t retries = 0;
+    const uint64_t cpuElapsed = LockFreeQueueCpuDelta(cpuStart, LockFreeQueueMeasurements::cpu());
+    group.join();
+    valid = elapsed < UINT64_C(60000000000) && !failed.load() && received == 500 + cycles * (counts[0] + counts[1] + counts[2]) && queue.empty() && valid;
     for (size_t lane = 0; lane < producers; ++lane)
     {
         valid = sent[lane] == expected[lane] && valid;
-        retries += rejected[lane];
-        combined.insert(combined.end(), pushSamples[lane].begin(), pushSamples[lane].end());
     }
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
     const LockFreeQueuePoolStatistics state = queue.poolStatistics();
@@ -247,11 +238,12 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
         std::cout << "WAVE_STAGE cycle=" << stage / 3 << " phase=" << stage % 3 << " backlog=" << live[stage]
             << " capacity=" << capacities[stage] << " grows=" << grows[stage] << std::endl;
     }
-    std::cout << "WAVE_RESULT operations=" << received << " elapsed_ns=" << elapsed << " cpu_ns=" << cpuElapsed
-        << " allocations=" << g_lockFreeQueueMeasureCalls.load() << " allocated_bytes=" << g_lockFreeQueueMeasureBytes.load()
-        << " rejected_retries=" << retries << " explicit_maintenance_calls=" << maintenanceCalls << " explicit_maintenance_ns=" << maintenanceNs
+    std::cout << "WAVE_RESULT operations=" << received << " timed_pushes=" << committed.load() - 500
+        << " timed_pops=" << received << " elapsed_ns=" << elapsed << LockFreeQueueCpuField(cpuElapsed)
+        << LockFreeQueueAllocationFields(g_lockFreeQueueMeasureSkipAllocations, g_lockFreeQueueMeasureCalls.load(), g_lockFreeQueueMeasureBytes.load())
+        << " retry_metrics_available=0 explicit_maintenance_calls=" << maintenanceCalls << " explicit_maintenance_ns=" << maintenanceNs
         << " explicit_released=" << released << " peak_capacity=" << capacityPeak << " valid=" << valid << std::endl;
-    LockFreeQueueMeasurements::latency("push", combined);
+    LockFreeQueueMeasurements::latency("push", pushSamples);
     LockFreeQueueMeasurements::latency("pop", popSamples);
     LockFreeQueueMeasurements::resources("wave_after");
     return valid;

@@ -8,18 +8,18 @@ inline LockFreeHashMapEpochRecord::LockFreeHashMapEpochRecord() :
 m_epoch(0),
 m_blockHint(0),
 m_wordHint(0),
+m_operations(0),
+m_accessThreadHead(&LockFreeHashMapEpochRecord::threadHead),
 m_versionNext(0),
 m_versionEnd(0),
-m_operations(0),
 m_countGeneration(0),
+m_sweep(),
 m_countDelta(0),
 m_cachedCount(0),
-m_snapshotBytes(0)
+m_snapshotBytes(0),
+m_sweepOffset(0)
 {
-    for (size_t i = 0; i < 4; ++i)
-    {
-        m_cachedSlots[i] = 0;
-    }
+
 }
 
 inline LockFreeHashMapEpoch::LockFreeHashMapEpoch() :
@@ -73,7 +73,9 @@ inline bool LockFreeHashMapEpoch::initialize(size_t count)
     for (size_t i = 0; i < count; ++i)
     {
         // 首次从零号位图字扫描，保留连续分配的局部性；后续记住实际成功位置。
-        new (m_records + i * stride) LockFreeHashMapEpochRecord();
+        LockFreeHashMapEpochRecord* record = new (m_records + i * stride) LockFreeHashMapEpochRecord();
+        // 奇数乘法在任意二次幂桶数下均为置换，相邻记录分散起扫，不引入共享游标。
+        record->m_sweepOffset = i * size_t(0x7f4a7c15u);
         ++m_count;
     }
     return true;
@@ -116,15 +118,30 @@ inline uint64_t LockFreeHashMapEpoch::minimum() const
         uint64_t value = record(i)->m_epoch.load();
         if (value != 0 && (result == 0 || value < result))
         {
+            // 一是最早的活动代际，零仅表示空闲。
+            if (value == 1)
+            {
+                return value;
+            }
             result = value;
         }
     }
     return result;
 }
 
+LOCKFREEHASHMAP_FORCE_INLINE LockFreeHashMapEpochRecord* LockFreeHashMapEpoch::liveRecord(size_t index) const
+{
+    LockFreeHashMapEpochRecord* address = reinterpret_cast<LockFreeHashMapEpochRecord*>(m_records + index * kRecordStride);
+#if defined(__cpp_lib_launder)
+    return std::launder(address);
+#else
+    return address;
+#endif
+}
+
 inline LockFreeHashMapEpochRecord* LockFreeHashMapEpoch::record(size_t index) const
 {
-    return index < m_count ? reinterpret_cast<LockFreeHashMapEpochRecord*>(m_records + index * kRecordStride) : nullptr;
+    return index < m_count ? liveRecord(index) : nullptr;
 }
 
 LOCKFREEHASHMAP_FORCE_INLINE size_t& LockFreeHashMapEpoch::hintSlot()
@@ -179,7 +196,7 @@ LOCKFREEHASHMAP_FORCE_INLINE LockFreeHashMapEpochRecord* LockFreeHashMapEpoch::a
     size_t index = (count & (count - 1)) == 0 ? hint & (count - 1) : hint % count;
     // 提示通常指向本线程上次归还的记录，直接尝试接纳，免去一次重复的原子预读。
     // index 已经取模且记录数组在外部静止时才销毁，内部无需重复执行公开 record 的边界判断。
-    LockFreeHashMapEpochRecord* candidate = reinterpret_cast<LockFreeHashMapEpochRecord*>(m_records + index * kRecordStride);
+    LockFreeHashMapEpochRecord* candidate = liveRecord(index);
     uint64_t empty = 0;
     if (candidate->m_epoch.compare_exchange_strong(empty, epoch))
     {
@@ -207,7 +224,7 @@ inline LockFreeHashMapEpochRecord* LockFreeHashMapEpoch::acquireRemaining(size_t
         {
             index = 0;
         }
-        LockFreeHashMapEpochRecord* candidate = reinterpret_cast<LockFreeHashMapEpochRecord*>(m_records + index * kRecordStride);
+        LockFreeHashMapEpochRecord* candidate = liveRecord(index);
         uint64_t empty = 0;
         // 冷扫描仍先检查占用标志，不对每个正在使用的记录执行写入式 CAS。
         if (candidate->m_epoch.load(std::memory_order_relaxed) == 0 &&
@@ -271,9 +288,9 @@ LOCKFREEHASHMAP_FORCE_INLINE void LockFreeHashMapEpochGuard::track() throw()
 {
     if (m_record != nullptr && m_threadHead == nullptr)
     {
-        m_threadHead = &current();
+        m_threadHead = &m_record->m_accessThreadHead();
         m_previous = *m_threadHead;
-        // release() restores this thread's previous guard before this object dies.
+        // release 在保护对象离开作用域前恢复线程链的上一层。
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
@@ -285,7 +302,7 @@ LOCKFREEHASHMAP_FORCE_INLINE void LockFreeHashMapEpochGuard::track() throw()
     }
 }
 
-LOCKFREEHASHMAP_FORCE_INLINE LockFreeHashMapEpochGuard*& LockFreeHashMapEpochGuard::current()
+inline LockFreeHashMapEpochGuard*& LockFreeHashMapEpochRecord::threadHead()
 {
 #ifdef _MSC_VER
     static __declspec(thread) LockFreeHashMapEpochGuard* s_current = nullptr;
@@ -297,11 +314,13 @@ LOCKFREEHASHMAP_FORCE_INLINE LockFreeHashMapEpochGuard*& LockFreeHashMapEpochGua
 
 inline bool LockFreeHashMapEpochGuard::heldByCurrentThread(const LockFreeHashMapEpoch* domain)
 {
-    if (domain == nullptr)
+    // 同一保护域的记录一次性构造，入口不可变。只读取入口，不借用零号记录。
+    const LockFreeHashMapEpochRecord* first = domain == nullptr ? nullptr : domain->record(0);
+    if (first == nullptr)
     {
         return false;
     }
-    for (LockFreeHashMapEpochGuard* guard = current(); guard != nullptr; guard = guard->m_previous)
+    for (LockFreeHashMapEpochGuard* guard = first->m_accessThreadHead(); guard != nullptr; guard = guard->m_previous)
     {
         if (domain->owns(guard->m_record))
         {

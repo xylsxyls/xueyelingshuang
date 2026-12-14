@@ -29,7 +29,8 @@ m_firstSuccessMs(-1),
 m_cpuCycles(0),
 m_priority(0)
 {
-
+    std::fill_n(m_changes, 64, uint64_t(0));
+    std::fill_n(m_latest, 64, uint64_t(0));
 }
 
 size_t LockFreeHashMapProgressCollision::operator()(uint64_t key) const
@@ -136,6 +137,8 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
     bool background = operation >= 1 && operation <= 3;
     size_t total = workers + (background ? 1 : 0);
     size_t participants = total + (loaded ? 2 : 0);
+    // 每个干扰线程独占一个计数，连接后确认确实在窗口内完成过工作。
+    uint64_t backgroundRounds[2] = {};
     // 消费者各有一个不会被其他线程取走的首条目；插入者的首键保持不存在。
     // 后续调用仍争用原有 64 个热点键，不能把 Exists/NotFound 本身认作调度失败。
     if (operation == 2 || operation == 3)
@@ -149,10 +152,11 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
         }
     }
     std::vector<LockFreeHashMapProgressSample> samples(total);
-    // take 的唯一性记录预留在计时前，分配失败由 main 捕获。
+    // 预留取值和提交记录，启动前的分配失败由 main 捕获。
     for (size_t i = 0; i < workers; ++i)
     {
-        samples[i].m_taken.reserve(operation == 3 ? 1000000 : 0);
+        samples[i].m_observed.reserve(operation == 3 ? 1000000 : (operation == 1 ? 65536 : 0));
+        samples[i].m_inserted.reserve(operation == 1 ? 1000000 : 0);
     }
     std::vector<LockFreeHashMapTestThread> threads;
     threads.reserve(participants);
@@ -235,13 +239,19 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                     {
                         // 可控 CPU 干扰不调用 Map，不修改其他进程的亲和性或优先级。
                         volatile uint64_t work = index + 1;
+                        uint64_t rounds = 0;
                         while (!stop.load(std::memory_order_relaxed) && ProgressNow() < deadline)
                         {
                             for (size_t i = 0; i < 256; ++i)
                             {
                                 work = work * 1664525 + 1013904223;
                             }
+                            if (rounds != 0 || ProgressNow() < deadline)
+                            {
+                                ++rounds;
+                            }
                         }
+                        backgroundRounds[index - total] = rounds;
                         return;
                     }
                     LockFreeHashMapProgressSample& sample = samples[index];
@@ -255,6 +265,7 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                     sample.m_startDelayMs = (ProgressNow() - windowStart) * 1000;
                     double lastProgress = windowStart;
                     uint64_t sequence = 0;
+                    uint64_t lastWinner[64] = {};
                     while (!stop.load(std::memory_order_relaxed))
                     {
                         double before = ProgressNow();
@@ -263,7 +274,8 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                             break;
                         }
                         uint64_t key = (sequence + index * 11) & 63;
-                        if (background && index < workers && sequence == 0)
+                        const bool firstExclusive = background && index < workers && sequence == 0;
+                        if (firstExclusive)
                         {
                             key = 64 + index;
                         }
@@ -333,6 +345,42 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                         }
                         double after = ProgressNow();
                         ++sample.m_calls;
+                        // 首次调用使用独占键，不存在正常竞争落空。取出值由预填规则唯一确定。
+                        if (firstExclusive && (result.m_status != LockFreeHashMapOk || !result.m_committed ||
+                            (operation == 3 && (!snapshot.m_value || *snapshot.m_value != key + 1))))
+                        {
+                            ++sample.m_failures;
+                        }
+                        if (index < workers && operation == 1 && result.m_status == LockFreeHashMapOk &&
+                            (!snapshot.m_value || *snapshot.m_value != value))
+                        {
+                            ++sample.m_failures;
+                        }
+                        if (index < workers && operation == 1)
+                        {
+                            sample.m_inserted.push_back(result.m_committed);
+                        }
+                        // 共享键只允许预填值或该键的写者编码。独占首键在上方独立核对。
+                        if (!firstExclusive && index < workers &&
+                            ((operation == 3 && result.m_status == LockFreeHashMapOk) ||
+                            (operation == 1 && result.m_status == LockFreeHashMapExists)))
+                        {
+                            const uint64_t delivered = snapshot.m_value ? *snapshot.m_value : 0;
+                            const uint64_t tag = delivered >> 56;
+                            const uint64_t serial = delivered & UINT64_C(0x00ffffffffffffff);
+                            const bool source = operation == 3 ? tag == workers + 1 && serial != 0 :
+                                tag >= 1 && tag <= workers && serial > 1;
+                            if (delivered != key + 1 && (!source || ((serial - 1 + (tag - 1) * 11) & 63) != key ||
+                                (operation == 1 && delivered == value)))
+                            {
+                                ++sample.m_failures;
+                            }
+                            else if (operation == 1 && source && lastWinner[key] != delivered)
+                            {
+                                sample.m_observed.push_back(delivered);
+                                lastWinner[key] = delivered;
+                            }
+                        }
                         sample.m_maxCallMs = (std::max)(sample.m_maxCallMs, (after - before) * 1000);
                         if (result.m_status == LockFreeHashMapOk)
                         {
@@ -341,8 +389,15 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                             {
                                 ++sample.m_failures;
                             }
+                            if (!firstExclusive && changesTable && operation != 5)
+                            {
+                                const size_t slot = operation == 0 ? 0 : static_cast<size_t>(key);
+                                ++sample.m_changes[slot];
+                                sample.m_latest[slot] = value;
+                            }
                             ++sample.m_completed;
-                            if (after <= deadline)
+                            // 独占首键只校验夹具，每个受测线程还必须在共享负载中取得窗口内成功。
+                            if (!firstExclusive && after <= deadline)
                             {
                                 ++sample.m_windowCompleted;
                             }
@@ -352,16 +407,9 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                             }
                             sample.m_maxProgressGapMs = (std::max)(sample.m_maxProgressGapMs, (after - lastProgress) * 1000);
                             lastProgress = after;
-                            if (index < workers && operation == 3)
+                            if (index < workers && operation == 3 && snapshot.m_value)
                             {
-                                if (!snapshot.m_value)
-                                {
-                                    ++sample.m_failures;
-                                }
-                                else
-                                {
-                                    sample.m_taken.push_back(*snapshot.m_value);
-                                }
+                                sample.m_observed.push_back(*snapshot.m_value);
                             }
                             if (index < workers && operation == 4 && (!snapshot.m_value || *snapshot.m_value != key + 1))
                             {
@@ -373,6 +421,10 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
                             (result.m_status == LockFreeHashMapNotFound && ((operation == 1 && index == workers) ||
                             ((operation == 2 || operation == 3) && index < workers)))))
                         {
+                            if (operation == 3 && (snapshot.m_value || snapshot.m_version.m_instance || snapshot.m_version.m_sequence != 0))
+                            {
+                                ++sample.m_failures;
+                            }
                             ++sample.m_logicalMisses;
                         }
                         else
@@ -443,22 +495,38 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
     std::cout << "PROGRESS_JOINED api=" << names[operation] << " cpu=" << (oneCpu ? "one" : "all")
         << " loaded=" << loaded << " injected_delay=" << delayed << std::endl;
     bool passed = !fixtureFailed.load() && LockFreeHashMapTestThread::failures() == 0 && ready.load() == participants;
+    passed = passed && (!loaded || (backgroundRounds[0] != 0 && backgroundRounds[1] != 0));
     uint64_t completed = 0, minimum = UINT64_MAX, maximum = 0, failures = 0;
     double worstCall = 0, worstGap = 0;
     std::vector<uint64_t> taken;
+    if (operation == 3)
+    {
+        // 收拢时只申请一次，避免扩容瞬间同时保留两份汇总缓冲区。
+        size_t count = 0;
+        for (size_t i = 0; i < workers; ++i)
+        {
+            if (samples[i].m_observed.size() > taken.max_size() - count)
+            {
+                return false;
+            }
+            count += samples[i].m_observed.size();
+        }
+        taken.reserve(count);
+    }
     for (size_t i = 0; i < total; ++i)
     {
         const LockFreeHashMapProgressSample& s = samples[i];
         // 相同 API 的每条线程必须实际成功；逻辑失败不能冒充成功推进。
-        bool progressed = s.m_windowCompleted != 0;
+        const bool progressed = s.m_windowCompleted != 0;
+        bool expected = progressed;
         if (delayed != 0 && i == 0)
         {
             // 负例须准确命中注入原因；设施异常或别的线程失败不能冒充检出成功。
             uint64_t expectedCalls = delayed == 1 ? 0 : 1;
-            progressed = s.m_windowCompleted == 0 && s.m_entered == expectedCalls &&
+            expected = !progressed && s.m_windowCompleted == 0 && s.m_entered == expectedCalls &&
                 s.m_completed == expectedCalls && (delayed == 1 ? s.m_startDelayMs >= 1200 : s.m_firstSuccessMs >= 1200);
         }
-        passed = passed && progressed && s.m_entered == s.m_calls && s.m_failures == 0;
+        passed = passed && expected && s.m_entered == s.m_calls && s.m_failures == 0;
         std::cout << "THREAD api=" << names[operation] << " cpu=" << (oneCpu ? "one" : "all") << " id=" << i
             << " loaded=" << loaded << " injected_delay=" << delayed << " background=" << (background && i == workers)
             << " entered=" << s.m_entered << " calls=" << s.m_calls << " completed=" << s.m_completed
@@ -476,10 +544,100 @@ static bool ProgressRun(int32_t operation, bool oneCpu, bool loaded, int32_t del
         maximum = (std::max)(maximum, s.m_windowCompleted);
         worstCall = (std::max)(worstCall, s.m_maxCallMs);
         worstGap = (std::max)(worstGap, s.m_maxProgressGapMs);
-        taken.insert(taken.end(), s.m_taken.begin(), s.m_taken.end());
+        if (operation == 1)
+        {
+            for (size_t j = 0; j < s.m_observed.size(); ++j)
+            {
+                const uint64_t marker = s.m_observed[j];
+                const size_t writer = static_cast<size_t>(marker >> 56) - 1;
+                const uint64_t serial = marker & UINT64_C(0x00ffffffffffffff);
+                passed = passed && writer < workers && serial > 1 && serial <= samples[writer].m_inserted.size() &&
+                    samples[writer].m_inserted[static_cast<size_t>(serial - 1)];
+            }
+        }
+        else if (operation == 3)
+        {
+            for (size_t j = 0; j < s.m_observed.size(); ++j)
+            {
+                const uint64_t marker = s.m_observed[j];
+                if ((marker >> 56) != 0 && (marker & UINT64_C(0x00ffffffffffffff)) > samples[workers].m_completed)
+                {
+                    passed = false;
+                }
+            }
+            taken.insert(taken.end(), s.m_observed.begin(), s.m_observed.end());
+            std::vector<uint64_t>().swap(samples[i].m_observed);
+        }
+    }
+    if (operation == 1)
+    {
+        // 所有插入和删除都已返回，独占首键和截止后返回的成功也要计入。
+        uint64_t inserted = 64;
+        for (size_t i = 0; i < workers; ++i)
+        {
+            inserted += samples[i].m_completed;
+        }
+        passed = passed && inserted == map.size() + samples[workers].m_completed;
+    }
+    if (background && delayed == 0)
+    {
+        for (size_t i = 0; i < workers; ++i)
+        {
+            const uint64_t expected = (static_cast<uint64_t>(i + 1) << 56) | 1;
+            typename Map::Snapshot remaining;
+            const LockFreeHashMapResult read = map.find(64 + i, remaining);
+            passed = passed && (operation == 1 ?
+                read.m_status == LockFreeHashMapOk && remaining.m_value && *remaining.m_value == expected :
+                read.m_status == LockFreeHashMapNotFound && !remaining.m_value);
+        }
     }
     std::sort(taken.begin(), taken.end());
     passed = passed && std::adjacent_find(taken.begin(), taken.end()) == taken.end();
+    // 连接后逐键核对最终状态，不能只靠总数量推断各键的归属。
+    size_t remainingCount = operation == 1 ? workers : 0;
+    for (size_t key = 0; key < 64; ++key)
+    {
+        typename Map::Snapshot finalValue;
+        const LockFreeHashMapResult read = map.find(key, finalValue);
+        const bool exists = read.m_status == LockFreeHashMapOk && finalValue.m_value;
+        const bool absent = read.m_status == LockFreeHashMapNotFound && !finalValue.m_value;
+        passed = passed && (exists || absent);
+        remainingCount += exists ? 1 : 0;
+        const uint64_t stored = exists ? *finalValue.m_value : 0;
+        uint64_t changes = 0;
+        bool lastWriter = false;
+        for (size_t i = 0; i < workers; ++i)
+        {
+            changes += samples[i].m_changes[key];
+            lastWriter = lastWriter || (stored != 0 && stored == samples[i].m_latest[key]);
+        }
+        if (operation == 1)
+        {
+            const uint64_t erased = samples[workers].m_changes[key];
+            passed = passed && changes + 1 == erased + (exists ? 1 : 0) &&
+                (!exists || (changes == 0 ? stored == key + 1 : lastWriter));
+        }
+        else if (operation == 2 || operation == 3)
+        {
+            const uint64_t supplied = samples[workers].m_changes[key];
+            const uint64_t latest = supplied == 0 ? key + 1 : samples[workers].m_latest[key];
+            passed = passed && changes + (exists ? 1 : 0) <= supplied + 1 &&
+                (exists ? stored == latest : changes != 0);
+            if (operation == 3)
+            {
+                passed = passed && std::binary_search(taken.begin(), taken.end(), latest) == absent;
+            }
+        }
+        else if (operation == 5)
+        {
+            passed = passed && absent;
+        }
+        else
+        {
+            passed = passed && exists && (changes == 0 ? stored == key + 1 : lastWriter);
+        }
+    }
+    passed = passed && map.size() == remainingCount;
     map.clear();
     for (int32_t i = 0; i < 256; ++i)
     {
@@ -562,7 +720,7 @@ int main(int argc, char** argv)
             }
         }
         std::cout << "MODULE_RESULT id=" << (controlOnly ? argv[1] : "progress") << " checks=" << checks << " failed=" << failed << std::endl;
-        return failed ? 1 : 0;
+        return failed || !std::cout.good() ? 1 : 0;
     }
     catch (const std::exception& error)
     {

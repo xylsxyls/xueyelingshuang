@@ -11,6 +11,10 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <netdb.h>
+#ifdef __linux__
+#include <pthread.h>
+#include <signal.h>
+#endif
 #endif
 #include <hiredis.h>
 #include <sds.h>
@@ -389,7 +393,36 @@ static int RunBlockingTimeout()
         std::cerr << "Expected a Redis NIL reply without losing the connection" << std::endl;
         return 1;
     }
-    return beforeWait > 0 && client.command("CLIENT ID")->toInt64() == beforeWait ? 0 : 1;
+    if (beforeWait <= 0 || client.command("CLIENT ID")->toInt64() != beforeWait)
+    {
+        return 1;
+    }
+#ifdef __linux__
+    // 工作线程独占会话，阻塞 SIGPIPE 后可直接检查本次写是否产生了信号。
+    // 屏蔽字和线程待决信号随线程退出释放，不改变进程的信号处理策略。
+    bool safeWrite = false;
+    std::thread writer([&client, &safeWrite]() {
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGPIPE);
+        const redisContext* context = client.*ContextMember(HiRedisContextMember());
+        if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0 || !context || shutdown(context->fd, SHUT_WR) != 0)
+        {
+            return;
+        }
+        const auto reply = client.command("PING");
+        sigset_t pending;
+        safeWrite = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 0 &&
+            reply->isError() && client.lastError() == std::strerror(EPIPE) && !client.isConnected();
+    });
+    writer.join();
+    if (!safeWrite || !client.reconnect() || !client.ping() || client.command("CLIENT ID")->toInt64() == beforeWait)
+    {
+        std::cerr << "Linux closed-write signal, error or reconnect check failed" << std::endl;
+        return 1;
+    }
+#endif
+    return 0;
 }
 
 /** 验证初始化配置的快照、底层选项、选库及默认借用期限

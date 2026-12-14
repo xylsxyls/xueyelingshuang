@@ -13,13 +13,31 @@ public:
     uint64_t m_successes[4];
     // 开始观察后发起的调用最终成功总数，包含跨过末个窗口结束的调用
     uint64_t m_completed;
+    // 预热阶段共发起的调用次数，后来加入的线程为零
+    uint64_t m_warmAttempts;
+    // 预热阶段成功提交次数，包括最后一个跨起跑的预热调用
+    uint64_t m_warmCommits;
+    // 最后一次预热调用前后的墙钟读数，未预热时均为零
+    uint64_t m_warmStart;
+    // 最后一次预热调用返回时的读数，供汇合后识别跨界调用
+    uint64_t m_warmEnd;
+    // 最后一次预热调用是否完成提交
+    bool m_warmCommitted;
     // 本线程在观察阶段消耗的 CPU 时间；平台无法查询时为 UINT64_MAX
     uint64_t m_cpuNanoseconds;
-    // 成功调用的最长墙钟耗时，用于定位跨窗口停顿
+    // 每窗首次发起调用时的相对墙钟耗时，缺样为 UINT64_MAX
+    uint64_t m_firstStart[4];
+    // 截至该窗口首次发起的调用返回后的线程 CPU 增量，缺样为 UINT64_MAX
+    uint64_t m_firstCpu[4];
+    // 按发起窗口记录末次返回时刻，无调用为零
+    uint64_t m_lastEnd[4];
+    // 按发起窗口记录越过该窗口末端的最长调用耗时，未跨窗为零
+    uint64_t m_crossing[4];
+    // 全部调用的最长墙钟耗时，用于定位跨窗口停顿
     uint64_t m_maxCallNanoseconds;
     // 相对共同起跑的首次调用时刻，无观察时为UINT64_MAX
     uint64_t m_firstCallNanoseconds;
-    // 相对共同起跑的末次成功返回时刻，初始为零
+    // 相对共同起跑的末次返回时刻，初始为零
     uint64_t m_lastReturnNanoseconds;
     // 开始时线程所属处理器组，用于辨别线程限制，无效时为UINT_MAX
     unsigned m_processorGroup;
@@ -29,7 +47,7 @@ public:
     unsigned m_finalProcessorGroup;
     // 结束时所在处理器组内的允许集合，无效时为UINT64_MAX
     uint64_t m_finalAllowedProcessors;
-    // 每个窗口首次发起调用时所在组内的逻辑 CPU；未调用或无法查询时为 UINT_MAX
+    // 各窗口发起的首轮尝试返回后所在组内的逻辑 CPU；未调用或无法查询时为 UINT_MAX
     unsigned m_firstProcessor[4];
     // 非预期状态或载荷错误
     unsigned m_errors;
@@ -57,11 +75,6 @@ public:
     static bool run();
 
 private:
-    /** 查询当前线程累计 CPU 时间，仅提供诊断，不参与公平性通过条件
-    @return 纳秒数；平台不支持或查询失败时为 UINT64_MAX
-    */
-    static uint64_t cpuNanoseconds();
-
     /** 读取当前线程实际允许的处理器集合，不修改线程或进程设置
     @param [out] group 处理器组号；无法查询时为 UINT_MAX
     @return 组内允许集合；无法查询时为 UINT64_MAX
@@ -80,7 +93,8 @@ private:
     @param [in,out] result 当前线程的私有观察
     @param [in] mode 负载类型，范围零至三
     @param [in] id 当前线程编号，范围零至七
+    @param [in] warmup 为真时使用独立的预热载荷，正式窗口使用递增序号
     @return 本轮成功提交时返回 true
     */
-    static bool attempt(LockFreeMap<int, uint64_t>& map, LockFreeMapArrivalWorker& result, unsigned mode, unsigned id);
+    static bool attempt(LockFreeMap<int, uint64_t>& map, LockFreeMapArrivalWorker& result, unsigned mode, unsigned id, bool warmup);
 };

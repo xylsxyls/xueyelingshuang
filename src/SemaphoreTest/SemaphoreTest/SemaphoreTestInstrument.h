@@ -22,14 +22,14 @@ struct SemaphoreTestInjection
 class SemaphoreTestInstrument
 {
 public:
-    /** 生成四个临时白盒源文件，全部规则验证成功后才开始输出
+    /** 生成六个临时白盒源文件，全部规则验证成功后才开始输出
     @param [in] sourceDirectory 生产源码目录
     @param [in] outputDirectory 已存在且不同于生产目录的临时输出目录
     @return 0完成，非0为输入、规则或写入失败；异常由main报告
     */
     static int32_t run(const std::string& sourceDirectory, const std::string& outputDirectory);
 
-    /** 验证正常注入以及每个上下文缺失、重复时的拒绝行为
+    /** 验证同目录别名拒绝、正常注入以及每个上下文缺失、重复时的拒绝行为
     @param [in] sourceDirectory 当前生产源码目录
     @return 0检查通过，非0为失败
     */
@@ -65,10 +65,10 @@ private:
     */
     static bool instrument(const char* file, const std::string& source, std::string& result, bool report);
 
-    /** 解析已存在目录的真实路径，拒绝输出覆盖生产目录
-    @param [in] path 目录路径
-    @param [out] resolved 已解析的路径
-    @return 是否解析并释放系统资源成功
+    /** 检查构建期间保持稳定的两个目录，不能通过别名把测试副本输出到生产目录
+    @param [in] source 生产源码目录
+    @param [in] output 生成目录
+    @return 两者均是目录且系统标识不同时为真，查询或关闭失败也拒绝生成
     */
-    static bool resolveDirectory(const std::string& path, std::string& resolved);
+    static bool distinctDirectories(const std::string& source, const std::string& output);
 };

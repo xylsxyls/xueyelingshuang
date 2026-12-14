@@ -3,6 +3,8 @@
 #include <functional>
 #include <type_traits>
 #include <cstddef>
+#include <stdint.h>
+#include <new>
 
 /** 检查普通函数指针能否调用，接受兼容的返回值和参数签名
 @param [in] function 只检查地址，不调用目标
@@ -11,12 +13,19 @@
 template <typename Target>
 bool LockFreeHashMapNullCallback(Target* function);
 
+/** 检查引用包装器借用的成员指针，空成员指针不能交给调用适配器
+@param [in] function 待检查的成员指针
+@return 空成员指针返回 true
+*/
+template <typename F>
+typename std::enable_if<std::is_member_pointer<F>::value, bool>::type LockFreeHashMapNullCallback(const F& function);
+
 /** 函数对象按其调用合同执行，不尝试转换为 bool 或复制目标
 @param [in] function 调用期间借用的函数对象
 @return false
 */
 template <typename F>
-bool LockFreeHashMapNullCallback(const F& function);
+typename std::enable_if<!std::is_member_pointer<F>::value, bool>::type LockFreeHashMapNullCallback(const F& function);
 
 /** 检查借用回调的当前目标；包装对象本身可以非空而其中的函数指针已清除
 @param [in] function 调用期间有效的引用包装，原对象由调用方同步访问
@@ -33,7 +42,7 @@ class LockFreeHashMapPolicyFunction
 public:
     /** 释放用户回调，要求其析构不抛异常
     */
-    virtual ~LockFreeHashMapPolicyFunction();
+    virtual ~LockFreeHashMapPolicyFunction() = default;
 
     /** 调用用户提供的线程安全策略或增长通知，执行异常交由调用边界处理
     @param [in] context 调用期间借用的策略上下文或增长通知参数
@@ -53,14 +62,31 @@ public:
     */
     explicit LockFreeHashMapPolicyHolder(const FunctionType& function);
 
+    /** 析构已成功构造的回调对象，外层存储随共享句柄释放
+    */
+    virtual ~LockFreeHashMapPolicyHolder();
+
     /** 调用持有的回调，可变状态必须自行保证线程安全
     @param [in] context 调用期间借用的策略上下文或增长通知参数
     @return 非void类型透传回调结果；void通知不返回结果，异常向调用边界传播
     */
     virtual ResultType invoke(const ContextTypes&... context);
 private:
-    // 独占回调对象，配置池时只共享外层句柄，不复制此对象
-    FunctionType m_function;
+    /** 目标地址指向本对象内部，所有权只通过策略句柄共享
+    @param [in] other 禁止复制的存储
+    */
+    LockFreeHashMapPolicyHolder(const LockFreeHashMapPolicyHolder& other) = delete;
+
+    /** 禁止覆盖内部独占目标
+    @param [in] other 禁止赋值的存储
+    @return 不可调用
+    */
+    LockFreeHashMapPolicyHolder& operator=(const LockFreeHashMapPolicyHolder& other) = delete;
+private:
+    // C++11 的 make_shared 不保证扩展对齐，在同一申请内预留回调的对齐余量
+    unsigned char m_storage[sizeof(FunctionType) + std::alignment_of<FunctionType>::value - 1];
+    // 定位构造返回的唯一对象指针，不单独释放地址
+    FunctionType* m_function;
 };
 
 /** 可复制的策略所有权句柄，回调自身可能被并发调用
@@ -72,7 +98,7 @@ class LockFreeHashMapPolicy
 public:
     /** 构造空句柄；增长使用默认算法，缩容及增长通知保持关闭
     */
-    LockFreeHashMapPolicy();
+    LockFreeHashMapPolicy() = default;
 
     /** 构造空句柄，也允许以 nullptr 清除尚未安装的回调
     @param [in] function 空指针标记
@@ -82,13 +108,13 @@ public:
     /** 共享所有权，不申请内存或复制用户回调
     @param [in] other 同步借用的源句柄，不得同时修改它
     */
-    LockFreeHashMapPolicy(const LockFreeHashMapPolicy& other);
+    LockFreeHashMapPolicy(const LockFreeHashMapPolicy& other) = default;
 
     /** 替换所有权，不申请内存或复制用户回调
     @param [in] other 同步借用的源句柄，不得同时修改它
     @return 当前句柄，仅外部静止时修改已安装的策略
     */
-    LockFreeHashMapPolicy& operator=(const LockFreeHashMapPolicy& other);
+    LockFreeHashMapPolicy& operator=(const LockFreeHashMapPolicy& other) = default;
 
     /** 复制并持有 lambda 或函数对象
     @param [in] function 待复制回调，分配和复制异常由调用方捕获

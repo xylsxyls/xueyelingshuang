@@ -26,6 +26,25 @@
 extern char** environ;
 #endif
 
+bool LockFreeHashMapRunner::parseMask(const char* text, uintptr_t& mask)
+{
+    if (!text || !*text)
+    {
+        return false;
+    }
+    uintptr_t value = 0;
+    for (; *text; ++text)
+    {
+        if (*text < '0' || *text > '9' || value > ((std::numeric_limits<uintptr_t>::max)() - (*text - '0')) / 10)
+        {
+            return false;
+        }
+        value = value * 10 + (*text - '0');
+    }
+    mask = value;
+    return true;
+}
+
 bool LockFreeHashMapRunner::number(const char* text, int maximum, int& value)
 {
     if (text == nullptr || *text == 0 || maximum < 1)
@@ -68,13 +87,117 @@ static bool ValidSummary(const std::string& line, const std::string& marker)
         LockFreeHashMapRunner::number(checks.c_str() + 7, (std::numeric_limits<int>::max)(), count) && failures == "failed=0";
 }
 
+/** 核对每组冒烟记录的桶数、顺序、分位数和内存字段
+@param [in] line 单行输出
+@param [in] index 已通过的组数
+@return 当前组完整且数据自洽时为真
+*/
+static bool ValidSmoke(const std::string& line, size_t index)
+{
+    const char* buckets[] = { "buckets=1024", "buckets=8", "buckets=1" };
+    const char* keys[] = { "p50_us=", "p95_us=", "p99_us=", "capacity=", "retained=", "bytes=", "system_allocations=" };
+    std::istringstream input(line);
+    std::string field;
+    if (index >= 3 || !(input >> field) || field != "SMOKE" || !(input >> field) || field != buckets[index] ||
+        !(input >> field) || field != "pairs=10000")
+    {
+        return false;
+    }
+    double values[3] = {};
+    uint64_t counts[4] = {};
+    for (size_t i = 0; i < 7; ++i)
+    {
+        const size_t prefix = std::strlen(keys[i]);
+        if (!(input >> field) || field.compare(0, prefix, keys[i]) != 0 ||
+            (i >= 3 && field.find_first_not_of("0123456789", prefix) != std::string::npos))
+        {
+            return false;
+        }
+        std::istringstream number(field.substr(prefix));
+        if (i >= 3)
+        {
+            if (!(number >> counts[i - 3]) || !number.eof() ||
+                (i < 6 && counts[i - 3] > (std::numeric_limits<size_t>::max)()))
+            {
+                return false;
+            }
+            continue;
+        }
+        if (!(number >> values[i]) || !number.eof() || !(values[i] >= 0 && values[i] <= (std::numeric_limits<double>::max)()))
+        {
+            return false;
+        }
+    }
+    return !(input >> field) && values[0] <= values[1] && values[1] <= values[2] &&
+        counts[0] >= counts[1] && counts[1] >= 64 && counts[2] > 0 && counts[3] > 0;
+}
+
+/** 校验非负耗时的完整数字字段，不能仅凭字段名接受空值或无穷大
+@param [in] value 已剥离名称的秒或毫秒数字段
+@param [out] maximum 可选的同组最大值，仅在字段合法时更新
+@return 数值完整、非负且有限时为真
+*/
+static bool ValidDuration(const std::string& value, double* maximum = nullptr)
+{
+    std::istringstream input(value);
+    double parsed = 0;
+    if (!(input >> parsed) || !input.eof() || !(parsed >= 0 && parsed <= (std::numeric_limits<double>::max)()))
+    {
+        return false;
+    }
+    if (maximum != nullptr)
+    {
+        *maximum = (std::max)(*maximum, parsed);
+    }
+    return true;
+}
+
+/** 核对当前平台的资源记录，缺列、重复列和残缺数值均不能充当通过证据
+@param [in] line 主用例资源输出行
+@return 字段完整且分配净变化为零时返回 true
+*/
+static bool ValidResources(const std::string& line)
+{
+#if defined(_WIN32)
+    const char* names[] = { "handles_before=", "handles_after=", "threads_before=", "threads_after=", "peak_working_set=" };
+    std::istringstream fields(line);
+    std::string field;
+    if (!(fields >> field) || field != "RESOURCES")
+    {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+    {
+        uintptr_t count = 0;
+        size_t length = std::strlen(names[i]);
+        if (!(fields >> field) || field.compare(0, length, names[i]) != 0 ||
+            field.find_first_not_of("0123456789", length) != std::string::npos ||
+            !LockFreeHashMapRunner::parseMask(field.c_str() + length, count) || count == 0 ||
+            (i < 4 && count > (std::numeric_limits<unsigned long>::max)()))
+        {
+            return false;
+        }
+    }
+    return (fields >> field) && field.compare(0, 12, "cpu_seconds=") == 0 && ValidDuration(field.substr(12)) &&
+        (fields >> field) && field == "allocation_delta=0" && !(fields >> field);
+#else
+    return line == "RESOURCES process_metrics=NOT_MEASURED allocation_delta=0";
+#endif
+}
+
 bool LockFreeHashMapRunner::verifyCase(std::istream& input, int id)
 {
     std::string line;
     int stage = 0;
+    size_t smoke = 0, stress = 0;
+    bool shared = false;
     while (std::getline(input, line))
     {
-        if (line.compare(0, 11, "NOT_RUN id=") == 0 || line.compare(0, 5, "FAIL ") == 0 ||
+        if (line.find('\0') != std::string::npos)
+        {
+            return false;
+        }
+        if (line.compare(0, 8, "NOT_RUN ") == 0 || line.compare(0, 5, "FAIL ") == 0 ||
             line.compare(0, 11, "UNEXPECTED ") == 0 || line.compare(0, 14, "MODULE_RESULT ") == 0)
         {
             return false;
@@ -87,26 +210,66 @@ bool LockFreeHashMapRunner::verifyCase(std::istream& input, int id)
             }
             stage = 1;
         }
+        else if (line.find("SHARED_STRESS") == 0)
+        {
+            if (id != 10 || stage != 1 || shared ||
+                line != "SHARED_STRESS workers=4 operations=80000 errors=0 all_expired=1")
+            {
+                return false;
+            }
+            shared = true;
+        }
+        else if (line.find("STRESS_DATA") == 0 || line.find("STRESS_MAINTENANCE") == 0 || line.find("STRESS ") == 0)
+        {
+            if (id != 8 || stage != 1 || stress >= 8)
+            {
+                return false;
+            }
+            if (stress < 6)
+            {
+                if (line != "STRESS_DATA thread=" + std::to_string(stress) +
+                    " missing=0 wrong=0 erase_failed=0 refused_changed=0 completed=10000")
+                {
+                    return false;
+                }
+            }
+            else if (stress == 6)
+            {
+                if (line != "STRESS_MAINTENANCE budget=0 range=0 status=0")
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                const std::string prefix = "STRESS operations=60000 threads=6 collision=all capacity=";
+                std::istringstream fields(line.substr((std::min)(line.size(), prefix.size())));
+                std::string capacity, retained, bytes, retries, extra;
+                uintptr_t slots = 0, total = 0;
+                if (line.find(prefix) != 0 || !(fields >> capacity >> retained >> bytes >> retries) || fields >> extra ||
+                    !parseMask(capacity.c_str(), slots) || slots < 512 || slots > 2048 || retained != "retained=0" ||
+                    bytes.find("bytes=") != 0 || !parseMask(bytes.c_str() + 6, total) || !total || retries != "cas_retries=NOT_MEASURED")
+                {
+                    return false;
+                }
+            }
+            ++stress;
+        }
+        else if (line.compare(0, 6, "SMOKE ") == 0)
+        {
+            if (id != 9 || stage != 1 || !ValidSmoke(line, smoke))
+            {
+                return false;
+            }
+            ++smoke;
+        }
         else if (line.compare(0, 10, "RESOURCES ") == 0)
         {
             if (stage != 1)
             {
                 return false;
             }
-            std::istringstream fields(line);
-            std::string field;
-            size_t deltas = 0;
-            while (fields >> field)
-            {
-                if (field.compare(0, 17, "allocation_delta=") == 0)
-                {
-                    if (++deltas != 1 || field != "allocation_delta=0")
-                    {
-                        return false;
-                    }
-                }
-            }
-            if (deltas != 1)
+            if (!ValidResources(line))
             {
                 return false;
             }
@@ -129,24 +292,257 @@ bool LockFreeHashMapRunner::verifyCase(std::istream& input, int id)
             stage = 4;
         }
     }
-    return input.eof() && stage == 4;
+    return input.eof() && stage == 4 && (id != 8 || stress == 8) && (id != 9 || smoke == 3) && (id != 10 || shared);
+}
+
+/** 按执行顺序核对两条延迟负例和全部公平性组合，防止缺行或重复顶替
+@param [in] line 单条进度汇总
+@param [in] index 从零开始的汇总序号
+@param [in] modes 处理器模式数量
+@return 身份、窗口、失败数及最终判定均相符时为真
+*/
+static bool ValidProgress(const std::string& line, size_t index, size_t modes)
+{
+    const char* api[] = { "set_hot", "insert", "erase", "take", "find", "clear", "set_collision", "get" };
+    const size_t slot = index < 2 ? 0 : index - 2;
+    const bool loaded = slot >= 8 * modes;
+    std::ostringstream prefix;
+    prefix << "PROGRESS api=" << api[slot % 8] << " cpu=" << ((slot / 8) % modes ? "one" : "all")
+        << " loaded=" << loaded << " injected_delay=" << (index < 2 ? index + 1 : 0)
+        << " workers=" << (loaded ? 12 : 6) << " window_ms=1200 window_completed=";
+    const std::string head = prefix.str();
+    if (index >= 2 + 16 * modes || line.find(head) != 0)
+    {
+        return false;
+    }
+    std::istringstream fields(line.substr(head.size()));
+    std::string total, minimum, maximum, ratio, call, gap, failures, passed, extra;
+    if (!(fields >> total >> minimum >> maximum >> ratio >> call >> gap >> failures >> passed) ||
+        fields >> extra || minimum.find("min=") != 0 || maximum.find("max=") != 0 ||
+        ratio.find("min_max=") != 0 || call.find("max_call_ms=") != 0 || gap.find("max_gap_ms=") != 0)
+    {
+        return false;
+    }
+    uintptr_t low = 0, high = 0, completed = 0;
+    if (failures != "failures=0" || passed != "passed=1" ||
+        !LockFreeHashMapRunner::parseMask(total.c_str(), completed) ||
+        !LockFreeHashMapRunner::parseMask(minimum.c_str() + 4, low) ||
+        !LockFreeHashMapRunner::parseMask(maximum.c_str() + 4, high) ||
+        completed < high || high < low || high == 0 || (index < 2 ? low != 0 : low == 0))
+    {
+        return false;
+    }
+    // 最大值和最小值各至少出现一次。使用除法验证总量上下界，避免乘法溢出。
+    const uintptr_t others = loaded ? 11 : 5;
+    const uintptr_t rest = completed - low;
+    const uintptr_t lower = index < 2 ? others - 1 : 0;
+    std::ostringstream expected;
+    expected << "min_max=" << std::setprecision(9) << double(low) / double(high);
+    return completed - high >= lower && (completed - high) / others >= low &&
+        (rest == 0 || (rest - 1) / others < high) && ratio == expected.str() &&
+        ValidDuration(call.substr(12)) && ValidDuration(gap.substr(11));
+}
+
+/** 把逐线程记录与已验证的进展汇总对照，供给线程只参与自身正确性核验
+@param [in] summary 已验证的场景汇总
+@param [in] rows 同一场景的线程证据，按线程下标排列
+@param [in] scenario 场景序号，最初两个故意延迟零号线程
+@return 每条线程身份、成功数、失败数及总体计数相符时为 true
+*/
+static bool ValidWorkers(const std::string& summary, const std::vector<std::string>& rows, size_t scenario)
+{
+    const size_t workers = summary.find(" loaded=1 ") == std::string::npos ? 6 : 12;
+    const size_t role = scenario < 2 ? 0 : (scenario - 2) % 8;
+    const size_t count = workers + (role >= 1 && role <= 3 ? 1 : 0);
+    if (rows.size() != count)
+    {
+        return false;
+    }
+    uintptr_t total = 0, minimum = (std::numeric_limits<uintptr_t>::max)(), maximum = 0;
+    double longest[2] = {};
+    const size_t group = summary.find(" loaded=");
+    for (size_t i = 0; i < count; ++i)
+    {
+        const std::string prefix = "THREAD" + summary.substr(8, group - 8) + " id=" + std::to_string(i) +
+            summary.substr(group, summary.find(" workers=") - group) + " background=" + (i == workers ? "1 " : "0 ");
+        if (rows[i].find(prefix) != 0)
+        {
+            return false;
+        }
+        std::istringstream fields(rows[i].substr(prefix.size()));
+        const char* names[] = { "entered=", "calls=", "completed=", "window_completed=", "start_delay_ms=",
+            "first_success_ms=", "cpu_cycles=", "logical_miss=", "failures=", "max_call_ms=", "max_gap_ms=", "cpu_ms=", "priority=" };
+        uintptr_t values[4] = {};
+        uintptr_t misses = 0;
+        const bool injected = scenario < 2 && i == 0;
+        double times[2] = {};
+        std::string field;
+        for (size_t j = 0; j < sizeof(names) / sizeof(names[0]); ++j)
+        {
+            if (!(fields >> field) || field.find(names[j]) != 0 || field.size() == std::strlen(names[j]) ||
+                (j < 4 && !LockFreeHashMapRunner::parseMask(field.c_str() + std::strlen(names[j]), values[j])) ||
+                (j == 7 && !LockFreeHashMapRunner::parseMask(field.c_str() + std::strlen(names[j]), misses)) ||
+                (j == 8 && field != "failures=0"))
+            {
+                return false;
+            }
+            if (j >= 4 && j <= 5)
+            {
+                std::istringstream elapsed(field.substr(std::strlen(names[j])));
+                if (!(elapsed >> times[j - 4]) || !elapsed.eof() || !(times[j - 4] >= -1 && times[j - 4] < 1e100))
+                {
+                    return false;
+                }
+            }
+            if (j == 6)
+            {
+                // 计数器可超过 32 位。只接受无符号十进制。
+                const std::string cycles = field.substr(std::strlen(names[j]));
+                std::istringstream input(cycles);
+                uint64_t value = 0;
+                if (cycles.find_first_not_of("0123456789") != std::string::npos || !(input >> value) || !input.eof())
+                {
+                    return false;
+                }
+            }
+            if ((j == 9 && values[1] == 0 && field != "max_call_ms=0") ||
+                (j >= 9 && j <= 11 && !(j == 11 && field == "cpu_ms=-1") &&
+                !ValidDuration(field.substr(std::strlen(names[j])), i < workers && j <= 10 ? &longest[j - 9] : nullptr)) || (j == 12 && field != "priority=0"))
+            {
+                return false;
+            }
+        }
+        // 首次独占调用不计入共享窗口。负例分别延迟入场和首次完成。
+        if (times[0] < 0 || (injected && scenario == 0 ? (times[0] < 1200 || times[1] != -1) :
+            (times[1] < times[0] || (injected ? times[1] < 1200 : times[1] > 1200))) ||
+            (count > workers && i < workers && values[2] == values[3]))
+        {
+            return false;
+        }
+        if (fields >> field || values[0] != values[1] || values[1] < values[2] || values[2] < values[3] ||
+            values[1] - values[2] != misses || (values[3] == 0) != injected ||
+            (injected && (values[1] != scenario || values[2] != scenario)))
+        {
+            return false;
+        }
+        if (i < workers)
+        {
+            if (values[3] > (std::numeric_limits<uintptr_t>::max)() - total)
+            {
+                return false;
+            }
+            total += values[3];
+            minimum = (std::min)(minimum, values[3]);
+            maximum = (std::max)(maximum, values[3]);
+        }
+    }
+    // 逐线程与汇总使用相同输出精度。只对受测工作者计算最大值，排除供给线程。
+    const size_t call = summary.find(" max_call_ms=");
+    const size_t gap = summary.find(" max_gap_ms=");
+    if (call == std::string::npos || gap == std::string::npos)
+    {
+        return false;
+    }
+    std::istringstream calls(summary.substr(call + 13)), gaps(summary.substr(gap + 12));
+    double maxCall = 0, maxGap = 0;
+    return (calls >> maxCall) && (gaps >> maxGap) && maxCall == longest[0] && maxGap == longest[1] &&
+        summary.find(" window_completed=" + std::to_string(total) + " min=" + std::to_string(minimum) +
+        " max=" + std::to_string(maximum) + " ") != std::string::npos;
 }
 
 bool LockFreeHashMapRunner::verifyModule(std::istream& input, const std::string& mode)
 {
     std::string line;
     size_t summaries = 0, poolDeltas = 0, rewriteDeltas = 0;
+    const bool threaded = mode == "epoch" || mode == "pool" || mode == "rewrite";
+    bool completedThreads = false;
+    std::vector<std::string> workerRows;
+    size_t scenarios = 0, rejected = 0;
+    bool keySkipped = false, stringSkipped = false;
+#if defined(_WIN32)
+    const size_t modes = 2;
+#else
+    const size_t modes = 1;
+#endif
+    const size_t expectedScenarios = 2 + 16 * modes;
     while (std::getline(input, line))
     {
-        // 模块自己的失败记录独立于汇总，不能被后续成功行覆盖。
-        if (line.find("EPOCH_FAILURE ") == 0 || line.find("POOL_FAILURE ") == 0 || line.find("REWRITE_FAILURE ") == 0 ||
-            line.find("REWRITE_EXCEPTION ") == 0 || line.find("ALIGNMENT_FAILURE ") == 0 || line.find("STD_CHECK_FAILED ") == 0 ||
-            line.find("NOT_RUN id=") == 0 || line.find("BEGIN id=") == 0 || line.find("RESULT ") == 0)
+        if (line.find('\0') != std::string::npos)
         {
             return false;
         }
-        if (line.compare(0, 14, "MODULE_RESULT ") == 0)
+        if (line.find("NOT_RUN ") == 0)
         {
+            const bool key = line == "NOT_RUN subcase=key_allocation_failure reason=shared_storage";
+            const bool value = line == "NOT_RUN subcase=string_assignment_failure reason=shared_storage";
+            if (mode != "rewrite" || summaries != 1 || completedThreads || (!key && !value) ||
+                (key ? keySkipped || stringSkipped : stringSkipped))
+            {
+                return false;
+            }
+            keySkipped = keySkipped || key;
+            stringSkipped = stringSkipped || value;
+            continue;
+        }
+        if (line.find("THREADS_COMPLETE") == 0)
+        {
+            const std::string expected = mode == "rewrite" && summaries == 0 ? "pool" : mode;
+            if (!threaded || completedThreads || line != "THREADS_COMPLETE id=" + expected)
+            {
+                return false;
+            }
+            completedThreads = true;
+            continue;
+        }
+        // 模块自己的失败记录独立于汇总，不能被后续成功行覆盖。
+        if (line.find("EPOCH_FAILURE ") == 0 || line.find("POOL_FAILURE ") == 0 || line.find("REWRITE_FAILURE ") == 0 ||
+            line.find("REWRITE_EXCEPTION ") == 0 || line.find("ALIGNMENT_FAILURE ") == 0 || line.find("STD_CHECK_FAILED ") == 0 ||
+            line.find("BEGIN id=") == 0 || line.find("RESULT ") == 0 ||
+            line.find("FAIL ") == 0 || line.find("UNEXPECTED ") == 0 || line.find("END id=") == 0 ||
+            line.find("RESOURCES ") == 0 || (line.find("PROGRESS ") == 0 && line.find(" passed=0") != std::string::npos))
+        {
+            return false;
+        }
+        if (line.find("THREAD ") == 0)
+        {
+            if (mode != "progress" || summaries || workerRows.size() >= 13)
+            {
+                return false;
+            }
+            workerRows.push_back(line);
+        }
+        else if (line.find("PROGRESS ") == 0)
+        {
+            if (mode != "progress" || summaries || (scenarios < 2 && scenarios != rejected) ||
+                (scenarios >= 2 && rejected != 2) || !ValidProgress(line, scenarios, modes) ||
+                !ValidWorkers(line, workerRows, scenarios))
+            {
+                return false;
+            }
+            workerRows.clear();
+            ++scenarios;
+        }
+        else if (line.find("FIXTURE_SELFTEST ") == 0)
+        {
+            if (mode != "progress" || rejected >= 2 || scenarios != rejected + 1 ||
+                line != "FIXTURE_SELFTEST delay=" + std::to_string(scenarios) + " rejected=1")
+            {
+                return false;
+            }
+            ++rejected;
+        }
+        else if (line.compare(0, 14, "MODULE_RESULT ") == 0)
+        {
+            if (threaded != completedThreads)
+            {
+                return false;
+            }
+            completedThreads = false;
+            if (mode == "progress" && (scenarios != expectedScenarios || rejected != 2 ||
+                line != "MODULE_RESULT id=progress checks=" + std::to_string(expectedScenarios) + " failed=0"))
+            {
+                return false;
+            }
             const std::string expected = mode == "rewrite" && summaries == 0 ? "pool" : mode;
             const std::string prefix = "MODULE_RESULT id=" + expected + " ";
             if (line.compare(0, prefix.size(), prefix) != 0 || !ValidSummary("MODULE_RESULT " + line.substr(prefix.size()), "MODULE_RESULT"))
@@ -155,16 +551,16 @@ bool LockFreeHashMapRunner::verifyModule(std::istream& input, const std::string&
             }
             ++summaries;
         }
-        else if (line.find("POOL_ALLOCATION_DELTA ") == 0)
+        else if (line.find("POOL_ALLOCATION_DELTA") == 0)
         {
-            if (line != "POOL_ALLOCATION_DELTA 0" || ++poolDeltas != 1)
+            if (!completedThreads || summaries != 0 || line != "POOL_ALLOCATION_DELTA 0" || ++poolDeltas != 1)
             {
                 return false;
             }
         }
-        else if (line.find("REWRITE_ALLOCATION_DELTA ") == 0)
+        else if (line.find("REWRITE_ALLOCATION_DELTA") == 0)
         {
-            if (line != "REWRITE_ALLOCATION_DELTA 0" || ++rewriteDeltas != 1)
+            if (!completedThreads || summaries != 1 || line != "REWRITE_ALLOCATION_DELTA 0" || ++rewriteDeltas != 1)
             {
                 return false;
             }
@@ -173,12 +569,12 @@ bool LockFreeHashMapRunner::verifyModule(std::istream& input, const std::string&
     bool pool = mode == "pool" || mode == "rewrite";
     bool rewrite = mode == "rewrite";
     return (pool || mode == "epoch" || mode == "progress" || mode == "std-checks") &&
-        input.eof() && summaries == (rewrite ? 2u : 1u) &&
+        input.eof() && workerRows.empty() && !completedThreads && summaries == (rewrite ? 2u : 1u) &&
         poolDeltas == (pool ? 1u : 0u) && rewriteDeltas == (rewrite ? 1u : 0u);
 }
 
 LockFreeHashMapRunResult LockFreeHashMapRunner::run(const std::string& executable,
-    const std::string& argument, const std::string& log, unsigned timeoutSeconds, unsigned affinityMask, unsigned secondArgument,
+    const std::string& argument, const std::string& log, unsigned timeoutSeconds, uintptr_t affinityMask, unsigned secondArgument,
     bool aboveNormal)
 {
     LockFreeHashMapRunResult result = { -1, 0 };
@@ -423,9 +819,13 @@ bool LockFreeHashMapRunner::cases(const std::string& executable, const std::stri
             std::ostringstream argument;
             argument << ids[i];
             LockFreeHashMapRunResult result = run(executable, argument.str(), name.str(), 120);
-            std::ifstream log(name.str().c_str());
-            bool verified = verifyCase(log, ids[i]);
-            report << ids[i] << ',' << repeat << ',' << result.m_code << ',' << verified << ',' << result.m_seconds << ',' << name.str() << '\n';
+            bool verified = false;
+            if (result.m_code == 0)
+            {
+                std::ifstream log(name.str().c_str());
+                verified = verifyCase(log, ids[i]);
+            }
+            report << ids[i] << ',' << repeat << ',' << result.m_code << ',' << verified << ',' << result.m_seconds << ',' << csvPath(name.str()) << '\n';
             report.flush();
             passed = result.m_code == 0 && verified && bool(report) && passed;
             std::cout << "CASE id=" << ids[i] << " repeat=" << repeat << " exit=" << result.m_code << std::endl;
@@ -436,18 +836,18 @@ bool LockFreeHashMapRunner::cases(const std::string& executable, const std::stri
 }
 
 bool LockFreeHashMapRunner::workloads(const std::string& executable,
-    const std::string& prefix, int scale, int rounds, unsigned affinityMask)
+    const std::string& prefix, int scale, int rounds, uintptr_t affinityMask)
 {
     if (executable.empty() || scale < 1 || scale > 20 || rounds < 1 || rounds > 9)
     {
         return false;
     }
-    const char* workloads[10] = { "read", "cold_after_hot_updates", "mixed_95read", "mixed_50read", "collision_95read",
-        "zero_hash_read", "zero_hash_mixed", "owned_95read", "owned_50read", "owned_zero_hash" };
-    const int iterations[10] = { 200000, 20000, 100000, 100000, 20000, 100000, 20000, 100000, 100000, 20000 };
-    const int threads[10] = { 1, 1, 4, 4, 4, 1, 4, 4, 4, 4 };
-    const int buckets[10] = { 1024, 1, 1024, 1024, 1, 1, 1, 1024, 1024, 1 };
-    const int writeEvery[10] = { 0, 0, 20, 2, 20, 0, 20, 20, 2, 20 };
+    const char* workloads[12] = { "read", "cold_after_hot_updates", "mixed_95read", "mixed_50read", "collision_95read",
+        "zero_hash_read", "zero_hash_mixed", "cold_after_hot_updates_uncached", "zero_hash_read_uncached", "owned_95read", "owned_50read", "owned_zero_hash" };
+    const int iterations[12] = { 200000, 20000, 100000, 100000, 20000, 100000, 20000, 20000, 100000, 100000, 100000, 20000 };
+    const int threads[12] = { 1, 1, 4, 4, 4, 1, 4, 1, 1, 4, 4, 4 };
+    const int buckets[12] = { 1024, 1, 1024, 1024, 1, 1, 1, 1, 1, 1024, 1024, 1 };
+    const int writeEvery[12] = { 0, 0, 20, 2, 20, 0, 20, 0, 0, 20, 2, 20 };
     std::ofstream report;
     if (!openReport(prefix + "-runs.csv", report))
     {
@@ -463,7 +863,7 @@ bool LockFreeHashMapRunner::workloads(const std::string& executable,
         std::ostringstream argument;
         argument << scale;
         LockFreeHashMapRunResult result = run(executable, argument.str(), name.str(), 300, affinityMask);
-        report << "current" << ',' << round + 1 << ',' << result.m_code << ',' << result.m_seconds << ',' << affinityMask << ',' << name.str() << '\n';
+        report << "current" << ',' << round + 1 << ',' << result.m_code << ',' << result.m_seconds << ',' << affinityMask << ',' << csvPath(name.str()) << '\n';
         report.flush();
         passed = result.m_code == 0 && bool(report) && passed;
         std::cout << "COMPARE version=" << "current" << " round=" << round + 1 << " exit=" << result.m_code << std::endl;
@@ -487,6 +887,8 @@ bool LockFreeHashMapRunner::workloads(const std::string& executable,
             double rate = 0;
             bool valid = true;
             std::map<std::string, double> numbers;
+            uintptr_t retained = 0;
+            uintptr_t afterClear = 0;
             fields >> field;
             while (fields >> field)
             {
@@ -508,10 +910,31 @@ bool LockFreeHashMapRunner::workloads(const std::string& executable,
                     workload = value;
                     continue;
                 }
+                const bool integer = name != "ops_per_second" && name != "p50_us" && name != "p95_us" && name != "p99_us";
+                uintptr_t countValue = 0;
+                if (field.find('\0') != std::string::npos || (integer && !parseMask(value.c_str(), countValue)) ||
+                    numbers.count(name))
+                {
+                    valid = false;
+                    break;
+                }
+                if (integer)
+                {
+                    if (name == "retained_units")
+                    {
+                        retained = countValue;
+                    }
+                    else if (name == "after_clear_units")
+                    {
+                        afterClear = countValue;
+                    }
+                    numbers[name] = static_cast<double>(countValue);
+                    continue;
+                }
                 double parsed = 0;
                 char tail = 0;
                 std::istringstream number(value);
-                if (!(number >> parsed) || (number >> tail) || !(parsed >= 0 && parsed < 1e100) || numbers.count(name))
+                if (!(number >> parsed) || (number >> tail) || !(parsed >= 0 && parsed < 1e100))
                 {
                     valid = false;
                     break;
@@ -519,21 +942,23 @@ bool LockFreeHashMapRunner::workloads(const std::string& executable,
                 numbers[name] = parsed;
             }
             size_t index = 0;
-            while (index < 10 && workload != workloads[index])
+            while (index < 12 && workload != workloads[index])
             {
                 ++index;
             }
-            const char* required[] = { "threads", "buckets", "iterations", "write_every", "hot_history", "ops_per_second",
+            const char* required[] = { "threads", "buckets", "iterations", "write_every", "hot_history", "cache_entries", "ops_per_second",
                 "p50_us", "p95_us", "p99_us", "retained_units", "after_clear_units", "errors" };
             for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i)
             {
                 valid = numbers.count(required[i]) != 0 && valid;
             }
             rate = numbers["ops_per_second"];
-            if (index == 10 || !valid || seen[workload] || rate <= 0 || numbers["errors"] != 0 ||
+            if (index == 12 || !valid || seen[workload] || rate <= 0 || numbers["errors"] != 0 ||
+                retained < static_cast<uintptr_t>(threads[index] * 64) || afterClear != retained ||
                 numbers["threads"] != threads[index] || numbers["buckets"] != buckets[index] ||
                 numbers["iterations"] != iterations[index] * scale || numbers["write_every"] != writeEvery[index] ||
-                numbers["hot_history"] != (index == 1 ? 10000 : 0) ||
+                numbers["hot_history"] != (index == 1 || index == 7 ? 10000 : 0) ||
+                numbers["cache_entries"] != (index < 7 ? 4096 : 0) ||
                 numbers["p50_us"] > numbers["p95_us"] || numbers["p95_us"] > numbers["p99_us"])
             {
                 passed = false;
@@ -543,7 +968,7 @@ bool LockFreeHashMapRunner::workloads(const std::string& executable,
             measurements[workload].push_back(rate);
             ++count;
         }
-        passed = input.eof() && count == 10 && passed;
+        passed = input.eof() && count == 12 && passed;
     }
     report.close();
     if (!report || !passed)
@@ -659,15 +1084,44 @@ int main(int argc, char** argv)
             }
             std::vector<int> fakeIds(1, 1);
             bool rejectedIncomplete = !LockFreeHashMapRunner::cases(argv[0], prefix + "-incomplete", fakeIds, 1);
-            const std::string validCase = "BEGIN id=1\nRESOURCES allocation_delta=0 cpu_seconds=0\nEND id=1 result=PASS\nRESULT checks=1 failed=0\n";
+#if defined(_WIN32)
+            const std::string resources = "RESOURCES handles_before=3 handles_after=3 threads_before=1 threads_after=1 peak_working_set=4096 cpu_seconds=0 allocation_delta=0\n";
+#else
+            const std::string resources = "RESOURCES process_metrics=NOT_MEASURED allocation_delta=0\n";
+#endif
+            const std::string validCase = "BEGIN id=1\n" + resources + "END id=1 result=PASS\nRESULT checks=1 failed=0\n";
+            std::istringstream missingStress("BEGIN id=8\n" + resources + "END id=8 result=PASS\nRESULT checks=1 failed=0\n");
+            std::istringstream missingShared("BEGIN id=10\n" + resources + "END id=10 result=PASS\nRESULT checks=1 failed=0\n");
             std::istringstream completeCase(validCase);
-            bool parserChecked = LockFreeHashMapRunner::verifyCase(completeCase, 1);
+            bool parserChecked = !LockFreeHashMapRunner::verifyCase(missingShared, 10) &&
+                !LockFreeHashMapRunner::verifyCase(missingStress, 8) && LockFreeHashMapRunner::verifyCase(completeCase, 1) &&
+                !ValidResources("RESOURCES allocation_delta=0") &&
+                !ValidResources("RESOURCES handles_before=1 handles_after=1 threads_before=1 threads_after=1 peak_working_set=1 cpu_seconds=nan allocation_delta=0");
+            uintptr_t slotCount = 0;
+            parserChecked = parserChecked && !LockFreeHashMapRunner::parseMask("0.5", slotCount) &&
+                LockFreeHashMapRunner::parseMask("0", slotCount) && slotCount == 0;
+            const std::string fields = " pairs=10000 p50_us=0 p95_us=1 p99_us=2 capacity=128 retained=64 bytes=8192 system_allocations=2\n";
+            const std::string rows = "SMOKE buckets=1024" + fields + "SMOKE buckets=8" + fields + "SMOKE buckets=1" + fields;
+            const auto validSmoke = [&](const std::string& body) -> bool
+            {
+                std::istringstream log("BEGIN id=9\n" + body + resources + "END id=9 result=PASS\nRESULT checks=1 failed=0\n");
+                return LockFreeHashMapRunner::verifyCase(log, 9);
+            };
+            std::string reversed(rows);
+            reversed.replace(reversed.find("p95_us=1"), 8, "p95_us=3");
+            std::string overflow(rows);
+            overflow.replace(overflow.find("bytes=8192"), 10, "bytes=18446744073709551616");
+            std::string rounded(rows);
+            rounded.replace(rounded.find("capacity=128 retained=64"), std::strlen("capacity=128 retained=64"),
+                "capacity=9007199254740992 retained=9007199254740993");
+            parserChecked = parserChecked && !validSmoke(overflow) && !validSmoke(rounded) && validSmoke(rows) && !validSmoke("") && !validSmoke(rows + rows) && !validSmoke(reversed);
             const std::string invalidCases[] = { validCase + "NOT_RUN id=1 reason=single_thread_host\n",
+                validCase + "NOT_RUN subcase=retry_threads reason=single_thread_host\n",
                 validCase + "FAIL business check\n", validCase + "UNEXPECTED exception\n", validCase + "MODULE_RESULT id=epoch checks=2 failed=0\n",
                 validCase + "END id=1 result=FAIL\n", validCase + "RESULT checks=1 failed=1\n",
                 validCase + "RESULT checks=1 failed=0\n", "BEGIN id=1\nEND id=1 result=PASS\nRESULT checks=1 failed=0\n",
                 "BEGIN id=1\nRESOURCES allocation_delta=0 allocation_delta=1\nEND id=1 result=PASS\nRESULT checks=1 failed=0\n",
-                "BEGIN id=1\nRESOURCES allocation_delta=0\nEND id=1 result=PASS\nRESULT checks=0 failed=0\n" };
+                "BEGIN id=1\n" + resources + "END id=1 result=PASS\nRESULT checks=0 failed=0\n" };
             for (size_t i = 0; i < sizeof(invalidCases) / sizeof(invalidCases[0]); ++i)
             {
                 std::istringstream invalid(invalidCases[i]);
@@ -675,18 +1129,72 @@ int main(int argc, char** argv)
             }
             std::istringstream wrongIdentity(validCase);
             std::istringstream wrongModule("MODULE_RESULT id=std-checks checks=1 failed=0\n");
-            std::istringstream completeModule("POOL_ALLOCATION_DELTA 0\nREWRITE_ALLOCATION_DELTA 0\nMODULE_RESULT id=pool checks=1 failed=0\nMODULE_RESULT id=rewrite checks=2 failed=0\n");
-            std::istringstream missingSummary("POOL_ALLOCATION_DELTA 0\nREWRITE_ALLOCATION_DELTA 0\nMODULE_RESULT id=rewrite checks=2 failed=0\n");
-            std::istringstream missingDelta("POOL_ALLOCATION_DELTA 0\nMODULE_RESULT id=pool checks=1 failed=0\nMODULE_RESULT id=rewrite checks=2 failed=0\n");
+            const std::string poolMarker = "THREADS_COMPLETE id=pool\n";
+            const std::string poolEnd = "POOL_ALLOCATION_DELTA 0\nMODULE_RESULT id=pool checks=1 failed=0\n";
+            const std::string rewriteMarker = "THREADS_COMPLETE id=rewrite\n";
+            const std::string rewriteEnd = "REWRITE_ALLOCATION_DELTA 0\nMODULE_RESULT id=rewrite checks=2 failed=0\n";
+            const std::string skippedKey = "NOT_RUN subcase=key_allocation_failure reason=shared_storage\n";
+            const std::string skippedValue = "NOT_RUN subcase=string_assignment_failure reason=shared_storage\n";
+            const auto skipOrder = [&](const std::string& skipped) -> bool
+            {
+                std::istringstream log(poolMarker + poolEnd + skipped + rewriteMarker + rewriteEnd);
+                return LockFreeHashMapRunner::verifyModule(log, "rewrite");
+            };
+            std::istringstream lateSkip(poolMarker + poolEnd + rewriteMarker + skippedValue + rewriteEnd);
+            std::istringstream trailingSkip(poolMarker + poolEnd + rewriteMarker + rewriteEnd + skippedKey);
+            std::istringstream misplacedSkip(skippedKey + poolMarker + poolEnd + rewriteMarker + rewriteEnd);
+            std::istringstream completeModule(poolMarker + poolEnd + rewriteMarker + rewriteEnd);
+            std::istringstream missingThreads(poolMarker + poolEnd + rewriteEnd);
+            std::istringstream duplicateThreads(poolMarker + poolMarker + poolEnd);
+            std::istringstream wrongThreads(rewriteMarker + poolEnd);
+            std::istringstream truncatedDelta(poolMarker + poolEnd + "POOL_ALLOCATION_DELTA\n");
+            std::istringstream earlyDelta("POOL_ALLOCATION_DELTA 0\n" + poolMarker + "MODULE_RESULT id=pool checks=1 failed=0\n");
+            std::istringstream lateDelta(poolMarker + "MODULE_RESULT id=pool checks=1 failed=0\nPOOL_ALLOCATION_DELTA 0\n");
+            std::istringstream missingSummary(poolMarker + poolEnd + "REWRITE_ALLOCATION_DELTA 0\n");
+            std::istringstream missingDelta(poolMarker + poolEnd + rewriteMarker + "MODULE_RESULT id=rewrite checks=2 failed=0\n");
             std::istringstream contradictedModule("MODULE_RESULT id=pool checks=1 failed=1\nMODULE_RESULT id=rewrite checks=2 failed=0\n");
-            std::istringstream failedPayload("POOL_FAILURE missing payload\nPOOL_ALLOCATION_DELTA 0\nMODULE_RESULT id=pool checks=1 failed=0\n");
-            std::istringstream mixedSuite("MODULE_RESULT id=epoch checks=2 failed=0\nRESULT checks=2 failed=0\n");
-            std::istringstream emptyModule("MODULE_RESULT id=epoch checks=0 failed=0\n");
+            std::istringstream failedPayload(poolMarker + "POOL_FAILURE missing payload\nPOOL_ALLOCATION_DELTA 0\nMODULE_RESULT id=pool checks=1 failed=0\n");
+            std::istringstream mixedSuite("THREADS_COMPLETE id=epoch\nMODULE_RESULT id=epoch checks=2 failed=0\nRESULT checks=2 failed=0\n");
+            std::istringstream emptyModule("THREADS_COMPLETE id=epoch\nMODULE_RESULT id=epoch checks=0 failed=0\n");
             parserChecked = !LockFreeHashMapRunner::verifyCase(wrongIdentity, 2) &&
                 LockFreeHashMapRunner::verifyModule(completeModule, "rewrite") &&
+                skipOrder(skippedKey) && skipOrder(skippedValue) && skipOrder(skippedKey + skippedValue) &&
+                !skipOrder(skippedValue + skippedKey) && !skipOrder(skippedKey + skippedKey) && !skipOrder(skippedValue + skippedValue) &&
+                !LockFreeHashMapRunner::verifyModule(misplacedSkip, "rewrite") && !LockFreeHashMapRunner::verifyModule(lateSkip, "rewrite") &&
+                !LockFreeHashMapRunner::verifyModule(trailingSkip, "rewrite") &&
+                !LockFreeHashMapRunner::verifyModule(missingThreads, "rewrite") &&
+                !LockFreeHashMapRunner::verifyModule(duplicateThreads, "pool") &&
+                !LockFreeHashMapRunner::verifyModule(wrongThreads, "pool") && !LockFreeHashMapRunner::verifyModule(truncatedDelta, "pool") &&
+                !LockFreeHashMapRunner::verifyModule(earlyDelta, "pool") && !LockFreeHashMapRunner::verifyModule(lateDelta, "pool") &&
                 !LockFreeHashMapRunner::verifyModule(missingSummary, "rewrite") && !LockFreeHashMapRunner::verifyModule(missingDelta, "rewrite") && !LockFreeHashMapRunner::verifyModule(contradictedModule, "rewrite") &&
                 !LockFreeHashMapRunner::verifyModule(failedPayload, "pool") && !LockFreeHashMapRunner::verifyModule(mixedSuite, "epoch") &&
                 !LockFreeHashMapRunner::verifyModule(emptyModule, "epoch") && !LockFreeHashMapRunner::verifyModule(wrongModule, "progress") && parserChecked;
+            std::istringstream truncated("MODULE_RESULT id=progress checks=1 failed=0\n");
+            std::istringstream notRejected("FIXTURE_SELFTEST delay=1 rejected=0\nMODULE_RESULT id=progress checks=34 failed=0\n");
+            const std::string negative = "PROGRESS api=set_hot cpu=all loaded=0 injected_delay=1 workers=6 window_ms=1200 window_completed=20 min=0 max=5 min_max=0 max_call_ms=2 max_gap_ms=3 failures=0 passed=1";
+            parserChecked = parserChecked && !LockFreeHashMapRunner::verifyModule(truncated, "progress") &&
+                !LockFreeHashMapRunner::verifyModule(notRejected, "progress") &&
+                ValidProgress(negative, 0, 1) && !ValidWorkers(negative, std::vector<std::string>(), 0) && !ValidProgress(negative, 1, 1) &&
+                !ValidProgress(std::string(negative).replace(negative.find("20 min"), 2, "1"), 0, 1) &&
+                !ValidProgress(std::string(negative).replace(negative.find("max_call_ms=2"), 13, "max_call_ms=?"), 0, 1) &&
+                !ValidProgress(std::string(negative).replace(negative.find("min_max=0"), 9, "min_max=1"), 0, 1);
+            std::vector<std::string> records;
+            for (size_t i = 0; i < 6; ++i)
+            {
+                const std::string counters = i == 0 ?
+                    "entered=0 calls=0 completed=0 window_completed=0 start_delay_ms=1300 first_success_ms=-1" :
+                    (i == 1 ? "entered=5 calls=5 completed=5 window_completed=5 start_delay_ms=0 first_success_ms=1" :
+                    "entered=4 calls=4 completed=4 window_completed=4 start_delay_ms=0 first_success_ms=1");
+                records.push_back("THREAD api=set_hot cpu=all id=" + std::to_string(i) + " loaded=0 injected_delay=1 background=0 " +
+                    counters + " cpu_cycles=0 logical_miss=0 failures=0 max_call_ms=" + (i ? "2" : "0") +
+                    " max_gap_ms=1200 cpu_ms=0 priority=0");
+            }
+            const std::string consistent = std::string(negative).replace(negative.find("20 min"), 2, "21");
+            const std::string matching = std::string(consistent).replace(consistent.find("max_gap_ms=3"), 12, "max_gap_ms=1200");
+            parserChecked = parserChecked && ValidWorkers(matching, records, 0) && !ValidWorkers(consistent, records, 0) &&
+                !ValidWorkers(std::string(matching).replace(matching.find("max_call_ms=2"), 13, "max_call_ms=1"), records, 0);
+            records[0].replace(records[0].find("max_call_ms=0"), 13, "max_call_ms=2");
+            parserChecked = parserChecked && !ValidWorkers(matching, records, 0);
             bool affinityChecked = true;
             bool dumpChecked = true;
             bool priorityChecked = true;
@@ -701,10 +1209,10 @@ int main(int argc, char** argv)
             DWORD_PTR system = 0;
             affinityChecked = GetProcessAffinityMask(GetCurrentProcess(), &available, &system) != FALSE;
             DWORD_PTR selected = available & (~available + 1);
-            affinityChecked = affinityChecked && selected != 0 && selected <= (std::numeric_limits<unsigned>::max)();
+            affinityChecked = affinityChecked && selected != 0;
             if (affinityChecked)
             {
-                LockFreeHashMapRunResult pinned = LockFreeHashMapRunner::run(argv[0], "1", prefix + "-affinity.log", 5, static_cast<unsigned>(selected));
+                LockFreeHashMapRunResult pinned = LockFreeHashMapRunner::run(argv[0], "1", prefix + "-affinity.log", 5, selected);
                 affinityChecked = pinned.m_code == 0;
             }
 #endif
@@ -725,10 +1233,15 @@ int main(int argc, char** argv)
                 " second_argument_checked=" << (paired.m_code == 0 && badSecond.m_code == -1 && missingFirst.m_code == -1) << '\n';
             report.close();
             std::cout << "RUNNER_SELFTEST passed=" << (valid && bool(report)) << std::endl;
-            return valid && bool(report) ? 0 : 1;
+            return valid && bool(report) && std::cout.flush().good() ? 0 : 1;
         }
         if (argc == 6 && std::strcmp(argv[1], "module") == 0)
         {
+            const std::string mode(argv[5]);
+            if (mode != "epoch" && mode != "pool" && mode != "rewrite" && mode != "progress" && mode != "std-checks")
+            {
+                return 2;
+            }
             int repeats = 0;
             if (!LockFreeHashMapRunner::number(argv[4], 100, repeats))
             {
@@ -740,12 +1253,16 @@ int main(int argc, char** argv)
                 std::ostringstream path;
                 path << argv[3] << "-module-r" << i << ".log";
                 LockFreeHashMapRunResult result = LockFreeHashMapRunner::run(argv[2], "", path.str(), 120);
-                std::ifstream report(path.str().c_str());
-                bool verified = LockFreeHashMapRunner::verifyModule(report, argv[5]);
+                bool verified = false;
+                if (result.m_code == 0)
+                {
+                    std::ifstream report(path.str().c_str());
+                    verified = LockFreeHashMapRunner::verifyModule(report, argv[5]);
+                }
                 passed = passed && result.m_code == 0 && verified;
                 std::cout << "MODULE repeat=" << i << " exit=" << result.m_code << " verified=" << verified << std::endl;
             }
-            return passed ? 0 : 1;
+            return passed && std::cout.flush().good() ? 0 : 1;
         }
         if ((argc == 5 || argc == 6) && std::strcmp(argv[1], "cases") == 0)
         {
@@ -755,34 +1272,50 @@ int main(int argc, char** argv)
                 return 2;
             }
             std::vector<int> ids;
-            std::istringstream selection(argc == 6 ? argv[5] : "1,2,3,4,5,6,7,8,9,10,11");
+            std::istringstream selection(argc == 6 ? argv[5] : "1,3,4,6,9,2,5,7,8,10,11");
             std::string part;
             while (std::getline(selection, part, ','))
             {
                 int id = 0;
-                if (!LockFreeHashMapRunner::number(part.c_str(), 11, id))
+                const size_t dash = part.find('-');
+                if (part.empty() || part[0] == '0' || (dash != std::string::npos && dash + 1 < part.size() && part[dash + 1] == '0') ||
+                    !LockFreeHashMapRunner::number(part.substr(0, dash).c_str(), 11, id))
                 {
                     return 2;
                 }
-                ids.push_back(id);
+                int last = id;
+                if (dash != std::string::npos &&
+                    (!LockFreeHashMapRunner::number(part.substr(dash + 1).c_str(), 11, last) || last < id))
+                {
+                    return 2;
+                }
+                for (; id <= last; ++id)
+                {
+                    ids.push_back(id);
+                }
             }
             if (ids.empty() || (argc == 6 && (argv[5][0] == 0 || argv[5][std::strlen(argv[5]) - 1] == ',')))
             {
                 return 2;
             }
-            return LockFreeHashMapRunner::cases(argv[2], argv[3], ids, repeats) ? 0 : 1;
+            if (argc == 6)
+            {
+                std::sort(ids.begin(), ids.end());
+                ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+            }
+            return LockFreeHashMapRunner::cases(argv[2], argv[3], ids, repeats) && std::cout.flush().good() ? 0 : 1;
         }
         if ((argc == 6 || argc == 7) && std::strcmp(argv[1], "workloads") == 0)
         {
             int scale = 0;
             int rounds = 0;
-            int affinity = 0;
+            uintptr_t affinity = 0;
             if (!LockFreeHashMapRunner::number(argv[4], 20, scale) || !LockFreeHashMapRunner::number(argv[5], 9, rounds) ||
-                (argc == 7 && !LockFreeHashMapRunner::number(argv[6], (std::numeric_limits<int>::max)(), affinity)))
+                (argc == 7 && !LockFreeHashMapRunner::parseMask(argv[6], affinity)))
             {
                 return 2;
             }
-            return LockFreeHashMapRunner::workloads(argv[2], argv[3], scale, rounds, static_cast<unsigned>(affinity)) ? 0 : 1;
+            return LockFreeHashMapRunner::workloads(argv[2], argv[3], scale, rounds, affinity) && std::cout.flush().good() ? 0 : 1;
         }
         std::cerr << "module EXE PREFIX REPEATS MODE | cases EXE PREFIX REPEATS [IDS] | workloads EXE PREFIX SCALE ROUNDS [CPU_MASK]" << std::endl;
         return 2;

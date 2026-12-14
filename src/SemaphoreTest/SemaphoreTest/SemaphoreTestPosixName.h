@@ -30,16 +30,6 @@ typedef SemaphoreTestPosixSlot sem_t;
 */
 uint32_t SemaphoreTestPosixNameHandles();
 
-/** Windows测试宿主的POSIX相对睡眠参数，仅用于编译原生产IPC分支
-*/
-struct timespec
-{
-    // 秒数
-    long tv_sec;
-    // 纳秒数
-    long tv_nsec;
-};
-
 /** 测试命名空间模拟POSIX创建/打开和引用，通知本身仍使用Windows内核信号量
     仅验证生产POSIX分支的所有权流程，不代表Linux/macOS系统调用实测
 @param [in] name 原生命名字符串
@@ -77,11 +67,4 @@ int sem_wait(sem_t* value);
 @return 0成功，-1失败
 */
 int sem_trywait(sem_t* value);
-
-/** 用系统睡眠模拟POSIX相对睡眠，仅支持本库使用的短片段
-@param [in] requested 相对时间
-@param [out] remaining 本夹具不模拟EINTR，允许为空
-@return 0成功，-1非法参数
-*/
-int nanosleep(const timespec* requested, timespec* remaining);
 #endif

@@ -102,6 +102,39 @@ int32_t NetSenderLocalHub::configureReceiver(const NetSenderReceiverConfig& conf
     return NI_OK;
 }
 
+/** 在 Hub 独占启动期间缩减本代预算，保留宿主的接收块大小及增长上限。
+@param [in,out] receiver 调整成功后使用的接收参数
+@return NI_OK 或静止期配置错误
+*/
+static int32_t NetLocalClientMemory(NetSenderReceiverConfig& receiver)
+try
+{
+    ProcessWork& work = ProcessWork::instance();
+    if (!work.lowMemoryMode())
+    {
+        if (!ProcessWorkMemory::needsLowMemory(ProcessWorkMemory::Role::Client)) { return NI_OK; }
+        if (!work.configureLowMemory()) { return NI_INVALID_STATE; }
+    }
+    receiver.useLowMemory();
+    return NI_OK;
+}
+catch (...)
+{
+    return NI_NO_MEMORY;
+}
+
+int32_t NetSenderLocalHub::configureClientMemory()
+{
+    uint64_t stage = m_ownership.load();
+    const uint64_t phase = stage & 7;
+    if (phase == NET_LOCAL_HUB_MANAGED || phase == NET_LOCAL_HUB_EXTERNAL) { return NI_OK; }
+    if ((stage != NET_LOCAL_HUB_IDLE && stage != NET_LOCAL_HUB_REGISTERED) ||
+        !m_ownership.compare_exchange_strong(stage, NET_LOCAL_HUB_STARTING)) { return NI_INVALID_STATE; }
+    const int32_t result = NetLocalClientMemory(m_receiver);
+    m_ownership.store(stage);
+    return result;
+}
+
 int32_t NetSenderLocalHub::configurePool(const LockFreeHashMapPoolConfig& config)
 {
     uint64_t expected = NET_LOCAL_HUB_IDLE;
@@ -244,7 +277,7 @@ static int32_t NetLocalReceiverStatus()
     }
 }
 
-int32_t NetSenderLocalHub::prepare(bool external)
+int32_t NetSenderLocalHub::prepare(bool external, bool useMemoryProfile)
 {
     uint64_t state = m_ownership.load();
     uint32_t retries = 0;
@@ -299,6 +332,16 @@ int32_t NetSenderLocalHub::prepare(bool external)
         }
         NetLocalHubContention(retries);
     }
+    NetSenderReceiverConfig receiver = m_receiver;
+    if (useMemoryProfile)
+    {
+        const int32_t status = NetLocalClientMemory(receiver);
+        if (status != NI_OK)
+        {
+            m_ownership.store(state);
+            return status;
+        }
+    }
     if (!m_slots)
     {
         const int32_t prepared = replacePool(NetLocalHubPool());
@@ -329,8 +372,8 @@ int32_t NetSenderLocalHub::prepare(bool external)
             else
             {
                 managedStart = true;
-                if (ProcessWork::instance().initReceive(m_receiver.m_bytes, m_receiver.m_initial,
-                    m_receiver.m_threshold, m_receiver.m_increment, m_receiver.m_idleSeconds, m_receiver.m_rounds))
+                if (ProcessWork::instance().initReceive(receiver.m_bytes, receiver.m_initial,
+                    receiver.m_threshold, receiver.m_increment, receiver.m_idleSeconds, receiver.m_rounds))
                 {
                     result = NetLocalReceiverStatus();
                 }
@@ -354,14 +397,14 @@ int32_t NetSenderLocalHub::prepare(bool external)
     return result;
 }
 
-int32_t NetSenderLocalHub::acquire()
+int32_t NetSenderLocalHub::acquire(bool useMemoryProfile)
 {
-    return prepare(false);
+    return prepare(false, useMemoryProfile);
 }
 
 int32_t NetSenderLocalHub::prepareExternal()
 {
-    return prepare(true);
+    return prepare(true, false);
 }
 
 int32_t NetSenderLocalHub::externalStopped()

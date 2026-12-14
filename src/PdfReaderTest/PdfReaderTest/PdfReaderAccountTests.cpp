@@ -123,17 +123,22 @@ void PdfReaderAccountTests::dialogs(bool recharge, const QString& input, const Q
                 QAbstractButton* signIn = view->findChild<QAbstractButton*>(QStringLiteral("account.signIn"));
                 QAbstractButton* signUp = view->findChild<QAbstractButton*>(QStringLiteral("account.register"));
                 QLabel* identity = view->findChild<QLabel*>(QStringLiteral("account.identity"));
-                if (accountName && password)
+                if (accountName && password && signIn && signUp)
                 {
+#ifdef Q_OS_WIN
+                    offlineInputChecked = !accountName->isEnabled() && !password->isEnabled();
+#else
                     QKeyEvent nameKey(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
                     QKeyEvent passwordKey(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("b"));
                     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
                     QApplication::sendEvent(accountName, &nameKey);
                     QApplication::sendEvent(password, &passwordKey);
                     QApplication::sendEvent(password, &enter);
-                    offlineInputChecked = modal->isVisible() && accountName->text() == QStringLiteral("a") &&
-                                          password->text() == QStringLiteral("b") &&
-                                          signIn && !signIn->isEnabled() && signUp && !signUp->isEnabled();
+                    offlineInputChecked = accountName->text() == QStringLiteral("a") &&
+                                          password->text() == QStringLiteral("b");
+#endif
+                    offlineInputChecked = offlineInputChecked && modal->isVisible() &&
+                                          !signIn->isEnabled() && !signUp->isEnabled();
                 }
                 details = details && password && password->echoMode() == QLineEdit::Password &&
                           password->toolTip().isEmpty() && identity &&

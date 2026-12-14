@@ -23,6 +23,7 @@ toBlob() 拷贝完整原生字节，toString() 给整数输出十进制，给 DO
 Variant.cpp 末尾的注释 main 展示含 NUL 的负载、原始校验、数值与文本转换、复制、两种移动、交换和清理。示例把状态 STRING 与负载 BLOB 交换，随后可分别读回 sent 和 3 个原始字节。
 
 Linux ARM 构建
+version_debug.sh 和 version_release.sh 可用第一个参数指定 32、64、arm32 或 arm64，省略时沿用 32；例如 bash src/Variant/version_release.sh arm64。对应测试工程的 version 脚本接受相同的目标参数。
 在仓库根目录选择 BIT=arm32（ARMv7 GNU/Linux hard-float）或 BIT=arm64（AArch64 GNU/Linux）。库本身无需 protobuf。可在对应 ARM 机器使用本机 C++ 编译器；在 x86 Linux 上准备 arm-linux-gnueabihf 或 aarch64-linux-gnu 的 GCC/G++，或显式传入 Linux 交叉工具链。
     abi=arm64
     export CLOUD_REBUILD_SDK_ROOT="$PWD/src/temp/Variant/sdk-linux-$abi-lib-release"

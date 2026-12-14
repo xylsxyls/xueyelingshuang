@@ -92,6 +92,8 @@ public:
 #endif
     // 在途申请及有效槽位占用数，最高位关闭整块
     std::atomic<size_t> m_occupancy;
+    // 当前块已登记的待回收值数，避免一个暂停读者导致所有块都扫描槽位
+    std::atomic<size_t> m_pending;
     // 验证连续空闲的饱和复用序号
     std::atomic<uint64_t> m_activity;
     // 本块拥有的原始槽数组
@@ -100,6 +102,8 @@ public:
     size_t m_count;
     // 下次查找空槽的位置提示，本身不授予所有权
     std::atomic<size_t> m_hint;
+    // 首次退役者或维护者记录的环扫起点，只提示位置，槽状态和保护仍须逐一复核
+    std::atomic<size_t> m_collectHint;
     // 固定目录位置，仅用作需重新校验的分配提示
     size_t m_directory;
     // 开始空闲计时时观察到的活动序号
@@ -165,7 +169,12 @@ public:
     */
     static bool valid(const LockFreeMapPoolConfig& config);
 
-    /** 启动前观察开放槽和可增长的块目录，不申请容量或执行策略。
+    /** 合并槽容量配置与当前类型可表示的容量，不执行增长策略
+    @return 本池最多可保留的槽数
+    */
+    size_t capacityLimit() const;
+
+    /** 启动前观察开放槽和可增长的块目录，不申请容量或执行策略
     @param [in] required 需要同时容纳的条目总数
     @return 当前硬限允许达到该数量时返回 true；并发使用和增长策略仍可能使申请失败
     */
@@ -176,24 +185,17 @@ public:
     */
     LockFreeMapStatus initialize();
 
-    /** 取得实际槽位并复制构造对象
-    @param [in] value 在复制期间保持有效的源对象
-    @param [in] version 唯一条目版本，键对象为零
-    @param [in,out] guard 当前操作的保护守卫
-    @param [out] status 明确的分配或构造结果
-    @return 拥有引用的槽位，失败返回 nullptr
-    */
-    LockFreeMapPoolSlot<T>* create(const T& value, uint64_t version, LockFreeMapGuard& guard, LockFreeMapStatus& status);
-
     /** 在独占槽位中直接构造，避免临时键的额外复制
     @param [in] version 唯一条目版本，键对象为零
     @param [in,out] guard 当前操作的保护守卫
     @param [out] status 明确的分配或构造结果
+    @param [in] reclaim 初次取槽失败时同步回收索引引用，归还过引用时返回 true
     @param [in] arguments 仅在取得槽位后传给对象构造函数的参数
     @return 拥有引用的槽位，失败返回 nullptr
     */
-    template <typename... Arguments>
-    LockFreeMapPoolSlot<T>* emplace(uint64_t version, LockFreeMapGuard& guard, LockFreeMapStatus& status, Arguments&&... arguments);
+    template <typename Reclaim, typename... Arguments>
+    LockFreeMapPoolSlot<T>* emplace(uint64_t version, LockFreeMapGuard& guard, LockFreeMapStatus& status,
+        const Reclaim& reclaim, Arguments&&... arguments);
 
     /** 为已有拥有引用的槽增加一个拥有引用
     @param [in] slot 已构造且仍由拥有引用保护的槽
@@ -221,10 +223,18 @@ public:
     /** 评估策略，并按预算访问块记录
     @param [in] budget 最多检查的目录记录数
     @param [out] released 实际释放整块内存的槽位数
-    @param [in] releaseIdleCaches 是否主动归还其他空闲记录的原始槽；不影响退役对象回收
+    @param [in] releaseIdleCaches 是否主动归还空闲缓存的原始槽；不影响退役对象回收
+    @param [in,out] owner 显式维护时由当前线程独占的记录，可为空；不清理其他活动记录
     @return 返回 OK 或策略异常状态
     */
-    LockFreeMapStatus maintain(size_t budget, size_t& released, bool releaseIdleCaches = true);
+    LockFreeMapStatus maintain(size_t budget, size_t& released, bool releaseIdleCaches = true,
+        LockFreeMapHazardRecord* owner = nullptr);
+
+    /** 仅观察本池保留载荷，固定块扫描时可同时统计占用槽
+    @param [out] occupied 可选输出，包含已缓存或正构造的占用槽
+    @return 含待回收对象的保留载荷数，启用缩容时直接读取计数
+    */
+    size_t retained(size_t* occupied = nullptr) const;
 
     /** 观察池字节及各类槽位数量
     @return 各字段独立原子观察，不保证整组事务一致
@@ -247,6 +257,17 @@ public:
     static void increment(std::atomic<uint64_t>& counter);
 
 private:
+    /** 按每槽独占一块的最坏情况计算总字节数可表示的最大槽数
+    @return 含块头和对齐填充的槽数上限，必小于占用计数的关闭标记
+    */
+    static size_t slotLimit();
+
+    /** 最后一个拥有引用已经独占槽，仍有受保护借用时延迟析构
+    @param [in] slot 已禁止新拥有者加入的非空槽
+    @param [in,out] record 当前独占记录，允许 nullptr；立即析构时可更新其空槽缓存
+    */
+    void retireOrDestroy(LockFreeMapPoolSlot<T>* slot, LockFreeMapHazardRecord* record);
+
     /** 原子预留额度后申请并发布一个批次
     @param [in] initial 仅初始容量申请时为 true
     @param [in,out] hint 当前独占记录，成功后更新分配起点；初始化时允许nullptr
@@ -270,16 +291,6 @@ private:
     @param [in] block 受目录维护状态保护的块
     */
     void collect(LockFreeMapPoolBlock<T>* block);
-
-    /** 观察所有已取槽位，包含构造及析构中的占用
-    @return 池占用数的弱一致观察
-    */
-    size_t used() const;
-
-    /** 读取单调毫秒样本
-    @return 单调时钟毫秒加一，不可用时为零
-    */
-    static uint64_t now();
 
     /** 禁止复制拥有资源的池
     @param [in] other 源对象
@@ -307,7 +318,7 @@ private:
     std::atomic<size_t> m_openCapacity;
     // 可缩容块的已构造对象计数；固定块统计直接观察槽状态
     std::atomic<size_t> m_retained;
-    // 可缩容块的取槽数，包含构造及析构阶段
+    // 启用缩容或预增长时跟踪占用，含构造、析构和未归还的缓存槽
     std::atomic<size_t> m_inUse;
     // 块及槽数组申请字节，不含分配器开销
     std::atomic<size_t> m_bytes;

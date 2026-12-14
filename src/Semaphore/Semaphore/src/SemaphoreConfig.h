@@ -6,7 +6,7 @@
 struct SemaphoreAPI SemaphoreWaitPolicy
 {
 public:
-    // 普通计数等待多久后转入优先交付，0表示直接登记。
+    // 普通计数等待多久后转入优先交付，0表示直接登记，须小于UINT32_MAX。
     uint32_t m_promotionMilliseconds;
     // 本地等待核对谓词的最长间隔，必须大于0且小于UINT32_MAX。
     uint32_t m_localSlice;

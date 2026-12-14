@@ -2,7 +2,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const http = require('node:http')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { loadConfig } = require('../../CookWxTest/lib/config')
@@ -32,7 +31,7 @@ async function main() {
   const cases = (name, detail = {}) => { report.cases.push({ name, pass: true, ...detail }); reporter.save(); console.log('PASS ' + name) }
   let server
   try {
-    environment.prepare(); await environment.startBackend()
+    environment.prepare({ client: false }); await environment.startBackend()
     server = environment.children.find(item => item.name === 'cook-server').child
     const iniFile = path.join(environment.serverPath, 'CookServer.ini'), ini = fs.readFileSync(iniFile)
     const original = path.join(environment.resourcePath, 'video/cook_000001.mp4')
@@ -40,7 +39,6 @@ async function main() {
     const user = await client.json('/api/auth/register', { body: { account: reporter.runId, password: crypto.randomBytes(18).toString('hex'), nickname: 'Video Test' } })
     const token = user.token
     const state = async (videoId = 'cook_000001') => client.json('/api/videos/processing?videoId=' + videoId, { token })
-    const playback = async (videoId = 'cook_000001') => client.json('/api/videos/playback?videoId=' + videoId, { token })
     assert.equal((await client.request('/api/videos/processing?videoId=cook_000001')).status, 401)
     const snapshots = await Promise.all(Array.from({ length: 24 }, () => state()))
     assert.ok(snapshots.every(value => ['queued', 'processing', 'ready'].includes(value.processingState) && !value.url))
@@ -50,7 +48,7 @@ async function main() {
     let ready
     const began = Date.now()
     await until(async () => {
-      ready = await playback()
+      ready = await state()
       if (!ready.ready) {
         if (!['queued', 'processing', 'busy'].includes(ready.processingState)) throw Object.assign(new Error(JSON.stringify(ready)), { fatal: true })
         await new Promise(resolve => setTimeout(resolve, 2000))
@@ -74,15 +72,11 @@ async function main() {
       { encoding: 'utf8', windowsHide: true, timeout: 60000 })
     assert.equal(JSON.parse(probe.trim()).pass, true)
     cases('Native decoder verifies 12 forward/backward seeks and every AAC sample to EOF', { probe: JSON.parse(probe.trim()) })
-    const get = url => new Promise((resolve, reject) => http.get(url, { agent: false }, response => {
-      const digest = crypto.createHash('sha256'); let bytes = 0
-      response.on('data', chunk => { digest.update(chunk); bytes += chunk.length })
-      response.on('error', reject); response.on('end', () => resolve({ status: response.statusCode, hash: digest.digest('hex'), bytes }))
-    }).on('error', reject))
-    const delivered = await get(ready.url)
-    assert.equal(delivered.status, 200); assert.equal(delivered.hash, artifactHash); assert.equal(delivered.bytes, info.bytes)
-    assert.equal((await playback()).url, ready.url)
-    cases('Native HTTP URL delivers exactly the optimized artifact and reuses the current capability')
+    const denied = await client.request('/api/videos/playback?videoId=cook_000001', { token })
+    assert.equal(denied.status, 503)
+    assert.equal(denied.json.errorCode, 'VIDEO_HTTP_UNAVAILABLE')
+    assert.ok(!denied.json.url)
+    cases('Legacy HTTP login alone cannot issue a media capability')
     const thumb = await client.request('/api/videos/poster?videoId=cook_000001&size=thumb', { token })
     const poster = await client.request('/api/videos/poster?videoId=cook_000001', { token })
     assert.equal(thumb.status, 200); assert.equal(poster.status, 200); assert.ok(thumb.data.length < poster.data.length)
@@ -121,7 +115,7 @@ async function main() {
       await until(async () => { try { return (await client.json('/api/health')).ok } catch (_) { return false } }, 'restart health', 30000)
     }
     await restart('cook-restart')
-    await until(async () => (await playback()).ready, 'restart reuse', 15000)
+    await until(async () => (await state()).ready, 'restart reuse', 15000)
     assert.equal(fs.statSync(artifact).mtimeMs, stamp); assert.equal(hash(artifact), artifactHash)
     assert.ok(ini.equals(fs.readFileSync(iniFile)), 'Program must not persist processing state into INI')
     cases('Graceful restart keeps output bytes/mtime and does not write INI')

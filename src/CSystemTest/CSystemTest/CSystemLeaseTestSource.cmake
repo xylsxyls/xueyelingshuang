@@ -16,3 +16,16 @@ file(MAKE_DIRECTORY "${directory}")
 # MSVC v120 uses the system code page unless the UTF-8 source has a BOM.
 string(ASCII 239 187 191 utf8_bom)
 file(WRITE "${OUTPUT}" "${utf8_bom}${body}\n")
+
+# Linux 内存夹具编译实际重载及其共用实现，仅由测试对象提供 procfs 和页计数。
+if(MEMORY_OUTPUT)
+    string(FIND "${source}" "bool CSystem::queryMemoryAvailability(" start)
+    string(FIND "${source}" "uint64_t CSystem::monotonicMilliseconds(" end)
+    if(start LESS 0 OR end LESS_EQUAL start)
+        message(FATAL_ERROR "Cannot find the CSystem memory query implementations")
+    endif()
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${source}" ${start} ${length} memory)
+    string(REPLACE "CSystem::" "LinuxMemoryFixture::" memory "${memory}")
+    file(WRITE "${MEMORY_OUTPUT}" "${utf8_bom}${memory}")
+endif()

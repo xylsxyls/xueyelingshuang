@@ -4,12 +4,12 @@
 template <typename Function>
 LockFreeMapTestThread::LockFreeMapTestThread(Function function) :
 m_handle(),
-m_joinable(false)
+m_work(nullptr)
 {
-    std::function<void()>* work = nullptr;
+    LockFreeMapThreadWork* work = nullptr;
     try
     {
-        work = new (std::nothrow) std::function<void()>(function);
+        work = new (std::nothrow) LockFreeMapThreadWork(std::move(function));
     }
     catch (...)
     {

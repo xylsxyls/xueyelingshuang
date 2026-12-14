@@ -296,3 +296,7 @@ amd64 deb 已在独立 GNOME X11 会话中使用实际 LumaPlayer 播放 AVI，�
 需求第四、五节的其余平台差异：Linux 视频启动请求仍返回“当前平台尚未实现按进程识别播放器窗口，视频未加载。”，影响直接打开视频及从 .sv 恢复视频；外部拖入的播放器也没有 Windows 的稳定进程身份和关闭名单收尾。在嵌入区域，宿主右键菜单和区分播放器单击、宿主双击的输入拦截仍为 Windows 专用。Linux 快照走 Qt 的 grabWindow，GPU 视频导出本次未验。
 Linux deb 提供程序图标和桌面入口，未登记 .sv 的 MIME 打开关联及桌面缩略图处理器。图片、分屏树、图层、.sv 文件内容读写、图片导出、关于及账户界面都有共用实现；本次桌面验证范围为窗口交互，未做这些功能的全量回归或真实账户/VIP 联调。
 common/SplitViewer/setup.sh 在 Linux 使用各业务库已有的 CMake 工程，以静态业务库链接 Release 程序，按目标和工具链保留 build/SplitViewer 下的构建目录。无源码改动时，日志里的 Automatic MOC 是构建目标的增量检查；重复出包的进程跟踪未执行 moc、C++ 编译或重新链接。Ubuntu 的 debug 启动日志进入当前用户的数据目录 SplitViewer/log。
+
+Linux 安装和视频入口（2026-12-12）
+Debian 包将 SplitViewer 安装在 /opt/SplitViewer/usr/bin。需要网关的功能使用另行部署在 /opt/NetClientManager 的同架构 Guard 和 Manager，安装包提供 ../NetClientManager 的相对链接。源码出包支持 amd64、i386、arm64 和 armhf；--package-only 使用当前系统的 linuxdeployqt 和 ldd，只能处理与当前 Debian 架构一致的程序。
+Linux 桌面选择文件时只显示可直接加载的图片。要显示视频，可先用播放器打开，再将其原生 X11 窗口拖入分屏。在 Linux 上打开含视频的 .sv 时保留视频路径，并集中提示当前无法按路径启动和嵌入播放器。

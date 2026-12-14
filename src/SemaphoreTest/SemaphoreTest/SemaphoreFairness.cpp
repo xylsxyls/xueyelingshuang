@@ -1,6 +1,6 @@
 ﻿#include "SemaphoreTests.h"
 #ifdef SEMAPHORE_TEST_INSTRUMENTATION
-#include "SemaphoreCount.h"
+#include "SemaphoreTestHooks.h"
 #endif
 #include <algorithm>
 #include <cstdio>
@@ -13,23 +13,29 @@ bool SemaphoreTests::fairness(int32_t id)
         SemaphorePoolConfig config;
         config.initialCapacity = 64;
         config.maxCapacity = 64;
-        SemaphoreEventPool pool(config);
+        SemaphoreTestEventPool pool(config);
+        SemaphoreTests::checkPool(pool, config.initialCapacity);
         SemaphoreEventRecord* records[64] = {};
         for (size_t index = 0; index < 64; ++index)
         {
-            check(pool.begin(records[index]).status == SEMAPHORE_OK, "event admission");
+            const SemaphoreResult admitted = pool.begin(records[index]);
+            check(admitted.status == SEMAPHORE_OK && !admitted.committed && records[index] != nullptr,
+                "event admission");
         }
         for (size_t turn = 0; turn < 4096; ++turn)
         {
             const size_t chosen = turn % 64;
-            check(pool.notify(false).committed, "one event delivered");
+            const SemaphoreResult sent = pool.notify(false);
+            check(sent.status == SEMAPHORE_OK && sent.committed, "one event delivered");
             for (size_t index = 0; index < 64; ++index)
             {
                 check(records[index]->m_state.load() == (index == chosen ? 1u : 0u),
                     "new arrivals cannot repeatedly bypass an older event waiter");
             }
             check(pool.finish(records[chosen]), "oldest event consumed");
-            check(pool.begin(records[chosen]).status == SEMAPHORE_OK, "completed waiter joins again");
+            const SemaphoreResult admitted = pool.begin(records[chosen]);
+            check(admitted.status == SEMAPHORE_OK && !admitted.committed && records[chosen] != nullptr,
+                "completed waiter joins again");
         }
         for (size_t index = 0; index < 64; ++index)
         {
@@ -50,35 +56,73 @@ bool SemaphoreTests::fairness(int32_t id)
             SemaphorePoolConfig config;
             config.initialCapacity = 64;
             config.maxCapacity = 64;
-            SemaphoreCount queue(config);
-            SemaphoreWake wake;
             std::atomic<uint64_t> state(0);
+            SemaphoreTestCountPool queue(state, config);
+            SemaphoreTests::checkPool(queue, config.initialCapacity);
+            SemaphoreWake wake;
+            check(wake.initializationResult().status == SEMAPHORE_OK, "test wake initialization");
             SemaphoreEventRecord* records[64] = {};
             for (size_t index = 0; index < 64; ++index)
             {
-                check(queue.begin(state, records[index], false).status == SEMAPHORE_OK, "count admission");
+                const SemaphoreResult admitted = queue.begin(records[index], false);
+                check(admitted.status == SEMAPHORE_OK && !admitted.committed && records[index] != nullptr,
+                    "count admission");
             }
             for (size_t turn = 0; turn < 4096; ++turn)
             {
                 const size_t chosen = turn % 64;
-                check(queue.signal(state, wake).committed, "count FIFO delivery");
+                const SemaphoreResult sent = queue.signal(state, wake);
+                check(sent.status == SEMAPHORE_OK && sent.committed, "count FIFO delivery");
                 for (size_t index = 0; index < 64; ++index)
                 {
                     check(records[index]->m_state.load() == (index == chosen ? 1u : 0u),
                         "every admitted count waiter progresses before newer arrivals");
                 }
-                check(queue.finish(state, records[chosen]), "delivered count consumed");
-                check(queue.begin(state, records[chosen], false).status == SEMAPHORE_OK, "count waiter joins again");
+                check(queue.finish(records[chosen]), "delivered count consumed");
+                const SemaphoreResult admitted = queue.begin(records[chosen], false);
+                check(admitted.status == SEMAPHORE_OK && !admitted.committed && records[chosen] != nullptr,
+                    "count waiter joins again");
             }
             for (size_t index = 0; index < 64; ++index)
             {
-                check(!queue.finish(state, records[index]), "count FIFO remainder cancelled");
+                check(!queue.finish(records[index]), "count FIFO remainder cancelled");
             }
             check(state.load() == 0, "empty registration chain restores the direct count representation");
+            // 模拟取消已经赢得状态竞争、等待者尚未摘链。验证全取消、单个及多个合格接收者。
+            for (size_t active = 0; active <= 2; ++active)
+            {
+                for (size_t index = 0; index < 4; ++index)
+                {
+                    const SemaphoreResult add = queue.begin(records[index], false);
+                    check(add.status == SEMAPHORE_OK && !add.committed && records[index] != nullptr,
+                        "register a cancellation prefix");
+                }
+                for (size_t index = active; index < 4; ++index)
+                {
+                    uint32_t waiting = 0;
+                    check(records[index]->m_state.compare_exchange_strong(waiting, 2), "cancel before detachment");
+                }
+                const SemaphoreResult post = queue.signal(state, wake);
+                check(post.status == SEMAPHORE_OK && post.committed, "publish past cancelled prefix");
+                for (size_t index = 0; index < 4; ++index)
+                {
+                    const bool received = queue.finish(records[index]);
+                    check(received == (active != 0 && index == 0), "only the oldest live waiter receives");
+                }
+                SemaphoreEventRecord* probe = nullptr;
+                const SemaphoreResult permit = queue.begin(probe, true);
+                check(probe == nullptr && permit.committed == (active == 0) &&
+                        permit.status == (active == 0 ? SEMAPHORE_OK : SEMAPHORE_TIMEOUT) &&
+                        state.load() == 0 && queue.statistics().freeCapacity == 64,
+                    "only a fully cancelled chain leaves one permit");
+            }
             SemaphoreEventRecord* first = nullptr;
             SemaphoreEventRecord* second = nullptr;
-            check(queue.begin(state, first, false).status == SEMAPHORE_OK &&
-                    queue.begin(state, second, false).status == SEMAPHORE_OK, "paused publisher admissions");
+            const SemaphoreResult firstJoin = queue.begin(first, false);
+            const SemaphoreResult secondJoin = queue.begin(second, false);
+            check(firstJoin.status == SEMAPHORE_OK && !firstJoin.committed && first != nullptr &&
+                secondJoin.status == SEMAPHORE_OK && !secondJoin.committed && second != nullptr && first != second,
+                "paused publisher admissions");
             SemaphoreTestGate gate(4);
             SemaphoreResult sent;
             SemaphoreTestThreads publishers;
@@ -89,21 +133,21 @@ bool SemaphoreTests::fairness(int32_t id)
                 sent = queue.signal(state, wake);
             });
             const bool paused = gate.reached();
-            const bool firstReceived = queue.finish(state, first);
+            const bool detached = queue.statistics().retiredCapacity == 1;
+            const bool firstReceived = queue.finish(first);
             const SemaphoreResult another = queue.signal(state, wake);
-            const bool secondReceived = queue.finish(state, second);
+            const bool secondReceived = queue.finish(second);
             SemaphoreEventRecord* reused = nullptr;
-            const SemaphoreResult joined = queue.begin(state, reused, false);
-            const bool protectedAddress = reused != first && reused != second;
-            if (reused != nullptr)
-            {
-                queue.finish(state, reused);
-            }
+            const SemaphoreResult joined = queue.begin(reused, false);
+            const bool protectedAddress = reused != nullptr && reused != first && reused != second;
+            const bool cancelled = reused != nullptr && !queue.finish(reused);
             gate.release();
             publishers.join();
-            check(paused && firstReceived && another.committed && secondReceived && sent.committed,
+            check(paused && detached && firstReceived && another.status == SEMAPHORE_OK && another.committed &&
+                secondReceived && sent.status == SEMAPHORE_OK && sent.committed,
                 "paused publisher does not block subsequent handoffs");
-            check(joined.status == SEMAPHORE_OK && protectedAddress, "publisher keeps its notified address alive");
+            check(joined.status == SEMAPHORE_OK && !joined.committed && protectedAddress && cancelled &&
+                    state.load() == 0, "third admission is independent and cancellable while publisher is paused");
             size_t released = 0;
             check(queue.maintain(released).status == SEMAPHORE_OK && queue.statistics().freeCapacity == 64,
                 "count FIFO and paused publisher records reclaimed");
@@ -126,14 +170,15 @@ bool SemaphoreTests::fairness(int32_t id)
             });
             const bool registered = gate.reached();
             const SemaphoreResult first = sem.trySignal();
-            const bool stolen = sem.wait(0);
+            const bool preserved = countEmpty(sem);
             const SemaphoreResult second = sem.trySignal();
             const bool subsequent = sem.wait(100);
             gate.release();
             threads.join();
-            check(registered && first.committed && !stolen && second.committed && subsequent,
+            check(registered && first.status == SEMAPHORE_OK && first.committed && preserved &&
+                second.status == SEMAPHORE_OK && second.committed && subsequent,
                 "reserved handoff prevents barging without blocking subsequent permits");
-            check(received.status == SEMAPHORE_OK && received.committed && !sem.wait(0),
+            check(received.status == SEMAPHORE_OK && received.committed && countEmpty(sem),
                 "paused admitted waiter receives exactly its own permit");
             const SemaphorePoolStats stats = sem.countPoolStatistics();
             check(stats.capacity == stats.freeCapacity && stats.retiredCapacity == 0, "count handoff records reclaimed");
@@ -152,6 +197,9 @@ bool SemaphoreTests::fairness(int32_t id)
         std::atomic<bool> stop(false);
         uint64_t completed[count] = {};
         double maximumGap[count] = {};
+        double last[count] = {};
+        uint64_t afterStop[count] = {};
+        double started = 0;
         SemaphoreTestThreads threads;
         try
         {
@@ -161,65 +209,91 @@ bool SemaphoreTests::fairness(int32_t id)
                 */
                 threads.start([&, index]()
                 {
-                    ready.signal();
+                    check(ready.signal(), "fairness ready publication");
                     check(start.wait(5000), "fairness start barrier");
-                    double last = now();
+                    last[index] = started;
                     while (!stop.load())
                     {
-                        if (sem.wait(50))
+                        const SemaphoreResult result = sem.waitResult(50);
+                        check((result.status == SEMAPHORE_OK && result.committed) ||
+                            (result.status == SEMAPHORE_TIMEOUT && !result.committed), "fairness wait result");
+                        if (result.committed)
                         {
                             const double current = now();
-                            maximumGap[index] = (std::max)(maximumGap[index], current - last);
-                            last = current;
+                            // 以首次观察到提交的时刻归类，发布停止标志前后的停调不能改变窗口。
+                            if (current >= started + 2000)
+                            {
+                                ++afterStop[index];
+                                break;
+                            }
+                            maximumGap[index] = (std::max)(maximumGap[index], current - last[index]);
+                            last[index] = current;
                             ++completed[index];
                         }
                     }
-                    maximumGap[index] = (std::max)(maximumGap[index], now() - last);
                 });
             }
             for (size_t index = 0; index < count; ++index)
             {
                 check(ready.wait(5000), "fairness worker ready");
             }
+            started = now();
             for (size_t index = 0; index < count; ++index)
             {
-                start.signal();
+                check(start.signal(), "fairness start");
             }
             uint64_t published = 0;
             uint64_t hot = 0;
-            const double started = now();
             do
             {
-                sem.signal();
+                check(sem.signal(), "fairness publish");
                 ++published;
-                if (sem.wait(0))
+                const SemaphoreResult probe = sem.waitResult(0);
+                check((probe.status == SEMAPHORE_OK && probe.committed) ||
+                    (probe.status == SEMAPHORE_TIMEOUT && !probe.committed), "fairness probe result");
+                if (probe.committed)
                 {
                     ++hot;
                 }
             } while ((published & 255) != 0 || now() - started < 2000);
+            const double ended = started + 2000;
+            const double publishElapsed = now() - started;
             stop.store(true);
+            const uint64_t observed = published;
             for (size_t index = 0; index < count; ++index)
             {
-                sem.signal();
+                check(sem.signal(), "fairness publish");
                 ++published;
             }
             threads.join();
             uint64_t total = hot;
+            uint64_t late = 0;
             for (size_t index = 0; index < count; ++index)
             {
                 total += completed[index];
+                late += afterStop[index];
+                maximumGap[index] = (std::max)(maximumGap[index], ended - last[index]);
                 std::printf("METRIC {\"name\":\"fairness_worker_%u\",\"completed\":%.0f,\"max_gap_ms\":%.3f}\n",
                     static_cast<unsigned>(index), static_cast<double>(completed[index]), maximumGap[index]);
                 check(completed[index] != 0, "every persistent consumer makes progress");
                 check(maximumGap[index] < 1000, "no consumer stalls for an entire one-second observation window");
             }
-            while (sem.wait(0))
+            uint64_t drained = 0;
+            for (;;)
             {
-                ++total;
+                const SemaphoreResult probe = sem.waitResult(0);
+                if (probe.status == SEMAPHORE_TIMEOUT && !probe.committed)
+                {
+                    break;
+                }
+                check(probe.status == SEMAPHORE_OK && probe.committed && drained < published, "fairness drain result");
+                ++drained;
             }
-            check(total == published, "fairness workload exact permit accounting");
+            std::printf("METRIC exit_permits=%.0f after_stop=%.0f drained=%.0f\n",
+                static_cast<double>(published - observed), static_cast<double>(late), static_cast<double>(drained));
+            check(total + late + drained == published, "fairness workload exact permit accounting");
             std::printf("METRIC {\"name\":\"fairness_total\",\"published\":%.0f,\"hot_consumer\":%.0f,\"elapsed_ms\":%.3f}\n",
-                static_cast<double>(published), static_cast<double>(hot), now() - started);
+                static_cast<double>(observed), static_cast<double>(hot), publishElapsed);
             return true;
         }
         catch (...)
@@ -249,15 +323,16 @@ bool SemaphoreTests::fairness(int32_t id)
                 ++evaluations;
                 return size_t(1);
             };
-            SemaphoreCount pool(policy);
             std::atomic<uint64_t> state(0);
+            SemaphoreTestCountPool pool(state, policy);
+            SemaphoreTests::checkPool(pool, policy.initialCapacity);
             SemaphoreEventRecord* first = nullptr;
             SemaphoreEventRecord* second = nullptr;
-            check(pool.begin(state, first, false).status == SEMAPHORE_OK && evaluations == threshold,
+            check(pool.begin(first, false).status == SEMAPHORE_OK && evaluations == threshold,
                 "count pool respects zero and positive free thresholds");
-            check(pool.begin(state, second, false).status == SEMAPHORE_OK && evaluations == threshold + 1,
+            check(pool.begin(second, false).status == SEMAPHORE_OK && evaluations == threshold + 1,
                 "each count registration evaluates growth at most once");
-            check(!pool.finish(state, first) && !pool.finish(state, second), "policy records cancelled");
+            check(!pool.finish(first) && !pool.finish(second), "policy records cancelled");
         }
         {
             SemaphorePoolConfig policy;
@@ -272,13 +347,14 @@ bool SemaphoreTests::fairness(int32_t id)
                 (void)context;
                 throw std::runtime_error("count grow policy");
             };
-            SemaphoreCount pool(policy);
             std::atomic<uint64_t> state(0);
+            SemaphoreTestCountPool pool(state, policy);
+            SemaphoreTests::checkPool(pool, policy.initialCapacity);
             SemaphoreEventRecord* record = nullptr;
-            check(pool.begin(state, record, false).status == SEMAPHORE_OK && record != nullptr &&
+            check(pool.begin(record, false).status == SEMAPHORE_OK && record != nullptr &&
                 pool.statistics().lastGrowStatus == SEMAPHORE_POLICY,
                 "failed count pre-growth preserves the admitted record and reports policy status");
-            check(!pool.finish(state, record), "failed pre-growth record recovered");
+            check(!pool.finish(record), "failed pre-growth record recovered");
         }
         Semaphore sem;
         SemaphorePoolConfig config;
@@ -289,12 +365,29 @@ bool SemaphoreTests::fairness(int32_t id)
         invalid.maxCapacity = -2;
         check(sem.configureCountPool(invalid).status == SEMAPHORE_INVALID && sem.countPoolStatistics().capacity == 2,
             "invalid count configuration preserves the existing pool");
+        SemaphoreConfig priority;
+        SemaphoreWaitPolicy waitPolicy;
+        waitPolicy.m_promotionMilliseconds = 0;
+        check(priority.setWaitPolicy(waitPolicy).status == SEMAPHORE_OK, "immediate priority admission");
+        priority.configureCountPool() = config;
+        Semaphore cancellation(priority);
+        const uint32_t before = SemaphoreTestCountAdmissions();
         for (int32_t index = 0; index < 100; ++index)
         {
-            check(sem.waitResult(35).status == SEMAPHORE_TIMEOUT, "finite priority waiter cancelled within its original budget");
-            check(sem.trySignal().committed && sem.wait(0) && !sem.wait(0), "cancelled waiter cannot consume a later permit");
+            const double start = now();
+            const SemaphoreResult result = cancellation.waitResult(35);
+            const double duration = now() - start;
+            check(result.status == SEMAPHORE_TIMEOUT && !result.committed && duration >= 30 && duration < 500,
+                "finite priority waiter cancelled within its original budget");
+            check(cancellation.trySignal().committed && cancellation.wait(0) && countEmpty(cancellation),
+                "cancelled waiter cannot consume a later permit");
         }
+        const SemaphorePoolStats cancelled = cancellation.countPoolStatistics();
+        check(SemaphoreTestCountAdmissions() - before == 100 && cancelled.capacity == 2 &&
+                cancelled.freeCapacity == 2 && cancelled.retiredCapacity == 0 && cancelled.reservedCapacity == 0,
+            "each cancellation actually entered and left the priority queue");
         {
+            const uint32_t joined = SemaphoreTestCountAdmissions();
             SemaphoreTestGate gate(5);
             SemaphoreResult result;
             SemaphoreTestThreads threads;
@@ -302,17 +395,18 @@ bool SemaphoreTests::fairness(int32_t id)
             */
             threads.start([&]()
             {
-                result = sem.waitResult(100);
+                result = cancellation.waitResult(100);
             });
-            const bool boundary = gate.reached();
-            const SemaphoreResult sent = sem.trySignal();
+            const bool boundary = gate.reached() && SemaphoreTestCountAdmissions() - joined == 1;
+            const SemaphoreResult sent = cancellation.trySignal();
             gate.release();
             threads.join();
-            check(boundary && sent.committed && result.status == SEMAPHORE_OK && result.committed && !sem.wait(0),
+            check(boundary && sent.status == SEMAPHORE_OK && sent.committed && result.status == SEMAPHORE_OK &&
+                result.committed && countEmpty(cancellation),
                 "handoff wins against uncommitted timeout cancellation");
         }
-        const SemaphorePoolStats stats = sem.countPoolStatistics();
-        check(stats.capacity == 2 && stats.freeCapacity == 2 && stats.retiredCapacity == 0,
+        const SemaphorePoolStats stats = cancellation.countPoolStatistics();
+        check(stats.capacity == 2 && stats.freeCapacity == 2 && stats.retiredCapacity == 0 && stats.reservedCapacity == 0,
             "bounded cancellation and handoff leave no records outstanding");
         SemaphorePoolConfig blocked;
         blocked.initialCapacity = 0;

@@ -524,7 +524,10 @@ static int ReceiverPoolChild()
     one.initialCapacity = 1;
     CHECK_TEST(api.backend().configureReceiverPool(one) == NI_OK);
     CHECK_TEST(api.backend().prepareExternalReceiver() == NI_OK && work.initReceive(17000, 2, 0, 0, 0, 0));
+    CHECK_TEST(api.prepareGatewayWithMemoryProfile(nullptr) == NI_INVALID_ARGUMENT);
     const int32_t external = api.prepareGateway(first.m_client);
+    CHECK_TEST(api.prepareGatewayWithMemoryProfile(first.m_client) == NI_BUFFER_TOO_SMALL &&
+        api.lastGatewayError(first.m_client) == NI_BUFFER_TOO_SMALL);
     const int32_t externalBlocks = work.receiveBufferCount();
     const int32_t acceptedLimit = work.receivePayloadLimit();
     NetSenderLocalInbox inbox;
@@ -544,11 +547,13 @@ static int ReceiverPoolChild()
     CHECK_TEST(remoteTooSmall == NET_SENDER_IPC_TOO_LARGE && remoteExact == NET_SENDER_IPC_ACCEPTED);
     components.m_receiveMemory.m_localQueueBytes = 16717;
     CHECK_TEST(work.configure(components));
-    CHECK_TEST(api.prepareGateway(first.m_client) == NI_OK && api.prepareGateway(first.m_client) == NI_OK);
+    CHECK_TEST(work.configureLowMemory() && work.lowMemoryMode());
+    CHECK_TEST(api.prepareGatewayWithMemoryProfile(first.m_client) == NI_OK && api.prepareGateway(first.m_client) == NI_OK);
     CHECK_TEST(work.receiveBufferCount() == 2 && work.receivePayloadCapacity() == 16988 && work.receivePayloadLimit() == 16440);
     CHECK_TEST(api.backend().configureReceiver(receiver) == NI_INVALID_STATE);
     CHECK_TEST(api.backend().configureReceiverPool(one) == NI_INVALID_STATE);
     CHECK_TEST(api.prepareGateway(second.m_client) == NI_LIMIT_EXCEEDED &&
+        api.prepareGatewayWithMemoryProfile(second.m_client) == NI_LIMIT_EXCEEDED &&
         api.lastGatewayError(second.m_client) == NI_LIMIT_EXCEEDED && api.lastGatewayError(first.m_client) == NI_OK);
     CHECK_TEST(api.destroyClient(first.m_client) == NI_OK && api.prepareGateway(second.m_client) == NI_OK);
     CHECK_TEST(api.destroyClient(second.m_client) == NI_OK && NetSender::backend().processWork().receiveBufferCount() == 0);

@@ -54,6 +54,7 @@ public:
 */
 template <typename KeyType, typename ValueType, typename EqualType,
     bool Enabled = std::is_integral<KeyType>::value && std::is_integral<ValueType>::value &&
+    !std::is_const<ValueType>::value && !std::is_volatile<ValueType>::value &&
     sizeof(KeyType) <= sizeof(uint64_t) && sizeof(ValueType) <= sizeof(uint64_t) &&
     std::is_same<EqualType, std::equal_to<KeyType>>::value>
 class LockFreeHashMapValueCache
@@ -147,7 +148,7 @@ public:
     /** 结构提交成功后尝试发布；失去发布权或失效身份已变化时跳过，不等待其他线程
     @param [in] key 已提交完整整数键
     @param [in] value 已提交完整整数值
-    @param [in] generation 提交代次
+    @param [in] generation 提交代次，零表示耗尽，不得发布
     @param [in] version 本次唯一候选身份
     */
     void publish(const KeyType& key, const ValueType& value, uint64_t generation, uint64_t version);

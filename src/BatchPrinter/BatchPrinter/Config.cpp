@@ -22,8 +22,13 @@ QUuid previousDeviceId()
         RRF_RT_REG_SZ, nullptr, value, &size) != ERROR_SUCCESS) return QUuid();
     return QUuid(QString::fromWCharArray(value));
 #else
-    const QString oldPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("BatchPrinter.ini"));
-    if (QFileInfo::exists(oldPath))
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    const QString oldDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+#else
+    const QString oldDirectory = QCoreApplication::applicationDirPath();
+#endif
+    const QString oldPath = QDir(oldDirectory).filePath(QStringLiteral("BatchPrinter.ini"));
+    if (!oldDirectory.isEmpty() && QFileInfo::exists(oldPath))
     {
         QSettings existing(oldPath, QSettings::IniFormat);
         const QUuid id(existing.value(QStringLiteral("account/device")).toString());
@@ -59,8 +64,8 @@ bool Config::debugLoggingEnabled(const QStringList& arguments)
 QString Config::runtimeDirectory() const
 {
     const QString directory = QCoreApplication::applicationDirPath();
-#ifdef Q_OS_UNIX
-    // Installed bundles and /opt are normally read-only for the desktop user.
+#if defined(Q_OS_UNIX) && (!defined(Q_OS_LINUX) || defined(Q_OS_ANDROID))
+    // App bundles may require a writable runtime directory outside the bundle.
     if (!QFileInfo(directory).isWritable())
     {
         const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);

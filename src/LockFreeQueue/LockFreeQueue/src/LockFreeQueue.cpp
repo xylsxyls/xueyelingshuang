@@ -317,12 +317,6 @@
 //         std::cout << "LockFreeQueue usage demo passed" << std::endl;
 //         return 0;
 //     }
-//     catch (const LockFreeQueueError& error)
-//     {
-//         std::cerr << "queue initialization: status=" << error.status()
-//             << ", " << error.what() << std::endl;
-//         return 2;
-//     }
 //     catch (const std::exception& error)
 //     {
 //         std::cerr << "caller allocation/copy: " << error.what() << std::endl;

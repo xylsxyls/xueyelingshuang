@@ -77,8 +77,10 @@ await require('./LibraryTestHost')(require('./CStringManagerTest'), { wasmPath: 
 
 /** Linux 与 macOS 的 CMake 入口
 从本工程目录执行 cmake -S . -B build -DSDK_ROOT=<当前系统及架构的SDK> -DBIT=<目标架构> -DCMAKE_BUILD_TYPE=Release，
-执行 cmake --build build，再在 build 内运行 ctest --output-on-failure。交叉编译时需另传目标工具链；
-Linux ARM32 选择 arm32，AArch64 选择 arm64。先为目标分别准备 CStringManager 和 PlatformTest；交叉构建这两个库及本测试程序时均传入同一个 -DCMAKE_TOOLCHAIN_FILE=<Linux工具链文件>。在目标设备上运行 CStringManagerTest --all。macOS 的目标架构为 64 或 arm64。
+执行 cmake --build build。原生构建在 build 内运行 ctest --output-on-failure。
+Linux x86、x86-64、ARM32、AArch64 的 BIT 分别为 32、64、arm32、arm64。先准备同目标的 CStringManager 和 PlatformTest。
+交叉构建可给两个库和测试工程指定同一份 -DCMAKE_TOOLCHAIN_FILE=<Linux工具链文件>。用 x86-64 工具链配置 BIT=arm64 时预期在查找 SDK 之前报错，同位宽也必须匹配 CPU。
+交叉构建的测试程序在目标设备上运行 CStringManagerTest --all，共享链接时一并提供目标 SDK 的共享库。macOS 的目标架构为 64 或 arm64。
 */
 
 /** 原生移动端测试
@@ -133,14 +135,15 @@ HexToStr             输入预先准备的 8192 个十六进制数位，输出 4
 双位宽宿主包可执行 node run-node.js 32 --benchmark 或 node run-node.js 64 --benchmark，浏览器及小程序页面参数为 bits=32&benchmark=1 或 bits=64&benchmark=1。
 */
 
-/** 当前功能测试结果（2026-11-22）
-Windows VS2013 v120：Win32 和 x64 各测 Debug/Release × DLL/静态 LIB，每个组合全量 11/11 通过（10 项瞬时，1 项压力）。按类型选择、单选 10 及组合选择 3,8 和 8,10-11 的编号与退出码均符合预期。倒序范围 9-8 返回 2。Debug 下用例 10 的三次相同内容替换合计申请 0 个普通堆块。
+/** 平台验证结果
+2026-12-12 在 Windows 使用 VS2013 v120，从源码重建 Win32 和 x64 各自的 Debug、Release 和 DLL、静态 LIB 组合。八组分别执行 --all，均为 11/11 通过（10 项瞬时，1 项压力），退出码均为 0。x64 Release 静态 SDK 另经 CMake 构建测试工程并通过 CTest。Win32、x64 的 Release 示例均输出 sample01%2Ewav [live] 并返回 0。
+2026-11-22 补充检查：按类型选择、单选 10 及组合选择 3,8 和 8,10-11 的编号与退出码均符合预期。倒序范围 9-8 返回 2。Debug 下用例 10 的三次相同内容替换合计申请 0 个普通堆块。
 Debug 下用例 3 的转码故障注入覆盖 48 个位置（24 次完整结果，24 次受控分配失败），格式化注入覆盖 32 个位置（22 次无分配被拒，10 次触发拒绝）；每次普通堆块数与字节数回到调用前状态。
 Wasm：Emscripten 3.1.74 Release，Node 模块化宿主。wasm32、wasm64 分别由 CMake/CTest 执行，全量 10/10 通过，均为瞬时用例。单选 10、组合选择 3,8 和 8,10-11 均通过。单线程构建选择 4、--stress 或倒序范围时均未执行任何用例；C++ 返回 2，LibraryTestHost.js 报告该值并以进程码 1 退出。
 从 CStringManager.cpp 单独启用示例，Windows x86/x64、Node wasm32/wasm64 输出 sample01%2Ewav [live]，均返回 0。
 测试设施反例（Windows x64 Release 静态链接）：在隔离的测试源码副本中仅改动用例 11 十六进制预期的一位数字，运行 --all。程序报告 StrToHex 输出不符，用例 11 返回 1；其余 10 项通过，包括随后调度的压力用例，进程正常返回 1。
 测试设施反例（Windows x64 Debug 静态链接）：在隔离副本中让 Utf8ToUnicode 的 8 个分配位置全部放行，以 --cases 3,8 运行。用例 3 检出该接口未触发故障并返回 1，用例 8 继续执行并通过，进程正常返回 1。
 StrToHex 在乘二前检查字符串长度上限。当前环境未构造超过输入字符串 max_size()/2 的实际输入，此分支仅做静态核对。用例 6、11 对实际可分配输入逐字节比对。
-Linux ARMv7 hard-float 与 AArch64 已用 Zig 0.13.0 交叉编译 Release 静态库与共享库，并分别用静态库链接 CStringManagerTest，核对了 ELF32/ARM、ELF64/AArch64 及对应的 Linux 动态加载器。以 ARM32 工具链配置 BIT=arm64 时，库的 CMake 按预期拒绝配置。两种 ARM 架构均未运行功能用例。
+2026-12-12 在 Windows 用 Zig 0.13.0 为 Linux x86、x86-64、ARMv7 hard-float、AArch64 分别交叉编译 Release 静态库、共享库并以静态库链接 CStringManagerTest。四组归档成员、共享库及可执行文件的 ELF 位宽和 CPU 正确，测试程序指定了对应的 Linux 动态加载器。x86 与 ARM 的同位宽工具链错配均在配置测试工程时被拒绝，x86-64 工具链误填 BIT=32 也被拒绝。本次未在 Linux 设备上运行用例，缺少四种架构的性能实测数据。
 macOS、Android、iOS 已静态核对源码、公开头和构建入口。本次没有在这三端或浏览器、微信宿主上运行。
 */

@@ -72,24 +72,23 @@ void LockFreeQueueChannel<Node, SegmentPool, RecordType>::yieldConsumer()
 }
 
 template <class Node, class SegmentPool, class RecordType>
-size_t LockFreeQueueChannel<Node, SegmentPool, RecordType>::readyPrefix(Node** nodes, size_t maximum) const
-{
-    return readyPrefixAs(nodes, maximum, 0);
-}
-
-template <class Node, class SegmentPool, class RecordType>
 template <class Output>
-size_t LockFreeQueueChannel<Node, SegmentPool, RecordType>::readyPrefixAs(Output** nodes, size_t maximum, uintptr_t clearMask) const
+size_t LockFreeQueueChannel<Node, SegmentPool, RecordType>::readyPrefix(
+    Node* firstNode, Output** nodes, size_t maximum, uintptr_t clearMask) const
 {
-    // 本函数不移动唯一消费者的游标；冻结本次段地址和起点，避免每个原子读取后重复加载。
-    Segment* const head = m_head;
-    const size_t begin = m_headIndex;
-    if (head == nullptr)
+    if (firstNode == nullptr || maximum == 0)
     {
         return 0;
     }
+    // 单消费者尚未移动游标，同一代的槽位只写一次，首项无需再次读取。
+    if (nodes != nullptr)
+    {
+        nodes[0] = reinterpret_cast<Output*>(reinterpret_cast<uintptr_t>(firstNode) & ~clearMask);
+    }
+    Segment* const head = m_head;
+    const size_t begin = m_headIndex;
     const size_t count = (std::min)(maximum, Segment::kCellCount - begin);
-    size_t ready = 0;
+    size_t ready = 1;
     // 先处理至多三个未对齐位置，使后续四项不会跨越16列转置的列边界。
     while (ready < count && ((begin + ready) & 3) != 0)
     {
@@ -173,24 +172,16 @@ typename LockFreeQueueChannel<Node, SegmentPool, RecordType>::Segment* LockFreeQ
         if (changed)
         {
             // 换保护对象时先使本地提示失效；即使此次验证失败，也不能沿用上一段的提示。
-            record.m_generation = 0;
+            record.m_hint = 0;
             record.m_hazard.store(segment);
         }
-        // SC publication/validation pairs with detach and the pool's SC scan.
+        // 沿用同一保护时，首个 SC 尾读取已经是保护后的验证；更换保护才需再次读取。
         // A recycled address is safe too: no old hint survives a cleared hazard.
-        if (m_tail.load() == segment)
+        if (!changed || m_tail.load() == segment)
         {
-            // 保持同一有效hazard期间段不能被复用；无需逐项读取与预约计数共行的不可变代次。
-            // 空闲保护被清除后changed必为true，0标记要求重新验证和取得当前代次。
-            if (record.m_generation == 0)
-            {
-                record.m_hint = segment->m_tail.load(std::memory_order_acquire);
-                record.m_generation = segment->m_generation;
-            }
             return segment;
         }
-        const uint64_t retries = record.m_retries.load(std::memory_order_relaxed);
-        record.m_retries.store(retries + (retries != UINT64_MAX ? 1 : 0), std::memory_order_relaxed);
+        record.noteRetry();
         if (!record.m_progress.retry())
         {
             return nullptr;
@@ -247,13 +238,14 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishSequential(Node
         {
             return false;
         }
-        size_t position = (std::max)(record.m_hint, segment->m_tail.load(std::memory_order_acquire));
+        const size_t tail = segment->m_tail.load(std::memory_order_acquire);
+        size_t position = (std::max)(record.m_hint, tail);
         Segment* next = segment->m_next.load(std::memory_order_acquire);
         if (next != nullptr)
         {
             // A consumer may request a partial close to release an idle grown
             // block. Any producer can publish the marker; no closer is awaited.
-            close(segment, position);
+            close(segment, Reserved ? tail : position);
             m_tail.compare_exchange_strong(segment, next);
             record.m_progress.advance(Segment::kCellCount);
             continue;
@@ -292,21 +284,20 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishSequential(Node
                 {
                     // A joining publisher or consumer won this slot. Retry our
                     // own still-private payload using the general reserved path.
-                    const uint64_t retries = record.m_retries.load(std::memory_order_relaxed);
-                    record.m_retries.store(retries + (retries != UINT64_MAX ? 1 : 0), std::memory_order_relaxed);
+                    record.noteRetry();
                     return record.m_progress.retry() && publishReserved(node, record, pool);
                 }
                 if (expected == 1)
                 {
                     break;
                 }
-                const uint64_t retries = record.m_retries.load(std::memory_order_relaxed);
-                record.m_retries.store(retries + (retries != UINT64_MAX ? 1 : 0), std::memory_order_relaxed);
-                if (record.m_progress.waiting() && pool.amplePublisherCapacity())
+                record.noteRetry();
+                const bool publisherPause = record.m_progress.waiting() && pool.amplePublisherCapacity();
+                if (!record.m_progress.retry(64, publisherPause))
                 {
-                    LockFreeQueueProgress::pausePublisher();
+                    return false;
                 }
-                else
+                if (!publisherPause)
                 {
                     // 保留短暂 CPU 退避以降低缓存行反复争抢；周期调度让步仍由 retry 完成。
 #if (defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))) || defined(__i386__) || defined(__x86_64__)
@@ -325,38 +316,15 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishSequential(Node
 #endif
                     }
                 }
-                if (!record.m_progress.retry(64))
-                {
-                    return false;
-                }
             }
             ++position;
             position = (std::max)(position, segment->m_tail.load(std::memory_order_acquire));
         }
         help(segment, position);
-        next = segment->m_next.load(std::memory_order_acquire);
-        if (next == nullptr)
+        if (!advanceTail(segment, pool, &record))
         {
-            Segment* candidate = pool.acquire();
-            if (candidate == nullptr)
-            {
-                // Failure is before this payload's LP; caller still owns node.
-                return false;
-            }
-            if (segment->m_next.compare_exchange_strong(
-                    next, candidate, std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                next = candidate;
-            }
-            else
-            {
-                pool.release(candidate);
-            }
+            return false;
         }
-        // A complete old segment precedes its successor. Anyone can advance the
-        // hint, including the consumer. Merely publishing next commits no item.
-        m_tail.compare_exchange_strong(segment, next);
-        record.m_progress.advance(Segment::kCellCount);
     }
 }
 
@@ -369,9 +337,9 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::possiblyReady() const
         return m_head != nullptr;
     }
     // 预约模式在生产者链接后继前已耗尽本段；消费者 seal 返回前也封闭 tail。
-    // 段内 tail 等于当前游标时无需再读 next；段末由上面的分支处理。
+    // 段内 tail 未超过消费游标时无后续预约；段末由上面的分支处理。
     return m_frontCell->load(std::memory_order_acquire) != 0 ||
-        (m_cancelableReservations && m_head->m_tail.load(std::memory_order_acquire) != m_headIndex);
+        (m_cancelableReservations && m_head->m_tail.load(std::memory_order_acquire) > m_headIndex);
 }
 
 template <class Node, class SegmentPool, class RecordType>
@@ -396,7 +364,7 @@ Node* LockFreeQueueChannel<Node, SegmentPool, RecordType>::front(SegmentPool& po
                     m_reservedConsumerConcurrent = true;
                 }
                 if ((m_pendingSeal != m_head && !m_reservedConsumerConcurrent) ||
-                    m_head->m_tail.load(std::memory_order_acquire) == m_headIndex)
+                    m_head->m_tail.load(std::memory_order_acquire) <= m_headIndex)
                 {
                     // A pending consumer seal must still inspect the reservation
                     // counter so a linked successor cannot be hidden by this cache.
@@ -428,30 +396,34 @@ __attribute__((noinline))
 #endif
 Node* LockFreeQueueChannel<Node, SegmentPool, RecordType>::advance(SegmentPool& pool)
 {
-    if (m_head == nullptr)
+    if (m_head == nullptr || !advanceSegment(pool))
     {
         return nullptr;
     }
+    return reinterpret_cast<Node*>(m_frontCell->load(std::memory_order_acquire));
+}
+
+template <class Node, class SegmentPool, class RecordType>
+inline bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::advanceSegment(SegmentPool& pool)
+{
     Segment* next = m_head->m_next.load(std::memory_order_acquire);
     if (next == nullptr)
     {
         // Every preceding item was consumed, and no successor is linked.
-        return nullptr;
+        return false;
     }
     Segment* previous = m_head;
     Segment* expected = previous;
     m_tail.compare_exchange_strong(expected, next);
     m_head = next;
     m_headIndex = 0;
-    m_frontCell = &next->m_cells[0];
+    m_frontCell = &next->m_cells[Segment::mapped(0)];
     if (m_pendingSeal == previous)
     {
         m_pendingSeal = nullptr;
     }
     pool.retire(previous);
-    const uintptr_t bits = m_head->m_cells[Segment::mapped(0)].load(std::memory_order_acquire);
-    // At most one local segment transition per call, independent of backlog.
-    return reinterpret_cast<Node*>(bits);
+    return true;
 }
 
 template <class Node, class SegmentPool, class RecordType>
@@ -459,7 +431,7 @@ void LockFreeQueueChannel<Node, SegmentPool, RecordType>::close(Segment* segment
 {
     if (m_cancelableReservations)
     {
-        position = segment->m_tail.load(std::memory_order_acquire);
+        // 预约模式从调用方读取的实际尾游标开始，竞争失败时 CAS 回填新的游标。
         while (position < Segment::kCellCount && !segment->m_tail.compare_exchange_strong(position,
             Segment::kCellCount, std::memory_order_acq_rel, std::memory_order_acquire))
         {
@@ -487,15 +459,21 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::seal(SegmentPool& pool
     // empty head. Seal THAT head, even if a concurrent producer has since moved
     // tail onward. Together with the single pending seal, this prevents empty
     // marker chains, including repeated maintenance while producers race.
-    if (front(pool) != nullptr || m_pendingSeal != nullptr)
+    Segment* segment = m_head;
+    if (front(pool) != nullptr || segment != m_head || m_pendingSeal != nullptr)
     {
         return false;
     }
-    Segment* segment = m_head;
+    return advanceTail(segment, pool, nullptr);
+}
+
+template <class Node, class SegmentPool, class RecordType>
+bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::advanceTail(Segment* segment, SegmentPool& pool, Record* record)
+{
     Segment* next = segment->m_next.load(std::memory_order_acquire);
     if (next == nullptr)
     {
-        Segment* candidate = pool.acquireInitial();
+        Segment* candidate = record != nullptr ? pool.acquire() : pool.acquireInitial();
         if (candidate == nullptr)
         {
             return false;
@@ -510,9 +488,16 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::seal(SegmentPool& pool
             pool.release(candidate);
         }
     }
-    m_pendingSeal = segment;
-    close(segment, segment->m_tail.load(std::memory_order_acquire));
+    if (record == nullptr)
+    {
+        m_pendingSeal = segment;
+        close(segment, segment->m_tail.load(std::memory_order_acquire));
+    }
     m_tail.compare_exchange_strong(segment, next);
+    if (record != nullptr)
+    {
+        record->m_progress.advance(Segment::kCellCount);
+    }
     return true;
 }
 
@@ -559,9 +544,13 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishReserved(Node* 
                 {
                     return true;
                 }
+                if (expected > 1)
+                {
+                    // 单登记转为多登记时共享尾提示可能落后。跳过已发布的前缀，不消耗竞争预算。
+                    continue;
+                }
                 // 唯一消费者已经取消本预约；载荷从未移交，重新申请位置。
-                const uint64_t retries = record.m_retries.load(std::memory_order_relaxed);
-                record.m_retries.store(retries + (retries != UINT64_MAX ? 1 : 0), std::memory_order_relaxed);
+                record.noteRetry();
                 if (!record.m_progress.retry())
                 {
                     return false;
@@ -569,26 +558,10 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishReserved(Node* 
                 continue;
             }
         }
-        Segment* next = segment->m_next.load(std::memory_order_acquire);
-        if (next == nullptr)
+        if (!advanceTail(segment, pool, &record))
         {
-            Segment* candidate = pool.acquire();
-            if (candidate == nullptr)
-            {
-                return false;
-            }
-            if (segment->m_next.compare_exchange_strong(next, candidate,
-                std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                next = candidate;
-            }
-            else
-            {
-                pool.release(candidate);
-            }
+            return false;
         }
-        m_tail.compare_exchange_strong(segment, next);
-        record.m_progress.advance(Segment::kCellCount);
     }
 }
 
@@ -601,31 +574,16 @@ Node* LockFreeQueueChannel<Node, SegmentPool, RecordType>::frontReserved(Segment
     }
     Segment* boundary = nullptr;
     size_t boundaryIndex = 0;
-    bool observedReady = true;
+    bool observedReady = false;
     for (;;)
     {
         if (m_head == boundary && m_headIndex >= boundaryIndex)
         {
             return nullptr;
         }
-        if (m_headIndex == Segment::kCellCount)
+        if (m_headIndex == Segment::kCellCount && !advanceSegment(pool))
         {
-            Segment* next = m_head->m_next.load(std::memory_order_acquire);
-            if (next == nullptr)
-            {
-                return nullptr;
-            }
-            Segment* previous = m_head;
-            Segment* expected = previous;
-            m_tail.compare_exchange_strong(expected, next);
-            m_head = next;
-            m_headIndex = 0;
-            m_frontCell = &next->m_cells[0];
-            if (m_pendingSeal == previous)
-            {
-                m_pendingSeal = nullptr;
-            }
-            pool.retire(previous);
+            return nullptr;
         }
         LockFreeQueueAtomic<uintptr_t>& cell = m_head->m_cells[Segment::mapped(m_headIndex)];
         uintptr_t bits = cell.load(std::memory_order_acquire);
@@ -640,12 +598,15 @@ Node* LockFreeQueueChannel<Node, SegmentPool, RecordType>::frontReserved(Segment
                 // 冻结本次空观察的范围；后来不断产生的预约不能让一次 pop 永不返回。
                 boundary = m_tail.load(std::memory_order_acquire);
                 boundaryIndex = (std::min)(boundary->m_tail.load(std::memory_order_acquire), Segment::kCellCount);
-                observedReady = publishedBefore(boundary, boundaryIndex);
             }
-            if (m_head == boundary && (m_headIndex >= boundaryIndex || !observedReady))
+            // 封闭的旧段逐槽检查并取消，只有冻结的末段需预查，避免取消全部在途预约。
+            if (m_head == boundary && !observedReady)
             {
-                // 空观察仍越过已经封闭的旧段，但保留活动尾段中尚未完成的预约。
-                return nullptr;
+                if (!publishedBefore(boundaryIndex))
+                {
+                    return nullptr;
+                }
+                observedReady = true;
             }
             if (!cell.compare_exchange_strong(bits, 1, std::memory_order_acq_rel, std::memory_order_acquire))
             {
@@ -660,31 +621,20 @@ Node* LockFreeQueueChannel<Node, SegmentPool, RecordType>::frontReserved(Segment
 }
 
 template <class Node, class SegmentPool, class RecordType>
-bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishedBefore(Segment* boundary, size_t boundaryIndex)
+bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishedBefore(size_t boundaryIndex)
 {
-    Segment* segment = m_head;
-    size_t begin = m_headIndex;
-    while (segment != nullptr)
+    for (size_t i = m_headIndex; i < boundaryIndex; ++i)
     {
-        const size_t end = segment == boundary ? boundaryIndex : Segment::kCellCount;
-        for (size_t i = begin; i < end; ++i)
+        if (m_head->m_cells[Segment::mapped(i)].load(std::memory_order_acquire) > 1)
         {
-            if (segment->m_cells[Segment::mapped(i)].load(std::memory_order_acquire) > 1)
-            {
-                return true;
-            }
+            advanceConsumer(i - m_headIndex + 1);
+            return true;
         }
-        // 单发布者留下的尾提示可能落后于消费游标。只给实际扫描过的槽位计费。
-        if (begin < end)
-        {
-            advanceConsumer(end - begin);
-        }
-        if (segment == boundary)
-        {
-            return false;
-        }
-        segment = segment->m_next.load(std::memory_order_acquire);
-        begin = 0;
+    }
+    // 单生产者留下的尾提示可能落后于消费游标，只给实际扫描过的槽位计费。
+    if (m_headIndex < boundaryIndex)
+    {
+        advanceConsumer(boundaryIndex - m_headIndex);
     }
     return false;
 }

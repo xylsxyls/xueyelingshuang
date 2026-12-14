@@ -10,6 +10,14 @@
 #define LOCKFREEHASHMAP_TEST_ALIGN_64 alignas(8)
 #endif
 
+/** 无需分配内存的用例失败信号，由最外层入口捕获并正常返回
+*/
+enum LockFreeHashMapTestFailure
+{
+    // 独立预期未满足，停止当前用例，防止继续解引用失败结果
+    LockFreeHashMapTestCheckFailed = 1
+};
+
 /** 用例线程的作用域所有者，创建其他线程失败时仍等待已启动线程退出
 线程函数的异常单独计入设施失败，不能从自身工作函数销毁本对象
 */
@@ -50,6 +58,12 @@ public:
     @return 持有可连接线程为 true，不与转移或 join 并发调用
     */
     bool joinable() const;
+
+    /** 八个工作者首次成功后会合，返回前各自保持记录或槽位
+    @param [in,out] ready 起始为零，每条工作线程只递增一次
+    @return 在有限次等待内全部就绪返回 true
+    */
+    static bool meetEight(std::atomic<size_t>& ready);
 
     /** 读取工作函数或线程设施异常累计数
     @return 单调异常数量，不由用例重置

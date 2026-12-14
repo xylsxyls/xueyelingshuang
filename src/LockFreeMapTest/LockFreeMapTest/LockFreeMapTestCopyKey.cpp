@@ -1,6 +1,34 @@
 ﻿#include "LockFreeMapTestCopyKey.h"
 #include <stdexcept>
 
+bool LockFreeMapProxyValue::m_failDefault = false;
+bool LockFreeMapProxyValue::m_failAssignment = false;
+
+LockFreeMapProxyValue& LockFreeMapProxyValue::operator=(const LockFreeMapProxyValue& other)
+{
+    m_value = other.m_value;
+    if (m_failAssignment)
+    {
+        throw std::runtime_error("controlled value assignment failure");
+    }
+    return *this;
+}
+
+LockFreeMapProxyValue::LockFreeMapProxyValue() :
+m_value(0)
+{
+    if (m_failDefault)
+    {
+        throw std::runtime_error("controlled default construction failure");
+    }
+}
+
+LockFreeMapProxyValue::LockFreeMapProxyValue(int value) :
+m_value(value)
+{
+
+}
+
 std::atomic<int> LockFreeMapTestCopyKey::m_copies(0);
 int LockFreeMapTestCopyKey::m_failOnCopy = 0;
 

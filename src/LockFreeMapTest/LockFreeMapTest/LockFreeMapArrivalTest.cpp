@@ -13,6 +13,11 @@
 
 LockFreeMapArrivalWorker::LockFreeMapArrivalWorker() :
 m_completed(0),
+m_warmAttempts(0),
+m_warmCommits(0),
+m_warmStart(0),
+m_warmEnd(0),
+m_warmCommitted(false),
 m_cpuNanoseconds((std::numeric_limits<uint64_t>::max)()),
 m_maxCallNanoseconds(0),
 m_firstCallNanoseconds((std::numeric_limits<uint64_t>::max)()),
@@ -25,25 +30,11 @@ m_errors(0)
 {
     std::fill(m_attempts, m_attempts + 4, UINT64_C(0));
     std::fill(m_successes, m_successes + 4, UINT64_C(0));
+    std::fill(m_firstStart, m_firstStart + 4, UINT64_MAX);
+    std::fill(m_firstCpu, m_firstCpu + 4, UINT64_MAX);
+    std::fill(m_lastEnd, m_lastEnd + 4, UINT64_C(0));
+    std::fill(m_crossing, m_crossing + 4, UINT64_C(0));
     std::fill(m_firstProcessor, m_firstProcessor + 4, (std::numeric_limits<unsigned>::max)());
-}
-
-uint64_t LockFreeMapArrivalTest::cpuNanoseconds()
-{
-#ifdef _WIN32
-    FILETIME created, ended, kernel, user;
-    if (GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user))
-    {
-        const uint64_t kernelTime = (static_cast<uint64_t>(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime;
-        const uint64_t userTime = (static_cast<uint64_t>(user.dwHighDateTime) << 32) | user.dwLowDateTime;
-        const uint64_t limit = (std::numeric_limits<uint64_t>::max)() / 100;
-        if (kernelTime <= limit && userTime <= limit - kernelTime)
-        {
-            return (kernelTime + userTime) * 100;
-        }
-    }
-#endif
-    return (std::numeric_limits<uint64_t>::max)();
 }
 
 uint64_t LockFreeMapArrivalTest::affinity(unsigned& group)
@@ -61,35 +52,38 @@ uint64_t LockFreeMapArrivalTest::affinity(unsigned& group)
 }
 
 bool LockFreeMapArrivalTest::attempt(LockFreeMap<int, uint64_t>& map,
-    LockFreeMapArrivalWorker& result, unsigned mode, unsigned id)
+    LockFreeMapArrivalWorker& result, unsigned mode, unsigned id, bool warmup)
 {
+    // 初始值为零，预热值为一至八，正式值带写者编号和该线程的成功序号。
+    const uint64_t candidate = warmup ? id + 1 : ((result.m_completed + 1) << 4) | id;
     if (mode == 2)
     {
         // 每个消费者有独立的持续工作，避免把暂时空表误判成内部竞争饥饿
-        if (map.erase(static_cast<int>(id)) && map.set(static_cast<int>(id), id))
+        if (map.erase(static_cast<int>(id)) && map.insert(static_cast<int>(id), candidate))
         {
             return true;
         }
     }
     else if (mode == 1)
     {
-        if (map.set(0, id))
+        if (map.set(0, candidate))
         {
             return true;
         }
     }
     else if (mode == 0)
     {
-        if (map.lockFreeMapSet(0, id) == LOCK_FREE_MAP_COMMITTED)
+        if (map.lockFreeMapSet(0, candidate) == LOCK_FREE_MAP_COMMITTED)
         {
             return true;
         }
     }
     else
     {
-        uint64_t value = 0;
+        uint64_t value = UINT64_MAX;
         LockFreeMapToken token;
-        if (map.lockFreeMapGet(0, value, token) == LOCK_FREE_MAP_OK)
+        if (map.lockFreeMapGet(0, value, token) == LOCK_FREE_MAP_OK && value != UINT64_MAX &&
+            token.m_identity && token.m_version != 0)
         {
             const LockFreeMapStatus status = map.lockFreeMapUpdate(0, token, value + 1);
             if (status == LOCK_FREE_MAP_COMMITTED)
@@ -112,7 +106,7 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
     LockFreeMap<int, uint64_t> map;
     for (unsigned id = 0; id < (mode == 2 ? workers : 1); ++id)
     {
-        if (!map.set(static_cast<int>(id), id))
+        if (!map.set(static_cast<int>(id), 0))
         {
             return false;
         }
@@ -161,6 +155,7 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
     LockFreeMapArrivalWorker results[workers];
     std::atomic<unsigned> ready(0);
     std::atomic<uint64_t> warmed(0);
+    std::atomic<unsigned> warmedWorkers(0);
     std::atomic<bool> start(false), cancel(false);
     uint64_t begin = 0;
     std::vector<LockFreeMapTestThread> threads;
@@ -171,20 +166,30 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
         if (id == incumbents)
         {
             // 先确认热线程实际提交，再创建后来者；没有固定成功配额后退出的线程
-            const uint64_t limit = LockFreeMapBenchmarkClock::nanoseconds() + UINT64_C(5000000000);
-            while (warmed.load() < 4096)
+            const uint64_t waiting = LockFreeMapBenchmarkClock::nanoseconds();
+            if (waiting == 0)
             {
-                if (LockFreeMapBenchmarkClock::nanoseconds() >= limit)
+                return false;
+            }
+            while (warmedWorkers.load() != incumbents || warmed.load() < 4096)
+            {
+                const uint64_t now = LockFreeMapBenchmarkClock::nanoseconds();
+                if (now < waiting || now - waiting >= UINT64_C(5000000000) || cancel.load())
                 {
                     return false;
                 }
                 std::this_thread::yield();
             }
+            const uint64_t warmedAt = LockFreeMapBenchmarkClock::nanoseconds();
+            if (warmedAt < waiting || warmedAt - waiting >= UINT64_C(5000000000) || cancel.load())
+            {
+                return false;
+            }
         }
         // 每个工作线程独占结果；start 的发布将共同开始时间传给全部参与者
         /** 共同起跑后记录本线程四个窗口的调用和提交，取消时退出并由外部join
         */
-        threads.emplace_back([&map, &results, &ready, &warmed, &start, &cancel, &begin, &processorMasks, mode, id, incumbents]()
+        threads.emplace_back([&map, &results, &ready, &warmed, &warmedWorkers, &start, &cancel, &begin, &processorMasks, mode, id, incumbents]()
         {
             LockFreeMapArrivalWorker& result = results[id];
 #ifdef _WIN32
@@ -205,9 +210,25 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
                 }
                 if (id < incumbents)
                 {
-                    if (attempt(map, result, mode, id))
+                    ++result.m_warmAttempts;
+                    result.m_warmStart = LockFreeMapBenchmarkClock::nanoseconds();
+                    result.m_warmCommitted = attempt(map, result, mode, id, true);
+                    result.m_warmEnd = LockFreeMapBenchmarkClock::nanoseconds();
+                    if (result.m_warmStart == 0 || result.m_warmEnd < result.m_warmStart)
                     {
+                        ++result.m_errors;
+                        cancel.store(true);
+                        return;
+                    }
+                    if (result.m_warmCommitted)
+                    {
+                        ++result.m_warmCommits;
                         warmed.fetch_add(1);
+                        // 每名先到者均须实际提交，不能由一名快线程包办整个预热。
+                        if (result.m_warmCommits == 1)
+                        {
+                            warmedWorkers.fetch_add(1);
+                        }
                     }
                 }
                 else
@@ -215,62 +236,83 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
                     std::this_thread::yield();
                 }
             }
-            const uint64_t cpuBegin = cpuNanoseconds();
+            const uint64_t cpuBegin = LockFreeMapBenchmarkClock::cpuNanoseconds();
             result.m_allowedProcessors = affinity(result.m_processorGroup);
             while (!cancel.load() && result.m_errors == 0)
             {
-                const uint64_t elapsed = LockFreeMapBenchmarkClock::nanoseconds() - begin;
+                const uint64_t now = LockFreeMapBenchmarkClock::nanoseconds();
+                if (now < begin)
+                {
+                    ++result.m_errors;
+                    break;
+                }
+                const uint64_t elapsed = now - begin;
                 if (elapsed >= static_cast<uint64_t>(kWindowNanoseconds) * 4)
                 {
                     break;
                 }
+                const bool succeeded = attempt(map, result, mode, id, false);
+                const uint64_t end = LockFreeMapBenchmarkClock::nanoseconds();
+                if (end < now)
+                {
+                    ++result.m_errors;
+                    break;
+                }
+                // 分窗依据为尝试前和返回后的两次墙钟读数，CPU 与处理器查询留在计时区外。
                 const size_t part = static_cast<size_t>(elapsed / kWindowNanoseconds);
-                if (result.m_firstCallNanoseconds == (std::numeric_limits<uint64_t>::max)())
+                if (result.m_firstCallNanoseconds == UINT64_MAX)
                 {
                     result.m_firstCallNanoseconds = elapsed;
                 }
-#ifdef _WIN32
                 if (result.m_attempts[part] == 0)
                 {
+                    result.m_firstStart[part] = elapsed;
+                    result.m_firstCpu[part] = LockFreeMapBenchmarkClock::cpuElapsed(cpuBegin);
+#ifdef _WIN32
                     result.m_firstProcessor[part] = GetCurrentProcessorNumber();
-                }
 #endif
+                }
                 ++result.m_attempts[part];
-                if (attempt(map, result, mode, id))
+                const uint64_t finished = end - begin;
+                result.m_lastEnd[part] = result.m_lastReturnNanoseconds = finished;
+                result.m_maxCallNanoseconds = (std::max)(result.m_maxCallNanoseconds, end - now);
+                if (finished / kWindowNanoseconds > part)
+                {
+                    result.m_crossing[part] = end - now;
+                }
+                if (succeeded)
                 {
                     ++result.m_completed;
                     // 成功归属完成时刻，不能把跨窗口的长调用算成早已取得执行机会
-                    const uint64_t finished = LockFreeMapBenchmarkClock::nanoseconds() - begin;
-                    if (finished >= elapsed && finished - elapsed > result.m_maxCallNanoseconds)
-                    {
-                        result.m_maxCallNanoseconds = finished - elapsed;
-                    }
-                    result.m_lastReturnNanoseconds = finished;
                     if (finished < static_cast<uint64_t>(kWindowNanoseconds) * 4)
                     {
                         ++result.m_successes[static_cast<size_t>(finished / kWindowNanoseconds)];
                     }
                 }
             }
-            const uint64_t cpuEnd = cpuNanoseconds();
+            result.m_cpuNanoseconds = LockFreeMapBenchmarkClock::cpuElapsed(cpuBegin);
             result.m_finalAllowedProcessors = affinity(result.m_finalProcessorGroup);
-            if (cpuBegin != (std::numeric_limits<uint64_t>::max)() &&
-                cpuEnd != (std::numeric_limits<uint64_t>::max)() && cpuEnd >= cpuBegin)
-            {
-                result.m_cpuNanoseconds = cpuEnd - cpuBegin;
-            }
         });
     }
-    const uint64_t limit = LockFreeMapBenchmarkClock::nanoseconds() + UINT64_C(5000000000);
+    const uint64_t waiting = LockFreeMapBenchmarkClock::nanoseconds();
+    if (waiting == 0)
+    {
+        return false;
+    }
     while (ready.load() != workers)
     {
-        if (LockFreeMapBenchmarkClock::nanoseconds() >= limit)
+        const uint64_t now = LockFreeMapBenchmarkClock::nanoseconds();
+        if (now < waiting || now - waiting >= UINT64_C(5000000000) || cancel.load())
         {
             return false;
         }
         std::this_thread::yield();
     }
     begin = LockFreeMapBenchmarkClock::nanoseconds();
+    if (begin < waiting || begin - waiting >= UINT64_C(5000000000) || cancel.load())
+    {
+        return false;
+    }
     start.store(true);
     bool passed = true;
     for (unsigned id = 0; id < workers; ++id)
@@ -278,11 +320,22 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
         passed = threads[id].join() && passed;
     }
     uint64_t total = warmed.load();
+    uint64_t warmCommits = 0;
     for (unsigned id = 0; id < workers; ++id)
     {
         const LockFreeMapArrivalWorker& result = results[id];
         passed = result.m_errors == 0 && passed;
         total += result.m_completed;
+        warmCommits += result.m_warmCommits;
+        passed = (id < incumbents ? result.m_warmCommits != 0 : result.m_warmAttempts == 0) &&
+            result.m_warmAttempts >= result.m_warmCommits && passed;
+        // 先读到旧起跑标记的调用仍算作预热，独立保留尾轮时刻和结果，不能冒充正式提交。
+        passed = std::fprintf(LockFreeMapTestReport::m_file,
+            "late_warmup,%u,%u,%u,%llu,%llu,%llu,%llu,%llu,%u\n", mode, incumbents, id,
+            static_cast<unsigned long long>(result.m_warmAttempts),
+            static_cast<unsigned long long>(result.m_warmCommits),
+            static_cast<unsigned long long>(result.m_warmStart), static_cast<unsigned long long>(result.m_warmEnd),
+            static_cast<unsigned long long>(begin), result.m_warmCommitted ? 1U : 0U) > 0 && passed;
         passed = std::fprintf(LockFreeMapTestReport::m_file,
             "late_timing,%u,%u,%u,%llu,%llu,%llu,%llu,%u\n", mode, incumbents, id,
             static_cast<unsigned long long>(result.m_cpuNanoseconds),
@@ -299,18 +352,36 @@ bool LockFreeMapArrivalTest::scenario(unsigned mode, unsigned incumbents)
             static_cast<unsigned long long>(result.m_completed)) > 0 && passed;
         for (unsigned part = 0; part < 4; ++part)
         {
-            passed = result.m_attempts[part] != 0 && result.m_successes[part] != 0 && passed;
+            passed = std::fprintf(LockFreeMapTestReport::m_file,
+                "late_window,%u,%u,%u,%u,%llu,%llu,%llu,%llu\n", mode, incumbents, id, part,
+                static_cast<unsigned long long>(result.m_firstStart[part]),
+                static_cast<unsigned long long>(result.m_firstCpu[part]),
+                static_cast<unsigned long long>(result.m_lastEnd[part]),
+                static_cast<unsigned long long>(result.m_crossing[part])) > 0 && passed;
+            if (result.m_attempts[part] == 0 || result.m_successes[part] == 0)
+            {
+                // 跨窗成功按返回时刻计入下一窗，本窗发起和完成须分别诊断。
+                const char* observed = result.m_attempts[part] == 0 ? "NO_ATTEMPT" :
+                    result.m_attempts[part] == 1 && result.m_crossing[part] != 0 ? "NO_LOCAL_RETURN" : "NO_SUCCESS";
+                std::fprintf(LockFreeMapTestReport::m_file, "late_diagnosis,%u,%u,%u,%u,%s\n",
+                    mode, incumbents, id, part, observed);
+                passed = false;
+            }
             passed = std::fprintf(LockFreeMapTestReport::m_file,
                 "late_progress,%u,%u,%u,%u,%llu,%llu\n", mode, incumbents, id, part,
                 static_cast<unsigned long long>(result.m_attempts[part]),
                 static_cast<unsigned long long>(result.m_successes[part])) > 0 && passed;
         }
     }
+    passed = warmCommits == warmed.load() && passed;
     for (unsigned id = 0; id < (mode == 2 ? workers : 1); ++id)
     {
-        uint64_t value = 0;
+        uint64_t value = UINT64_MAX;
         const bool found = map.get(static_cast<int>(id), value);
-        passed = found && (mode == 2 ? value == id : mode == 3 ? value == total : value < workers) && passed;
+        const unsigned writer = static_cast<unsigned>(value & 15);
+        const bool valid = mode == 2 ? value == ((results[id].m_completed << 4) | id) : mode == 3 ? value == total :
+            writer < workers && (value >> 4) != 0 && (value >> 4) == results[writer].m_completed;
+        passed = found && valid && passed;
     }
     passed = map.size() == (mode == 2 ? workers : 1) && passed;
     map.clearAndFreeMemory();

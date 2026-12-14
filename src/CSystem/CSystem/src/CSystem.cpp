@@ -1495,20 +1495,25 @@ uint64_t CSystem::currentMemory()
 
 bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes)
 {
-    uint64_t commitBytes = 0;
-    if (!queryMemoryAvailability(physicalBytes, availableBytes, virtualBytes, commitBytes)) { return false; }
-    availableBytes = (std::min)(availableBytes, commitBytes);
-    return true;
+    return memoryAvailabilitySnapshot(physicalBytes, availableBytes, virtualBytes, nullptr);
 }
 
 bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes, uint64_t& commitBytes)
 {
-    commitBytes = 0;
+    return memoryAvailabilitySnapshot(physicalBytes, availableBytes, virtualBytes, &commitBytes);
+}
+
+bool CSystem::memoryAvailabilitySnapshot(uint64_t& physicalBytes, uint64_t& availableBytes, uint64_t& virtualBytes, uint64_t* commitBytes)
+{
+    if (commitBytes)
+    {
+        *commitBytes = 0;
+    }
     physicalBytes = 0;
     availableBytes = 0;
     virtualBytes = 0;
     if (&physicalBytes == &availableBytes || &physicalBytes == &virtualBytes || &availableBytes == &virtualBytes ||
-        &commitBytes == &physicalBytes || &commitBytes == &availableBytes || &commitBytes == &virtualBytes)
+        commitBytes == &physicalBytes || commitBytes == &availableBytes || commitBytes == &virtualBytes)
     {
         return false;
     }
@@ -1520,8 +1525,11 @@ bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availab
         return false;
     }
     physicalBytes = state.ullTotalPhys;
-    availableBytes = state.ullAvailPhys;
-    commitBytes = state.ullAvailPageFile;
+    availableBytes = commitBytes ? state.ullAvailPhys : (std::min)(state.ullAvailPhys, state.ullAvailPageFile);
+    if (commitBytes)
+    {
+        *commitBytes = state.ullAvailPageFile;
+    }
     virtualBytes = state.ullAvailVirtual;
 #elif defined(__APPLE__)
     uint64_t total = 0;
@@ -1543,41 +1551,99 @@ bool CSystem::queryMemoryAvailability(uint64_t& physicalBytes, uint64_t& availab
     physicalBytes = total;
     availableBytes = (static_cast<uint64_t>(statistics.free_count) + statistics.inactive_count) * vm_page_size;
     virtualBytes = UINT64_MAX;
-#elif defined(__linux__)
-    const long page = sysconf(_SC_PAGESIZE);
-    const long freePages = sysconf(_SC_AVPHYS_PAGES);
-    const long totalPages = sysconf(_SC_PHYS_PAGES);
-    if (page <= 0 || freePages < 0 || totalPages <= 0)
+    if (commitBytes)
     {
-        return false;
+        *commitBytes = UINT64_MAX;
     }
-    physicalBytes = static_cast<uint64_t>(totalPages) * page;
-    availableBytes = static_cast<uint64_t>(freePages) * page;
-    // Linux 的 MemAvailable 包含可回收缓存；旧内核没有该字段时沿用空闲页数。
+#elif defined(__linux__)
+    int policy = -1;
+    FILE* settings = commitBytes ? fopen("/proc/sys/vm/overcommit_memory", "r") : nullptr;
+    if (settings != nullptr)
+    {
+        if (fscanf(settings, "%d", &policy) != 1)
+        {
+            policy = -1;
+        }
+        fclose(settings);
+    }
+    uint64_t total = 0, available = UINT64_MAX, limit = UINT64_MAX, committed = UINT64_MAX;
     FILE* info = fopen("/proc/meminfo", "r");
     if (info != nullptr)
     {
         char line[128];
         while (fgets(line, sizeof(line), info) != nullptr)
         {
-            unsigned long long availableKiB = 0;
-            if (sscanf(line, "MemAvailable: %llu kB", &availableKiB) == 1)
+            char name[32], unit[8];
+            unsigned long long kib = 0;
+            if (sscanf(line, "%31[^:]: %llu %7s", name, &kib, unit) != 3 ||
+                strcmp(unit, "kB") != 0 || kib > UINT64_MAX / 1024)
             {
-                if (availableKiB <= physicalBytes / 1024)
-                {
-                    availableBytes = static_cast<uint64_t>(availableKiB) * 1024;
-                }
+                continue;
+            }
+            const uint64_t bytes = static_cast<uint64_t>(kib) * 1024;
+            if (strcmp(name, "MemTotal") == 0)
+            {
+                total = bytes;
+            }
+            else if (strcmp(name, "MemAvailable") == 0)
+            {
+                available = bytes;
+            }
+            else if (strcmp(name, "CommitLimit") == 0)
+            {
+                limit = bytes;
+            }
+            else if (strcmp(name, "Committed_AS") == 0)
+            {
+                committed = bytes;
+            }
+            if (total && available != UINT64_MAX && (policy != 2 || (limit != UINT64_MAX && committed != UINT64_MAX)))
+            {
                 break;
             }
         }
         fclose(info);
     }
+    if (policy == 2 && (limit == UINT64_MAX || committed == UINT64_MAX))
+    {
+        return false;
+    }
+    // 旧内核没有 MemAvailable，受限环境也可能无法读取 procfs。
+    if (total == 0 || available > total)
+    {
+        const long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0)
+        {
+            return false;
+        }
+        if (total == 0)
+        {
+            const long pages = sysconf(_SC_PHYS_PAGES);
+            if (pages <= 0 || static_cast<uint64_t>(pages) > UINT64_MAX / page)
+            {
+                return false;
+            }
+            total = static_cast<uint64_t>(pages) * page;
+        }
+        if (available > total)
+        {
+            const long pages = sysconf(_SC_AVPHYS_PAGES);
+            if (pages < 0 || static_cast<uint64_t>(pages) > total / page)
+            {
+                return false;
+            }
+            available = static_cast<uint64_t>(pages) * page;
+        }
+    }
+    physicalBytes = total;
+    availableBytes = available;
     virtualBytes = UINT64_MAX;
+    if (commitBytes)
+    {
+        *commitBytes = policy == 2 ? (limit > committed ? limit - committed : 0) : UINT64_MAX;
+    }
 #else
     return false;
-#endif
-#ifndef _WIN32
-    commitBytes = UINT64_MAX;
 #endif
     return true;
 }

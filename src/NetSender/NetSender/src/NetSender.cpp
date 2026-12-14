@@ -44,8 +44,7 @@ int32_t NetSender::prepareGateway(NetSenderGatewayState* client)
 
 int32_t NetSender::prepareGatewayWithMemoryProfile(NetSenderGatewayState* client)
 {
-    const int32_t result = NetSenderDesktopBackend::configureClientMemory();
-    return result == NI_OK ? prepareGateway(client) : result;
+    return NetSenderIpc::instance().prepareGateway(client, true);
 }
 
 int32_t NetSender::connectGateway(NetSenderGatewayState* client, const NetSenderGatewayOptions& options, NetSessionListener* listener)

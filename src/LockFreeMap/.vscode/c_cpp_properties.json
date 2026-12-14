@@ -7,10 +7,11 @@
                 "${workspaceFolder}/../../include/"
             ],
             "defines": [],
-            "compilerPath": "/usr/bin/gcc",
+            "compilerPath": "/usr/bin/g++",
+            "compilerArgs": ["-m32"],
             "cStandard": "c11",
-            "cppStandard": "c++14",
-            "intelliSenseMode": "clang-x64"
+            "cppStandard": "c++11",
+            "intelliSenseMode": "linux-gcc-x86"
         }
     ],
     "version": 4

@@ -598,6 +598,20 @@ void testProcessWorkDependencyOptions()
         profile.m_receiveMemory.m_reserveBytes == (200ULL << 20) && profile.m_postMemory.m_reservePercent == 0 &&
         profile.m_sendMappingReserveBytes == (200ULL << 20) && profile.m_sendMappingReservePercent == 0,
         "compact receive, post and mapping budgets");
+    ProcessWorkMemoryConfig queues;
+    queues.m_freeQueuePool.initialCapacity = 1;
+    queues.useLowMemory();
+    queues.useLowMemory();
+    LockFreeQueuePoolConfig readyPool, idlePool;
+    bbCheck(ProcessWorkMemory::queueConfig(queues, false, readyPool) && readyPool.initialCapacity == 8 &&
+        ProcessWorkMemory::queueConfig(queues, true, idlePool) && idlePool.initialCapacity == 1,
+        "compact idle pool must not reduce the ready queue to its sentinel");
+    queues = ProcessWorkMemoryConfig();
+    queues.m_localQueueInitialCapacity = 3;
+    queues.useLowMemory();
+    bbCheck(ProcessWorkMemory::queueConfig(queues, false, readyPool) && readyPool.initialCapacity == 3 &&
+        ProcessWorkMemory::queueConfig(queues, true, idlePool) && idlePool.initialCapacity == 3,
+        "compact queues lost the common explicit initial capacity");
     const uint64_t floor = ProcessWorkMemory::LowMemoryThreshold;
     bbCheck(!ProcessWorkMemory::allowsPhysical(profile.m_receiveMemory, 1, eightGiB, floor - 1) &&
         ProcessWorkMemory::allowsPhysical(profile.m_receiveMemory, 1, eightGiB, floor) &&

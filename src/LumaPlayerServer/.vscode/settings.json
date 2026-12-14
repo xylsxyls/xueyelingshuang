@@ -1,8 +1,7 @@
 {
     "cmake.sourceDirectory": "${workspaceFolder}/LumaPlayerServer/",
     "cmake.configureArgs": [
-        "-DLIBRARIESRELY=",
-        "-DBIT=32",
+        "-DLIBRARIESRELY=${env:LUMAPLAYER_SERVER_LIBRARIESRELY}",
         "-DDEBUGRELEASE=debug"
     ]
 }

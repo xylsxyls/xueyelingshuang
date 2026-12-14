@@ -66,7 +66,12 @@ std::string CookApiService::buildReviewJson(const HttpRequest &request, const st
 
 std::string CookApiService::mediaViewer(const HttpRequest &request)
 {
-    if (!m_gatewayActive && headerValue(request, "Authorization").empty())
+    if (m_gatewayActive)
+    {
+        // handleVerified sets m_gatewayActive only after the local UID/login binding succeeds.
+        return m_gatewayIdentity.m_category != COOK_USER_INVALID ? m_gatewayIdentity.m_userId : "";
+    }
+    if (headerValue(request, "Authorization").empty())
     {
         return "";
     }

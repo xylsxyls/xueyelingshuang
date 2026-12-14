@@ -23,20 +23,13 @@
 //        typedef LockFreeHashMap<int32_t, int32_t> Map;
 //        LockFreeHashMapConfig config;
 //        config.setBucketCount(64);
-//        config.setInitialCapacity(64);
+//        config.setInitialCapacity(4);
 //        config.setMaximumCapacity(512);
 //        config.setDirectoryCapacity(16);
 //        config.setProtectionRecordCount(16);
-//        config.setGrowFreeThreshold(8);
+//        config.setGrowFreeThreshold(1);
+//        config.setInlineScalarValues(true);
 //        config.setLookupCacheCapacity(64);
-//
-//        // 直接按配置构造，避免先分配默认池再替换；桶数与池容量分别设置。
-//        Map map(config);
-//        if (map.status() != LockFreeHashMapOk)
-//        {
-//            std::cerr << "initialize status=" << map.status() << std::endl;
-//            return 1;
-//        }
 //
 //        /** 请求新增槽位，无共享可变状态，可并发调用
 //        @param [in] context 调用期间借用的容量观测
@@ -56,16 +49,28 @@
 //                context.currentCapacity - context.initialCapacity : 0;
 //            return LockFreeHashMapShrinkDecision((std::min)(excess, context.reusableFreeCapacity), 5000);
 //        };
-//        // 此时尚未交给其他线程；配置和查询成功时 m_committed 仍为 false。
-//        LockFreeHashMapResult result = map.setPoolPolicies(grow, shrink);
-//        if (result.m_status != LockFreeHashMapOk)
+//        config.setGrowPolicy(grow);
+//        config.setShrinkPolicy(shrink);
+//        /** 观察实际发布的新增槽位，生产回调应保持简短并支持并发
+//        @param [in] added 本次成功增加的槽位数
+//        @param [in] growths 观察到的成功扩容次数
+//        */
+//        config.setGrowthObserver([](size_t added, uint64_t growths)
 //        {
-//            std::cerr << "setPoolPolicies status=" << result.m_status << std::endl;
+//            std::cout << "added=" << added << " growths=" << growths << std::endl;
+//        });
+//
+//        // 直接按配置构造，避免先分配默认池再替换；桶数与池容量分别设置。
+//        Map map(config);
+//        if (map.status() != LockFreeHashMapOk)
+//        {
+//            std::cerr << "initialize status=" << map.status() << std::endl;
 //            return 1;
 //        }
 //
+//        // 此时尚未交给其他线程。这里仅示范查询和写入，提交由 m_committed 判断。
 //        // 不需要写入后的快照时省略第三个参数，避免额外的快照申请和复制。
-//        result = map.trySet(1, 10);
+//        LockFreeHashMapResult result = map.trySet(1, 10);
 //        if (!result.m_committed)
 //        {
 //            std::cerr << "trySet status=" << result.m_status << std::endl;

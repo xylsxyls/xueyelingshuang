@@ -2,16 +2,14 @@
 #include "LockFreeQueueInterfaceContract.h"
 #include <memory>
 #ifdef LOCK_FREE_QUEUE_TEST_PROVIDER
-#include "LockFreeQueue.h"
 
 void* LockFreeQueueTestCreate(bool fixed)
 {
     try
     {
-        std::unique_ptr<LockFreeQueue<int32_t>> queue(new LockFreeQueue<int32_t>());
+        std::unique_ptr<LockFreeQueue<int32_t>> queue(new LockFreeQueue<int32_t>(!fixed));
         if (fixed)
         {
-            queue->destroy();
             LockFreeQueuePoolConfig config;
             config.initialCapacity = 8;
             config.maximumCapacity = 8;

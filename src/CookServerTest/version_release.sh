@@ -24,6 +24,6 @@
 "$CLOUD_REBUILD" LogManager 64 lib release same
 "$CLOUD_REBUILD" RapidJsonCpp 64 lib release same
 "$CLOUD_REBUILD" HttpService 64 lib release same
-"$CLOUD_REBUILD" MysqlCpp 64 dll release librely
+"$CLOUD_REBUILD" MysqlCpp 64 lib release same
 "$CLOUD_REBUILD" FFmpegCpp 64 lib release same
-"$CLOUD_REBUILD" HiRedis 64 dll release librely
+"$CLOUD_REBUILD" HiRedis 64 lib release same

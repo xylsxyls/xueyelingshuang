@@ -43,6 +43,8 @@ private:
     // 仅调度者修改轮询位置
     size_t m_nextVoice;
     size_t m_nextMedia;
+    size_t m_nextPlayback;
+    size_t m_nextPoster;
     size_t m_nextPlan;
     // 停止后不复用
     std::atomic<bool> m_exit;

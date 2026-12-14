@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-/** 生成两版相同的键或值，测试载荷在计时和分配计量前准备
+/** 生成两个后端相同的键或值，测试载荷在计时和分配计量前准备
 */
 template <typename ValueType>
 struct LockFreeHashMapPerfData
@@ -83,7 +83,7 @@ public:
     size_t operator()(const KeyType& key) const;
 };
 
-/** 两版共同编译的独立负载程序，吞吐、抽样延迟及内存计量相互分离
+/** 两个后端共同编译的独立负载程序，吞吐、抽样延迟及内存计量相互分离
 */
 class LockFreeHashMapPerformance
 {
@@ -105,6 +105,22 @@ private:
     @param [in,out] output 内容不变，容量至少512字节；异常由启动线程的既有边界捕获
     */
     static void prepareOutput(std::string& output);
+
+    /** 每次命中读前将整数或共享指针设为非候选值，各线程不共用哨兵控制块
+    @param [out] output 本线程读结果，候选均非零且非空
+    */
+    template <typename ValueType>
+    static void invalidateOutput(ValueType& output);
+
+    /** 保留长度并将非空输出的首字符改成候选值以外的标记
+    @param [out] output 本线程字符串
+    */
+    static void invalidateOutput(std::string& output);
+
+    /** 只清首字即可区分所有合法载荷，避免额外填充整个 512 字节结构
+    @param [out] output 本线程的大值对象
+    */
+    static void invalidateOutput(LockFreeHashMapPerfLargeValue& output);
 
     /** 单线程导出逐次核对真实结果，调用与析构计时，内容验证计时外完成
     @param [in] spec keys/values/pairs 配置，必须只有一个工作线程
@@ -142,12 +158,11 @@ private:
     @param [in] sampled 是否在独立延迟阶段抽样
     @param [in,out] samples 接收采样秒数
     @param [out] seconds 单线程直接调用耗时；多线程发令至最后工作结束，不含 join
-    @param [out] extraCalls 有界重试导致的额外公开调用数，计入时间但不算作完成的逻辑工作
     @return 数据正确且工作线程无隐藏异常为 true
     */
     template <typename KeyType, typename ValueType, typename HashType, bool ReadOnly = false>
     static bool batch(const LockFreeHashMapPerfSpec& spec, const std::vector<KeyType>& keys,
-        const std::vector<ValueType>& candidates, bool sampled, std::vector<double>& samples, double& seconds, uint64_t& extraCalls);
+        const std::vector<ValueType>& candidates, bool sampled, std::vector<double>& samples, double& seconds);
 
     /** 预先填充一组独立表，连续清空以消除单次 clear 与线程启动的比例失真
     @param [in] spec 单线程 clear 配置，iterations 表示独立表数
@@ -161,16 +176,6 @@ private:
     template <typename KeyType, typename ValueType, typename HashType>
     static bool clearBatch(const LockFreeHashMapPerfSpec& spec, const std::vector<KeyType>& keys,
         const std::vector<ValueType>& candidates, bool sampled, std::vector<double>& samples, double& seconds);
-
-    /** 两版使用相同的最多 1024 次写入尝试，处理明确允许的暂时拒绝
-    @param [in,out] map 被测表，调用期借用
-    @param [in] key 键
-    @param [in] value 完整候选值
-    @param [in,out] extraCalls 累计失败后重试次数
-    @return 在界内提交成功为 true，始终失败为 false
-    */
-    template <typename MapType, typename KeyType, typename ValueType>
-    static bool write(MapType& map, const KeyType& key, const ValueType& value, uint64_t& extraCalls);
 
     /** 不创建工作线程的独立分配计量，完整析构后必须归零
     @param [in] spec 内存计量配置

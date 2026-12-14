@@ -3,7 +3,8 @@
 #include "LockFreeQueue.h"
 
 template <class T>
-LockFreeQueueProducer<T>::LockFreeQueueProducer() : m_owner(nullptr), m_record(nullptr)
+LockFreeQueueProducer<T>::LockFreeQueueProducer() :
+m_owner(nullptr), m_record(nullptr)
 {
 
 }
@@ -57,7 +58,7 @@ LockFreeQueueResult LockFreeQueueProducer<T>::tryPushAndFence(const T& value, bo
 template <class T>
 LockFreeQueueResult LockFreeQueueProducer<T>::tryPushEntry(LockFreeQueueEntry<T>& entry, bool retryContention, bool retryCapacity)
 {
-    return m_owner == nullptr ? LockFreeQueueNotInitialized : m_owner->pushEntryRetry(entry, retryContention, retryCapacity, m_record);
+    return m_owner == nullptr ? LockFreeQueueNotInitialized : m_owner->pushRetry(entry, retryContention, retryCapacity, m_record);
 }
 
 template <class T>

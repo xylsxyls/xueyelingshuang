@@ -212,6 +212,8 @@ NetServerManager 默认在可执行文件所在目录的 gateway 子目录读取
 
 1. 管理进程。
 Windows 桌面网关的最低目标为 Windows 7（_WIN32_WINNT=0x0601）。发布时核对三个 EXE 的系统 DLL 导入与 Windows 7 SDK，并在目标系统验证启动及回环收发。
+Linux 发布目录同时提供 x86-64（无后缀）和 AArch64（_arm64）。部署到单一架构时，用 install -m 755 将对应架构的 Guard 和 Manager 分别安装为 NetClientManagerGuard1.2、NetClientManager1.2，两者放在同一目录。服务器单独安装同架构 NetServerManager1.2。这样也适用于只识别无后缀名称的部署程序。混合目录下，新编译的 Linux ARM64 业务和 Guard 在各自查找目录内优先使用 _arm64 文件。
+当前 common 中这六个 Linux 可执行文件的 ELF 版本需求包含 GLIBC_2.38 和 GLIBCXX_3.4.32。目标系统的 glibc 与 libstdc++ 必须提供对应符号；需兼容更旧的发行版时，应使用目标系统或兼容的较旧 sysroot 重编网关和依赖。
 四种桌面目标将同版NetClientManager1.2与NetClientManagerGuard1.2同目录部署，Windows带.exe后缀；客户端无控制台，Windows用mainCRTStartup进入共同main。NetServerManager1.2 为前台服务进程。需要手工启动客户端时，双击 NetClientManagerGuard1.2.exe。Windows 下手工和业务冷启动都优先请求让后台 Guard 脱离调用方的作业。系统拒绝该创建请求（ERROR_ACCESS_DENIED）时，按普通方式重试一次。Guard 即使仍处在桌面或宿主的作业中，也继续启动 Manager。宿主强制终止整个作业时，Windows 可以一起结束其中的网关进程。
 桌面业务通过 NetSender 启动客户端网关。默认部署时，业务程序目录和 NetClientManager 目录并列放在同一个父目录下。NetSender 从业务可执行文件所在目录出发，优先到 ../NetClientManager/ 查找 Guard；只有该位置找不到 Guard 时，才查找业务可执行文件所在目录。Guard 启动与自身同目录的同版 Manager。
 以 Windows 上的 LumaPlayer 为例：业务程序位于 common/LumaPlayer/LumaPlayer1.0.exe，Guard 位于 common/NetClientManager/NetClientManagerGuard1.2.exe，Manager 位于 common/NetClientManager/NetClientManager1.2.exe。从其他工作目录启动 LumaPlayer，查找顺序也相同。

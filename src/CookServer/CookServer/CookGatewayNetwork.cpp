@@ -121,6 +121,7 @@ bool CookGatewayNetwork::enqueue(const std::shared_ptr<CookGatewayCall>& call)
         return false;
     }
     auto slot = std::find(m_queue.m_running.begin(), m_queue.m_running.end(), std::shared_ptr<CookGatewayCall>());
+    call->m_enqueuedAt = now();
     if (slot == m_queue.m_running.end() || m_queue.m_input.tryPush(call) != LockFreeQueueSuccess) return false;
     *slot = call;
     m_queue.m_bytes += call->m_body.size();

@@ -29,7 +29,9 @@ public:
     @param [in,out] after 分页游标，到达末尾后清空
     @return 复制的已知视频源路径
     */
-    std::vector<std::string> videoOptimizationSources(std::string& after);
+    std::vector<VideoInfo> videoOptimizationSources(std::string& after);
+    void warmVideoMedia(const VideoInfo& video, const std::string& sourcePath, const std::string& optimizedPath,
+                        const std::atomic<bool>& cancelled);
 
 	/** 处理一条HTTP请求
 	@param [in] request HttpService解析出的请求对象
@@ -363,6 +365,8 @@ private:
 	@return 返回图片二进制响应
 	*/
 	HttpResponse buildVideoPosterResponse(const HttpRequest& request);
+    HttpResponse prepareVideoPoster(const VideoInfo& video, const std::string& source, bool thumbnail,
+        bool httpDelivery, std::string& posterPath, std::string& posterVersion);
 
 	/** 从内存读取视频第一帧图片缓存
 	@param [in] videoId 视频ID

@@ -1,9 +1,10 @@
 #!/bin/sh
+set -e
 cook_bit=64
 cook_database_link=dll
 cook_database_scope=librely
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cook_database_link=lib; cook_database_scope=same ;; esac
 if [ "$(uname -s)" = Linux ]; then
-    set -e
     case "$(uname -m)" in aarch64|arm64) cook_bit=arm64 ;; esac
     cook_bit=${1:-$cook_bit}
     case "$cook_bit" in
@@ -41,7 +42,7 @@ fi
 "$CLOUD_REBUILD" FFmpegCpp "$cook_bit" lib release same
 "$CLOUD_REBUILD" HiRedis "$cook_bit" "$cook_database_link" release "$cook_database_scope"
 
-if [ "$cook_database_link" = lib ]; then
+if [ "$(uname -s)" = Linux ] && [ "$cook_database_link" = lib ]; then
     # Build CivetWeb against static OpenSSL and enable PNG/JPEG covers in FFmpeg.
     (
         set -eu

@@ -1,5 +1,5 @@
 ﻿CEncodeDecode使用说明
-更新日期：2026-12-06
+更新日期：2026-12-12
 
 一、入口与职责
 
@@ -90,7 +90,7 @@ arm32 对应小端 ARMv7-A、VFPv3-D16 硬浮点 ABI（arm-linux-gnueabihf），
     cmake -S src/CEncodeDecode/scripts -B "build-linux-$BIT-lib" -DBIT="$BIT" -DDLLLIB=lib -DDEBUGRELEASE=release -DSDK_ROOT="$CLOUD_REBUILD_SDK_ROOT"
     cmake --build "build-linux-$BIT-lib"
     bash src/CEncodeDecode/scripts/after_CEncodeDecode.sh
-在相应 ARM Linux 上可使用本机编译器。在 x86 Linux 上使用对应的 GNU 交叉编译器，或给 CMake 显式传入 Linux 目标工具链文件。生成共享库时，在 before 和 DLLLIB 中将 lib 改成 dll，同时更换 SDK 和构建目录。静态调用方在 libCEncodeDecode.a 后链接同一 SDK 的 libmbedtls.a；动态调用方部署 libCEncodeDecode.so。使用 std::string 的接口需要库与业务的 C++ 标准库 ABI 一致。
+在相应 ARM Linux 上可使用本机编译器。在 x86 Linux 上，库和测试工程都按 BIT 选择 GNU 交叉编译器。使用自定义编译器时同时设置 CC、CXX，或通过 CMAKE_TOOLCHAIN_FILE 指定工具链。切换架构时使用新的构建目录。生成共享库时，在 before 和 DLLLIB 中将 lib 改成 dll，同时更换 SDK 和构建目录。静态调用方在 libCEncodeDecode.a 后链接同一 SDK 的 libmbedtls.a；动态调用方部署 libCEncodeDecode.so。使用 std::string 的接口需要库与业务的 C++ 标准库 ABI 一致。
 在 QEMU 的 Debian Linux 环境中，ARM32 和 ARM64 的 Release 静态库、共享库分别通过全部 10 组功能用例，注释示例在两种架构上的退出码均为 0。两种架构均缺少真机性能测试数据。
 
 九、可复现的性能样本

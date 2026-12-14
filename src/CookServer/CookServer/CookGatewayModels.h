@@ -95,6 +95,8 @@ struct CookGatewayCall
     uint64_t m_deadline;
     // 本进程接纳时的单调毫秒，区分账号核验/排队和业务执行耗时
     uint64_t m_acceptedAt;
+    // Monotonic time when the verified call is handed to the dispatcher.
+    uint64_t m_enqueuedAt;
     // 原来源，不能被body覆盖
     NetInterfaceOrigin m_origin;
     // 不含NRP2的请求体

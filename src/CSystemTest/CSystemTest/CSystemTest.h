@@ -60,6 +60,11 @@ int RunDurableFileTests();
 */
 int RunSystemInterfaceTests();
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+/** 在独立的 procfs 与页计数输入上检查 Linux 内存查询的两个重载，全部符合预期时返回 0。 */
+int RunLinuxMemoryTests();
+#endif
+
 #if CSYSTEM_HAS_NATIVE_API
 /** 将生成测试文件时使用的系统窄字符路径转换为 UTF-8
 @param [in] path 不含 NUL 的文件系统路径，Windows 使用活动 ANSI 代码页，POSIX 使用 UTF-8
@@ -242,6 +247,8 @@ public:
 公共用例检查二维数组、矩形、路径、参数和时间单位；五个原生端额外核对当前进程、线程、处理器、UUID及带哨兵的随机缓冲区。接口逐项平台说明见CSystem.h。
 原生另在可写工作目录（可设CSYSTEM_TEST_DIR）排他创建临时文件，验证路径边界、读写、EOF、重复句柄、刷新、截断与清理。
 Visual Studio 构建桌面租约用例时使用 CMake 从 CSystem.cpp 生成测试编译输入。可将 cmake 加入 PATH，或将 PLATFORM_TEST_CMAKE 设为其绝对路径。
+原生用例 2 对四参数内存查询的六种两两重叠逐个检查失败及输出清零。Linux 另独立读取 overcommit_memory，在策略稳定时核对严格模式返回有限余量，其他模式或策略不可读时返回 UINT64_MAX。三参数重载仍单独检查物理容量及虚拟地址空间输出。
+Linux 用例 2 还用固定 procfs 和页数输入复测两个重载。13 组场景依次覆盖超过 4 GiB 的严格模式、策略 1、策略 0、策略不可读、严格模式缺少计数、旧内核、procfs 不可读、超过提交上限、恰好达到上限、错误单位、字节换算溢出、无总页数及空闲页数超过总页数。核对逐字节预期、失败后清零及三参数调用跳过策略读取。例：限额 8000000 KiB、已提交 6000000 KiB 时余量为 2048000000 字节。无需更改宿主 sysctl。
 运行对应测试程序，返回0表示通过，非0表示失败。
 */
 
@@ -302,7 +309,6 @@ Windows Win32 和 x64 的 Debug、Release 分别链接静态库和 DLL，共八�
 用 x64 Release 的隔离构建验证用例本身。将读取偏移截断到 32 位时，用例 2 的 EOF 和哨兵检查报错；只改变参数 -1 的 UUID 连字符时，用例 2 的分组检查报错。两项均返回 1。两种人为错误只存在于临时副本。
 Windows Win32、x64 Release 启用 PROCESS_WORK_PORTABLE_IDENTITY，以及 x64 Release 默认配置，均通过 11 项。两个共享身份构建各以 100 个新进程执行用例 2，全部通过。Windows 32 位与 64 位独立进程通过 processIdentity 互查，两种方向各 10 次通过。删除 CSYSTEM_TEST_DIR、TMPDIR 后及指定相对目录后，用例 2 分别通过。Win32 与 x64 Release 的可执行文件均另在含代码页 936 双字节字符的路径下改名运行，11 项通过。LogManagerTest 链接本批 x64 Release 静态库，用例 12（归档）、17（排他移动）和 18（相对目录）均返回 0。
 Wasm32、Wasm64 的 Release 静态归档由仓库入口重新构建。在 Node 下各通过 1、3、4、11，空压力选择和非法编号返回预期错误。两种位宽的 CTest 均通过 2/2，包括功能宿主及固定计时报告判定。Windows Win32、x64 与 Wasm32、Wasm64 均从 CSystem.cpp 抽取注释示例编译运行。四次均打印绝对日志路径并返回 0，示例直接调用跨平台合计 136 个公开函数名中的 103 个。
-六端已分别核对声明、实现、平台注释、测试登记 ID 及压力类型。Linux x86-64 的生产源码和两个测试翻译单元在默认与共享身份配置下均交叉编译为 ELF64 对象。Linux ARM32 硬浮点和 AArch64 分别核对 131 个默认分支声明，未在 ARM 上完成链接或运行。Linux、macOS、Android、iOS 缺少本批实机结果。浏览器和微信宿主、设备断电恢复、交互剪贴板、登录启动项和摄像头采集未实测。
 产物 SHA-256。每行依次给出目标、测试程序、实际链接的 CSystem 归档或加载的 DLL。Wasm 取实际运行的 .wasm 模块。本节保留本批结果和产物身份。
 Wasm32 Release 静态  44ae53c12d739a5fa0fd6cf838694f0847a480120e79f86cf5baf0a1eb9719d1  d3a214eabcba42c0486840ac0ea9f58547c57e3a847b7410df747a2c59b77f7c
 Wasm64 Release 静态  337234ffbff1f2a991beacc5fb0962f36f9ff3d3361c0417000423d11eacab53  fca8952e529190dc3563341cac367cdf57363a41b53dd43baa3543b10f5ec8da
@@ -314,6 +320,9 @@ Windows x64 Debug 静态  1dd530546fa8d85f5f1e1093bd024ad5c52f47b84291c48a50da76
 Windows x64 Debug DLL  ab82f55e83fa53596f0e5a9c3263442a820bedc3e9020e6a325b95da79eacbb7  14e671f8844ea650c90d006da916bd497a23405383e97f04b151383bec89faa1
 Windows x64 Release 静态  3bf2557d49bc25dd7332b1eac3ba86e090a2dcce5c21097e6cf64d53f749960c  fff3effefcbcc3cb23c4562d5fc35639c8921a567f9036fea9b911856b31b71a
 Windows x64 Release DLL  adb572f79bdbeb9989f520b9a0871171cc3b65af8d6f2affa521b2ea680edd71  acd2616d0b89f77fc6a676bc062e198ae3c69d24eefc32ae0f918609be6e32e0
+
+2026-12-12 Linux 适配复验。以各自隔离的 Release SDK 构建 Linux x86、x86-64、ARMv7-A 小端硬浮点和 AArch64 小端的静态库与共享库，均成功链接 CSystemTest。核对了 ELF 机器类型、ARM32 硬浮点标志及共享库依赖。Zig 0.13 的 32 位 x86 共享构建额外使用 -Wl,-Bsymbolic 处理其编译器运行库符号。库和测试工程均拒绝同位宽的错误指令集及冒充 arm32 的软浮点工具链。
+上述四种架构在 Qiling 用户态模拟下分别执行用例 2 的 13 组固定输入，全部通过。Windows x64 Release DLL 的 11 个登记用例全部通过。Linux 和 Linux ARM 缺少本批目标机运行结果与性能测试数据。
 */
 
 /** 性能用例 P01

@@ -1730,3 +1730,11 @@ necessary.  Here is a sample; alter the names:
   Ty Coon, President of Vice
 
 That's all there is to it!
+
+2026-12-12　Windows 1.1 x64 发布与接口耗时
+
+先在 src/CookServer 执行 version_release.sh 准备 x64 依赖，再用 VS2013 以 Release|x64 编译 CookServer.sln 中的两个工程。Release|x64 的服务端将 MySQL C/C++ 客户端、OpenSSL、FFmpeg、OpenH264、zlib 和 Redis 客户端静态链接。CookServer 自动管理 CookHttpServer。部署 Windows 版时从 lib 更新两个 EXE，保留服务器的 CookServer.ini 和外部资源目录，符号包仅含这两个 EXE 的匹配 PDB。
+
+CookWx 的“最近接口”记录该业务请求从进入客户端队列到收到响应的总耗时。展开可查看路由、采样时间、客户端排队、CookServer 接入及核验、工作线程排队和业务处理耗时。媒体出口每秒字节数由 CookHttpServer 统计。X-Cook-Queue-Ms 等于 X-Cook-Admission-Ms 与 X-Cook-Dispatch-Ms 之和。X-Cook-Work-Ms 从工作线程开始处理计到业务返回，在响应编码与传送之前采样。
+[Log] TraceRequests 默认 false。每个正常业务响应均携带计时。服务端保留错误以及业务处理或合计排队超过 10 毫秒的网关请求日志。需要逐请求核对时可在启动前设置 TraceRequests=true，详细日志会增加同步磁盘写入。
+后台媒体扫描为已发布的视频预制两种尺寸的封面。转码产物就绪后，按 [Feed] VideoWarmInitialSeconds 和 VideoWarmNextSeconds 预制前两段。默认分别为 3、5 秒，应与客户端的首段、后续分段时长相同。首段设置为 0 可停用分段预热。其他位置按实际请求生成并复用磁盘缓存。访问权限及内容版本在签发地址时核验。

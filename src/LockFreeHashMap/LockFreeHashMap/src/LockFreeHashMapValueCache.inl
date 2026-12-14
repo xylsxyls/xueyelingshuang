@@ -46,7 +46,7 @@ template <typename K, typename V, typename E, bool Enabled>
 void LockFreeHashMapValueCache<K, V, E, Enabled>::publish(const K& key, const V& value, uint64_t generation, uint64_t version)
 {
     (void)key;
-    (void)value;
+    (void)std::addressof(value);
     (void)generation;
     (void)version;
 }
@@ -115,23 +115,16 @@ LockFreeHashMapStatus LockFreeHashMapValueCache<K, V, E, true>::initialize(size_
         // 窄格每两个占一个64字节区间；起点对齐避免格跨区间，减少相邻键区间的边界伪共享。
         uintptr_t address = reinterpret_cast<uintptr_t>(m_allocation);
         size_t adjustment = static_cast<size_t>((64 - (address & 63)) & 63);
-        m_entries = reinterpret_cast<Entry*>(m_allocation + adjustment);
-        for (; m_count < count; ++m_count)
-        {
-            new (m_entries + m_count) Entry();
-        }
+        // 一次建立完整数组，保留下标访问所需的数组对象和首元素地址。
+        m_entries = ::new (static_cast<void*>(m_allocation + adjustment)) Entry[count];
+        m_count = count;
         return LockFreeHashMapOk;
     }
     catch (...)
     {
-        for (size_t i = 0; i < m_count; ++i)
-        {
-            m_entries[i].~Entry();
-        }
+        // 数组构造失败时语言已析构完成构造的元素，两个成员尚未接收结果。
         delete[] m_allocation;
         m_allocation = nullptr;
-        m_entries = nullptr;
-        m_count = 0;
         return LockFreeHashMapNoMemory;
     }
 }
@@ -139,12 +132,15 @@ LockFreeHashMapStatus LockFreeHashMapValueCache<K, V, E, true>::initialize(size_
 template <typename K, typename V, typename E>
 LOCKFREEHASHMAP_FORCE_INLINE size_t LockFreeHashMapValueCache<K, V, E, true>::keyBits(const K& key)
 {
+    // 连续小整数保留连续格。折入高位，避免页步长键及高低半字相同的宽键集中到一格。
     if (sizeof(K) <= sizeof(uint32_t))
     {
-        return static_cast<size_t>(key);
+        const uint32_t bits = static_cast<uint32_t>(key);
+        return sizeof(K) == 1 ? bits : bits + (bits >> 12);
     }
-    uint64_t bits = static_cast<uint64_t>(key);
-    return static_cast<size_t>(bits ^ (bits >> 32));
+    const uint64_t bits = static_cast<uint64_t>(key);
+    const uint64_t folded = bits ^ (bits >> 31);
+    return static_cast<size_t>(folded ^ (folded >> 12));
 }
 
 template <typename K, typename V, typename E>
@@ -170,9 +166,9 @@ LOCKFREEHASHMAP_FORCE_INLINE bool LockFreeHashMapValueCache<K, V, E, true>::look
     // 缓存碰撞先排除异键，避免额外读取独立值字段；窄键值共用一个原子字，仍验证代次与末次身份。
     uint64_t observedGeneration = entry.m_generation.load(std::memory_order_acquire);
     ValueWord observedValue = loadValue(entry, observedKey, value != nullptr);
-    // 只有完整键匹配时才读取全局代次，随后重新核对缓存身份。
+    // 有效副本只发布非零代次。代次相等已经排除耗尽状态，最后仍要核对身份。
     uint64_t currentGeneration = generation.load();
-    if (currentGeneration == 0 || observedGeneration != currentGeneration || entry.m_stamp.load() != before)
+    if (observedGeneration != currentGeneration || entry.m_stamp.load() != before)
     {
         return false;
     }
@@ -196,7 +192,7 @@ void LockFreeHashMapValueCache<K, V, E, true>::invalidate(const K& key, uint64_t
 template <typename K, typename V, typename E>
 void LockFreeHashMapValueCache<K, V, E, true>::publish(const K& key, const V& value, uint64_t generation, uint64_t version)
 {
-    if (m_count == 0 || version == 0 || version > ((std::numeric_limits<uint64_t>::max)() >> 1))
+    if (m_count == 0 || generation == 0 || version == 0 || version > ((std::numeric_limits<uint64_t>::max)() >> 1))
     {
         return;
     }

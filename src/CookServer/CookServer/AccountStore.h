@@ -111,12 +111,12 @@ public:
     @param [in] userId AccountServer稳定ID
     @param [in] login AccountServer登录名
     @param [in] nickname 新用户昵称
-    @param [out] account 业务资料快照，保留已有角色和资产
+    @param [out] account 可空，媒体只核验资料关联，其他业务取得完整快照
     @param [out] message 失败原因
     @return 身份关联及保存成功
     */
     bool attachVerifiedIdentity(const std::string& userId, const std::string& login, const std::string& nickname,
-                                UserAccount& account, std::string& message);
+                                UserAccount* account, std::string& message);
 
     /** 导出本地旧凭据给停机迁移工具，只含已有盐/摘要，不含明文
     @param [out] json 有界本地迁移清单
@@ -557,7 +557,7 @@ public:
     @param [in,out] after 上次扫描的ID，空值从头开始，到达末尾后清空
     @return 一页内最多64项服务端路径，禁止返回给客户端
     */
-    std::vector<std::string> videoOptimizationSources(std::string& after);
+    std::vector<VideoInfo> videoOptimizationSources(std::string& after);
 
 	/** 统计目标点赞数
 	@param [in] targetType 目标类型

@@ -459,11 +459,18 @@ cleanup:
 	return resultOk;
 }
 
-uint64_t sourceLastWriteStamp(const std::string& sourcePath)
+bool readPreparedSegment(const std::string& path, int32_t start, int64_t maxBytes, int32_t& actual, int32_t& duration)
 {
+    std::ifstream metadata((path + ".meta").c_str());
+    int32_t cachedStart = 0, cachedDuration = 0;
+    if (!(metadata >> cachedStart >> cachedDuration) || cachedStart < 0 || cachedStart > start || cachedDuration <= start)
+        return false;
     uint64_t bytes = 0, stamp = 0;
-    CSystem::fileStampUtf8(CStringManager::AnsiToUtf8(sourcePath), &bytes, &stamp);
-    return stamp;
+    if (!CSystem::fileStampUtf8(CStringManager::AnsiToUtf8(path), &bytes, &stamp) || !bytes || bytes > static_cast<uint64_t>(maxBytes))
+        return false;
+    actual = cachedStart;
+    duration = cachedDuration;
+    return true;
 }
 }
 
@@ -479,21 +486,8 @@ static bool generateSegment(const std::string& sourcePath, const std::string& ca
     }
 	if (CSystem::DirOrFileExist(segmentPath))
 	{
-		std::ifstream cached(segmentPath.c_str(), std::ios::binary | std::ios::ate);
-		std::ifstream metadata((segmentPath + ".meta").c_str());
-		int cachedActualStart = 0;
-		int cachedDuration = 0;
-		const std::streamoff cachedBytes = cached.tellg();
-		if (cached.good() && cachedBytes > 0 && cachedBytes <= maxSegmentBytes &&
-		    metadata >> cachedActualStart >> cachedDuration && cachedDuration > startMilliseconds &&
-            cachedActualStart >= 0 && cachedActualStart <= startMilliseconds)
-		{
-			actualStartMilliseconds = cachedActualStart;
-			mediaDurationMilliseconds = cachedDuration;
-			return true;
-		}
-        cached.close();
-        metadata.close();
+        if (readPreparedSegment(segmentPath, startMilliseconds, maxSegmentBytes, actualStartMilliseconds, mediaDurationMilliseconds))
+            return true;
 		std::remove(segmentPath.c_str());
 		std::remove((segmentPath + ".meta").c_str());
 	}
@@ -580,18 +574,18 @@ bool CookVideoSegmentService::createSegment(const std::string& sourcePath,
 		errorMessage = "invalid video segment arguments";
 		return false;
 	}
-	std::ifstream source(sourcePath.c_str(), std::ios::binary | std::ios::ate);
-	if (!source.good() || source.tellg() <= 0)
-	{
-		errorMessage = "source video is empty or unavailable";
-		return false;
-	}
-	const int64_t sourceBytes = static_cast<int64_t>(source.tellg());
-	const uint64_t sourceWriteStamp = sourceLastWriteStamp(sourcePath);
+    uint64_t sourceBytes = 0, sourceWriteStamp = 0;
+    if (!CSystem::fileStampUtf8(CStringManager::AnsiToUtf8(sourcePath), &sourceBytes, &sourceWriteStamp) || !sourceBytes)
+    {
+        errorMessage = "source video is empty or unavailable";
+        return false;
+    }
 	std::ostringstream name;
 	name << safePathPart(videoId) << "_edit3_" << sourceVersionSeconds << '_' << sourceBytes << '_' << sourceWriteStamp
 	     << '_' << startMilliseconds << '_' << durationMilliseconds << ".mp4";
 	segmentPath = CookHelper::appendPathSeparator(cacheDirectory) + name.str();
+    if (readPreparedSegment(segmentPath, startMilliseconds, maxSegmentBytes, actualStartMilliseconds, mediaDurationMilliseconds))
+        return true;
     SegmentResult result;
     const bool available = s_segments.get(segmentPath, [cancelled] { return cancelled && cancelled->load(); }, [&] {
         SegmentResult value;

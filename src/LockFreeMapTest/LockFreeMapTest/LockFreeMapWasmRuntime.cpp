@@ -92,7 +92,8 @@ int main(int argc, char** argv)
                             }
                             const std::string text(64 + iteration % 31, static_cast<char>('a' + worker));
                             const std::string copy(text);
-                            if (actual != expected || copy != text || storage[iteration % storage.size()] != worker ||
+                            if (!std::is_sorted(values.begin(), values.end()) || actual != expected ||
+                                copy != text || storage[iteration % storage.size()] != worker ||
                                 std::chrono::steady_clock::now() < start)
                             {
                                 failures.fetch_add(1);
@@ -137,6 +138,7 @@ int main(int argc, char** argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             const unsigned ready = held.load();
+            const bool onTime = std::chrono::steady_clock::now() < deadline;
             written = std::fprintf(report, "held_buffers,%u,%u,16\n", round + 1, ready) > 0 && written;
 #ifdef __EMSCRIPTEN__
             // 记录实际堆变化；初始堆足够大时不冒称已触发增长。
@@ -145,7 +147,7 @@ int main(int argc, char** argv)
                 static_cast<unsigned long long>(heapBefore), static_cast<unsigned long long>(heapHeld),
                 heapHeld > heapBefore ? 1U : 0U) > 0 && written;
 #endif
-            if (ready != 16)
+            if (ready != 16 || !onTime)
             {
                 failures.fetch_add(1);
                 cancel.store(true);

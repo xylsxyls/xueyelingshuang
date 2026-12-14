@@ -93,6 +93,8 @@ m_videoFeedDefaultCount(0),
 m_videoSeenExpireDays(0),
 m_videoStreamChunkBytes(0),
 m_videoSegmentMaxSeconds(0),
+m_videoWarmInitialSeconds(0),
+m_videoWarmNextSeconds(0),
 m_videoSegmentMaxBytes(0),
 m_videoPosterGenerateEnabled(false),
 m_videoPosterCommandUseShell(false),
@@ -119,6 +121,7 @@ m_logMaxFileBytes(0),
 m_logMaxFileCount(0),
 m_logCheckFileSizeInterval(0),
 m_logOutputConsole(false),
+m_traceRequests(false),
 m_logArchiveOldLog(false),
 m_isInit(false)
 {
@@ -253,6 +256,8 @@ void Config::setDefaults()
 	m_videoStreamChunkBytes = 4LL * 1024LL * 1024LL;
 	m_videoSegmentCacheDirectoryName = "data/videos/segments";
 	m_videoSegmentMaxSeconds = 10;
+    m_videoWarmInitialSeconds = 3;
+    m_videoWarmNextSeconds = 5;
 	m_videoSegmentMaxBytes = 48LL * 1024LL * 1024LL;
 	m_videoPosterApiPath = "/api/videos/poster";
 	m_videoPosterGenerateEnabled = true;
@@ -288,6 +293,7 @@ void Config::setDefaults()
 	m_logCheckFileSizeInterval = 100;
 	m_logOutputConsole = false;
 	m_logArchiveOldLog = true;
+    m_traceRequests = false;
 }
 
 bool Config::initForRecovery(const std::string& path)
@@ -543,6 +549,10 @@ void Config::loadIniOverrides(const Cini& ini)
 	m_videoSegmentMaxSeconds = readIniInt32(ini, "Feed", "VideoSegmentMaxSeconds", m_videoSegmentMaxSeconds);
 	if (m_videoSegmentMaxSeconds < 1) m_videoSegmentMaxSeconds = 1;
 	if (m_videoSegmentMaxSeconds > 60) m_videoSegmentMaxSeconds = 60;
+    m_videoWarmInitialSeconds = readIniInt32(ini, "Feed", "VideoWarmInitialSeconds", m_videoWarmInitialSeconds);
+    m_videoWarmNextSeconds = readIniInt32(ini, "Feed", "VideoWarmNextSeconds", m_videoWarmNextSeconds);
+    if (m_videoWarmInitialSeconds < 0 || m_videoWarmInitialSeconds > m_videoSegmentMaxSeconds) m_videoWarmInitialSeconds = 0;
+    if (m_videoWarmNextSeconds < 0 || m_videoWarmNextSeconds > m_videoSegmentMaxSeconds) m_videoWarmNextSeconds = 0;
 	m_videoSegmentMaxBytes = readIniInt64(ini, "Feed", "VideoSegmentMaxBytes", m_videoSegmentMaxBytes);
 	if (m_videoSegmentMaxBytes < 1024LL * 1024LL) m_videoSegmentMaxBytes = 1024LL * 1024LL;
 	if (m_videoSegmentMaxBytes > 512LL * 1024LL * 1024LL) m_videoSegmentMaxBytes = 512LL * 1024LL * 1024LL;
@@ -644,6 +654,7 @@ void Config::loadIniOverrides(const Cini& ini)
 	m_logCheckFileSizeInterval = readIniInt32(ini, "Log", "CheckFileSizeInterval", m_logCheckFileSizeInterval);
 	m_logOutputConsole = readIniBool(ini, "Log", "OutputConsole", m_logOutputConsole);
 	m_logArchiveOldLog = readIniBool(ini, "Log", "ArchiveOldLog", m_logArchiveOldLog);
+    m_traceRequests = readIniBool(ini, "Log", "TraceRequests", m_traceRequests);
 }
 
 std::string Config::iniPath() const
@@ -808,6 +819,8 @@ void Config::uninit()
 	m_videoStreamChunkBytes = 0;
 	m_videoSegmentCacheDirectoryName.clear();
 	m_videoSegmentMaxSeconds = 0;
+    m_videoWarmInitialSeconds = 0;
+    m_videoWarmNextSeconds = 0;
 	m_videoSegmentMaxBytes = 0;
 	m_videoPosterApiPath.clear();
 	m_videoPosterGenerateEnabled = false;
@@ -843,5 +856,6 @@ void Config::uninit()
 	m_logCheckFileSizeInterval = 0;
 	m_logOutputConsole = false;
 	m_logArchiveOldLog = false;
+    m_traceRequests = false;
 	m_isInit = false;
 }

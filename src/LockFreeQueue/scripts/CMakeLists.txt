@@ -4,7 +4,6 @@ SET(CMAKE_CXX_STANDARD 11)
 
 # Wasm: prepare dependencies, compile, then publish. Native CMake follows below.
 if(BIT MATCHES "^wasm" OR DLLLIB STREQUAL "wasm" OR EMSCRIPTEN OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
-    cmake_minimum_required(VERSION 3.15)
     set(WASM_SDK_KIND static)
     set(WASM_SDK_LINKAGES lib dll)
     if(NOT DEFINED BIT)
@@ -591,7 +590,7 @@ def runtime_dependencies(library):
     return [name for name, kind in prepared_inputs(library)['dependencies'].items() if kind == 'dll']
 
 
-def vendor_libraries(library, bit, mode='release'):
+def vendor_libraries(library, bit):
     result = {}
     for name in prepared_inputs(library)['vendors']:
         sdk_vendor_name(name)
@@ -603,11 +602,11 @@ def vendor_libraries(library, bit, mode='release'):
     return result
 
 
-def dependency_linkages(library, linkage=None, scope=None):
+def dependency_linkages(library):
     return dict(prepared_inputs(library)['dependencies'])
 
 
-def plan(library, linkage, scope, active=None):
+def plan(library, linkage, active=None):
     """Follow recorded before calls. Never infer dependencies from CMake or shell text."""
     if not library.isidentifier(): raise ValueError('Invalid library name: ' + library)
     active = set() if active is None else active
@@ -619,12 +618,12 @@ def plan(library, linkage, scope, active=None):
         raise ValueError('No Wasm ' + linkage + ' entry for ' + library)
     active.add(library)
     children = dependency_linkages(library)
-    for dep, kind in children.items(): plan(dep, kind, scope, active)
+    for dep, kind in children.items(): plan(dep, kind, active)
     active.remove(library)
     BUILD_LINKAGES[library] = linkage
 
 
-def session_node(session, library, linkage, bit, mode, scope, parent=None):
+def session_node(session, library, linkage, bit, mode, parent=None):
     """Register one actual before invocation; return True for an already completed node."""
     state = json.loads(session.read_text(encoding='utf-8'))
     if Path(state['sdk']).resolve() != SDK_ROOT or state['bits'] != bit or state['mode'] != mode:
@@ -637,7 +636,6 @@ def session_node(session, library, linkage, bit, mode, scope, parent=None):
     if node is not None:
         if node['linkage'] != linkage: raise ValueError('Conflicting before linkage for ' + library)
         if node['done']:
-            session.write_text(json.dumps(state), encoding='utf-8')
             validate(library, bit, mode, linkage=linkage)
             return True
     inputs = dict(dependencies={}, vendors=[], headers=[])
@@ -804,17 +802,18 @@ def complete_node(session, library):
     session.write_text(json.dumps(state), encoding='utf-8')
 
 
-def publish(library, build, bit, mode, compiler, sdk, vendors):
+def publish(library, build, bit, mode, compiler, vendors):
     if sdk_kind(library) == 'static':
-        publish_static(library, build, bit, mode, compiler, sdk, vendors)
+        publish_static(library, build, bit, mode, compiler, vendors)
         return
     stem = library + ('d' if mode == 'debug' else '')
     js = build / (stem + '.js')
     wasm = build / (stem + '.wasm')
-    if wasm_bits(wasm.read_bytes()) != bit:
+    payload = wasm.read_bytes()
+    if wasm_bits(payload) != bit:
         raise ValueError('Compiler produced the wrong Wasm memory target: ' + str(wasm))
     data = dict(library=library, bits=bit, configuration=mode, compiler=compiler, vendorSha256=vendors, preparedInputs=prepared_inputs(library),
-                wasm=wasm.name, wasmSha256=hashlib.sha256(wasm.read_bytes()).hexdigest(),
+                wasm=wasm.name, wasmSha256=hashlib.sha256(payload).hexdigest(),
                 dependencies={dep: validate(dep, bit, mode, linkage='dll')['wasmSha256']
                               for dep in dependencies(library) if BUILD_LINKAGES[dep] == 'dll'},
                 buildDependencies={dep: artifact_digest(validate(dep, bit, mode)) for dep in dependencies(library)},
@@ -836,7 +835,7 @@ def publish(library, build, bit, mode, compiler, sdk, vendors):
     target = SDK_ROOT / 'include' / library
     target.mkdir(parents=True, exist_ok=True)
     # Validate first, then publish with rollback. Identity checks reject an interrupted pair.
-    updates = {SDK_ROOT / 'lib' / wasm.name: wasm.read_bytes(), target / (library + 'API.js'): body.encode('utf-8')}
+    updates = {SDK_ROOT / 'lib' / wasm.name: payload, target / (library + 'API.js'): body.encode('utf-8')}
     updates.update(published_headers)
     if alias_content is not None:
         updates[SDK_ROOT / 'include' / alias[0] / (alias[0] + 'API.js')] = alias_content
@@ -877,7 +876,7 @@ def commit_sdk(library, updates, bit, mode):
             if staged.exists(): staged.unlink()
 
 
-def publish_static(library, build, bit, mode, compiler, sdk, vendors):
+def publish_static(library, build, bit, mode, compiler, vendors):
     archive = build / (library + ('d' if mode == 'debug' else '') + '.a')
     payload = archive.read_bytes()
     if archive_bits(payload) != bit: raise ValueError('Compiler produced the wrong static Wasm target')
@@ -896,11 +895,10 @@ def publish_static(library, build, bit, mode, compiler, sdk, vendors):
     wasm_message('[wasm] PASS ' + library + ' ' + str(bit) + ' ' + mode + ': C++ static archive ' + str(len(payload)) + ' bytes')
 
 
-def build_inputs(library, bit, mode, linkage, scope, private):
+def build_inputs(library, bit, mode, linkage, private):
     """Describe declared source/header/link inputs; never invoke a compiler."""
-    import shutil
     BUILD_LINKAGES.clear()
-    plan(library, linkage, scope)
+    plan(library, linkage)
     names = list(BUILD_LINKAGES)
     # A runtime module owns its static closure. Validate its identity above, but
     # never link that closure into its caller (or cross-module imports collide).
@@ -913,7 +911,7 @@ def build_inputs(library, bit, mode, linkage, scope, private):
     visit_static(library)
     vendors = {}
     for name in names:
-        if name in linked: vendors.update(vendor_libraries(name, bit, mode))
+        if name in linked: vendors.update(vendor_libraries(name, bit))
     vendor_paths = []
     for relative, digest in vendors.items():
         source = ROOT / relative
@@ -940,7 +938,7 @@ def build_inputs(library, bit, mode, linkage, scope, private):
     # Upstream include names (google/..., mbedtls/...) must select the target SDK
     # before any legacy native copies still present at the shared include root.
     includes.append(SDK_ROOT / 'include')
-    definitions = ['STATIC_LIB'] + (sdk_setting(library, 'WASM_BUILD_DEFINITIONS') or [])
+    definitions = list(sdk_setting(library, 'WASM_BUILD_DEFINITIONS') or [])
     if runtime_dependencies(library):
         definitions += sdk_setting(library, 'WASM_BUILD_RUNTIME_DEFINITIONS') or []
     config = sdk_setting(library, 'WASM_BUILD_CONFIG_HEADER') or []
@@ -956,11 +954,10 @@ def build_inputs(library, bit, mode, linkage, scope, private):
                 runtime=[name for name in dependencies(library) if BUILD_LINKAGES[name] == 'dll'])
 
 
-def stage_sdk(destination, libraries=None):
+def stage_sdk(destination, library):
     """Snapshot existing Wasm receipts/inputs; link selection comes from actual before results."""
-    import shutil
     baseline = {}
-    selected = set(libraries or [])
+    selected = {library}
     vendors = set()
     include = SDK_ROOT / 'include'
     if include.is_dir():
@@ -976,17 +973,24 @@ def stage_sdk(destination, libraries=None):
                 vendors.update(data.get('vendorSha256', {}))
     def copy(source):
         relative = source.relative_to(SDK_ROOT)
-        baseline[relative.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest() if source.is_file() else None
-        if source.is_file():
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+        if not source.is_file():
+            baseline[relative.as_posix()] = None
+            return
+        payload = source.read_bytes()
+        baseline[relative.as_posix()] = hashlib.sha256(payload).hexdigest()
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        shutil.copystat(source, target)
     # Header-only providers have no archive receipt. The Wasm namespace excludes native macros.
     for header in sdk_header_files(include / 'wasm'): copy(header)
     for name in selected:
         source = SDK_ROOT / 'include' / name
         for file in source.rglob('*'):
             if file.is_file() and (file.suffix == '.js' or file.name.endswith('WasmSDK.json')): copy(file)
+        # An absent receipt is part of the snapshot too, including the first publication.
+        for suffix in ('WasmSDK.json', 'API.js'):
+            baseline.setdefault((source / (name + suffix)).relative_to(SDK_ROOT).as_posix(), None)
         entry = source / (name + 'API.js')
         if entry.is_file() and MARKER in entry.read_text(encoding='utf-8'):
             alias = identity(entry).get('entryAlias')
@@ -994,10 +998,12 @@ def stage_sdk(destination, libraries=None):
                 if not alias.isidentifier() or alias == name: raise ValueError('Invalid SDK entry alias')
                 copy(SDK_ROOT / 'include' / alias / (alias + 'API.js'))
         for suffix in ('.a', 'd.a', '.wasm', 'd.wasm'): copy(SDK_ROOT / 'lib' / (name + suffix))
+    vendor_headers = set()
     for relative in vendors:
         source = ROOT / relative
         copy(SDK_ROOT / 'lib' / source.name)
-        vendor = source.relative_to(ROOT / 'tools').parts[0]
+        vendor_headers.add(source.relative_to(ROOT / 'tools').parts[0])
+    for vendor in vendor_headers:
         for header in (SDK_ROOT / 'include' / vendor).rglob('*'):
             if header.is_file(): copy(header)
     destination.mkdir(parents=True, exist_ok=True)
@@ -1006,6 +1012,11 @@ def stage_sdk(destination, libraries=None):
 
 def validate_staged_origin(destination):
     baseline = json.loads((SDK_ROOT / '.wasm-baseline.json').read_text(encoding='utf-8'))
+    # An added header can conflict even when the receipt and archive have not changed.
+    for header in sdk_header_files(destination / 'include' / 'wasm'):
+        relative = header.relative_to(destination).as_posix()
+        if relative not in baseline:
+            raise ValueError('Prepared SDK changed during CMake only build: ' + relative)
     for relative, expected in baseline.items():
         current = destination / relative
         actual = hashlib.sha256(current.read_bytes()).hexdigest() if current.is_file() else None
@@ -1017,8 +1028,10 @@ def publish_tree(destination, libraries, bit, mode):
     """Commit one complete SDK batch, restoring every replaced file on failure."""
     updates = {}
     files = set()
+    adapters = {}
     for name in libraries:
         data = validate(name, bit, mode)
+        adapters[name] = data.get('adapters', {})
         files.add(SDK_ROOT / 'lib' / data.get('archive', data.get('wasm')))
         public = SDK_ROOT / 'include' / name
         files.update(path for path, digest in sdk_receipt_paths(SDK_ROOT, data))
@@ -1029,7 +1042,7 @@ def publish_tree(destination, libraries, bit, mode):
             files.add(public / (name + 'WasmSDK.json'))
         else:
             files.add(public / (name + 'API.js'))
-            files.update(public / adapter for adapter in data.get('adapters', {}))
+            files.update(public / adapter for adapter in adapters[name])
         for relative in data.get('vendorSha256', {}):
             source = ROOT / relative
             files.add(SDK_ROOT / 'lib' / source.name)
@@ -1039,10 +1052,9 @@ def publish_tree(destination, libraries, bit, mode):
         updates[destination / 'include' / name / (name + 'WasmLICENSE.txt')] = None
         previous_js = destination / 'include' / name / (name + 'API.js')
         if previous_js.is_file():
-            current = validate(name, bit, mode)
             for adapter in identity(previous_js).get('adapters', {}):
                 if Path(adapter).name != adapter or not adapter.endswith('.js'): raise ValueError('Invalid previous SDK adapter')
-                if adapter not in current.get('adapters', {}): updates[previous_js.parent / adapter] = None
+                if adapter not in adapters[name]: updates[previous_js.parent / adapter] = None
     previous = {path: path.read_bytes() if path.is_file() else None for path in updates}
     try:
         for path, content in updates.items():
@@ -1057,11 +1069,16 @@ def publish_tree(destination, libraries, bit, mode):
         baseline_file = SDK_ROOT / '.wasm-baseline.json'
         if baseline_file.is_file():
             baseline = json.loads(baseline_file.read_text(encoding='utf-8'))
-            baseline.update({path.relative_to(destination).as_posix(): None for path in updates})
-            for relative in baseline:
-                file = destination / relative
-                baseline[relative] = hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None
-            baseline_file.write_text(json.dumps(baseline), encoding='utf-8')
+            # The origin was checked under the publication lock. Only this batch has changed.
+            for path, content in updates.items():
+                relative = path.relative_to(destination).as_posix()
+                baseline[relative] = hashlib.sha256(content).hexdigest() if content is not None else None
+            temporary = baseline_file.with_suffix('.publishing')
+            try:
+                temporary.write_text(json.dumps(baseline), encoding='utf-8')
+                os.replace(temporary, baseline_file)
+            finally:
+                if temporary.exists(): temporary.unlink()
     except BaseException:
         for path, content in previous.items():
             if content is None:
@@ -1129,16 +1146,14 @@ if __name__ == '__main__':
             lockfile = destination / 'lib/WasmBuild.lock'
             lockfile.parent.mkdir(parents=True, exist_ok=True)
             lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            stage_sdk(directory / 'sdk')
+            stage_sdk(directory / 'sdk', library)
             SDK_ROOT = directory / 'sdk'
-            marker = lockfile
-            if options.prepare_only:
-                # Configure exits before CMake builds. Publication locks and checks the snapshot again.
-                os.close(lock)
-                lockfile.unlink()
-                lock = None
-                marker = directory / 'batch.lock'
-                marker.write_text(library, encoding='utf-8')
+            # Configure exits before CMake builds. Publication locks and checks the snapshot again.
+            os.close(lock)
+            lockfile.unlink()
+            lock = None
+            marker = directory / 'batch.lock'
+            marker.write_text(library, encoding='utf-8')
             session = directory / 'session.json'
             state = dict(sdk=str(SDK_ROOT), origin=str(destination.resolve()), bits=bits, mode=options.mode, nodes={}, active=[], lock=str(marker))
             session.write_text(json.dumps(state), encoding='utf-8')
@@ -1149,12 +1164,12 @@ if __name__ == '__main__':
         # Dependencies use their own src/temp/<library> directory.
         environment.pop('WASM_BUILD_ROOT', None)
         if not options.publish_only:
-            if session_node(session, library, options.linkage, bits, options.mode, options.scope,
+            if session_node(session, library, options.linkage, bits, options.mode,
                                 os.environ.get('CLOUD_WASM_PARENT')):
                 sys.exit(0)
             environment['CLOUD_REBUILD_PRIVATE_INCLUDE'] = (directory / 'include').as_posix()
             prepare_before(session, library, options.target, options.linkage, options.mode, options.scope, environment)
-        inputs = build_inputs(library, bits, options.mode, options.linkage, options.scope, directory)
+        inputs = build_inputs(library, bits, options.mode, options.linkage, directory)
         check_librariesrely(prepared_inputs(library)['librariesrely'], inputs)
         check_librariesrely(options.librariesrely, inputs, state.get('origin', str(SDK_ROOT)))
         planned = dict(BUILD_LINKAGES)
@@ -1170,15 +1185,14 @@ if __name__ == '__main__':
                 text += 'set(wasm_' + key + '\n' + ''.join('  [==[' + str(item).replace('\\', '/') + ']==]\n' for item in items) + ')\n'
             (directory / (library + '-inputs.cmake')).write_text(text, encoding='utf-8')
             sys.exit(0)
-        publish(library, directory, bits, options.mode, version, compiler, inputs['vendors'])
+        publish(library, directory, bits, options.mode, version, inputs['vendors'])
         complete_node(session, library)
         if destination:
-            if options.publish_only:
-                destination = destination.resolve()
-                lockfile = destination / 'lib/WasmBuild.lock'
-                lockfile.parent.mkdir(parents=True, exist_ok=True)
-                lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                validate_staged_origin(destination)
+            destination = destination.resolve()
+            lockfile = destination / 'lib/WasmBuild.lock'
+            lockfile.parent.mkdir(parents=True, exist_ok=True)
+            lock = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            validate_staged_origin(destination)
             publish_tree(destination, planned, bits, options.mode)
         sys.exit(0)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
@@ -1231,6 +1245,13 @@ if __name__ == '__main__':
     target_compile_definitions(LockFreeQueue PUBLIC STATIC_LIB PRIVATE ${wasm_definitions})
     # Keep local quoted headers separate from system <...> lookup on Windows hosts.
     set(wasm_local_source "${wasm_root}/src/LockFreeQueue/LockFreeQueue/src")
+    # Refresh the private header copies at configure time and rerun POST_BUILD
+    # even when only an exported API or macro header changes.
+    file(GLOB_RECURSE wasm_headers CONFIGURE_DEPENDS
+        "${wasm_local_source}/*.h" "${wasm_local_source}/*.hh" "${wasm_local_source}/*.hpp"
+        "${wasm_local_source}/*.inl" "${wasm_local_source}/*.inc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${wasm_headers})
+    set_property(SOURCE ${wasm_sources} APPEND PROPERTY OBJECT_DEPENDS "${wasm_headers}")
     list(REMOVE_ITEM wasm_includes "${wasm_local_source}")
     target_include_directories(LockFreeQueue PUBLIC ${wasm_includes})
     target_compile_options(LockFreeQueue PRIVATE "-iquote${wasm_local_source}")
@@ -1283,7 +1304,6 @@ if __name__ == '__main__':
 endif()
 
 # Native SDK entry: before/version prepares dependencies; CMake builds this library only.
-cmake_minimum_required(VERSION 3.15)
 if(NOT BIT MATCHES "^(32|64|arm32|arm64)$")
     message(FATAL_ERROR "Set BIT to 32, 64, arm32 or arm64")
 endif()
@@ -1453,7 +1473,7 @@ foreach(native_config DEBUG RELEASE)
         LIBRARY_OUTPUT_DIRECTORY_${native_config} "${SDK_ROOT}/lib")
 endforeach()
 target_include_directories(LockFreeQueue PUBLIC "${SDK_ROOT}/include")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
     find_package(Threads REQUIRED)
     target_link_libraries(LockFreeQueue PUBLIC Threads::Threads)
     # Cross toolchains may default to archive-only try_compile. Link an executable
@@ -1528,6 +1548,21 @@ endif()
 if(NOT EXISTS "${native_macro}")
     set(native_macro "${native_source}/LockFreeQueueMacro.h")
 endif()
+# Changing an exported header outside the include graph (API or macro variant)
+# must also rebuild the library so that POST_BUILD refreshes the selected SDK.
+if(CMAKE_GENERATOR STREQUAL "Xcode")
+    # Xcode does not implement OBJECT_DEPENDS. Track the header set as a private build input.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_headers})
+    set(native_header_inputs "")
+    foreach(native_header IN LISTS native_headers)
+        file(SHA256 "${native_header}" native_digest)
+        string(APPEND native_header_inputs "${native_header}=${native_digest};")
+    endforeach()
+    string(SHA256 native_header_id "${native_header_inputs}")
+    target_compile_definitions(LockFreeQueue PRIVATE "LOCK_FREE_QUEUE_SDK_HEADERS=h${native_header_id}")
+else()
+    set_property(SOURCE ${native_sources} APPEND PROPERTY OBJECT_DEPENDS "${native_headers}")
+endif()
 # Ninja may compile a parent project's consumer before the SDK POST_BUILD step.
 # Provide configuration-matched headers in the build tree without publishing early.
 if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
@@ -1541,9 +1576,12 @@ if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     endforeach()
     target_include_directories(LockFreeQueue BEFORE INTERFACE "$<BUILD_INTERFACE:${native_build_include}>")
 endif()
+# Keep the generic macro in dependency tracking, but publish only the selected variant at that path.
+set(native_publish_headers ${native_headers})
+list(FILTER native_publish_headers EXCLUDE REGEX "/LockFreeQueueMacro[.]h$")
 add_custom_command(TARGET LockFreeQueue POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SDK_ROOT}/include/LockFreeQueue"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_headers} "${SDK_ROOT}/include/LockFreeQueue"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${native_publish_headers} "${SDK_ROOT}/include/LockFreeQueue"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${native_macro}" "${SDK_ROOT}/include/LockFreeQueue/LockFreeQueueMacro.h"
     VERBATIM)
 

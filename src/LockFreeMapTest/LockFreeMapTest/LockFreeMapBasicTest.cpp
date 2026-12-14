@@ -1,15 +1,64 @@
 ﻿#include "LockFreeMapTest.h"
 #include "LockFreeMap/LockFreeMapAPI.h"
 #include "LockFreeMapTestCopyKey.h"
-#include "LockFreeMap/MapNode.h"
 #ifndef LOCK_FREE_MAP_TEST_SINGLE
 #include "LockFreeMapTestThread.h"
 #endif
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+/** 检查原始空函数指针不会被调用，失败后唯一保护记录仍然可用
+@return 命中、未命中、遍历、后续读取及资源归还均符合约定时为真
+*/
+static bool CheckNullCallbacks()
+{
+    LockFreeMapConfig config;
+    LockFreeMap<int, int> map(false);
+    if (config.setOperationRecordLimit(1) != LOCK_FREE_MAP_OK ||
+        map.lockFreeMapConfigure(config) != LOCK_FREE_MAP_OK || !map.insert(1, 7))
+    {
+        return false;
+    }
+    void (*visit)(const int&) = nullptr;
+    void (*each)(const int&, const int&) = nullptr;
+    if (map.lockFreeMapVisit(1, visit) != LOCK_FREE_MAP_INVALID ||
+        map.lockFreeMapVisit(2, visit) != LOCK_FREE_MAP_NOT_FOUND || map.forEach(each) != 0)
+    {
+        return false;
+    }
+    int value = 0;
+    return map.get(1, value) && value == 7 && map.lockFreeMapStats().activeOperations == 0;
+}
+
+bool LockFreeMapImmutableItem::operator<(const LockFreeMapImmutableItem& other) const
+{
+    return m_id < other.m_id;
+}
+
+/** 不输出键值的操作不得要求业务类型提供赋值运算符
+@return 覆盖后借用读到新值、键可导出且删除生效时为真
+*/
+static bool CheckImmutableItems()
+{
+    LockFreeMap<LockFreeMapImmutableItem, LockFreeMapImmutableItem> map;
+    const LockFreeMapImmutableItem key = { 1 }, first = { 2 }, second = { 3 };
+    if (!map.insert(key, first) || !map.set(key, second) || !map.contains(key))
+    {
+        return false;
+    }
+    const std::vector<LockFreeMapImmutableItem> keys = map.keys();
+    int seen = 0;
+    /** 在借用期内复制标识
+    @param [in] value 当前不可变值
+    */
+    const auto read = [&seen](const LockFreeMapImmutableItem& value) { seen = value.m_id; };
+    return keys.size() == 1 && keys[0].m_id == 1 && map.lockFreeMapVisit(key, read) == LOCK_FREE_MAP_OK &&
+        seen == 3 && map.erase(key) && map.empty();
+}
 
 /** 遍历回调中生成覆盖视图，再清空并维护；两层旧视图仍须完整有序
 @return 回调键值匹配独立固定序列，新根只含后插入项时true
@@ -146,23 +195,18 @@ static bool CheckWholeStoreOwnership()
     return true;
 }
 
-/** 检查兼容节点的并发追加、版本观察及静止期所有权释放
-@return 所有条目恰好出现一次、版本匹配且释放后无载荷遗留时true
+/** 通过真实有序表检查并发插入、凭据验证和静止期所有权释放
+@return 各编号可按键准确读回、无效凭据不能改写且无载荷遗留时为 true
 */
-static bool CheckLegacyNode()
+static bool CheckConcurrentOwnership()
 {
     const size_t kWorkers = 8;
     const size_t kPerWorker = 128;
     const size_t kCount = kWorkers * kPerWorker;
-    typedef MapValueHolder<std::shared_ptr<uint32_t>> Holder;
-    MapNode<int, std::shared_ptr<uint32_t>, 4> node(7, 0);
-    if (node.m_level != 1 || node.appendRetainedValue(nullptr) || node.hasVisibleValue(1))
-    {
-        return false;
-    }
+    LockFreeMap<size_t, std::shared_ptr<uint32_t>> map;
     std::vector<std::weak_ptr<uint32_t>> observed(kCount);
     std::atomic<size_t> errors(0);
-    // 每个工作者只写自己的弱引用区间，追加成功后把新值节点的唯一所有权交给兼容节点。
+    // 每个工作者只写自己的弱引用区间，插入后由表保留载荷。
     /** 在本工作者独占区间创建值节点并转交所有权，错误累计到errors
     @param [in] worker 从零开始的工作者编号，仅访问其分配区间
     */
@@ -173,12 +217,7 @@ static bool CheckLegacyNode()
             const size_t id = worker * kPerWorker + offset;
             const std::shared_ptr<uint32_t> value = std::make_shared<uint32_t>(static_cast<uint32_t>(id));
             observed[id] = value;
-            std::unique_ptr<Holder> holder(new Holder(value, static_cast<uint64_t>(id + 1)));
-            if (node.appendRetainedValue(holder.get()))
-            {
-                holder.release();
-            }
-            else
+            if (!map.insert(id, value))
             {
                 errors.fetch_add(1);
             }
@@ -217,39 +256,83 @@ static bool CheckLegacyNode()
         append(worker);
     }
 #endif
-    std::vector<unsigned char> seen(kCount, 0);
-    Holder* current = node.m_retainedValues.load(std::memory_order_acquire);
-    size_t count = 0;
-    bool valid = errors.load() == 0;
-    while (current != nullptr && count < kCount)
-    {
-        const uint64_t generation = current->m_generation;
-        if (!current->m_value || generation == 0 || generation > kCount ||
-            *current->m_value != generation - 1 || seen[static_cast<size_t>(generation - 1)] != 0)
-        {
-            valid = false;
-            break;
-        }
-        seen[static_cast<size_t>(generation - 1)] = 1;
-        node.m_value.store(current, std::memory_order_release);
-        std::shared_ptr<uint32_t> copied;
-        valid = node.visibleValue(generation, copied) && copied == current->m_value &&
-            !node.hasVisibleValue(generation + kCount) && valid;
-        current = current->m_nextRetained.load(std::memory_order_relaxed);
-        ++count;
-    }
-    valid = valid && current == nullptr && count == kCount;
+    bool valid = errors.load() == 0 && map.size() == kCount;
+    const LockFreeMapToken invalid;
     for (size_t id = 0; id < kCount; ++id)
     {
-        valid = !observed[id].expired() && valid;
+        LockFreeMapToken token;
+        std::shared_ptr<uint32_t> copied;
+        std::shared_ptr<uint32_t> after;
+        LockFreeMapToken current;
+        valid = map.lockFreeMapGet(id, copied, token) == LOCK_FREE_MAP_OK && token.m_identity && token.m_version != 0 &&
+            copied && copied == observed[id].lock() && *copied == id &&
+            map.lockFreeMapUpdate(id, invalid, after) == LOCK_FREE_MAP_CONFLICT &&
+            map.lockFreeMapErase(id, invalid) == LOCK_FREE_MAP_CONFLICT &&
+            map.lockFreeMapGet(id, after, current) == LOCK_FREE_MAP_OK && after == copied && *after == id &&
+            current.m_identity == token.m_identity && current.m_version == token.m_version && valid;
     }
-    node.releaseValueHolders();
-    valid = node.m_value.load() == nullptr && node.m_retainedValues.load() == nullptr && valid;
+    valid = map.size() == kCount && valid;
+    map.clearAndFreeMemory();
+    valid = map.empty() && map.retainedNodeCount() == 0 && map.retainedValueCount() == 0 && valid;
     for (size_t id = 0; id < kCount; ++id)
     {
         valid = observed[id].expired() && valid;
     }
     return valid;
+}
+
+/** 按值创建代理和复制默认值失败时，异常须传回且原条目仍可用
+@return 三个复制点都抛出受控异常且原凭据仍能提交时为真
+*/
+static bool CheckValueCopyFailure()
+{
+    typedef LockFreeMapTestCopyKey Probe;
+    LockFreeMap<Probe, Probe> map;
+    const Probe key(1), fallback(0);
+    Probe value(-1);
+    LockFreeMapToken original;
+    if (!map.set(key, Probe(42)) || map.lockFreeMapGet(key, value, original) != LOCK_FREE_MAP_OK || value.m_value != 42)
+    {
+        return false;
+    }
+    const auto proxy = map[key];
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        bool caught = false;
+        Probe::m_copies.store(0);
+        Probe::m_failOnCopy = 1;
+        try
+        {
+            if (mode == 0)
+            {
+                (void)map[key];
+            }
+            else if (mode == 1)
+            {
+                (void)map.value(key, fallback);
+            }
+            else
+            {
+                (void)proxy.value(fallback);
+            }
+        }
+        catch (const std::runtime_error&)
+        {
+            caught = true;
+        }
+        Probe::m_failOnCopy = 0;
+        LockFreeMapToken current;
+        value.m_value = -1;
+        if (!caught || Probe::m_copies.load() != 1 || map.lockFreeMapStats().activeOperations != 0 ||
+            map.size() != 1 || map.lockFreeMapGet(key, value, current) != LOCK_FREE_MAP_OK || value.m_value != 42 ||
+            current.m_identity != original.m_identity || current.m_version != original.m_version ||
+            map.value(key, fallback).m_value != 42 || map[key].value(fallback).m_value != 42)
+        {
+            return false;
+        }
+    }
+    return map.lockFreeMapUpdate(key, original, Probe(43)) == LOCK_FREE_MAP_COMMITTED &&
+        proxy.value(fallback).m_value == 43;
 }
 
 /** 在导出中途抛出复制异常，核对后续复制次数、整批丢弃及再次导出
@@ -259,8 +342,10 @@ static bool CheckExportCopyFailure()
 {
     typedef LockFreeMapTestCopyKey Probe;
     LockFreeMap<Probe, Probe> map;
-    for (int index = 0; index != 4; ++index)
+    const int order[] = { 2, 0, 3, 1 };
+    for (int position = 0; position != 4; ++position)
     {
+        const int index = order[position];
         if (!map.insert(Probe(index), Probe(index + 10)))
         {
             return false;
@@ -272,7 +357,18 @@ static bool CheckExportCopyFailure()
         const int failure = mode == 2 ? 4 : 2;
         Probe::m_copies.store(0);
         Probe::m_failOnCopy = failure;
-        const bool empty = mode == 0 ? map.keys().empty() : mode == 1 ? map.values().empty() : map.toVector().empty();
+        // 在返回值析构前核对容量，单独 clear 也会返回空结果，但会保留整批预留的空间。
+        bool empty = false;
+        if (mode == 2)
+        {
+            const auto result = map.toVector();
+            empty = result.empty() && result.capacity() == std::vector<std::pair<Probe, Probe>>().capacity();
+        }
+        else
+        {
+            const auto result = mode == 0 ? map.keys() : map.values();
+            empty = result.empty() && result.capacity() == std::vector<Probe>().capacity();
+        }
         Probe::m_failOnCopy = 0;
         if (!empty || Probe::m_copies.load() != failure || map.lockFreeMapStats().activeOperations != 0)
         {
@@ -280,19 +376,22 @@ static bool CheckExportCopyFailure()
         }
     }
     const std::vector<std::pair<Probe, Probe>> recovered = map.toVector();
-    if (recovered.size() != 4)
+    const auto keys = map.keys();
+    const auto values = map.values();
+    if (recovered.size() != 4 || keys.size() != 4 || values.size() != 4)
     {
         return false;
     }
     for (size_t index = 0; index < recovered.size(); ++index)
     {
-        if (recovered[index].first.m_value != static_cast<int>(index) ||
+        if (keys[index].m_value != static_cast<int>(index) || values[index].m_value != static_cast<int>(index) + 10 ||
+            recovered[index].first.m_value != static_cast<int>(index) ||
             recovered[index].second.m_value != static_cast<int>(index) + 10)
         {
             return false;
         }
     }
-    return true;
+    return map.lockFreeMapStats().activeOperations == 0;
 }
 
 /** 以独立有序容器对照公开操作
@@ -303,14 +402,24 @@ int LockFreeMapBasic()
     int failed = 0;
     try
     {
-        if (!CheckExportCopyFailure())
+        if (!CheckNullCallbacks())
+        {
+            std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=null_callbacks\n");
+            return 1;
+        }
+        if (!CheckImmutableItems())
+        {
+            std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=immutable_items\n");
+            return 1;
+        }
+        if (!CheckExportCopyFailure() || !CheckValueCopyFailure())
         {
             std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=export_copy_failure\n");
             return 1;
         }
-        if (!CheckLegacyNode())
+        if (!CheckConcurrentOwnership())
         {
-            std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=legacy_node\n");
+            std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=concurrent_ownership\n");
             return 1;
         }
         const bool traversal = CheckTraversalReentry();
@@ -344,14 +453,9 @@ int LockFreeMapBasic()
         {
             std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=deferred_construction,result=%d\n", failed);
         }
-        const int example = LockFreeMapCompileExamples();
-        failed += example != 0;
-        if (example != 0)
-        {
-            std::fprintf(LockFreeMapTestReport::m_file, "basic_failure,stage=examples,result=%d\n", example);
-        }
         LockFreeMap<int, int> actual;
         std::map<int, int> expected;
+        const int beforeRandom = failed;
         uint32_t seed = 271828;
         for (size_t step = 0; step < 20000; ++step)
         {
@@ -389,7 +493,7 @@ int LockFreeMapBasic()
                     failed += foundKey != bound->first || foundValue != bound->second;
                 }
             }
-            const int operationFailures = failed;
+            const int operationFailures = failed - beforeRandom;
             std::vector<std::pair<int, int>> snapshot = actual.toVector();
             failed += snapshot.size() != expected.size();
             size_t index = 0;
@@ -397,12 +501,12 @@ int LockFreeMapBasic()
             {
                 failed += snapshot[index].first != entry->first || snapshot[index].second != entry->second;
             }
-            if (failed != 0)
+            if (failed != beforeRandom)
             {
                 // 保存首个偏差的输入和阶段，不能把随机对照失败只记成一个布尔值
                 std::fprintf(LockFreeMapTestReport::m_file,
                     "basic_failure,stage=random,step=%llu,action=%u,key=%d,operation_failures=%d,total_failures=%d,actual=%llu,expected=%llu\n",
-                    static_cast<unsigned long long>(step), action, key, operationFailures, failed,
+                    static_cast<unsigned long long>(step), action, key, operationFailures, failed - beforeRandom,
                     static_cast<unsigned long long>(snapshot.size()), static_cast<unsigned long long>(expected.size()));
                 break;
             }
@@ -413,21 +517,24 @@ int LockFreeMapBasic()
         failed += !actual.set(1, 10);
         int value = 0;
         LockFreeMapToken stale;
-        failed += actual.lockFreeMapGet(1, value, stale) != LOCK_FREE_MAP_OK;
+        failed += actual.lockFreeMapGet(1, value, stale) != LOCK_FREE_MAP_OK || value != 10 || !stale.m_identity || stale.m_version == 0;
         failed += actual.lockFreeMapUpdate(1, stale, 11) != LOCK_FREE_MAP_COMMITTED;
         failed += actual.lockFreeMapErase(1, stale) != LOCK_FREE_MAP_CONFLICT;
         LockFreeMapToken current;
-        failed += actual.lockFreeMapGet(1, value, current) != LOCK_FREE_MAP_OK || value != 11;
-        failed += actual.lockFreeMapErase(1, current) != LOCK_FREE_MAP_COMMITTED;
+        failed += actual.lockFreeMapGet(1, value, current) != LOCK_FREE_MAP_OK || value != 11 ||
+            current.m_identity != stale.m_identity || current.m_version == 0 || current.m_version == stale.m_version;
+        failed += actual.lockFreeMapErase(1, current) != LOCK_FREE_MAP_COMMITTED || !actual.empty();
         failed += !actual.set(1, 10);
-        failed += actual.lockFreeMapErase(1, stale) != LOCK_FREE_MAP_CONFLICT;
+        failed += actual.lockFreeMapErase(1, stale) != LOCK_FREE_MAP_CONFLICT || actual.value(1) != 10;
         actual.clear();
+        failed += !actual.empty();
         failed += !actual.set(1, 10);
         failed += actual.lockFreeMapErase(1, current) != LOCK_FREE_MAP_CONFLICT;
         LockFreeMap<int, int> other;
-        other.set(1, 11);
-        failed += other.lockFreeMapErase(1, current) != LOCK_FREE_MAP_CONFLICT;
-        failed += actual.lockFreeMapExtract(1, value) != LOCK_FREE_MAP_COMMITTED || value != 10;
+        failed += !other.set(1, 11);
+        failed += other.lockFreeMapErase(1, current) != LOCK_FREE_MAP_CONFLICT || other.value(1) != 11;
+        value = -1;
+        failed += actual.lockFreeMapExtract(1, value) != LOCK_FREE_MAP_COMMITTED || value != 10 || !actual.empty();
         failed += actual.lockFreeMapExtract(1, value) != LOCK_FREE_MAP_NOT_FOUND;
         if (failed != beforeTokens)
         {
