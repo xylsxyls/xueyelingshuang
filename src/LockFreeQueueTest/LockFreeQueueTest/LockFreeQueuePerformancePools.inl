@@ -24,20 +24,17 @@ inline int32_t LockFreeQueuePerformancePools::submit(LockFreeQueue<uint64_t>& qu
 #endif
 }
 
-inline void LockFreeQueuePerformancePools::pool(const LockFreeQueue<uint64_t>& queue)
-{
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
-    const LockFreeQueuePoolStatistics s = queue.poolStatistics();
+inline void LockFreeQueuePerformancePools::pool(const LockFreeQueuePoolStatistics& s)
+{
     std::cout << "POLICY_POOL capacity=" << s.currentCapacity << " used=" << s.usedNodes <<
         " free=" << s.reusableFreeCapacity << " retired=" << s.retiredNodes <<
         " pending=" << s.retiringBlockCapacity << " reserved=" << s.reservedCapacity <<
         " peak=" << s.peakReservedCapacity << " retained_bytes=" << s.retainedBytes <<
         " allocations=" << s.allocationCalls << " grows=" << s.successfulGrowCount <<
         " retries=" << s.casRetries << " active=" << s.activeProducers << std::endl;
-#else
-    (void)queue;
-#endif
 }
+#endif
 
 inline bool LockFreeQueuePerformancePools::cycles(const char* name, size_t threshold,
     size_t growth, bool shrink)
@@ -70,6 +67,9 @@ inline bool LockFreeQueuePerformancePools::cycles(const char* name, size_t thres
     }
 
 #endif
+    std::vector<uint64_t> pushes, pops;
+    pushes.reserve((count + 63) / 64);
+    pops.reserve((count + 63) / 64);
     for (size_t round = 0; round < rounds; ++round)
     {
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
@@ -89,10 +89,9 @@ inline bool LockFreeQueuePerformancePools::cycles(const char* name, size_t thres
         }
         session = &owner;
 #endif
-        LockFreeQueueLatencySampler pushSampler(count), popSampler(count);
-        std::vector<uint64_t> pushes, pops;
-        pushes.reserve((count + 63) / 64);
-        pops.reserve((count + 63) / 64);
+        LockFreeQueueLatencySampler pushSampler(count, 1 + round * 2), popSampler(count, round * 2);
+        pushes.clear();
+        pops.clear();
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
         const LockFreeQueuePoolStatistics before = queue.poolStatistics();
 #endif
@@ -146,8 +145,12 @@ inline bool LockFreeQueuePerformancePools::cycles(const char* name, size_t thres
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
         LockFreeQueuePoolStatistics after = queue.poolStatistics();
         valid = after.activeProducers == 0 && (growth == 0 || after.peakReservedCapacity <= 4096) && valid;
-        valid = (round == 0 || shrink ? after.successfulGrowCount > before.successfulGrowCount :
-            after.allocationCalls == before.allocationCalls) && valid;
+        const size_t expectedCapacity = growth == 0 ? 65536 : 4096;
+        const size_t expectedGrows = shrink ? (4096 - before.currentCapacity + 511) / 512 :
+            round == 0 ? (growth == 1 ? 16 : 10) : 0;
+        valid = after.currentCapacity == expectedCapacity &&
+            after.successfulGrowCount == before.successfulGrowCount + expectedGrows &&
+            (expectedGrows || (after.allocationCalls == before.allocationCalls && after.retainedBytes == before.retainedBytes)) && valid;
 #endif
         std::cout << "POLICY_RESULT operations=" << count << " elapsed_ns=" << elapsed <<
             " items_per_second=" << count * 1e9 / elapsed << LockFreeQueueCpuField(cpuElapsed) <<
@@ -157,7 +160,9 @@ inline bool LockFreeQueuePerformancePools::cycles(const char* name, size_t thres
             LockFreeQueueAllocationFields(g_lockFreeQueueMeasureSkipAllocations, allocations, bytes) << " valid=" << valid << std::endl;
         LockFreeQueueMeasurements::latency("push", pushes);
         LockFreeQueueMeasurements::latency("pop", pops);
-        pool(queue);
+#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
+        pool(after);
+#endif
         LockFreeQueueMeasurements::resources("policy_drained");
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
         // Cleanup is outside the roundtrip timer and measured separately.
@@ -195,11 +200,12 @@ inline bool LockFreeQueuePerformancePools::cycles(const char* name, size_t thres
             after = queue.poolStatistics();
             valid = after.usedNodes == 1 && after.retainedBytes < beforeBytes && after.allocationCalls == beforeAllocations &&
                 released > 0 && after.currentCapacity < beforeCapacity && released == beforeCapacity - after.currentCapacity &&
-                after.currentCapacity >= 64 && after.currentCapacity <= 576 && valid;
+                // 初始块 64，增长块 512，最后一块截为 448。只允许整块回收。
+                (after.currentCapacity == 64 || after.currentCapacity == 512 || after.currentCapacity == 576) && valid;
             std::cout << "MAINTENANCE phase=shrink elapsed_ns=" << shrinkNs <<
                 " released=" << released << " before_capacity=" << beforeCapacity <<
                 " after_capacity=" << after.currentCapacity << " valid=" << valid << std::endl;
-            pool(queue);
+            pool(after);
             LockFreeQueueMeasurements::resources("policy_after_shrink");
         }
 #else
@@ -289,9 +295,9 @@ inline bool LockFreeQueuePerformancePools::pressure(size_t threshold, size_t pro
 #if LOCK_FREE_QUEUE_BENCH_VARIANT == 2 || LOCK_FREE_QUEUE_BENCH_VARIANT == 3
                 uint64_t rejected = 0, capacityFailures = 0;
 #endif
-                LockFreeQueueLatencySampler pushSampler(count);
+                LockFreeQueueLatencySampler pushSampler(count, lane + 1);
                 std::vector<uint64_t> local;
-                local.reserve((count + 63) / 64);
+                local.reserve(((count + 63) / 64) * (lane == 0 ? producers : 1));
                 ready.fetch_add(1);
                 while (!start.load() && !stop.load())
                 {
@@ -354,7 +360,7 @@ inline bool LockFreeQueuePerformancePools::pressure(size_t threshold, size_t pro
     {
         std::this_thread::yield();
     }
-    bool valid = ready.load() == producers && !stop.load();
+    bool valid = ready.load() == producers && !stop.load() && LockFreeQueueMeasurements::ticks() < readyDeadline;
     size_t received = 0;
     g_lockFreeQueueMeasureCalls.store(0);
     g_lockFreeQueueMeasureBytes.store(0);
@@ -449,7 +455,9 @@ inline bool LockFreeQueuePerformancePools::pressure(size_t threshold, size_t pro
 #endif
         " valid=" << valid << std::endl;
     LockFreeQueueMeasurements::latency("push_including_retry", samples);
-    pool(queue);
+#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
+    pool(reclaimed);
+#endif
     LockFreeQueueMeasurements::resources("bounded_after_join");
     return valid;
 }

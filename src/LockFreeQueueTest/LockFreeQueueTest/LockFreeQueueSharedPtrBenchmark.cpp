@@ -225,7 +225,8 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
                 {
                     ++localEmptyPolls;
                     // 第一次看到全部完成后重新取数，避免漏掉先前空读与完成标记之间的发布。
-                    if (producersDone && queue.empty())
+                    // 分段模式的生产者已退出，已知积压耗尽前不允许读空。
+                    if (phase == 0 || (producersDone && queue.empty()))
                     {
                         failure.store(-3);
                         stop.store(true);
@@ -329,6 +330,11 @@ int LockFreeQueueSharedPtrBenchmark::run(size_t producers, size_t items, bool bo
         for (size_t lane = 0; lane < producers; ++lane)
         {
             valid = valid && sent[lane] == perProducer && expected[lane] == perProducer;
+        }
+        // 计时结束后再逐项检查唯一持有关系，不在收发循环读共享引用计数。
+        for (size_t i = 0; i < items && valid; ++i)
+        {
+            valid = owners[i].use_count() == 1;
         }
         std::cout << "RESULT case=46 phase=" << (phase == 0 ? "separate" : "concurrent") << " items=" << items
             << " producers=" << producers << " producer_seconds=" << producerSeconds

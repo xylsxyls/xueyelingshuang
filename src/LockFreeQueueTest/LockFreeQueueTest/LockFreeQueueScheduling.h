@@ -15,7 +15,7 @@ public:
     uint64_t m_count, m_attempts, m_cycles, m_cpu100ns, m_empty, m_capacityFailures;
     // 分开记录尝试调用的竞争中断和资源暂不可用次数，由对应生产者写入。
     uint64_t m_busy, m_unavailable;
-    // Monitor-owned maximum interval without a successful transfer or returned call, nanoseconds
+    // 监控线程记录的最长未观察到成功交付采样变化的间隔，单位纳秒。
     uint64_t m_sampledGapNs;
     // Monitor-owned maximum interval without CPU execution, nanoseconds
     uint64_t m_sampledCpuGapNs;

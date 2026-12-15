@@ -45,32 +45,36 @@ inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
     sessions.clear();
 #endif
     std::cout << "OBSERVER record_high_water=" << recordCount << std::endl;
-    // 纳秒级观察接口延长测量窗口；不让一两毫秒样本主导百分比。
+    // 三个登记高水位分别计时，检查集中计数的观察成本是否随曾登记人数上升。
+    // 显式动态池和默认构造各自采样，预热后池状态相同时只用来核对波动，不复用结果。
+    // 纳秒级观察接口延长测量窗口，避免一两毫秒的样本主导百分比。
     const size_t count = 20000000;
-    volatile uint64_t sum = 0;
+    // 每次读数与期望值的差异按位保留。循环内不反复写 volatile，也不让相反的偏差抵消。
+    uint64_t mismatch = 0;
     uint64_t cpuStart = 0;
     uint64_t began = begin(cpuStart);
     for (size_t i = 0; i < count; ++i)
     {
-        sum += queue.size();
+        mismatch |= queue.size();
     }
-    bool valid = sum == 0;
+    bool valid = mismatch == 0;
     finish("size_empty", began, cpuStart, count, valid);
+    mismatch = 0;
     began = begin(cpuStart);
     for (size_t i = 0; i < count; ++i)
     {
-        sum += queue.empty() ? 1 : 0;
+        mismatch |= !queue.empty();
     }
-    valid = sum == count && valid;
+    valid = mismatch == 0 && valid;
     finish("empty_empty", began, cpuStart, count, valid);
-    sum = 0;
+    mismatch = 0;
     uint64_t value = UINT64_MAX;
     began = begin(cpuStart);
     for (size_t i = 0; i < count; ++i)
     {
-        sum += queue.pop(&value) ? 1 : 0;
+        mismatch |= queue.pop(&value);
     }
-    valid = sum == 0 && value == UINT64_MAX && valid;
+    valid = mismatch == 0 && value == UINT64_MAX && valid;
     finish("pop_empty", began, cpuStart, count, valid);
     if (g_lockFreeQueueMeasureSkipAllocations)
     {
@@ -87,12 +91,13 @@ inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
         });
     }
     LockFreeQueueBenchmarkPush::checked(queue, 42);
+    mismatch = 0;
     began = begin(cpuStart);
     for (size_t i = 0; i < count; ++i)
     {
-        sum += queue.size();
+        mismatch |= queue.size() ^ uint64_t(1);
     }
-    valid = sum == count && valid;
+    valid = mismatch == 0 && valid;
     finish("size_one", began, cpuStart, count, valid);
     valid = queue.pop(&value) && value == 42 && queue.empty() && valid;
 
@@ -127,23 +132,25 @@ inline bool LockFreeQueuePerformanceExtra::observe(size_t recordCount)
     return valid;
 }
 
-inline bool LockFreeQueuePerformanceExtra::lifecycle()
+inline bool LockFreeQueuePerformanceExtra::lifecycle(bool constructor)
 {
     bool valid = true;
 
     const size_t repeats = 2000;
     uint64_t cpuStart = 0;
-    uint64_t began = begin(cpuStart);
-    for (size_t i = 0; i < repeats; ++i)
+    if (constructor)
     {
-        std::unique_ptr<LockFreeQueue<uint64_t>> queue(new LockFreeQueue<uint64_t>());
+        const uint64_t started = begin(cpuStart);
+        for (size_t i = 0; i < repeats; ++i)
+        {
+            std::unique_ptr<LockFreeQueue<uint64_t>> queue(new LockFreeQueue<uint64_t>());
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
-        valid = queue->poolStatistics().currentCapacity != 0 && valid;
+            valid = queue->poolStatistics().currentCapacity != 0 && valid;
 #endif
-        valid = queue->empty() && valid;
-
+            valid = queue->empty() && valid;
+        }
+        finish("default_construct_destroy", started, cpuStart, repeats, valid);
     }
-    finish("default_construct_destroy", began, cpuStart, repeats, valid);
     auto instance = LockFreeQueueWorkload<uint64_t>();
     LockFreeQueue<uint64_t>& queue = *instance;
     uint64_t allocationBaseline = 0;
@@ -151,7 +158,7 @@ inline bool LockFreeQueuePerformanceExtra::lifecycle()
     {
         return false;
     }
-    began = begin(cpuStart);
+    uint64_t began = begin(cpuStart);
     for (size_t i = 0; i < repeats; ++i)
     {
         queue.destroy();
@@ -289,7 +296,7 @@ inline bool LockFreeQueuePerformanceExtra::registration()
 }
 
 template<class T>
-bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, size_t count)
+bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& first, const T& second, size_t count)
 {
     typedef LockFreeQueuePerformanceMessage<T> Message;
     auto instance = LockFreeQueueWorkload<Message>();
@@ -307,13 +314,11 @@ bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, siz
         }
     }
 #endif
-    Message input;
-    input.m_sequence = 0;
-    input.m_body = body;
+    Message inputs[] = {{0, first}, {1, second}};
     Message output;
     for (size_t i = 0; i < width; ++i)
     {
-        LockFreeQueueBenchmarkPush::checked(queue, input);
+        LockFreeQueueBenchmarkPush::checked(queue, inputs[i % 2]);
     }
     queue.clear();
     std::vector<uint64_t> pushes, pops;
@@ -329,11 +334,12 @@ bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, siz
     bool valid = true;
     uint64_t cpuStart = 0;
     const uint64_t began = begin(cpuStart);
-    LockFreeQueueLatencySampler pushSampler(count), popSampler(count);
+    LockFreeQueueLatencySampler pushSampler(count, 1), popSampler(count);
     for (size_t round = 0; round < count / width; ++round)
     {
         for (size_t i = 0; i < width; ++i)
         {
+            Message& input = inputs[i % 2];
             input.m_sequence = round * width + i;
             const bool sample = pushSampler.selected(round * width + i);
             const uint64_t started = sample ? LockFreeQueueRawTicks() : 0;
@@ -360,7 +366,7 @@ bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, siz
             {
                 pops.push_back(LockFreeQueueElapsed(started));
             }
-            valid = popped && output.m_sequence == round * width + i && output.m_body == body && valid;
+            valid = popped && output.m_sequence == round * width + i && output.m_body == inputs[i % 2].m_body && valid;
         }
     }
     valid = queue.empty() && valid;
@@ -373,33 +379,51 @@ bool LockFreeQueuePerformanceExtra::payload(const char* name, const T& body, siz
     return valid;
 }
 
-inline bool LockFreeQueuePerformanceExtra::run()
+inline bool LockFreeQueuePerformanceExtra::run(bool common, bool checkRejection, bool probes, bool constructor)
 {
     LockFreeQueueMeasurements::resources("before_extra");
     bool valid = LockFreeQueueMeasurements::burst(1, 2000000);
     valid = LockFreeQueueMeasurements::burst(4096, 256) && valid;
     valid = LockFreeQueueMeasurements::burst(65536, 16) && valid;
-    valid = observe(1) && valid;
-    valid = observe(16) && valid;
-    valid = observe(128) && valid;
-    valid = lifecycle() && valid;
-    valid = rejection() && valid;
-    valid = registration() && valid;
     std::array<uint64_t, 32> inlineBody;
     inlineBody.fill(9);
-    valid = payload("payload_inline256", inlineBody, 262144) && valid;
-    valid = payload("payload_string64", std::string(64, 'x'), 262144) && valid;
-    valid = payload("payload_string1024", std::string(1024, 'x'), 131072) && valid;
-    valid = payload("payload_string16384", std::string(16384, 'x'), 8192) && valid;
-    valid = payload("payload_shared256kb", std::make_shared<std::vector<int32_t>>(65536, 9), 262144) && valid;
-    const size_t counts[] = { 1, 1024, 65536, 262144 };
-    for (size_t i = 0; i < 4; ++i)
+    std::array<uint64_t, 32> alternate;
+    alternate.fill(10);
+    valid = payload("payload_inline256", inlineBody, alternate, 262144) && valid;
+    valid = payload("payload_string64", std::string(64, 'x'), std::string(64, 'y'), 262144) && valid;
+    valid = payload("payload_string1024", std::string(1024, 'x'), std::string(1024, 'y'), 131072) && valid;
+    valid = payload("payload_string16384", std::string(16384, 'x'), std::string(16384, 'y'), 8192) && valid;
+    valid = payload("payload_shared256kb", std::make_shared<std::vector<int32_t>>(65536, 9),
+        std::make_shared<std::vector<int32_t>>(65536, 10), 262144) && valid;
+    // 所有变体先完成相同的突发与载荷路径，避免公共用例影响某一组的前置负载。
+    if (checkRejection)
     {
-        valid = LockFreeQueueMeasurements::backlog(counts[i]) && valid;
+        valid = rejection() && valid;
     }
-    // 单独验证通用动态池路径。
-    valid = LockFreeQueueMeasurements::poolPaths() && valid;
-    valid = LockFreeQueueMeasurements::payloadCost() && valid;
+    if (common)
+    {
+#ifdef LOCK_FREE_QUEUE_LIST_MUTEX
+        // 链表没有生产者记录。每轮只测一次，r0 表示三个高水位共用的独立对照。
+        valid = observe(0) && valid;
+#else
+        valid = observe(1) && valid;
+        valid = observe(16) && valid;
+        valid = observe(128) && valid;
+#endif
+        valid = lifecycle(constructor) && valid;
+        valid = registration() && valid;
+        const size_t counts[] = { 1, 1024, 65536, 262144 };
+        for (size_t i = 0; i < 4; ++i)
+        {
+            valid = LockFreeQueueMeasurements::backlog(counts[i]) && valid;
+        }
+    }
+    if (probes)
+    {
+        // 单独验证通用动态池路径。
+        valid = LockFreeQueueMeasurements::poolPaths() && valid;
+        valid = LockFreeQueueMeasurements::payloadCost() && valid;
+    }
     LockFreeQueueMeasurements::resources("after_extra");
     std::cout << (valid ? "PASS" : "FAIL") << " suite=extra" << std::endl;
     return valid;

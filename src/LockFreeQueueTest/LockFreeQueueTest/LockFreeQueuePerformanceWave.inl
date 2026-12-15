@@ -31,7 +31,16 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
     const size_t stages = cycles * 3;
     const size_t timedPops = 500 + cycles * (counts[0] + counts[1] + counts[2]);
     std::atomic<bool> start(false), stop(false), failed(false);
-    std::atomic<size_t> ready(0), epoch(0), completed(0), finished(0), issued(500), committed(500), consumed(0);
+    std::atomic<size_t> ready(0), epoch(0), completed(0), finished(0);
+    // 发放、提交与消费由不同线程更新，拉开间距以免计数器彼此挤占缓存行。
+    const size_t stride = 128 / sizeof(std::atomic<size_t>);
+    std::atomic<size_t> progress[2 * stride + 1];
+    std::atomic<size_t>& issued = progress[0];
+    std::atomic<size_t>& committed = progress[stride];
+    std::atomic<size_t>& consumed = progress[2 * stride];
+    issued.store(500, std::memory_order_relaxed);
+    committed.store(500, std::memory_order_relaxed);
+    consumed.store(0, std::memory_order_relaxed);
     std::vector<uint64_t> expected(producers, 0), sent(producers, 0);
     std::vector<std::vector<uint64_t>> pushSamples(producers);
     std::vector<uint64_t> popSamples;
@@ -41,7 +50,7 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
     group.m_threads.reserve(producers);
     for (size_t lane = 0; lane < producers; ++lane)
     {
-        pushSamples[lane].reserve(20000 / producers + 64);
+        pushSamples[lane].reserve(lane == 0 ? 20000 : 20000 / producers + 64);
         group.m_threads.emplace_back([&, lane]() {
             std::vector<uint64_t> localSamples;
             localSamples.swap(pushSamples[lane]);
@@ -65,16 +74,18 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
                         std::this_thread::yield();
                     }
                     const size_t count = counts[stage % 3] / producers + (lane < counts[stage % 3] % producers ? 1 : 0);
-                    LockFreeQueueLatencySampler pushSampler(count);
+                    LockFreeQueueLatencySampler pushSampler(count, stage * producers + lane + 1);
                     const size_t window = stage % 3 == 2 ? 600 : 1000;
                     for (size_t i = 0; i < count && !stop.load(); ++i)
                     {
-                        // Test-driver traffic shaping only: these credits are
-                        // outside the queue, identical for every implementation.
-                        const size_t ticket = issued.fetch_add(1, std::memory_order_relaxed);
-                        while (ticket >= consumed.load(std::memory_order_acquire) + window && !stop.load())
+                        // 填峰时消费者暂停，所有生产者合计恰好追加 500 项，不需要逐项争用窗口额度。
+                        if (stage % 3 != 0)
                         {
-                            std::this_thread::yield();
+                            const size_t ticket = issued.fetch_add(1, std::memory_order_relaxed);
+                            while (ticket >= consumed.load(std::memory_order_acquire) + window && !stop.load())
+                            {
+                                std::this_thread::yield();
+                            }
                         }
                         if (stop.load())
                         {
@@ -88,7 +99,10 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
                             localSamples.push_back(LockFreeQueueElapsed(stamp));
                         }
                         ++sequence;
-                        committed.fetch_add(1, std::memory_order_release);
+                        if (stage % 3 != 0)
+                        {
+                            committed.fetch_add(1, std::memory_order_release);
+                        }
                     }
                     completed.fetch_add(1, std::memory_order_release);
                 }
@@ -108,7 +122,7 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
     {
         std::this_thread::yield();
     }
-    bool valid = ready.load() == producers && !stop.load();
+    bool valid = ready.load() == producers && !stop.load() && LockFreeQueueMeasurements::ticks() < readyDeadline;
     LockFreeQueueLatencySampler popSampler(timedPops);
     size_t received = 0, released = 0, maintenanceCalls = 0, capacityPeak = 0;
     uint64_t maintenanceNs = 0;
@@ -180,6 +194,12 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
 #endif
             }
         }
+        if (stage % 3 == 0 && !stop.load() && valid)
+        {
+            // completed 的 acquire 已确认全部发布，下一阶段仍沿用累计窗口。
+            issued.fetch_add(counts[0], std::memory_order_relaxed);
+            committed.fetch_add(counts[0], std::memory_order_relaxed);
+        }
         live[stage] = committed.load() - received;
         valid = queue.size() == live[stage] && live[stage] == (stage % 3 == 0 ? 1000 : 500) && valid;
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
@@ -192,6 +212,7 @@ inline bool LockFreeQueuePerformanceWave::scenario(size_t producers, size_t thre
         const size_t previous = stage ? grows[stage - 1] : 0;
         const size_t increase = state.currentCapacity > prior ? state.currentCapacity - prior : 0;
         valid = state.currentCapacity >= 750 && state.currentCapacity > live[stage] &&
+            (state.currentCapacity | state.peakReservedCapacity | released) % 2 == 0 &&
             state.successfulGrowCount >= previous && state.successfulGrowCount - previous >= (increase + 127) / 128 &&
             state.peakReservedCapacity >= state.currentCapacity && state.peakReservedCapacity <= 1500 && valid;
 #endif

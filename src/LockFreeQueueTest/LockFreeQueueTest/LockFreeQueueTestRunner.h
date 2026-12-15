@@ -43,8 +43,10 @@ public:
 
 private:
     /** 统计有用例编号的子进程，失败批次仍保留未执行原因，不参与性能汇总
+    @param [in] reused 同一批次复核的既有回执标签
+    @param [in] seconds 本次执行阶段总耗时，单位秒
     */
-    void reportCases() const;
+    void reportCases(const std::set<std::string>& reused, double seconds) const;
 
     /** Freeze a library revision and the unchanged workload sources
     @param [in] version Private input directory name
@@ -101,9 +103,20 @@ private:
     */
     void sharedPtr();
 
-    /** Execute pending commands serially, preserving failures and validating each oracle
+    /** 读取测试与库工程使用的输入，实建工程时记录原路径和摘要
+    @param [in] path 当前工作区内的绝对路径
+    @return 未转换的原始文件内容
     */
-    void execute();
+    std::string projectInput(const std::string& path);
+
+    /** 检查实际 MSBuild 入口读取的工作区内容仍与本批次开始时一致
+    */
+    void verifyProjects() const;
+
+    /** Execute pending commands serially, preserving failures and validating each oracle
+    @return False if cancelled, true when complete. Invalid results throw.
+    */
+    bool execute();
 
     /** Locate a private compiler output directory
     @param [in] arch Win32 or x64
@@ -143,10 +156,14 @@ private:
     Json::Value m_plan;
     // 已登记的命令标签，拒绝重复任务，避免反复遍历计划
     std::set<std::string> m_labels;
+    // 真实工程构建前后需复核的工作区文件及摘要
+    std::map<std::string, std::string> m_projectInputs;
     // SHA256 identities of frozen source, scripts and binaries
     Json::Value m_hashes;
     // Completed command evidence, including retained failures
     Json::Value m_commands;
+    // 生成计划期间为完整成功回执保留的剩余字节，含数组缩进与分隔符。
+    size_t m_receiptBudget;
     // Original host affinity, restored on both success and failure
     uint64_t m_inheritedAffinity;
 };

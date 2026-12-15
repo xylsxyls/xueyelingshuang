@@ -8,6 +8,50 @@ std::atomic<bool> g_lockFreeQueueMeasureAllocations(false);
 std::atomic<uint64_t> g_lockFreeQueueMeasureCalls(0);
 std::atomic<uint64_t> g_lockFreeQueueMeasureBytes(0);
 
+#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
+/** 在配置前检查被测队列所需的原子对齐
+@param [in] queue 本轮队列
+@return 起始地址符合该模板类型的对齐要求
+*/
+static bool LockFreeQueueAligned(const LockFreeQueue<uint64_t>& queue)
+{
+    const size_t queueAlignment = std::alignment_of<LockFreeQueue<uint64_t>>::value;
+    const volatile uintptr_t address = reinterpret_cast<uintptr_t>(&queue);
+    if (address % queueAlignment != 0)
+    {
+        std::cout << "FAIL queue_atomic_alignment address=" << address << " required=" << queueAlignment << std::endl;
+        return false;
+    }
+    return true;
+}
+#endif
+
+/** 在计时外预热并按序取回全部项，队列另做四次回收
+@param [in,out] queue 已初始化的空队列或链表参照
+@param [in] itemCount 本轮驱动选定的预热项数
+@return 数据和回收结果均正确
+*/
+static bool LockFreeQueueWarmPool(LockFreeQueue<uint64_t>& queue, size_t itemCount)
+{
+    for (size_t i = 0; i < itemCount; ++i)
+    {
+        LockFreeQueueBenchmarkPush::checked(queue, static_cast<uint64_t>(i));
+    }
+    bool valid = true;
+    for (size_t i = 0; i < itemCount; ++i)
+    {
+        uint64_t value = UINT64_MAX;
+        valid = queue.pop(&value) && value == i && valid;
+    }
+#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
+    for (size_t pass = 0; pass < 4; ++pass)
+    {
+        valid = queue.maintain(itemCount + 1).result == LockFreeQueueSuccess && valid;
+    }
+#endif
+    return valid;
+}
+
 /** 按实际驱动选择首次初始化方式，随后要配置池时不先建立默认池
 @return 当前负载独占的队列，列表对照始终使用默认构造
 */
@@ -140,28 +184,27 @@ void LockFreeQueueMeasurements::resources(const char* phase)
 #endif
 }
 
-void LockFreeQueueMeasurements::latency(const char* operation, const std::vector<std::vector<uint64_t>>& lanes)
+void LockFreeQueueMeasurements::latency(const char* operation, std::vector<std::vector<uint64_t>>& lanes)
 {
-    size_t count = 0;
-    for (size_t i = 0; i < lanes.size(); ++i)
+    if (lanes.empty())
+    {
+        return;
+    }
+    std::vector<uint64_t>& combined = lanes.front();
+    size_t count = combined.size();
+    for (size_t i = 1; i < lanes.size(); ++i)
     {
         count += lanes[i].size();
     }
-    std::vector<uint64_t> combined;
     combined.reserve(count);
-    for (size_t i = 0; i < lanes.size(); ++i)
+    for (size_t i = 1; i < lanes.size(); ++i)
     {
         combined.insert(combined.end(), lanes[i].begin(), lanes[i].end());
     }
-    printLatency(operation, combined, false);
+    latency(operation, combined);
 }
 
 void LockFreeQueueMeasurements::latency(const char* operation, std::vector<uint64_t>& samples)
-{
-    printLatency(operation, samples, true);
-}
-
-void LockFreeQueueMeasurements::printLatency(const char* operation, std::vector<uint64_t>& samples, bool sortAll)
 {
     if (samples.empty())
     {
@@ -169,22 +212,15 @@ void LockFreeQueueMeasurements::printLatency(const char* operation, std::vector<
     }
     const size_t last = samples.size() - 1;
     const size_t positions[] = {last / 2, last * 95 / 100, last * 99 / 100, last};
-    if (sortAll)
+    // 保留已选位置，只在右侧区间选下一个分位，少量样本可能共用同一下标。
+    size_t first = 0;
+    for (size_t i = 0; i < 4; ++i)
     {
-        std::sort(samples.begin(), samples.end());
-    }
-    else
-    {
-        // 合并副本仅输出四个顺序统计量。保留已选位置，重复下标不再选择。
-        size_t first = 0;
-        for (size_t i = 0; i < 4; ++i)
+        const size_t at = positions[i];
+        if (at >= first)
         {
-            const size_t at = positions[i];
-            if (at >= first)
-            {
-                std::nth_element(samples.begin() + first, samples.begin() + at, samples.end());
-                first = at + 1;
-            }
+            std::nth_element(samples.begin() + first, samples.begin() + at, samples.end());
+            first = at + 1;
         }
     }
     std::cout << "LATENCY operation=" << operation << " samples=" << samples.size() <<
@@ -232,7 +268,7 @@ bool LockFreeQueueMeasurements::burst(size_t width, size_t rounds)
     }
 #endif
     g_lockFreeQueueMeasureCalls.store(0);
-    LockFreeQueueLatencySampler pushSampler(width * rounds), popSampler(width * rounds);
+    LockFreeQueueLatencySampler pushSampler(width * rounds, 1), popSampler(width * rounds);
     g_lockFreeQueueMeasureBytes.store(0);
     const uint64_t cpuStart = cpu();
     const uint64_t start = ticks();
@@ -335,11 +371,11 @@ bool LockFreeQueueMeasurements::concurrent(size_t producers, size_t count)
     popSamples.reserve((producers * count + 63) / 64);
     for (size_t lane = 0; lane < producers; ++lane)
     {
-        pushSamples[lane].reserve(count / 64 + 1);
+        pushSamples[lane].reserve((count / 64 + 1) * (lane == 0 ? producers : 1));
         workers.emplace_back([&, lane]() {
             std::vector<uint64_t> localSamples;
             localSamples.swap(pushSamples[lane]);
-            LockFreeQueueLatencySampler pushSampler(count);
+            LockFreeQueueLatencySampler pushSampler(count, lane + 1);
             uint64_t localRefused = 0;
             if (!LockFreeQueueBenchmarkAffinity::pin(lane + 1))
             {
@@ -389,13 +425,13 @@ bool LockFreeQueueMeasurements::concurrent(size_t producers, size_t count)
                 stop.store(true);
             }
             finished[lane] = ticks();
-            pushSamples[lane].swap(localSamples);
-            refused.fetch_add(localRefused, std::memory_order_relaxed);
             if (timedLanes.fetch_add(1) + 1 == producers + 1)
             {
                 g_lockFreeQueueMeasureAllocations.store(false);
                 cpuEnd = cpu();
             }
+            pushSamples[lane].swap(localSamples);
+            refused.fetch_add(localRefused, std::memory_order_relaxed);
         });
     }
     while (ready.load() != producers)
@@ -503,11 +539,11 @@ bool LockFreeQueueMeasurements::producersOnly(size_t producers, size_t count)
     LockFreeQueueThreadGroup group(stop, &start);
     for (size_t lane = 0; lane < producers; ++lane)
     {
-        samples[lane].reserve(count / 64 + 1);
+        samples[lane].reserve((count / 64 + 1) * (lane == 0 ? producers : 1));
         group.m_threads.emplace_back([&, lane]() {
             std::vector<uint64_t> localSamples;
             localSamples.swap(samples[lane]);
-            LockFreeQueueLatencySampler pushSampler(count);
+            LockFreeQueueLatencySampler pushSampler(count, lane + 1);
             uint64_t localRefused = 0;
             if (!LockFreeQueueBenchmarkAffinity::pin(lane + 1))
             {
@@ -558,14 +594,14 @@ bool LockFreeQueueMeasurements::producersOnly(size_t producers, size_t count)
                 stop.store(true);
             }
             finished[lane] = ticks();
-            samples[lane].swap(localSamples);
-            refused.fetch_add(localRefused, std::memory_order_relaxed);
             // 以最终完成的线程为准收口计费窗口，不计入调用方收尾。
             if (timedProducers.fetch_add(1) + 1 == producers)
             {
                 g_lockFreeQueueMeasureAllocations.store(false);
                 cpuEnd = cpu();
             }
+            samples[lane].swap(localSamples);
+            refused.fetch_add(localRefused, std::memory_order_relaxed);
         });
     }
     while (ready.load() != producers)
@@ -639,7 +675,7 @@ bool LockFreeQueueMeasurements::backlog(size_t count)
         valid = popped && value == i && valid;
     }
     std::cout << "BACKLOG count=" << count << " first_pop_ns=" << samples.front() << " valid=" << valid << std::endl;
-    printLatency("pop_backlog", samples, false);
+    latency("pop_backlog", samples);
     return valid && queue.empty();
 }
 
@@ -750,7 +786,7 @@ bool LockFreeQueueMeasurements::payloadCost()
 }
 
 #ifdef LOCK_FREE_QUEUE_STANDALONE_MEASUREMENTS
-// 仅独立 ID35 使用绑定 tryPush，ID5 仍执行普通 push。
+// 独立 ID 35 使用绑定 tryPush。ID 5 的突发段用 queue.push，并发段用 queue.tryPush 并计入重试。
 #define LOCK_FREE_QUEUE_BENCH_VARIANT 3
 #endif
 
@@ -791,11 +827,11 @@ bool LockFreeQueueMeasurements::registered(size_t producers, size_t count, bool 
     group.m_threads.reserve(producers);
     for (size_t lane = 0; lane < producers; ++lane)
     {
-        samples[lane].reserve(count / 64 + 1);
+        samples[lane].reserve((count / 64 + 1) * (lane == 0 ? producers : 1));
         group.m_threads.emplace_back([&, lane, count, producers]() {
             std::vector<uint64_t> localSamples;
             localSamples.swap(samples[lane]);
-            LockFreeQueueLatencySampler pushSampler(count);
+            LockFreeQueueLatencySampler pushSampler(count, lane + 1);
 #if LOCK_FREE_QUEUE_BENCH_VARIANT == 2 || LOCK_FREE_QUEUE_BENCH_VARIANT == 3
             uint64_t localRefused = 0;
             uint64_t localCapacityRefused = 0;
@@ -869,17 +905,17 @@ bool LockFreeQueueMeasurements::registered(size_t producers, size_t count, bool 
                 stop.store(true);
             }
             finished[lane] = ticks();
-            samples[lane].swap(localSamples);
-#if LOCK_FREE_QUEUE_BENCH_VARIANT == 2 || LOCK_FREE_QUEUE_BENCH_VARIANT == 3
-            refused.fetch_add(localRefused, std::memory_order_relaxed);
-            capacityRefused.fetch_add(localCapacityRefused, std::memory_order_relaxed);
-#endif
             // 以最终完成的线程为准收口计费窗口，不计入调用方收尾。
             if (timedProducers.fetch_add(1) + 1 == producers + (consume ? 1 : 0))
             {
                 g_lockFreeQueueMeasureAllocations.store(false);
                 cpuEnd = cpu();
             }
+            samples[lane].swap(localSamples);
+#if LOCK_FREE_QUEUE_BENCH_VARIANT == 2 || LOCK_FREE_QUEUE_BENCH_VARIANT == 3
+            refused.fetch_add(localRefused, std::memory_order_relaxed);
+            capacityRefused.fetch_add(localCapacityRefused, std::memory_order_relaxed);
+#endif
 #if LOCK_FREE_QUEUE_BENCH_VARIANT >= 3
             producer.release();
 #endif
@@ -1061,6 +1097,11 @@ int LockFreeQueueMeasurements::run(int argc, char** argv)
     }
     g_lockFreeQueueMeasurePreallocated = prepared;
 #endif
+    // ID 22 只做逐项出队延迟测量，所有入口均如实标记未跟踪分配。
+    if (std::strcmp(argv[1], "22") == 0)
+    {
+        g_lockFreeQueueMeasureSkipAllocations = true;
+    }
     std::cout << "ENV allocation_tracking=" << (g_lockFreeQueueMeasureSkipAllocations ? "disabled" : "enabled") <<
         " pointer_bytes=" << sizeof(void*) << " queue_object_bytes=" << sizeof(LockFreeQueue<uint64_t>) <<
         " seed=20261104 implementation=";
@@ -1124,7 +1165,8 @@ int LockFreeQueueMeasurements::run(int argc, char** argv)
         {
             valid = concurrent(producers, 50000) && valid;
         }
-        if (!g_lockFreeQueueMeasurePreallocated)
+        // 额外探针不参与分配计数，仅在不带计数器的计时轮执行。
+        if (!g_lockFreeQueueMeasurePreallocated && g_lockFreeQueueMeasureSkipAllocations)
         {
             valid = poolPaths() && valid;
             valid = payloadCost() && valid;

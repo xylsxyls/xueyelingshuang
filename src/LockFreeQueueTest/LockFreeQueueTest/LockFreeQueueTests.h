@@ -17,6 +17,13 @@ extern __declspec(thread) int32_t g_lockFreeQueueTestLane;
 extern thread_local int32_t g_lockFreeQueueTestLane;
 #endif
 
+// 用例 50 的寻址上限与复制探针。由测试在堆上分配，避免占用小栈。
+struct LockFreeQueueLargePayload
+{
+    // 固定 64 KiB，用首尾字节分别检查值模式的完整复制。
+    unsigned char m_bytes[65536];
+};
+
 // Test-only control, never part of the production ABI.
 class LockFreeQueueTestControl
 {
@@ -31,11 +38,11 @@ public:
     static std::atomic<bool> m_release;
     // A whitebox gate exceeded its finite deadline
     static std::atomic<bool> m_timedOut;
-    // Independent second publisher gate, only used by the reserved-hole test.
+    // 第二个独立暂停点，供预约空洞与容量归还复查场景使用。
     static std::atomic<bool> m_secondPause;
-    // Second publisher has entered its independent pause
+    // 执行线程已到达第二个暂停点。
     static std::atomic<bool> m_secondReached;
-    // Release the second paused publisher
+    // 允许执行线程离开第二个暂停点。
     static std::atomic<bool> m_secondRelease;
     // Injected monotonic milliseconds, UINT64_MAX selects the real clock
     static std::atomic<uint64_t> m_clock;
@@ -49,17 +56,25 @@ public:
     static std::atomic<int32_t> m_transientFailures;
     // Observed calls to the cooperative yield branch
     static std::atomic<size_t> m_scheduleYields;
+    // 成功提交后的份额让步，独立于登记、空读和重试预算
+    static std::atomic<size_t> m_shareYields;
     // Observed calls to the sleep backoff branch
     static std::atomic<size_t> m_scheduleSleeps;
+
+    /** 读取并清空本线程的发布与屏障轨迹
+    @return 每两位记录一次事件，发布为 1，屏障为 2
+    */
+    static uint32_t takePublicationTrace();
 
     /** Reset an isolated test's hooks
     */
     static void reset();
 
     /** Wait for a hook within its test deadline
+    @param [in] second true waits for the second pause, false waits for the first
     @return Whether the selected hook was reached before its deadline
     */
-    static bool waitReached();
+    static bool waitReached(bool second = false);
 
     /** Return monotonic elapsed nanoseconds
     @return Monotonic timestamp in nanoseconds
@@ -76,8 +91,8 @@ public:
     */
     static uint64_t privateBytes();
 
-    /** Observe the same handle count for 1.5 seconds, deadline 5 seconds
-    @return Stable handle count, or UINT32_MAX when the five-second deadline expires
+    /** 业务计时外重复创建并回收 8 条空线程，每轮句柄数稳定 500 毫秒，连续 3 轮相同才采用。
+    @return Windows 返回稳定的进程句柄数，读取失败或 8 秒仍未稳定返回 UINT32_MAX。其他平台返回 0。
     */
     static uint32_t settledHandles();
 };
@@ -533,10 +548,11 @@ public:
     @param [in] dynamicPool Use threshold one on the finite 256-node pool; no growth is permitted
     @param [in] prefixPool Use an 8192-node initial block with unlimited configured capacity but a policy declining growth
     @param [in] prefixPop Consume through popReadyPrefix with a 64-value budget
+    @param [out] cancelled Optional stop flag for explicitly timed runs, set only when a stop was observed
     @return Whether every stated invariant passed
     */
     static bool steady(uint32_t seconds, bool producerSession = false, bool dynamicPool = false, bool prefixPool = false,
-        bool prefixPop = false);
+        bool prefixPop = false, bool* cancelled = nullptr);
 
     /** Set a small isolated pool; lifecycle is quiescent
     @param [in,out] queue Externally quiescent queue whose pool configuration is replaced

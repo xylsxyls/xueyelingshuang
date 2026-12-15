@@ -48,11 +48,8 @@ bool LockFreeQueueMeasurements::preparePool(LockFreeQueue<uint64_t>& queue, size
         return false;
     }
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
-    const size_t queueAlignment = std::alignment_of<LockFreeQueue<uint64_t>>::value;
-    const volatile uintptr_t address = reinterpret_cast<uintptr_t>(&queue);
-    if (address % queueAlignment != 0)
+    if (!LockFreeQueueAligned(queue))
     {
-        std::cout << "FAIL queue_atomic_alignment address=" << address << " required=" << queueAlignment << std::endl;
         return false;
     }
     if (g_lockFreeQueueBenchmarkProfile != 2)
@@ -75,21 +72,8 @@ bool LockFreeQueueMeasurements::preparePool(LockFreeQueue<uint64_t>& queue, size
     // 即使只测单项，增长后复用模式也先跨过初始块的 63 个有效槽。
     const size_t warm = g_lockFreeQueueBenchmarkProfile == 5 ? (std::max)(itemCount, size_t(64)) :
         (cold ? (std::min)(itemCount, coldLimit) : itemCount);
-    for (size_t i = 0; i < warm; ++i)
-    {
-        LockFreeQueueBenchmarkPush::checked(queue, i);
-    }
-    bool valid = true;
-    for (size_t i = 0; i < warm; ++i)
-    {
-        uint64_t value = UINT64_MAX;
-        valid = queue.pop(&value) && value == i && valid;
-    }
+    bool valid = LockFreeQueueWarmPool(queue, warm);
 #ifndef LOCK_FREE_QUEUE_LIST_MUTEX
-    for (size_t pass = 0; pass < 4; ++pass)
-    {
-        valid = queue.maintain(warm + 1).result == LockFreeQueueSuccess && valid;
-    }
     const LockFreeQueuePoolStatistics stats = queue.poolStatistics();
     allocationCalls = stats.allocationCalls;
     g_lockFreeQueuePreparedCapacity = stats.currentCapacity;
@@ -130,6 +114,7 @@ bool LockFreeQueueMeasurements::verifyPool(const LockFreeQueue<uint64_t>& queue,
     {
         valid = valid && stats.currentCapacity == g_lockFreeQueuePreparedCapacity && stats.successfulGrowCount == g_lockFreeQueuePreparedGrows &&
             stats.allocationCalls == allocationCalls &&
+            (g_lockFreeQueueBenchmarkProfile != 0 || stats.peakReservedCapacity == stats.currentCapacity) &&
             (g_lockFreeQueueMeasureSkipAllocations || g_lockFreeQueueMeasureCalls.load() == 0);
     }
     if (g_lockFreeQueueBenchmarkProfile == 4)
@@ -219,15 +204,23 @@ int main(int argc, char** argv)
             g_lockFreeQueueMeasureSkipAllocations = argc == 3;
             return (std::strcmp(argv[1], "40") == 0 ? LockFreeQueuePerformanceWave::run() : LockFreeQueuePerformancePools::run()) ? 0 : 1;
         }
-        if (argc >= 2 && std::strcmp(argv[1], "extra") == 0)
+        const bool payloadOnly = argc >= 2 && std::strcmp(argv[1], "extra-payload") == 0;
+        const bool skipRejection = payloadOnly || (argc >= 2 && std::strcmp(argv[1], "extra-common") == 0);
+        const bool variantOnly = payloadOnly || (argc >= 2 && std::strcmp(argv[1], "extra-variant") == 0);
+        if (argc >= 2 && (std::strcmp(argv[1], "extra") == 0 || variantOnly || skipRejection))
         {
-            if (g_lockFreeQueueBenchmarkProfile >= 3 || argc > 3 || (argc == 3 && std::strcmp(argv[2], "--no-allocation-count") != 0))
+            const bool skipIndependent = !variantOnly && argc >= 3 && std::strcmp(argv[2], "--skip-independent") == 0;
+            const bool skipProbes = skipIndependent || (!variantOnly && argc >= 3 && std::strcmp(argv[2], "--skip-probes") == 0);
+            const int next = skipProbes ? 3 : 2;
+            if (g_lockFreeQueueBenchmarkProfile >= 3 || argc > next + 1 ||
+                (argc == next + 1 && std::strcmp(argv[next], "--no-allocation-count") != 0))
             {
                 return 2;
             }
-            g_lockFreeQueueMeasureSkipAllocations = argc == 3;
+            g_lockFreeQueueMeasureSkipAllocations = argc == next + 1;
             g_lockFreeQueueMeasurePreallocated = g_lockFreeQueueBenchmarkProfile < 2;
-            return LockFreeQueuePerformanceExtra::run() ? 0 : 1;
+            return LockFreeQueuePerformanceExtra::run(!variantOnly, !skipRejection, !variantOnly && !skipProbes,
+                !variantOnly && !skipIndependent) ? 0 : 1;
         }
         return LockFreeQueueMeasurements::run(argc, argv);
     }

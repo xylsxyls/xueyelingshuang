@@ -4,6 +4,7 @@
 #include "LockFreeQueueTestWhitebox.h"
 #include <algorithm>
 #include <cstdlib>
+#include <chrono>
 #include <ctime>
 #include <iostream>
 #include <sstream>
@@ -14,7 +15,7 @@
 
 LockFreeQueueTestRunner::LockFreeQueueTestRunner(const LockFreeQueueTestTool& tool) :
 m_tool(&tool), m_batch(tool.batch()), m_plan(Json::arrayValue), m_commands(Json::arrayValue),
-m_inheritedAffinity(LockFreeQueueTestTool::affinity())
+m_receiptBudget(LockFreeQueueTestTool::kMaxFileBytes - 4), m_inheritedAffinity(LockFreeQueueTestTool::affinity())
 {
 
 }
@@ -52,6 +53,10 @@ std::set<int32_t> LockFreeQueueTestRunner::select(const std::string& text, bool*
         return result;
     }
     result = LockFreeQueueSelectCases(text, retired);
+    if (retired && *retired)
+    {
+        std::cerr << "SKIP retired id=24" << std::endl;
+    }
     if (result.empty())
     {
         throw std::runtime_error("Invalid case list or no active cases in 1..50");
@@ -117,6 +122,10 @@ void LockFreeQueueTestRunner::freeze(const std::string& file, const std::string&
     typedef LockFreeQueueTestTool IO;
     IO::inside(file, m_batch);
     std::string relative = file.substr(m_batch.size() + 1), hash = IO::digest(bytes);
+    if (!m_hashes.isMember(relative) && (m_tool->flag("resume") || m_tool->flag("measure-only")))
+    {
+        throw std::runtime_error("Unexpected input during resume: " + file);
+    }
     if (m_hashes.isMember(relative) && m_hashes[relative].asString() != hash)
     {
         throw std::runtime_error("Frozen input changed: " + file);
@@ -195,7 +204,9 @@ void LockFreeQueueTestRunner::build(const std::string& arch, const std::string& 
         script += std::string("lib /nologo /OUT:PlatformTest") + (debug ? "d" : "") +
             ".lib PlatformTest.obj\r\nif not \"%errorlevel%\"==\"0\" exit /b 1\r\n";
     }
-    if ((target == "bench" && version != "current") || target == "tests" || target == "pool-current")
+    const bool benchmark = target == "bench" && version != "current";
+    const bool usePlatform = benchmark || target == "tests" || target == "pool-current";
+    if (usePlatform)
     {
         script += "set \"INCLUDE=" + input("platform", "") + ";%INCLUDE%\"\r\n";
     }
@@ -229,6 +240,12 @@ void LockFreeQueueTestRunner::build(const std::string& arch, const std::string& 
         meta["binary"] = IO::join(folder, target == "platform" ?
             (config == "Debug" ? "PlatformTestd.lib" : "PlatformTest.lib") : target + ".exe");
     }
+    // 自建库失败时禁止链接环境中的同名库。实建测试工程通过自己的属性表设置包含路径。
+    if (usePlatform || target == "project-test")
+    {
+        meta["platform_archive"] = IO::join(benchmark ? buildDirectory(arch, "common") : folder,
+            config == "Debug" ? "PlatformTestd.lib" : "PlatformTest.lib");
+    }
     if (target == "consumer-dll")
     {
         meta["provider"] = IO::join(folder, "provider.dll");
@@ -252,9 +269,9 @@ void LockFreeQueueTestRunner::add(const std::string& label, const std::vector<st
         if (kind == "scheduling")
         {
             const uint64_t mask = cpuMask(meta["mask"].asString());
-            if ((mask & m_inheritedAffinity) != mask)
+            if (meta["arch"].asString() == "Win32" && mask > UINT32_MAX)
             {
-                throw std::runtime_error("Unavailable scheduling CPU mask");
+                throw std::runtime_error("Win32 scheduling requires a low 32-bit CPU mask. Use --arch x64 for higher CPUs.");
             }
             row["meta"]["expected_mask"] = std::to_string(mask);
         }
@@ -278,7 +295,50 @@ void LockFreeQueueTestRunner::add(const std::string& label, const std::vector<st
     {
         throw std::runtime_error("Duplicate plan label: " + label);
     }
+    // 不等工作负载全部执行完才检查 commands.json。按实际路径和元数据估算
+    // 正常回执，另预留秒数精度、数组缩进、分隔符和首条记录的退役计数。
+    Json::Value receipt = row;
+    receipt.removeMember("timeout_seconds");
+    receipt["exit"] = meta.get("expected_exit", 0);
+    receipt["validated_exit"] = 0;
+    receipt["seconds"] = 0.0;
+    receipt["timeout"] = false;
+    receipt["sha256"] = std::string(64, '0');
+    receipt["parsed_sha256"] = std::string(64, '0');
+    receipt["relative_log"] = label + ".raw.log";
+    receipt["log"] = LockFreeQueueTestTool::join(m_batch, label + ".raw.log");
+    receipt["launch_cwd"] = LockFreeQueueTestTool::parent(command.front());
+    const std::string data = Json::StyledWriter().write(receipt);
+    const size_t estimate = data.size() + 3 * std::count(data.begin(), data.end(), '\n') +
+        (m_plan.empty() ? 96 : 32);
+    if (estimate > m_receiptBudget)
+    {
+        throw std::runtime_error("Estimated receipts exceed 256 MiB. Split by configuration, modes or rounds.");
+    }
+    m_receiptBudget -= estimate;
     m_plan.append(row);
+}
+
+std::string LockFreeQueueTestRunner::projectInput(const std::string& path)
+{
+    const std::string content = LockFreeQueueTestTool::read(path);
+    if (m_tool->flag("projects"))
+    {
+        m_projectInputs[path] = LockFreeQueueTestTool::digest(content);
+    }
+    return content;
+}
+
+void LockFreeQueueTestRunner::verifyProjects() const
+{
+    typedef LockFreeQueueTestTool IO;
+    for (const auto& item : m_projectInputs)
+    {
+        if (IO::digest(IO::read(item.first)) != item.second)
+        {
+            throw std::runtime_error("Workspace changed during project build: " + item.first);
+        }
+    }
 }
 
 void LockFreeQueueTestRunner::functional()
@@ -286,19 +346,16 @@ void LockFreeQueueTestRunner::functional()
     typedef LockFreeQueueTestTool IO;
     bool retired = false;
     const std::set<int32_t> selected = select(m_tool->option("cases", "all"), &retired);
-    if (retired)
-    {
-        std::cerr << "SKIP retired id=24" << std::endl;
-    }
     const int32_t repeat = m_tool->number("repeat", 3, 1, 1000);
     const int32_t seconds = m_tool->option("stress-seconds").empty() ? 0 : m_tool->number("stress-seconds", 0, 1, 86400);
     if (seconds && !selected.count(25) && !selected.count(36))
     {
         throw std::runtime_error("--stress-seconds requires case 25 or 36");
     }
-    if (m_tool->flag("consumers") || std::any_of(selected.begin(), selected.end(), [](int32_t id) { return !core(id); }))
+    // 只冻结一份测试源。白盒和正式目标分别选择头文件，源文件目录不放生产头。
+    for (const auto& file : IO::sources(m_tool->tests()))
     {
-        snapshot("current", m_tool->source());
+        freeze(input("core", IO::name(file)), IO::compiled(projectInput(file)));
     }
     if (selected.count(9) || selected.count(23))
     {
@@ -315,35 +372,49 @@ void LockFreeQueueTestRunner::functional()
     }
     const bool hasCore = std::any_of(selected.begin(), selected.end(), core);
     const std::string whitebox = IO::join(m_batch, "whitebox");
-    if (hasCore || m_tool->flag("projects"))
+    for (const auto& file : IO::sources(m_tool->source()))
     {
-        for (const auto& file : IO::sources(m_tool->source()))
-        {
-            freeze(input("library", IO::name(file)), IO::read(file));
-        }
+        freeze(input("library", IO::name(file)), projectInput(file));
     }
     if (m_tool->flag("projects"))
     {
+        freeze(input("projects", "whitebox-patches.json"), projectInput(IO::join(m_tool->tests(), "whitebox-patches.json")));
+        // 外部头目录不包含生产工程按相对路径读取的本地编译单元和宏文件。
+        const std::string local = IO::join(m_tool->root(), "src/LockFreeQueue/LockFreeQueue/src");
+        if (m_tool->source() != local)
+        {
+            for (const auto& file : IO::sources(local))
+            {
+                freeze(input("projects/library", IO::name(file)), projectInput(file));
+            }
+        }
+        // 嵌套工具工程直接编译宿主依赖，连同源目录内使用的头文件一起核验。
+        for (const char* relative : {"CSystem/CSystem/src", "JsonCpp/JsonCpp/src", "JsonCpp/JsonCpp/src/json"})
+        {
+            const std::string folder = std::string("src/") + relative;
+            for (const auto& file : IO::sources(IO::join(m_tool->root(), folder)))
+            {
+                freeze(input("projects/" + folder, IO::name(file)), projectInput(file));
+            }
+        }
         // MSBuild 需要原工程目录解析相对路径。每次规划与续跑都核对直接工程及其子工程。
         const std::string library = IO::join(m_tool->root(), "src/LockFreeQueue/LockFreeQueue/vcxproj");
         for (const std::string& project : {IO::join(library, "LockFreeQueue.vcxproj"),
             IO::join(library, "LockFreeQueue_lib.vcxproj"), IO::join(m_tool->tests(), "LockFreeQueueTest.vcxproj"),
             IO::join(m_tool->tests(), "LockFreeQueueTestTool.vcxproj")})
         {
-            freeze(input("projects", IO::name(project)), IO::read(project));
+            freeze(input("projects", IO::name(project)), projectInput(project));
         }
     }
     if (hasCore)
     {
-        for (const auto& file : IO::sources(m_tool->tests()))
+        std::map<std::string, std::string> files;
+        const Json::Value manifest = LockFreeQueueTestWhitebox::prepare(*m_tool, input("library", ""), whitebox, &files);
+        for (const auto& file : files)
         {
-            freeze(input("core", IO::name(file)), IO::compiled(IO::read(file)));
+            freeze(IO::join(whitebox, file.first), file.second);
         }
-        LockFreeQueueTestWhitebox::prepare(*m_tool, input("library", ""), whitebox);
-        for (const auto& file : IO::sources(whitebox))
-        {
-            freeze(file, IO::read(file));
-        }
+        std::cout << "WHITEBOX " << manifest["files"].size() << " source files; stripping hooks reproduces production exactly" << std::endl;
     }
     std::vector<std::string> platforms = m_tool->flag("matrix") ? std::vector<std::string>({"Win32", "x64"}) : arches("x64");
     std::vector<std::string> configs = m_tool->flag("matrix") ? std::vector<std::string>({"Debug", "Release"}) : std::vector<std::string>(1, m_tool->option("configuration", "Release"));
@@ -384,6 +455,7 @@ void LockFreeQueueTestRunner::functional()
                     add(arch + "/" + config + "/usage-demo", {IO::join(folder, "usage-demo.exe")}, folder, demoMeta);
                 }
             }
+            base.push_back("/I" + input("library", ""));
             // 每个编号独立执行，单项失败、超时或中断不污染其他项的结果。
             for (std::set<int32_t>::const_iterator id = selected.begin(); id != selected.end(); ++id)
             {
@@ -418,7 +490,9 @@ void LockFreeQueueTestRunner::functional()
                     meta["arch"] = arch;
                     meta["configuration"] = config;
                     meta["ids"].append(id);
-                    add(arch + "/" + config + "/steady-" + IO::integer(id), {IO::join(folder, "tests.exe"), IO::integer(id), IO::integer(seconds)}, folder, meta, seconds + 30);
+                    // 另计两次句柄对照各 8 秒、就绪和排空各 10 秒，以及进程启动和收尾。
+                    // 业务观察时长仍只由传给子进程的 seconds 决定。
+                    add(arch + "/" + config + "/steady-" + IO::integer(id), {IO::join(folder, "tests.exe"), IO::integer(id), IO::integer(seconds)}, folder, meta, seconds + 45);
                 }
             }
             if (selected.count(9) || selected.count(23))
@@ -426,7 +500,7 @@ void LockFreeQueueTestRunner::functional()
                 std::vector<std::string> peers = IO::sources(input("peers/Semaphore", ""));
                 std::vector<std::vector<std::string>> commands;
                 std::vector<std::string> link = {"link", "/nologo", "/OUT:integration.exe"};
-                peers.insert(peers.begin(), input("current", "LockFreeQueueIntegration.cpp"));
+                peers.insert(peers.begin(), input("core", "LockFreeQueueIntegration.cpp"));
                 for (size_t i = 0; i < peers.size(); ++i)
                 {
                     std::string file = IO::name(peers[i]);
@@ -435,7 +509,7 @@ void LockFreeQueueTestRunner::functional()
                         continue;
                     }
                     std::vector<std::string> command = base;
-                    command.insert(command.end(), {"/DSTATIC_LIB", "/DNOMINMAX", "/I" + input("current", ""), "/I" + input("peers", ""), "/c", peers[i]});
+                    command.insert(command.end(), {"/DSTATIC_LIB", "/DNOMINMAX", "/I" + input("peers", ""), "/c", peers[i]});
                     commands.push_back(command);
                     link.push_back(file.substr(0, file.size() - 4) + ".obj");
                 }
@@ -470,9 +544,9 @@ void LockFreeQueueTestRunner::functional()
                 {
                     command.push_back("/DLOCK_FREE_QUEUE_BENCH_VARIANT=1");
                 }
-                command.insert(command.end(), {"/Fe" + target + ".exe", input(implementation, pools ? "LockFreeQueuePerformance.cpp" : "LockFreeQueueMeasurements.cpp"), "/link", "Psapi.lib"});
+                command.insert(command.end(), {"/Fe" + target + ".exe", input("core", pools ? "LockFreeQueuePerformance.cpp" : "LockFreeQueueMeasurements.cpp"), "/link", "Psapi.lib"});
                 build(arch, config, version, target, std::vector<std::vector<std::string>>(1, command));
-                for (int32_t r = 1; r <= (config == "Debug" ? 1 : repeat); ++r)
+                for (int32_t r = 1; r <= repeat; ++r)
                 {
                     for (size_t i = 0; i < chosen.size(); ++i)
                     {
@@ -529,7 +603,7 @@ void LockFreeQueueTestRunner::functional()
             if (selected.count(46))
             {
                 std::vector<std::string> command = base;
-                command.insert(command.end(), {"/Feshared.exe", input("current", "LockFreeQueueSharedPtrBenchmark.cpp"), "/link", "Psapi.lib"});
+                command.insert(command.end(), {"/Feshared.exe", input("core", "LockFreeQueueSharedPtrBenchmark.cpp"), "/link", "/LARGEADDRESSAWARE", "Psapi.lib"});
                 build(arch, config, version, "shared", std::vector<std::vector<std::string>>(1, command));
                 const int32_t producers[] = {1, 4, 8, 16};
                 for (size_t i = 0; i < 4; ++i)
@@ -544,13 +618,17 @@ void LockFreeQueueTestRunner::functional()
                         meta["arch"] = arch;
                         meta["version"] = "current";
                         meta["configuration"] = config;
-                        meta["mode"] = "plain";
                         meta["round"] = r;
-                        add(arch + "/" + config + "/case-46-p" + IO::integer(producers[i]) + "-" + IO::integer(r),
-                        {IO::join(folder, "shared.exe"), "46", IO::integer(producers[i]), "20000000", "0", "0", "0"}, folder, meta, 300);
-                        meta["mode"] = "bound";
-                        add(arch + "/" + config + "/case-46-bound-p" + IO::integer(producers[i]) + "-" + IO::integer(r),
-                        {IO::join(folder, "shared.exe"), "46", IO::integer(producers[i]), "20000000", "1", "0", "0"}, folder, meta, 300);
+                        // 每轮交换两种接入方式的执行次序，保持各自的命令和标签稳定。
+                        for (int32_t step = 0; step < 2; ++step)
+                        {
+                            const bool bound = (r + step) % 2 == 0;
+                            meta["mode"] = bound ? "bound" : "plain";
+                            add(arch + "/" + config + (bound ? "/case-46-bound-p" : "/case-46-p") +
+                                IO::integer(producers[i]) + "-" + IO::integer(r),
+                                {IO::join(folder, "shared.exe"), "46", IO::integer(producers[i]), "20000000",
+                                bound ? "1" : "0", "0", "0"}, folder, meta, 300);
+                        }
                     }
                 }
             }
@@ -558,7 +636,7 @@ void LockFreeQueueTestRunner::functional()
             {
                 for (int32_t staticLink = 0; staticLink < 2; ++staticLink)
                 {
-                    std::string target = staticLink ? "consumer-lib" : "consumer-dll", file = input("current", "LockFreeQueueConsumer.cpp");
+                    std::string target = staticLink ? "consumer-lib" : "consumer-dll", file = input("core", "LockFreeQueueConsumer.cpp");
                     std::vector<std::string> common = base;
                     if (staticLink)
                     {
@@ -611,7 +689,7 @@ void LockFreeQueueTestRunner::functional()
             // 先保持依赖项的相对次序。全量按类型分组，指定编号在各配置内稳定升序。
             const bool all = m_tool->option("cases", "all") == "all";
             std::set<int32_t> planned;
-            std::multimap<int32_t, Json::Value> ordered;
+            std::multimap<int32_t, Json::Value::UInt> ordered;
             for (Json::Value::UInt i = firstCommand; i < m_plan.size(); ++i)
             {
                 const Json::Value& meta = m_plan[i]["meta"];
@@ -620,16 +698,22 @@ void LockFreeQueueTestRunner::functional()
                 {
                     planned.insert(id);
                 }
-                ordered.emplace(id + (all && id && pressure(id) ? 100 : 0), m_plan[i]);
+                ordered.emplace(id + (all && id && pressure(id) ? 100 : 0), i);
             }
             if (planned != selected)
             {
                 throw std::runtime_error("Test plan does not cover the selected cases");
             }
-            m_plan.resize(firstCommand);
+            // 只排序索引。先移出本组全部命令，再按顺序放回，避免覆盖尚未读取的命令。
+            std::vector<Json::Value> commands(ordered.size());
+            size_t index = 0;
             for (const auto& item : ordered)
             {
-                m_plan.append(item.second);
+                commands[index++].swap(m_plan[item.second]);
+            }
+            for (Json::Value::UInt i = firstCommand; i < m_plan.size(); ++i)
+            {
+                commands[i - firstCommand].swap(m_plan[i]);
             }
         }
     }
@@ -650,15 +734,23 @@ void LockFreeQueueTestRunner::performance()
     const std::map<std::string, int32_t> variants = {{"push", 1}, {"tryPush", 2}, {"producer_tryPush", 3}, {"producer_push", 4}, {"std_list_mutex", 0}};
     const int32_t rounds = m_tool->number("rounds", 5, 1, 1000);
     const int32_t allocation = m_tool->number("allocation-rounds", 1, 1, 1000);
-    if (selectedSuites.size() == 1 && selectedSuites[0] == "40")
+    std::vector<std::string> waveVersions;
+    if (std::find(selectedSuites.begin(), selectedSuites.end(), "40") != selectedSuites.end())
     {
-        versions.erase(std::remove_if(versions.begin(), versions.end(), [&](const std::string& name)
+        for (const auto& name : versions)
         {
-            return variants.at(name) > 1;
-        }), versions.end());
-        if (versions.empty())
+            if (variants.at(name) <= 1)
+            {
+                waveVersions.push_back(name);
+            }
+            else
+            {
+                std::cerr << "NOT_RUN suite=40 call=" << name << " requires push or std_list_mutex" << std::endl;
+            }
+        }
+        if (selectedSuites.size() == 1)
         {
-            throw std::runtime_error("Wave requires push or std_list_mutex");
+            versions = waveVersions;
         }
     }
     snapshot("current", m_tool->source());
@@ -679,6 +771,12 @@ void LockFreeQueueTestRunner::performance()
             Json::Value meta;
             meta["kind"] = "cli";
             meta["benchmark_cli"] = true;
+            meta["require_target"] = true;
+            meta["configuration"] = "Release";
+            meta["arch"] = platforms[a];
+            meta["expected_variant"] = variants.at(versions[v]);
+            meta["profile"] = "default";
+            meta["expected_profile"] = 2;
             meta["expected_exit"] = 2;
             std::string folder = buildDirectory(platforms[a], versions[v]);
             add("cli/" + platforms[a] + "-" + versions[v], {IO::join(folder, "bench.exe"), "invalid"}, folder, meta);
@@ -686,6 +784,7 @@ void LockFreeQueueTestRunner::performance()
     }
     // One plan lists every timing/counter run; summary verifies this exact complete plan.
     std::set<std::string> missing(selectedSuites.begin(), selectedSuites.end());
+    std::set<std::string> unusedProfiles(selectedProfiles.begin(), selectedProfiles.end());
     const std::vector<std::string> phases = {"main", "allocation"};
     for (size_t ph = 0; ph < phases.size(); ++ph)
     {
@@ -695,8 +794,6 @@ void LockFreeQueueTestRunner::performance()
         {
             for (int32_t turn = 1; turn <= count; ++turn)
             {
-                std::vector<std::string> order = versions;
-                std::rotate(order.begin(), order.begin() + (turn - 1) % order.size(), order.end());
                 const char* suites[] = {"35", "extra", "38", "40"};
                 for (size_t s = 0; s < 4; ++s)
                 {
@@ -705,6 +802,16 @@ void LockFreeQueueTestRunner::performance()
                     {
                         continue;
                     }
+                    // 先过滤再轮换，保证峰谷用例的有效入口同样轮流先跑。
+                    std::vector<std::string> order = suite == "40" ? waveVersions : versions;
+                    if (order.empty())
+                    {
+                        // 隐式全选允许跳过不适用的套件，点名指定的缺项由末尾统一报错。
+                        continue;
+                    }
+                    std::rotate(order.begin(), order.begin() + (turn - 1) % order.size(), order.end());
+                    bool scheduledRejection[2][2] = {};
+                    bool scheduledProbes[2] = {};
                     for (size_t p = 0; p < profiles.size(); ++p)
                     {
                         if (std::find(selectedProfiles.begin(), selectedProfiles.end(), profiles[p]) == selectedProfiles.end())
@@ -719,12 +826,9 @@ void LockFreeQueueTestRunner::performance()
                         {
                             continue;
                         }
+                        bool scheduledCommon = false;
                         for (size_t v = 0; v < order.size(); ++v)
                         {
-                            if (s == 3 && variants.at(order[v]) > 1)
-                            {
-                                continue;
-                            }
                             std::string folder = buildDirectory(platforms[a], order[v]);
                             Json::Value meta;
                             meta["kind"] = "performance";
@@ -735,6 +839,7 @@ void LockFreeQueueTestRunner::performance()
                             meta["expected_profile"] = static_cast<int32_t>(p);
                             meta["expected_variant"] = variants.at(order[v]);
                             missing.erase(suite);
+                            unusedProfiles.erase(profiles[p]);
                             meta["suite"] = suite;
                             if (suite != "extra")
                             {
@@ -744,6 +849,32 @@ void LockFreeQueueTestRunner::performance()
                             meta["counted"] = phase == "allocation";
                             meta["reference"] = order[v] == "std_list_mutex";
                             std::vector<std::string> args = {IO::join(folder, "bench.exe"), suite};
+                            // 同轮各队列变体共享与调用方式无关的负载。加锁参照保留自己的完整测量。
+                            if (suite == "extra" && !meta["reference"].asBool())
+                            {
+                                meta["include_common"] = !scheduledCommon;
+                                // 四个变体只会调用两种非阻塞拒绝入口，按实际调用每轮各测一次。
+                                const size_t bound = variants.at(order[v]) >= 3 ? 1 : 0;
+                                // dynamic 和 default 都使用阈值 1 的两节点固定池，只保留一次真实观测。
+                                bool& alreadyMeasured = scheduledRejection[p == 0 ? 0 : 1][bound];
+                                meta["include_rejection"] = !alreadyMeasured;
+                                args[1] = scheduledCommon ? (alreadyMeasured ? "extra-payload" : "extra-variant") :
+                                    (alreadyMeasured ? "extra-common" : "extra");
+                                alreadyMeasured = true;
+                                scheduledCommon = true;
+                            }
+                            if (suite == "extra" && meta.get("include_common", true).asBool())
+                            {
+                                // 固定的池路径及析构探针无配置差异。队列、链表各保留一份。
+                                bool& scheduled = scheduledProbes[meta["reference"].asBool() ? 1 : 0];
+                                meta["include_probes"] = !scheduled && phase == "main";
+                                meta["include_constructor"] = !scheduled;
+                                if (scheduled || phase != "main")
+                                {
+                                    args.push_back(scheduled ? "--skip-independent" : "--skip-probes");
+                                }
+                                scheduled = true;
+                            }
                             if (phase != "allocation")
                             {
                                 args.push_back("--no-allocation-count");
@@ -753,6 +884,13 @@ void LockFreeQueueTestRunner::performance()
                     }
                 }
             }
+        }
+    }
+    if (!m_tool->option("profiles").empty())
+    {
+        for (const auto& profile : unusedProfiles)
+        {
+            std::cerr << "NOT_RUN profile=" << profile << " no compatible selected suite and call" << std::endl;
         }
     }
     if (!missing.empty() && !m_tool->option("suite").empty())
@@ -778,7 +916,7 @@ void LockFreeQueueTestRunner::sharedPtr()
     for (size_t a = 0; a < platforms.size(); ++a)
     {
         std::vector<std::string> command = flags("Release");
-        command.insert(command.end(), {"/Febench.exe", input(version, "LockFreeQueueSharedPtrBenchmark.cpp"), "/link", "Psapi.lib"});
+        command.insert(command.end(), {"/Febench.exe", input(version, "LockFreeQueueSharedPtrBenchmark.cpp"), "/link", "/LARGEADDRESSAWARE", "Psapi.lib"});
         build(platforms[a], "Release", version, "bench", std::vector<std::vector<std::string>>(1, command));
     }
     for (size_t a = 0; a < platforms.size(); ++a)
@@ -820,6 +958,16 @@ void LockFreeQueueTestRunner::scheduling()
     snapshot(version, m_tool->source());
     int32_t duration = m_tool->number("duration-ms", 2000, 100, 60000), rounds = m_tool->number("rounds", 2, 1, 1000);
     std::vector<std::string> platforms = arches(), masks = m_tool->list("masks", "1,3");
+    // 全局亲和性可能比启动宿主时更窄，默认和显式调度组都不得越界。
+    const uint64_t allowed = IO::affinity();
+    for (const auto& value : masks)
+    {
+        const uint64_t mask = cpuMask(value);
+        if ((mask & allowed) != mask)
+        {
+            throw std::runtime_error("Scheduling mask exceeds effective affinity");
+        }
+    }
     std::vector<std::string> modes = validatedList("modes", "0,1,2,3,4,5", "0,1,2,3,4,5,6,7,8,9");
     std::vector<std::string> capacities = validatedList("capacities", "65536", "256,65536,1048576,20000000");
     std::vector<std::string> producers = validatedList("producers", "1,4,8,16", "1,4,8,16");
@@ -919,17 +1067,21 @@ void LockFreeQueueTestRunner::scheduling()
     }
 }
 
-void LockFreeQueueTestRunner::reportCases() const
+void LockFreeQueueTestRunner::reportCases(const std::set<std::string>& reused, double seconds) const
 {
     typedef LockFreeQueueTestTool IO;
-    Json::Value cases(Json::arrayValue);
-    size_t counts[2][3] = {};
+    Json::Value cases(Json::arrayValue), diagnostics(Json::arrayValue);
+    size_t counts[2][4] = {};
+    size_t reusedCases = 0;
+    double childSeconds = 0;
     std::map<int32_t, int> verdicts;
+    std::set<int32_t> passedIds;
     std::set<std::string> passedDemos;
     for (Json::Value::UInt i = 0; i < m_commands.size(); ++i)
     {
         const Json::Value& record = m_commands[i];
         const Json::Value& meta = record["meta"];
+        childSeconds += record.get("seconds", 0.0).asDouble();
         if (meta["kind"].asString() == "demo" && !record.isMember("not_run") && record["validated_exit"].asInt() == 0)
         {
             passedDemos.insert(record["label"].asString());
@@ -941,8 +1093,22 @@ void LockFreeQueueTestRunner::reportCases() const
         const bool demoFailed = meta.isMember("required_demo") && !passedDemos.count(meta["required_demo"].asString());
         const bool valid = !demoFailed && record["validated_exit"].asInt() == 0;
         const bool skipped = record.isMember("not_run");
+        // 加锁参照和缩量运行仍保留样本及失败信息，不占正式队列用例的通过数。
+        if (LockFreeQueueTestResults::diagnostic(meta))
+        {
+            Json::Value sample = meta;
+            sample["label"] = record["label"];
+            sample["result"] = skipped ? "NOT_RUN" : (valid ? "VALID_SAMPLE" : "FAIL");
+            if (!valid)
+            {
+                sample["reason"] = skipped ? record["not_run"] : record["validation_error"];
+            }
+            diagnostics.append(sample);
+            continue;
+        }
         // 异常退出时以原始记录确定哪些核心用例实际开始，未开始的单列。
-        const bool partial = !valid && !skipped && meta.get("require_summary", false).asBool();
+        const bool partial = !valid && !skipped &&
+            (meta.isMember("steady_seconds") || meta.get("require_summary", false).asBool());
         const std::string raw = partial ? IO::plain(IO::read(IO::join(m_batch, record["relative_log"].asString()))) : "";
         for (Json::Value::UInt j = 0; j < meta["ids"].size(); ++j)
         {
@@ -951,27 +1117,38 @@ void LockFreeQueueTestRunner::reportCases() const
             const std::string marker = " id=" + IO::integer(id) + " ";
             const bool missing = skipped || (partial && raw.find("BEGIN" + marker) == std::string::npos);
             const bool unverified = partial && !demoFailed && !missing && raw.find("PASS" + marker) != std::string::npos;
-            const int state = missing ? 2 : (valid ? 0 : 1);
+            const int state = record.isMember("cancelled") ? 3 : (missing ? 2 : (valid ? 0 : 1));
             ++counts[stress ? 1 : 0][state];
+            if (state == 0)
+            {
+                passedIds.insert(id);
+            }
             // 同一编号可能跨位宽、组合和轮次。任一失败优先，未跑齐不能算通过。
             int& verdict = verdicts[id];
-            if (state == 1 || (state == 2 && verdict == 0))
+            if (state == 1 || (state == 3 && verdict != 1) || (state == 2 && verdict == 0))
             {
                 verdict = state;
             }
             Json::Value item;
             item["label"] = record["label"];
             item["case_id"] = id;
+            const bool previous = reused.count(record["label"].asString()) != 0;
+            item["reused"] = previous;
+            if (previous)
+            {
+                ++reusedCases;
+            }
             const LockFreeQueueTestCase& info = g_lockFreeQueueCases[id - 1];
             item["name"] = info.name;
             item["scenario"] = info.scenario;
             item["expected"] = info.expected;
             item["type"] = stress ? "stress" : "instant";
-            item["result"] = missing ? "NOT_RUN" : (valid ? "PASS" : (unverified ? "INVALID_BATCH" : "FAIL"));
+            item["result"] = state == 3 ? "CANCELLED" :
+                missing ? "NOT_RUN" : (valid ? "PASS" : (unverified ? "INVALID_BATCH" : "FAIL"));
             if (!valid)
             {
-                item["reason"] = skipped ? record["not_run"] : record["validation_error"];
-                if (demoFailed)
+                item["reason"] = state == 3 ? record["cancelled"] : skipped ? record["not_run"] : record["validation_error"];
+                if (demoFailed && !skipped)
                 {
                     item["required_demo_failed"] = meta["required_demo"];
                     if (item["reason"].isNull())
@@ -983,69 +1160,92 @@ void LockFreeQueueTestRunner::reportCases() const
             cases.append(item);
         }
     }
-    if (cases.empty())
+    if (cases.empty() && diagnostics.empty())
     {
         return;
     }
     const bool retired = m_plan[0u]["meta"].get("retired_skipped", 0).asInt() != 0;
     Json::Value report;
     report["cases"] = cases;
-    const char* results[] = {"PASS", "FAIL", "NOT_RUN"};
-    size_t totals[3] = {};
+    report["diagnostics"] = diagnostics;
+    const char* results[] = {"PASS", "FAIL", "NOT_RUN", "CANCELLED"};
+    size_t totals[5] = {};
     for (std::map<int32_t, int>::const_iterator it = verdicts.begin(); it != verdicts.end(); ++it)
     {
-        report["by_id"][IO::integer(it->first)] = results[it->second];
-        ++totals[it->second];
+        const bool partial = it->second == 2 && passedIds.count(it->first);
+        report["by_id"][IO::integer(it->first)] = partial ? "PARTIAL" : results[it->second];
+        ++totals[partial ? 4 : it->second];
     }
     report["distinct"]["count"] = double(verdicts.size());
     report["distinct"]["passed"] = double(totals[0]);
     report["distinct"]["failed_or_invalid"] = double(totals[1]);
     report["distinct"]["not_run"] = double(totals[2]);
+    report["distinct"]["cancelled"] = double(totals[3]);
+    report["distinct"]["partial"] = double(totals[4]);
+    const std::string path = IO::join(m_batch, "case-status.json");
+    report["batch"] = m_batch;
+    report["report"] = path;
+    report["invocation_seconds"] = seconds;
+    report["batch_child_seconds"] = childSeconds;
     report["retired_skipped"] = retired ? 1 : 0;
+    size_t executed = 0;
     for (int type = 0; type < 2; ++type)
     {
         const std::string name = type ? "stress" : "instant";
+        const size_t attempts = counts[type][0] + counts[type][1] + counts[type][3];
+        executed += attempts;
+        report[name]["executed"] = double(attempts);
         report[name]["passed"] = double(counts[type][0]);
         report[name]["failed_or_invalid"] = double(counts[type][1]);
         report[name]["not_run"] = double(counts[type][2]);
-        std::cout << "CASE_STATUS type=" << name << " passed=" << counts[type][0]
-                  << " failed_or_invalid=" << counts[type][1] << " not_run=" << counts[type][2] << std::endl;
+        report[name]["cancelled"] = double(counts[type][3]);
+        std::cout << "CASE_STATUS type=" << name << " unit=executions passed=" << counts[type][0]
+                  << " failed_or_invalid=" << counts[type][1] << " not_run=" << counts[type][2] << " cancelled=" << counts[type][3] << std::endl;
     }
-    IO::save(IO::join(m_batch, "case-status.json"), report);
+    report["executed"] = double(executed);
+    report["reused"] = double(reusedCases);
+    report["new_executions"] = double(executed - reusedCases);
+    IO::save(path, report);
+    std::cout << "CASE_TOTAL executed=" << executed << " reused=" << reusedCases
+              << " retired_skipped=" << (retired ? 1 : 0) << " batch_child_seconds=" << childSeconds
+              << " invocation_seconds=" << seconds << " report=" << path << std::endl;
 }
 
-void LockFreeQueueTestRunner::execute()
+bool LockFreeQueueTestRunner::execute()
 {
     typedef LockFreeQueueTestTool IO;
-    bool failed = false;
+    const auto begin = std::chrono::steady_clock::now();
+    std::set<std::string> reused;
+    bool failed = false, cancelled = false;
+    const std::string cancelPath = IO::join(m_batch, "cancel.request");
     std::set<std::string> unavailable;
+    // 先检查整个准备矩阵。不能先执行靠前的计时项，才发现后续工程还没准备好。
+    std::map<Json::Value::UInt, Json::Value> prepared;
+    if (m_tool->flag("measure-only"))
+    {
+        for (Json::Value::UInt i = 0; i < m_plan.size(); ++i)
+        {
+            const Json::Value& planned = m_plan[i];
+            const std::string kind = planned["meta"]["kind"].asString();
+            if (kind != "build" && kind != "cli")
+            {
+                continue;
+            }
+            const std::string receipt = IO::join(m_batch, planned["label"].asString() + ".done.json");
+            IO::inside(receipt, m_batch);
+            if (!IO::exists(receipt))
+            {
+                throw std::runtime_error("Preparation incomplete; run --prepare-only first");
+            }
+            prepared[i] = IO::load(receipt);
+            LockFreeQueueTestResults::verifyReceipt(m_batch, prepared[i], planned, m_hashes);
+        }
+    }
     for (Json::Value::UInt i = 0; i < m_plan.size(); ++i)
     {
         const Json::Value& planned = m_plan[i];
-        // 每项独立落盘，中途退出时只复核已完成的记录和原始日志。
-        const std::string relative = planned["label"].asString() + ".raw.log";
-        const std::string receipt = IO::join(m_batch, planned["label"].asString() + ".done.json");
-        IO::inside(receipt, m_batch);
-        if (IO::exists(receipt))
-        {
-            const Json::Value completed = IO::load(receipt);
-            if (completed["validated_exit"] != Json::Value(0) || completed["label"] != planned["label"] ||
-                completed["command"] != planned["command"] || completed["meta"] != planned["meta"] ||
-                completed["relative_log"] != relative)
-            {
-                throw std::runtime_error("Failed or changed evidence cannot be resumed");
-            }
-            const std::string log = IO::join(m_batch, relative);
-            IO::inside(log, m_batch);
-            if (IO::digest(IO::read(log)) != completed["sha256"].asString())
-            {
-                throw std::runtime_error("Completed log changed");
-            }
-            m_commands.append(completed);
-            continue;
-        }
-        std::string kind = planned["meta"]["kind"].asString();
-        bool preparation = kind == "build" || kind == "cli";
+        const std::string kind = planned["meta"]["kind"].asString();
+        const bool preparation = kind == "build" || kind == "cli";
         if (m_tool->flag("build-only") && kind != "build")
         {
             continue;
@@ -1054,9 +1254,33 @@ void LockFreeQueueTestRunner::execute()
         {
             continue;
         }
-        if (m_tool->flag("measure-only") && preparation)
+        const auto ready = prepared.find(i);
+        if (ready != prepared.end())
         {
-            throw std::runtime_error("Preparation incomplete; run --prepare-only first");
+            m_commands.append(ready->second);
+            prepared.erase(ready);
+            continue;
+        }
+        // 每项独立落盘，中途退出时只复核已完成的记录和原始日志。
+        const std::string relative = planned["label"].asString() + ".raw.log";
+        const std::string receipt = IO::join(m_batch, planned["label"].asString() + ".done.json");
+        IO::inside(receipt, m_batch);
+        if (IO::exists(receipt))
+        {
+            const Json::Value completed = IO::load(receipt);
+            LockFreeQueueTestResults::verifyReceipt(m_batch, completed, planned, m_hashes);
+            reused.insert(planned["label"].asString());
+            m_commands.append(completed);
+            continue;
+        }
+        if (cancelled || IO::exists(cancelPath))
+        {
+            cancelled = true;
+            Json::Value skipped = planned;
+            skipped["validated_exit"] = 3;
+            skipped["not_run"] = "Cancelled before launch";
+            m_commands.append(skipped);
+            continue;
         }
         std::vector<std::string> args;
         for (Json::Value::UInt j = 0; j < planned["command"].size(); ++j)
@@ -1064,14 +1288,19 @@ void LockFreeQueueTestRunner::execute()
             args.push_back(planned["command"][j].asString());
         }
         // 构建或入口自检失败只阻断依赖该程序的任务，其他程序仍独立执行。
-        if (unavailable.count(args.front()))
+        const std::string dependency = planned["meta"].get("platform_archive", args.front()).asString();
+        if (unavailable.count(dependency))
         {
+            if (kind == "build")
+            {
+                unavailable.insert(planned["meta"]["binary"].asString());
+            }
             Json::Value skipped = planned;
             skipped["validated_exit"] = 1;
             skipped["not_run"] = "Program failed preparation";
             m_commands.append(skipped);
             IO::save(receipt, skipped);
-            std::cout << "NOT_RUN " << planned["label"].asString() << " dependency=" << args.front() << std::endl;
+            std::cout << "NOT_RUN " << planned["label"].asString() << " dependency=" << dependency << std::endl;
             continue;
         }
         const std::string log = IO::join(m_batch, relative);
@@ -1089,7 +1318,17 @@ void LockFreeQueueTestRunner::execute()
             IO::affinity(cpuMask(planned["meta"]["mask"].asString()));
         }
 #ifdef _WIN32
-        if (kind == "performance")
+        if (planned["meta"].isMember("steady_seconds"))
+        {
+            const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cancelPath.c_str(), -1, nullptr, 0);
+            std::vector<wchar_t> path(length);
+            if (!length || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cancelPath.c_str(), -1, path.data(), length) ||
+                !SetEnvironmentVariableW(L"LFQ_STRESS_CANCEL_PATH", path.data()))
+            {
+                throw std::runtime_error("Cannot set stress cancellation path");
+            }
+        }
+        if (kind == "performance" || planned["meta"].get("benchmark_cli", false).asBool())
         {
             const std::string profile = planned["meta"]["profile"].asString();
             if (!SetEnvironmentVariableA("LFQ_BENCH_PROFILE", profile.c_str()))
@@ -1098,6 +1337,11 @@ void LockFreeQueueTestRunner::execute()
             }
         }
 #endif
+        const bool realProject = kind == "build" && planned["label"].asString().find("/project-") != std::string::npos;
+        if (realProject)
+        {
+            verifyProjects();
+        }
         Json::Value record;
         try
         {
@@ -1127,8 +1371,26 @@ void LockFreeQueueTestRunner::execute()
                 record["command"] = planned["command"];
                 throw std::runtime_error(record["not_run"].asString());
             }
+            if (realProject)
+            {
+                verifyProjects();
+            }
             record["sha256"] = IO::digest(raw);
-            const Json::Value parsed = LockFreeQueueTestResults::parse(raw, planned["meta"], record["exit"].asInt());
+            // 子进程已经锁存请求，排空期间删除请求文件不应把取消改判为成功。
+            if (planned["meta"].isMember("steady_seconds") && !record["timeout"].asBool() &&
+                record["exit"] == Json::Value(3))
+            {
+                LockFreeQueueTestResults::parse(raw, planned["meta"], 3, record["seconds"].asDouble());
+                cancelled = true;
+                record["validated_exit"] = 3;
+                record["cancelled"] = "Stopped and drained";
+                m_commands.append(record);
+                IO::save(receipt, record);
+                std::cout << "CANCELLED " << planned["label"].asString() << std::endl;
+                continue;
+            }
+            const Json::Value parsed = LockFreeQueueTestResults::parse(raw, planned["meta"],
+                record["exit"].asInt(), record["seconds"].asDouble());
             record["parsed_sha256"] = IO::digest(Json::FastWriter().write(parsed));
             if (kind == "build" && planned["meta"].isMember("binary"))
             {
@@ -1167,12 +1429,24 @@ void LockFreeQueueTestRunner::execute()
             std::cerr << "Failure retained: " << log << " " << record["validation_error"].asString() << std::endl;
         }
     }
-    IO::save(IO::join(m_batch, "commands.json"), m_commands);
-    reportCases();
+    // 准备阶段可在已有运行结果后重放，不覆盖完整批次和逐项结论。
+    const bool preparing = m_tool->flag("build-only") || m_tool->flag("prepare-only");
+    const char* commandLog = preparing ? "preparation.json" : "commands.json";
+    IO::save(IO::join(m_batch, commandLog), m_commands);
+    if (!preparing)
+    {
+        reportCases(reused, std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+    }
+    if (cancelled && !failed)
+    {
+        std::cout << "CANCELLED batch; see " << commandLog << std::endl;
+        return false;
+    }
     if (failed)
     {
-        throw std::runtime_error("One or more commands failed; see commands.json");
+        throw std::runtime_error(std::string("One or more commands failed; see ") + commandLog);
     }
+    return true;
 }
 
 int32_t LockFreeQueueTestRunner::run(const std::string& command)
@@ -1183,20 +1457,7 @@ int32_t LockFreeQueueTestRunner::run(const std::string& command)
         LockFreeQueueTestResults::summarize(m_batch);
         return 0;
     }
-    if (command != "tests" && command != "performance" && command != "shared-ptr" && command != "scheduling")
-    {
-        throw std::runtime_error("Unknown host command: " + command);
-    }
-    bool resume = m_tool->flag("resume") || m_tool->flag("measure-only");
-    if (int32_t(m_tool->flag("prepare-only")) + int32_t(m_tool->flag("build-only")) + int32_t(m_tool->flag("measure-only")) > 1)
-    {
-        throw std::runtime_error("Choose only one of --build-only, --prepare-only and --measure-only");
-    }
-    if (IO::exists(m_batch) && !resume)
-    {
-        throw std::runtime_error("Use a fresh --batch, or --resume for unchanged successful evidence");
-    }
-    IO::directory(m_batch);
+    const bool resume = m_tool->flag("resume") || m_tool->flag("measure-only");
     if (resume)
     {
         m_hashes = IO::load(IO::join(m_batch, "frozen-hashes.json"));
@@ -1240,13 +1501,8 @@ int32_t LockFreeQueueTestRunner::run(const std::string& command)
         {
             throw std::runtime_error("Selected filters contain no executable workloads; check suite, calls and pool profiles");
         }
-        std::string planFile = IO::join(m_batch, "plan.json");
-        if (resume && IO::load(planFile) != m_plan)
-        {
-            throw std::runtime_error("Run configuration differs from frozen matrix");
-        }
-        IO::save(planFile, m_plan);
-        IO::save(IO::join(m_batch, "frozen-hashes.json"), m_hashes);
+        // 计划也属于冻结输入，单独汇总时必须能识别计划和回执同时缺项。
+        freeze(IO::join(m_batch, "plan.json"), Json::StyledWriter().write(m_plan));
         Json::Value environment;
         std::ostringstream affinityText;
         affinityText << "0x" << std::hex << IO::affinity();
@@ -1276,15 +1532,16 @@ int32_t LockFreeQueueTestRunner::run(const std::string& command)
         if (resume)
         {
             Json::Value previous = IO::load(environmentFile);
-            if (previous["affinity"] != environment["affinity"] || previous["command"] != environment["command"] ||
+            if (previous["cpu"] != environment["cpu"] || previous["affinity"] != environment["affinity"] || previous["command"] != environment["command"] ||
                 previous["benchmark_cpu_plan"] != environment["benchmark_cpu_plan"])
             {
-                throw std::runtime_error("Execution affinity/CPU plan/command changed during resume");
+                throw std::runtime_error("Execution CPU/affinity/CPU plan/command changed during resume");
             }
         }
         else
         {
-            IO::save(environmentFile, environment);
+            freeze(environmentFile, Json::StyledWriter().write(environment));
+            IO::save(IO::join(m_batch, "frozen-hashes.json"), m_hashes);
         }
         if (m_tool->flag("plan"))
         {
@@ -1292,7 +1549,11 @@ int32_t LockFreeQueueTestRunner::run(const std::string& command)
         }
         else
         {
-            execute();
+            if (!execute())
+            {
+                IO::affinity(m_inheritedAffinity);
+                return 3;
+            }
             if (m_tool->flag("build-only") || m_tool->flag("prepare-only"))
             {
                 LockFreeQueueTestResults::verifyFrozen(m_batch, m_hashes);

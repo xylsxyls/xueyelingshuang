@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "../../JsonCpp/JsonCpp/src/json/json.h"
+#include <stddef.h>
 #include <stdint.h>
 #include <map>
 #include <set>
@@ -13,7 +14,7 @@ class LockFreeQueueTestTool
 {
 public:
     // 单个输入、冻结文件、计划或报告的读写上限。
-    enum { kMaxFileBytes = 256 * 1024 * 1024 };
+    static const size_t kMaxFileBytes = 256 * 1024 * 1024;
 
     /** Parse strict host command options
     @param [in] argc Number of arguments

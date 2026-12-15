@@ -15,6 +15,42 @@ static bool LockFreeQueueArenaCheck(bool condition, const char* name)
     return condition;
 }
 
+/** 每次只做一步维护，跨过一毫秒空闲边界，核对状态和实际释放量
+@param [in,out] pool 当前没有并发访问的测试池
+@param [in] steps 每阶段的维护调用次数
+@param [in] expected 应释放的业务节点容量，辅助段不占用此额度
+@return 边界前不缩容、每步状态成功且累计释放量准确时返回 true
+*/
+static bool LockFreeQueueArenaShrinkSteps(LockFreeQueueArena<uint64_t>& pool, size_t steps, size_t expected)
+{
+    const uint64_t saved = LockFreeQueueTestControl::m_clock.exchange(1000);
+    size_t released = 0;
+    bool ok = true;
+    const size_t initialBytes = pool.statistics().retainedBytes;
+    for (size_t stage = 0; stage < 2; ++stage)
+    {
+        LockFreeQueueTestControl::m_clock.store(1000 + stage);
+        for (size_t i = 0; i < steps; ++i)
+        {
+            const auto result = pool.maintain(1);
+            if (result.result != LockFreeQueueSuccess || result.releasedCapacity > expected - released)
+            {
+                ok = false;
+            }
+            else
+            {
+                released += result.releasedCapacity;
+            }
+        }
+        if (stage == 0 && (released != 0 || initialBytes != pool.statistics().retainedBytes))
+        {
+            ok = false;
+        }
+    }
+    LockFreeQueueTestControl::m_clock.store(saved);
+    return LockFreeQueueArenaCheck(ok && released == expected, "budget-one shrink status, idle time and release sum");
+}
+
 /** 三次填满有限池、精确拒绝、预算一真实缩容及再增长
 @param [in] threshold 0 或 8 的增长阈值
 @return 全部独立预期是否成立
@@ -82,22 +118,13 @@ static bool LockFreeQueueArenaCapacities(size_t threshold)
     }
     pool.releaseCache(*record);
     pool.leave(*record, true);
-    pool.setShrinkPolicy(
+    ok = pool.setShrinkPolicy(
         [](const LockFreeQueueShrinkContext& context)
         {
             LockFreeQueueShrinkDecision decision = {context.currentCapacity, 1};
             return decision;
-        });
-    for (size_t i = 0; i < 512; ++i)
-    {
-        pool.maintain(1);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(4));
-    size_t released = 0;
-    for (size_t i = 0; i < 512; ++i)
-    {
-        released += pool.maintain(1).releasedCapacity;
-    }
+        }) == LockFreeQueueSuccess && ok;
+    ok = LockFreeQueueArenaShrinkSteps(pool, 512, 4096 - 64) && ok;
     const auto shrunk = pool.statistics();
     ok = LockFreeQueueArenaCheck(
              shrunk.currentCapacity == 64 && shrunk.reusableFreeCapacity == 63, "budget-one actual shrink") &&
@@ -129,7 +156,7 @@ static bool LockFreeQueueArenaCapacities(size_t threshold)
     ok = LockFreeQueueArenaCheck(
              pool.statistics().successfulGrowCount > shrunk.successfulGrowCount, "regrow cumulative count") &&
          ok;
-    std::cout << "ARENA capacity threshold=" << threshold << " released_after_wait=" << released
+    std::cout << "ARENA capacity threshold=" << threshold << " released_after_wait=" << 4096 - shrunk.currentCapacity
               << " allocations=" << pool.statistics().allocationCalls << " valid=" << ok << std::endl;
     return ok;
 }
@@ -154,15 +181,18 @@ static bool LockFreeQueueArenaPolicies()
     LockFreeQueueResult result = LockFreeQueueSuccess;
     auto first = pool.acquireNode(*record, result);
     ok = LockFreeQueueArenaCheck(first != nullptr, "single usable node") && ok;
-    pool.setGrowPolicy([](const LockFreeQueueGrowContext&) -> size_t { return 0; });
+    ok = LockFreeQueueArenaCheck(pool.setGrowPolicy([](const LockFreeQueueGrowContext&) -> size_t { return 0; }) ==
+             LockFreeQueueSuccess, "set decline policy") && ok;
     ok = LockFreeQueueArenaCheck(
              pool.acquireNode(*record, result) == nullptr && result == LockFreeQueueGrowthDeclined, "decline") &&
          ok;
-    pool.setGrowPolicy([](const LockFreeQueueGrowContext&) -> size_t { throw 7; });
+    ok = LockFreeQueueArenaCheck(pool.setGrowPolicy([](const LockFreeQueueGrowContext&) -> size_t { throw 7; }) ==
+             LockFreeQueueSuccess, "set throwing policy") && ok;
     ok = LockFreeQueueArenaCheck(pool.acquireNode(*record, result) == nullptr && result == LockFreeQueuePolicyFailure,
              "policy exception") &&
          ok;
-    pool.setGrowPolicy([](const LockFreeQueueGrowContext&) -> size_t { return 7; });
+    ok = LockFreeQueueArenaCheck(pool.setGrowPolicy([](const LockFreeQueueGrowContext&) -> size_t { return 7; }) ==
+             LockFreeQueueSuccess, "set fixed policy") && ok;
     auto second = pool.acquireNode(*record, result);
     ok = LockFreeQueueArenaCheck(second != nullptr && pool.statistics().currentCapacity == 9, "fixed increment") && ok;
     if (first)
@@ -207,11 +237,12 @@ static bool LockFreeQueueArenaConcurrentClaims()
     }
     std::atomic<size_t> errors(0), ready(0);
     std::atomic<bool> go(false), stop(false);
-    // 每个生产者只写自己的地址槽，顺序一致的登记和扫描先于任何载荷写入。
-    std::atomic<LockFreeQueueArenaNode<uint64_t>*> held[16];
-    for (size_t p = 0; p < 16; ++p)
+    // 直接在物理节点对应的槽登记，避免扫描时先前持有者恰好撤销登记。
+    const uintptr_t base = reinterpret_cast<uintptr_t>(pool.initialBlock()->m_nodes);
+    std::vector<std::atomic<bool>> held(config.initialCapacity);
+    for (size_t i = 0; i < held.size(); ++i)
     {
-        held[p].store(nullptr);
+        held[i].store(false);
     }
     std::atomic<size_t> holding(0);
     LockFreeQueueThreadGroup group(stop, &go);
@@ -232,7 +263,7 @@ static bool LockFreeQueueArenaConcurrentClaims()
                 {
                     errors.fetch_add(1);
                     stop.store(true);
-                        return;
+                    return;
                 }
                 for (uint64_t i = 0; i < 100000 && !stop.load(); ++i)
                 {
@@ -244,7 +275,14 @@ static bool LockFreeQueueArenaConcurrentClaims()
                         stop.store(true);
                         break;
                     }
-                    held[p].store(node);
+                    const uintptr_t offset = reinterpret_cast<uintptr_t>(node) - base;
+                    const size_t index = offset / sizeof(*node);
+                    if (offset % sizeof(*node) != 0 || index >= held.size() || held[index].exchange(true))
+                    {
+                        errors.fetch_add(1);
+                        stop.store(true);
+                        break;
+                    }
                     if (i == 0)
                     {
                         holding.fetch_add(1);
@@ -253,29 +291,13 @@ static bool LockFreeQueueArenaConcurrentClaims()
                             std::this_thread::yield();
                         }
                     }
-                    bool duplicate = false;
-                    for (size_t other = 0; other < 16; ++other)
-                    {
-                        if (other != p && held[other].load() == node)
-                        {
-                            duplicate = true;
-                            break;
-                        }
-                    }
-                    if (duplicate)
-                    {
-                        errors.fetch_add(1);
-                        stop.store(true);
-                        held[p].store(nullptr);
-                        break;
-                    }
                     const uint64_t value = (uint64_t(p) << 48) | i;
                     node->construct(value);
                     if (*node->data() != value)
                     {
                         errors.fetch_add(1);
                     }
-                    held[p].store(nullptr);
+                    held[index].store(false);
                     pool.releaseNode(node, record);
                 }
                 pool.releaseCache(*record);
@@ -334,7 +356,8 @@ static bool LockFreeQueueArenaLazyLifetimes()
     // together. Quiescent destroy must release exactly the remaining payloads.
     pool.leave(*record, true);
     payload.reset();
-    ok = !weak.expired() && ok;
+    // 偶数位已归还且外部强引用已清空，剩余一千个奇数位各持有一份。
+    ok = weak.use_count() == 1000 && ok;
     pool.destroy();
     ok = weak.expired() && ok;
     pool.destroy();
@@ -394,21 +417,13 @@ static bool LockFreeQueueArenaAuxiliaryBound()
         pool.releaseSegment(segments[i], record);
     }
     pool.leave(*record, true);
-    pool.setShrinkPolicy(
+    ok = pool.setShrinkPolicy(
         [](const LockFreeQueueShrinkContext&)
         {
             LockFreeQueueShrinkDecision result = {1, 1};
             return result;
-        });
-    for (size_t i = 0; i < 1024; ++i)
-    {
-        pool.maintain(1);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(4));
-    for (size_t i = 0; i < 1024; ++i)
-    {
-        pool.maintain(1);
-    }
+        }) == LockFreeQueueSuccess && ok;
+    ok = LockFreeQueueArenaShrinkSteps(pool, 1024, 0) && ok;
     const auto shrunk = pool.statistics();
     const size_t releasedBytes = full.retainedBytes - shrunk.retainedBytes;
     ok = releasedBytes == (expected - 3) * sizeof(Arena::Segment) && shrunk.currentCapacity == 1 &&

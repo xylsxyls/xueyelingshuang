@@ -60,7 +60,8 @@ std::string LockFreeQueueTestWhitebox::strip(const std::string& text)
     return output;
 }
 
-Json::Value LockFreeQueueTestWhitebox::prepare(const LockFreeQueueTestTool& tool, const std::string& input, const std::string& destination)
+Json::Value LockFreeQueueTestWhitebox::prepare(const LockFreeQueueTestTool& tool, const std::string& input, const std::string& destination,
+    std::map<std::string, std::string>* files)
 {
     typedef LockFreeQueueTestTool IO;
     std::string source = IO::path(input), output = IO::path(destination, false);
@@ -70,8 +71,11 @@ Json::Value LockFreeQueueTestWhitebox::prepare(const LockFreeQueueTestTool& tool
         throw std::runtime_error("Whitebox output equals source");
     }
     std::string patchFile = IO::join(tool.tests(), "whitebox-patches.json");
-    Json::Value configuration = IO::load(patchFile), manifest;
-    if (configuration["format"].asInt() != 1 || !configuration["files"].isObject())
+    const std::string patch = IO::read(patchFile);
+    Json::Value configuration, manifest;
+    Json::Reader reader;
+    if (!reader.parse(IO::plain(patch), configuration, false) ||
+        configuration["format"].asInt() != 1 || !configuration["files"].isObject())
     {
         throw std::runtime_error("Unknown whitebox patch format");
     }
@@ -116,6 +120,15 @@ Json::Value LockFreeQueueTestWhitebox::prepare(const LockFreeQueueTestTool& tool
             }
         }
     }
+    manifest["patch_sha256"] = IO::digest(patch);
+    manifest["source"] = source;
+    if (files)
+    {
+        prepared["whitebox-manifest.json"] = Json::StyledWriter().write(manifest);
+        prepared["whitebox-patches.json"] = patch;
+        prepared.swap(*files);
+        return manifest;
+    }
     for (std::map<std::string, std::string>::const_iterator it = prepared.begin(); it != prepared.end(); ++it)
     {
         std::string file = IO::join(output, it->first);
@@ -124,8 +137,6 @@ Json::Value LockFreeQueueTestWhitebox::prepare(const LockFreeQueueTestTool& tool
             IO::write(file, it->second);
         }
     }
-    manifest["patch_sha256"] = IO::digest(IO::read(patchFile));
-    manifest["source"] = source;
     IO::save(IO::join(output, "whitebox-manifest.json"), manifest);
     std::cout << "WHITEBOX " << prepared.size() << " source files; stripping hooks reproduces production exactly" << std::endl;
     return manifest;

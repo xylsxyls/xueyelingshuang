@@ -129,8 +129,8 @@ struct LockFreeQueueTestCase
     bool singleThread;
 };
 
-#if defined(_MSC_VER) && _MSC_VER < 1900
-// VS2013 不支持 /utf-8，中文登记与宿主 JSON 统一用 UTF-8。
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(_MSVC_EXECUTION_CHARACTER_SET)
+// VS2013 及未显式选择执行字符集的 cl 命令均以 UTF-8 输出中文登记及宿主 JSON。
 #pragma execution_character_set("utf-8")
 #endif
 static const LockFreeQueueTestCase g_lockFreeQueueCases[] = {
@@ -142,7 +142,7 @@ static const LockFreeQueueTestCase g_lockFreeQueueCases[] = {
     {LockFreeQueueTestOwnership, "载荷所有权", "消费与拒绝不同载荷", "引用及时释放且失败项未转交", true, false, true},
     {LockFreeQueueTestClear, "清理并发", "清空期间继续发布", "移除已发布项且可以再用", true, true, false},
     {LockFreeQueueTestReuse, "池复用", "多次填满再排空", "安全复用且不持续申请", true, false, true},
-    {LockFreeQueueTestNotification, "通知适配", "批量通知与停止唤醒", "数据和通知许可全部收齐", false, false, false},
+    {LockFreeQueueTestNotification, "通知适配", "批量通知与停止许可交付", "数据和通知许可全部收齐", false, false, false},
     {LockFreeQueueTestAlignment, "非默认构造和对齐", "过度对齐及延迟构造", "地址对齐且只析构有效对象", true, false, true},
     {LockFreeQueueTestExceptions, "复制赋值异常", "复制和批量输出抛错", "未提交项可重试且成功前缀不重复", true, false, true},
     {LockFreeQueueTestBoundaries, "空及非法配置", "配置越界与未初始化操作", "拒绝非法输入且状态正确", true, false, true},
@@ -282,8 +282,10 @@ class LockFreeQueueLatencySampler
 public:
     /** 创建采样游标
     @param [in] total 本轮本流总项数，不含空读和竞争重试
+    @param [in] stream 可复现的流编号，零用于消费，生产按轮次、线程错开位置
     */
-    explicit LockFreeQueueLatencySampler(size_t total) : m_total(total), m_selected(SIZE_MAX) {}
+    explicit LockFreeQueueLatencySampler(size_t total, size_t stream = 0)
+        : m_total(total), m_seed(20261104u + static_cast<uint32_t>(stream) * 0x9e3779b9u), m_selected(SIZE_MAX) {}
 
     /** 每 64 项计算一次固定种子位置，尾组也取一个样本
     @param [in] index 从零开始的流内序号，必须小于本流总项数
@@ -296,7 +298,7 @@ public:
         {
             const size_t begin = group * 64;
             const size_t remaining = m_total - begin;
-            uint32_t hash = static_cast<uint32_t>(group) + 20261104u;
+            uint32_t hash = static_cast<uint32_t>(group) + m_seed;
             hash = (hash ^ (hash >> 16)) * 0x7feb352du;
             hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
             hash ^= hash >> 16;
@@ -308,6 +310,8 @@ public:
 private:
     // 流的固定样本范围
     const size_t m_total;
+    // 流内固定种子，跨队列变体保持一致
+    const uint32_t m_seed;
     // 已计算组的采样序号，初始值在测试规模之外
     size_t m_selected;
 };

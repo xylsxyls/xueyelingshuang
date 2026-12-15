@@ -38,8 +38,10 @@ private:
     */
     static bool pressure(size_t threshold, size_t producers);
 
-    /** Print pool state outside timing; std::list has no node-pool observer
-    @param [in] queue Externally quiescent queue
+#ifndef LOCK_FREE_QUEUE_LIST_MUTEX
+    /** Print the verified pool state outside timing
+    @param [in] s Snapshot already checked at the same quiescent boundary
     */
-    static void pool(const LockFreeQueue<uint64_t>& queue);
+    static void pool(const LockFreeQueuePoolStatistics& s);
+#endif
 };

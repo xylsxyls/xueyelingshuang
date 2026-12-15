@@ -64,7 +64,8 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
         return 2;
     }
     DWORD_PTR processMask = 0, systemMask = 0;
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) || !processMask)
+    const DWORD priorityClass = GetPriorityClass(GetCurrentProcess());
+    if (!priorityClass || !GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) || !processMask)
     {
         return 1;
     }
@@ -177,7 +178,7 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                         // heavily contended lane completes fewer than 64 items.
                         if (result.m_count == 1 || (result.m_count & 63) == 0)
                         {
-                            result.m_progress.store(result.m_count, std::memory_order_relaxed);
+                            result.m_progress.store(result.m_count, std::memory_order_release);
                         }
                     }
                     else
@@ -291,7 +292,7 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
                 result.m_count += count;
                 if (count != 0 && (result.m_count == count || (result.m_count & 63) < count))
                 {
-                    result.m_progress.store(result.m_count, std::memory_order_relaxed);
+                    result.m_progress.store(result.m_count, std::memory_order_release);
                 }
                 if ((mode == 4 || mode == 5) && result.m_count - maintenanceAt >= 1024)
                 {
@@ -325,6 +326,17 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     while (ready.load() != producers + 1) { std::this_thread::yield(); }
     // An explicit test acceptance window, not a promise of OS scheduler fairness.
     const uint64_t gapLimitNs = uint64_t((std::max)(uint32_t(100), (std::min)(uint32_t(1000), milliseconds / 4))) * 1000000;
+    // 启动前已消耗的 CPU 周期不能证明窗口内有进展。采样失败也要开门并回收线程。
+    for (size_t lane = 0; lane <= producers; ++lane)
+    {
+        ULONG64 initial = 0;
+        if (!QueryThreadCycleTime(group.m_threads[lane].native_handle(), &initial))
+        {
+            failed.store(true);
+            break;
+        }
+        lastCycles[lane] = initial;
+    }
     const uint64_t begin = now();
     std::fill(lastChange.begin(), lastChange.end(), begin);
     std::fill(lastCpuChange.begin(), lastCpuChange.end(), begin);
@@ -332,9 +344,10 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     while (!failed.load() && now() - begin < uint64_t(milliseconds) * 1000000)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        const uint64_t timestamp = now();
         for (size_t lane = 0; lane <= producers; ++lane)
         {
+            // 只累计两次观测之间确定未变化的时段，排除采样线程在读取期间被抢占的时间。
+            const uint64_t timestamp = now();
             ULONG64 charged = 0;
             if (!QueryThreadCycleTime(group.m_threads[lane].native_handle(), &charged))
             {
@@ -349,13 +362,10 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
             else
             {
                 lastCycles[lane] = charged;
-                lastCpuChange[lane] = timestamp;
+                lastCpuChange[lane] = now();
             }
-            // A completed capacity-error call proves CPU/call progress, but
-            // does not prove admission. Keep both measurements distinct.
-            const uint64_t progress = capacity == 256 && lane < producers ?
-                lanes[lane].m_completed.load(std::memory_order_relaxed) :
-                lanes[lane].m_progress.load(std::memory_order_relaxed);
+            // 所有池都采样真实交付。反复收到容量拒绝能说明有执行机会，不能算成功入队。
+            const uint64_t progress = lanes[lane].m_progress.load(std::memory_order_relaxed);
             if (progress == last[lane])
             {
                 lanes[lane].m_sampledGapNs = (std::max)(lanes[lane].m_sampledGapNs, timestamp - lastChange[lane]);
@@ -363,7 +373,7 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
             else
             {
                 last[lane] = progress;
-                lastChange[lane] = timestamp;
+                lastChange[lane] = now();
             }
         }
     }
@@ -371,7 +381,8 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     // must not conceal a lane that ran only after the monitor requested stop.
     for (size_t lane = 0; lane <= producers; ++lane)
     {
-        last[lane] = lanes[lane].m_progress.load(std::memory_order_relaxed);
+        // 先取得成功数，再读取该次成功之前已发布的返回次数采样。
+        last[lane] = lanes[lane].m_progress.load(std::memory_order_acquire);
         activeAttempts[lane] = lanes[lane].m_completed.load(std::memory_order_relaxed);
     }
     const uint64_t stopTime = now();
@@ -381,6 +392,7 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     uint64_t total = 0;
     bool valid = !failed.load();
     bool progressed = true, samePriority = true;
+    uint64_t activeTotal = 0, least = UINT64_MAX, most = 0;
     // 窗口按纳秒判定，输出毫秒须保留限值两侧相差一纳秒的采样。
     std::cout << std::setprecision(15);
     for (size_t lane = 0; lane <= producers; ++lane)
@@ -389,27 +401,28 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
         if (lane < producers)
         {
             total += r.m_count;
+            activeTotal += last[lane];
+            least = (std::min)(least, last[lane]);
+            most = (std::max)(most, last[lane]);
             valid = expected[lane] == r.m_count && valid;
         }
-        // The deliberately capacity-constrained producer case may have no
-        // admission during observation; nonwaiting calls must still return.
-        const bool requireAdmission = capacity != 256 || lane == producers;
-        const bool capacityWait = !requireAdmission && !fenced && (mode == 0 || mode == 1 || mode == 5);
-        // Blocking push may wait through the observation window in a full pool.
-        // Check its CPU opportunities while waiting and completion during drain.
-        progressed = progressed && (capacityWait ? r.m_count != 0 : activeAttempts[lane] != 0) && r.m_cycles != 0 &&
-            r.m_sampledCpuGapNs <= gapLimitNs &&
-            (!requireAdmission || (last[lane] != 0 && r.m_count != 0));
+        // 排空后才完成的 push 只参加总量检查，不得覆盖窗口内零成功的记录。
+        progressed = progressed && activeAttempts[lane] != 0 && last[lane] != 0 &&
+            r.m_cycles != 0 && r.m_sampledCpuGapNs <= gapLimitNs;
         samePriority = samePriority && r.m_priority == lanes[0].m_priority;
         std::cout << "LANE index=" << lane << " consumer=" << (lane == producers) << " count=" << r.m_count
             << " active_count=" << last[lane] << " active_attempts=" << activeAttempts[lane]
             << " busy=" << r.m_busy << " unavailable=" << r.m_unavailable
             << " capacity_failures=" << r.m_capacityFailures << " attempts=" << r.m_attempts << " empty=" << r.m_empty << " cycles=" << r.m_cycles
             << " cpu_ms=" << r.m_cpu100ns / 10000.0 << " priority=" << r.m_priority
-            << " progress_basis=" << (requireAdmission ? "success" : "returned_calls")
+            << " progress_basis=success"
             << " sampled_progress_gap_ms=" << r.m_sampledGapNs / 1000000.0
             << " sampled_cpu_gap_ms=" << r.m_sampledCpuGapNs / 1000000.0 << std::endl;
     }
+    // 长窗口按同负载生产者的停表前成功采样比较，唯一消费者不参与均分。
+    const bool balanced = activeTotal && least * producers * 5 >= activeTotal * 4 &&
+        most * producers * 5 <= activeTotal * 6;
+    progressed = progressed && (milliseconds < 2000 || balanced);
     valid = valid && total != 0 && total == lanes[producers].m_count && queue.empty();
     if (mode == 4)
     {
@@ -421,7 +434,8 @@ int LockFreeQueueScheduling::run(size_t producers, uint32_t milliseconds, int mo
     std::cout << "SCHEDULE producers=" << producers << " cpu_mask=m" << processMask << " mode=" << reportedMode << " consumer_interval=" << (extendedYield ? 65536 : 4096) << " cancelable=" << cancelable << " capacity=" << capacity
         << " items=" << total << " consumed=" << lanes[producers].m_count << " active_ms=" << (stopTime - begin) / 1000000.0
         << " drain_ms=" << (end - stopTime) / 1000000.0 << " items_per_second=" << total * 1000000000.0 / (end - begin)
-        << " process_priority=" << GetPriorityClass(GetCurrentProcess()) << " data_valid=" << valid
+        << " least_active=" << least << " most_active=" << most << " active_total=" << activeTotal
+        << " process_priority=" << priorityClass << " data_valid=" << valid
         << " max_cpu_gap_ms=" << gapLimitNs / 1000000.0
         << " negative_control=" << (stalledLane >= 0)
         << " same_priority=" << samePriority << " progress_valid=" << progressed

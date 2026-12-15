@@ -20,9 +20,13 @@ class LockFreeQueuePerformanceExtra
 {
 public:
     /** Execute sequential, observer, lifecycle and pool-path measurements
+    @param [in] common Include the shared workloads for this phase and round
+    @param [in] checkRejection Include the first measurement of this nonblocking entry point
+    @param [in] probes Measure profile-independent growth, shrink and destruction probes
+    @param [in] constructor Measure default construction once per implementation, round and phase
     @return True only if every workload oracle passes
     */
-    static bool run();
+    static bool run(bool common, bool checkRejection, bool probes, bool constructor);
 private:
     /** Begin a measured phase with process CPU and allocation observations
     @param [out] cpuStart Process CPU timestamp captured before timing, nanoseconds
@@ -46,9 +50,10 @@ private:
     static bool observe(size_t recordCount);
 
     /** Explicitly measure constructor/destructor, init/destroy and clearing work
+    @param [in] constructor Include default construction when this phase has not measured it yet
     @return Whether every stated invariant passed
     */
-    static bool lifecycle();
+    static bool lifecycle(bool constructor);
 
     /** Measure nonwaiting tryPush refusal at a real physical limit
     @return Whether every stated invariant passed
@@ -62,10 +67,11 @@ private:
 
     /** Batched payload copies and output assignment, with independent FIFO IDs
     @param [in] name Non-null metric name, borrowed for this call
-    @param [in] body Payload copied into each measured item
+    @param [in] first Prebuilt payload for even sequence numbers
+    @param [in] second Different payload of the same size for odd sequence numbers
     @param [in] count Number of items in the requested workload
     @return Whether every stated invariant passed
     */
     template<class T>
-    static bool payload(const char* name, const T& body, size_t count);
+    static bool payload(const char* name, const T& first, const T& second, size_t count);
 };

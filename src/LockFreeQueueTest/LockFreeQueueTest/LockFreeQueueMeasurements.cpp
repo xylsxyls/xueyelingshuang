@@ -37,11 +37,8 @@ bool LockFreeQueueMeasurements::preparePool(LockFreeQueue<uint64_t>& queue, size
     {
         return false;
     }
-    const size_t queueAlignment = std::alignment_of<LockFreeQueue<uint64_t>>::value;
-    const volatile uintptr_t address = reinterpret_cast<uintptr_t>(&queue);
-    if (address % queueAlignment != 0)
+    if (!LockFreeQueueAligned(queue))
     {
-        std::cout << "FAIL queue_atomic_alignment address=" << address << " required=" << queueAlignment << std::endl;
         return false;
     }
     LockFreeQueuePoolConfig config;
@@ -52,21 +49,7 @@ bool LockFreeQueueMeasurements::preparePool(LockFreeQueue<uint64_t>& queue, size
     {
         return false;
     }
-    for (size_t i = 0; i < itemCount; ++i)
-    {
-        LockFreeQueueBenchmarkPush::checked(queue, static_cast<uint64_t>(i));
-    }
-    bool valid = true;
-    for (size_t i = 0; i < itemCount; ++i)
-    {
-        uint64_t value = UINT64_MAX;
-        valid = queue.pop(&value) && value == i && valid;
-    }
-    // Recover the warmed nodes before timing. No shrink callback is installed.
-    for (size_t pass = 0; pass < 4; ++pass)
-    {
-        valid = queue.maintain(itemCount + 1).result == LockFreeQueueSuccess && valid;
-    }
+    bool valid = LockFreeQueueWarmPool(queue, itemCount);
     const LockFreeQueuePoolStatistics stats = queue.poolStatistics();
     allocationCalls = stats.allocationCalls;
     valid = stats.currentCapacity == itemCount + 1 && stats.successfulGrowCount == 0 &&

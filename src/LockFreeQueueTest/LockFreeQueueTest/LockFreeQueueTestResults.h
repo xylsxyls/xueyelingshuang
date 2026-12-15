@@ -5,8 +5,10 @@
 struct LockFreeQueueTestMetrics
 {
 public:
-    // 组内实际记录数，CPU 时间缺测不影响其他指标。
-    size_t m_rounds;
+    // 记录数和不同计划轮号分开统计，同轮多种编译变体可以各自产生独立观察值。
+    size_t m_samples;
+    // 未标轮号的独立运行按记录计数。
+    std::set<int32_t> m_rounds;
     // 键是指标名，保留各轮实际可用的数值。
     std::map<std::string, std::vector<double>> m_values;
 
@@ -24,13 +26,30 @@ public:
     */
     static Json::Value fields(const std::string& line);
 
+    /** 判断样本是否仅作诊断，不能记为队列正式用例
+    @param [in] meta 已冻结的负载身份和规模
+    @return 加锁对照和缩量共享指针负载返回 true
+    */
+    static bool diagnostic(const Json::Value& meta);
+
     /** Validate the workload counts and independent oracles
     @param [in] text Complete raw log, interpreted as UTF8/ASCII fields
     @param [in] meta Frozen workload identity and expected outcome
     @param [in] exitCode Actual child status
+    @param [in] childSeconds 子进程实际用时，单位秒。单独解析无进程记录的样本时省略。
     @return Validated tables; incomplete or failed evidence throws
     */
-    static Json::Value parse(const std::string& text, const Json::Value& meta, int32_t exitCode);
+    static Json::Value parse(const std::string& text, const Json::Value& meta, int32_t exitCode, double childSeconds = -1);
+
+    /** 复核正式完成凭据、制品登记及原始记录，供续跑与汇总共用
+    @param [in] batch 批次目录
+    @param [in] record 待验证的完成凭据
+    @param [in] expected 对应计划项
+    @param [in] hashes 已复核的冻结清单
+    @return 重新解析并核对摘要后的测试记录，证据无效时抛出异常
+    */
+    static Json::Value verifyReceipt(const std::string& batch, const Json::Value& record,
+        const Json::Value& expected, const Json::Value& hashes);
 
     /** 检查批次目录内的冻结文件是否仍与摘要相符
     @param [in] batch 本批次的根目录
@@ -95,7 +114,9 @@ private:
     /** Independently enumerate the retained performance workload contract
     @param [in] suite 35, 38, 40 or extra
     @param [in] reference std::list and mutex comparison without queue pool APIs
+    @param [in] common Include shared workloads for this phase and round
+    @param [in] checkRejection Include the full-pool check for this nonblocking entry point
     @return Scenario/cycle keys mapped to exact item or operation counts
     */
-    static std::map<std::string, double> scenarios(const std::string& suite, bool reference);
+    static std::map<std::string, double> scenarios(const std::string& suite, bool reference, bool common, bool checkRejection);
 };
