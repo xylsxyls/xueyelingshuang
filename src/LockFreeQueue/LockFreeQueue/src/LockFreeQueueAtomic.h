@@ -97,6 +97,7 @@ private:
     // Portable standard atomic backend, including its required alignment.
     std::atomic<LockFreeQueueAtomicStorage<ValueType>> m_value;
 
+private:
     /** Atomic ownership cannot be copied
     @param [in] other 禁止复制或赋值的源对象
     */
@@ -184,6 +185,7 @@ private:
     // This backend owns its representation; it never aliases std::atomic storage.
     __int64 m_value;
 
+private:
     /** Ownership cannot be copied
     @param [in] other 禁止复制或赋值的源对象
     */

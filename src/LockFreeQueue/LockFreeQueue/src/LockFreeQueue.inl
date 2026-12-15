@@ -57,8 +57,8 @@ LockFreeQueueResult LockFreeQueue<T>::tryInit()
         return LockFreeQueueAllocationFailure;
     }
     m_channel.reset(first, m_cancelableReservations);
-    // initialize 已验证节点池的原子能力，队列自身只需再核对发布计数。
-    if (!m_prepared.is_lock_free())
+    // 节点池初始化后，另核对发布和协作采样计数。
+    if (!m_prepared.is_lock_free() || !m_channel.shareLockFree())
     {
         destroy();
         return LockFreeQueueAtomicUnavailable;
@@ -251,12 +251,14 @@ LockFreeQueueResult LockFreeQueue<T>::retryAcquireProducer(LockFreeQueueProducer
     uint32_t capacityRetries = 0;
     for (;;)
     {
-        if (!LockFreeQueueProgress::waitCapacity(capacityRetries, m_capacityRetriesBeforeSleep, m_capacitySleepMilliseconds))
+        bool yielded = false;
+        if (!LockFreeQueueProgress::waitCapacity(capacityRetries, m_capacityRetriesBeforeSleep,
+            m_capacitySleepMilliseconds, &yielded))
         {
             return LockFreeQueueResourceUnavailable;
         }
         LockFreeQueueResult result = LockFreeQueueSuccess;
-        Record* record = m_arena.enter(retryContention, &result);
+        Record* record = m_arena.enter(retryContention, &result, yielded);
         if (record != nullptr)
         {
             producer.m_owner = this;
@@ -288,7 +290,7 @@ LockFreeQueueResult LockFreeQueue<T>::tryPushEntryAndFence(LockFreeQueueEntry<T>
 }
 
 template <class T>
-LockFreeQueueResult LockFreeQueue<T>::pushImpl(LockFreeQueueEntry<T>& entry, bool wait, Record* retained)
+LockFreeQueueResult LockFreeQueue<T>::pushImpl(LockFreeQueueEntry<T>& entry, bool wait, Record* retained, bool yielded)
 {
     // 临时登记由 enter 检查初始化，保留登记跳过 enter，在解引用前单独检查。
     if (retained != nullptr && !m_arena.initialized())
@@ -296,14 +298,14 @@ LockFreeQueueResult LockFreeQueue<T>::pushImpl(LockFreeQueueEntry<T>& entry, boo
         return LockFreeQueueNotInitialized;
     }
     LockFreeQueueResult result = LockFreeQueueSuccess;
-    Record* record = retained == nullptr ? m_arena.enter(wait, &result) : retained;
+    Record* record = retained == nullptr ? m_arena.enter(wait, &result, yielded) : retained;
     LockFreeQueueArenaLease<T> lease(m_arena, record, retained == nullptr);
     if (record == nullptr)
     {
         return result;
     }
     record->m_progress.begin(wait);
-    record->m_progress.advance();
+    record->m_progress.advance(1, yielded);
     Node* credit = m_arena.acquireNode(*record, result);
     if (credit == nullptr)
     {
@@ -339,12 +341,17 @@ inline
 #endif
 LockFreeQueueResult LockFreeQueue<T>::pushRetry(Payload& value, bool retryContention, bool retryCapacity, Record* retained)
 {
-    const LockFreeQueueResult result = pushImpl(value, retryContention, retained);
-    if (result == LockFreeQueueSuccess || (!retryContention && !retryCapacity))
+    LockFreeQueueResult result = pushImpl(value, retryContention, retained);
+    if (result != LockFreeQueueSuccess && (retryContention || retryCapacity))
     {
-        return result;
+        result = retryPushFailure(value, retryContention, retryCapacity, retained, result);
     }
-    return retryPushFailure(value, retryContention, retryCapacity, retained, result);
+    if (result == LockFreeQueueSuccess)
+    {
+        // 临时登记已归还，登记槽可保留段保护提示。此处只更新调度统计，不再访问已交付的载荷。
+        m_channel.balanceProducers();
+    }
+    return result;
 }
 
 template <class T>
@@ -361,6 +368,7 @@ LockFreeQueueResult LockFreeQueue<T>::retryPushFailure(Payload& value, bool retr
     LockFreeQueueProgress progress;
     for (;;)
     {
+        bool yielded = false;
         if (result == LockFreeQueueBusy && retryContention)
         {
             progress.retry();
@@ -372,12 +380,20 @@ LockFreeQueueResult LockFreeQueue<T>::retryPushFailure(Payload& value, bool retr
                 return result;
             }
             // 领取失败时私有缓存已耗尽，发布因资源失败时已归还缓存。
-            if (!LockFreeQueueProgress::waitCapacity(capacityRetries, m_capacityRetriesBeforeSleep, m_capacitySleepMilliseconds))
+            // 满池休眠期间若已有消费归还，恢复有限次快速尝试，避免落后者醒来仅试一次又睡眠。
+            const bool sleeping = m_capacityRetriesBeforeSleep != 0 && capacityRetries == m_capacityRetriesBeforeSleep;
+            const size_t before = sleeping ? m_arena.consumed() : 0;
+            if (!LockFreeQueueProgress::waitCapacity(capacityRetries, m_capacityRetriesBeforeSleep,
+                m_capacitySleepMilliseconds, &yielded))
             {
                 return LockFreeQueueResourceUnavailable;
             }
+            if (sleeping && m_arena.consumed() != before)
+            {
+                capacityRetries = 0;
+            }
         }
-        result = pushImpl(value, retryContention, retained);
+        result = pushImpl(value, retryContention, retained, yielded);
     }
 }
 
@@ -389,7 +405,7 @@ void LockFreeQueue<T>::releaseProducer(Record& record)
 }
 
 template <class T>
-LockFreeQueueResult LockFreeQueue<T>::pushImpl(const T& value, bool wait, Record* retained)
+LockFreeQueueResult LockFreeQueue<T>::pushImpl(const T& value, bool wait, Record* retained, bool yielded)
 {
     if (!m_arena.initialized())
     {
@@ -400,14 +416,14 @@ LockFreeQueueResult LockFreeQueue<T>::pushImpl(const T& value, bool wait, Record
         return LockFreeQueueInvalidConfiguration;
     }
     LockFreeQueueResult result = LockFreeQueueSuccess;
-    Record* record = retained == nullptr ? m_arena.enter(wait, &result) : retained;
+    Record* record = retained == nullptr ? m_arena.enter(wait, &result, yielded) : retained;
     LockFreeQueueArenaLease<T> lease(m_arena, record, retained == nullptr);
     if (record == nullptr)
     {
         return result;
     }
     record->m_progress.begin(wait);
-    record->m_progress.advance();
+    record->m_progress.advance(1, yielded);
     Node* node = nullptr;
     for (;;)
     {
@@ -476,14 +492,16 @@ LockFreeQueueResult LockFreeQueue<T>::publishNode(Node* address, Node* credit, R
 }
 
 template <class T>
-void LockFreeQueue<T>::assign(T& output, T& source, std::true_type)
+void LockFreeQueue<T>::assign(T& output, T& source, std::true_type moveTag)
 {
+    (void)moveTag;
     output = std::move(source);
 }
 
 template <class T>
-void LockFreeQueue<T>::assign(T& output, T& source, std::false_type)
+void LockFreeQueue<T>::assign(T& output, T& source, std::false_type copyTag)
 {
+    (void)copyTag;
     output = static_cast<const T&>(source);
 }
 
@@ -952,9 +970,9 @@ uint64_t LockFreeQueue<T>::size() const
 }
 
 template <class T>
-LockFreeQueueMaintenanceResult LockFreeQueue<T>::maintain(size_t budget)
+LockFreeQueueMaintenanceResult LockFreeQueue<T>::maintain(size_t workBudget)
 {
-    if (budget != 0 && m_arena.initialized() && m_arena.shrinkEnabled())
+    if (workBudget != 0 && m_arena.initialized() && m_arena.shrinkEnabled())
     {
         typename Arena::Segment* head = m_channel.consumerSegment();
         if (head->m_owner != m_arena.initialBlock())
@@ -963,7 +981,7 @@ LockFreeQueueMaintenanceResult LockFreeQueue<T>::maintain(size_t budget)
             m_channel.seal(pool);
         }
     }
-    return m_arena.maintain(budget);
+    return m_arena.maintain(workBudget);
 }
 
 template <class T>
@@ -977,7 +995,7 @@ LockFreeQueuePoolStatistics LockFreeQueue<T>::poolStatistics() const
 template <class T>
 bool LockFreeQueue<T>::atomicsLockFree() const
 {
-    return m_arena.atomicsLockFree() && m_prepared.is_lock_free();
+    return m_arena.atomicsLockFree() && m_prepared.is_lock_free() && m_channel.shareLockFree();
 }
 
 #endif

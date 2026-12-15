@@ -77,7 +77,7 @@ void LockFreeQueueArena<T>::releaseSegment(Segment* segment, Record* producer)
     if (block == nullptr)
     {
         Auxiliary& slot = m_auxiliary[segment->m_poolIndex];
-        segment->m_idleSince = 0;
+        // 领取辅助段时已清除空闲计时，持有期间维护者不能写入。
         slot.m_bits.store(reinterpret_cast<uintptr_t>(segment), std::memory_order_release);
         return;
     }
@@ -160,7 +160,7 @@ bool LockFreeQueueArena<T>::completelyFree(Block* block) const
     // state and the SC hazard scan. Producer returns publish their hazards before
     // the release increments observed here; their final bitmap stores are safe.
     return block->freeNodes() == block->m_capacity &&
-           block->m_freeSegments.load(std::memory_order_acquire) == block->m_segmentCount;
+        block->m_freeSegments.load(std::memory_order_acquire) == block->m_segmentCount;
 }
 
 template <class T>
@@ -253,8 +253,8 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
             }
             const size_t retired = m_retiringCapacity.load();
             const size_t removable = context.currentCapacity > m_config.initialCapacity + retired
-                                         ? context.currentCapacity - m_config.initialCapacity - retired
-                                         : 0;
+                ? context.currentCapacity - m_config.initialCapacity - retired
+                : 0;
             if (decision.idleMilliseconds != 0)
             {
                 allowance = (std::min)(decision.shrinkCount, removable);
@@ -393,7 +393,7 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
                 }
             }
             else if (allowance != 0 && time - block->m_idleSince >= decision.idleMilliseconds &&
-                     block->m_capacity <= allowance)
+                block->m_capacity <= allowance)
             {
                 uint32_t open = 1;
                 if (block->m_state.compare_exchange_strong(open, 2))
@@ -402,7 +402,7 @@ LockFreeQueueMaintenanceResult LockFreeQueueArena<T>::maintain(size_t budget)
                     {
                         Block* expected = block;
                         detached = m_previous == nullptr ? m_blocks.compare_exchange_strong(expected, next)
-                                                         : m_previous->m_next.compare_exchange_strong(expected, next);
+                            : m_previous->m_next.compare_exchange_strong(expected, next);
                     }
                     if (detached)
                     {

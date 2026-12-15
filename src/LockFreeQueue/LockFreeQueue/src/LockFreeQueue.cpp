@@ -118,8 +118,9 @@
 //             }
 //             // 增长策略返回新增节点数；上下文是只读快照，回调不重入队列。
 //             if (!succeeded("setGrowPolicy", queue.setGrowPolicy(
-//                 [](const LockFreeQueueGrowContext&) -> size_t
+//                 [](const LockFreeQueueGrowContext& context) -> size_t
 //                 {
+//                     (void)context;
 //                     return 64;
 //                 })))
 //             {

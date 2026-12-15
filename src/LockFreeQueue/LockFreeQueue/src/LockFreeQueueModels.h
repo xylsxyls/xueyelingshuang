@@ -27,12 +27,12 @@ public:
     Segment* acquireInitial();
 
     /** 归还本调用尚未发布的独占候选段，不进入消费者退役链
-    @param [in,out] segment 受保护或独占的发布段；借用至返回
+    @param [in,out] segment 移交给节点池的独占候选段，交还后不得再访问
     */
     void release(Segment* segment);
 
     /** 唯一消费者摘除发布段后进行有界安全回收
-    @param [in,out] segment 受保护或独占的发布段；借用至返回
+    @param [in,out] segment 已摘除的段，交由池保管至可以安全回收
     */
     void retire(Segment* segment);
 
@@ -59,6 +59,7 @@ private:
     // 最近一次申请发布段的状态；失败发生在载荷提交前
     LockFreeQueueResult m_result;
 
+private:
     /** 禁止复制或移动；所有权、登记与原子状态不能按位转移
     @param [in] other 禁止复制或移动的源对象
     */
@@ -97,6 +98,7 @@ private:
     // 析构时是否归还本操作的登记槽
     bool m_releaseLease;
 
+private:
     /** 禁止复制或移动；所有权、登记与原子状态不能按位转移
     @param [in] other 禁止复制或移动的源对象
     */

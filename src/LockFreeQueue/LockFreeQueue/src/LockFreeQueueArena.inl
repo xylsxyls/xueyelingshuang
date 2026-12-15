@@ -29,7 +29,7 @@ bool LockFreeQueueArena<T>::validate(const LockFreeQueuePoolConfig& config, bool
     if (config.initialCapacity == 0 || config.maximumProducers == 0 || config.maximumCapacity < -1 ||
         config.producerYieldInterval == 0 || config.producerYieldInterval > UINT16_MAX ||
         config.maximumProducers > (maximum - sizeof(LockFreeQueueArena) - 4096 - 4 * sizeof(Auxiliary)) /
-                                      (sizeof(Record) + sizeof(LockFreeQueueAtomic<Block*>) + 4 * sizeof(Auxiliary)))
+            (sizeof(Record) + sizeof(LockFreeQueueAtomic<Block*>) + 4 * sizeof(Auxiliary)))
     {
         return false;
     }
@@ -383,7 +383,7 @@ __forceinline
 #else
 inline
 #endif
-typename LockFreeQueueArena<T>::Record* LockFreeQueueArena<T>::enter(bool wait, LockFreeQueueResult* result)
+typename LockFreeQueueArena<T>::Record* LockFreeQueueArena<T>::enter(bool wait, LockFreeQueueResult* result, bool yielded)
 {
     if (!initialized())
     {
@@ -422,7 +422,7 @@ typename LockFreeQueueArena<T>::Record* LockFreeQueueArena<T>::enter(bool wait, 
         }
         return &record;
     }
-    return retryEnter(wait, result, s_hint, s_rejections, preferred, available);
+    return retryEnter(wait, result, s_hint, s_rejections, preferred, available, yielded);
 }
 
 template <class T>
@@ -443,7 +443,7 @@ template <class T>
 __declspec(noinline)
 #endif
 typename LockFreeQueueArena<T>::Record* LockFreeQueueArena<T>::retryEnter(bool wait,
-    LockFreeQueueResult* result, size_t& hint, uint32_t& rejections, size_t preferred, bool competing)
+    LockFreeQueueResult* result, size_t& hint, uint32_t& rejections, size_t preferred, bool competing, bool yielded)
 {
     LockFreeQueueProgress progress;
     size_t firstStep = 1;
@@ -475,7 +475,7 @@ typename LockFreeQueueArena<T>::Record* LockFreeQueueArena<T>::retryEnter(bool w
             {
                 *result = competing ? LockFreeQueueBusy : LockFreeQueueCapacityLimit;
             }
-            if ((++rejections & 1023) == 0)
+            if ((++rejections & 1023) == 0 && !yielded)
             {
                 std::this_thread::yield();
             }
@@ -545,12 +545,12 @@ bool LockFreeQueueArena<T>::atomicsLockFree() const
 {
     LockFreeQueueAtomic<uintptr_t> publicationBits;
     return publicationBits.is_lock_free() && m_blocks.is_lock_free() && m_returned.is_lock_free() &&
-           m_capacity.is_lock_free() && m_grows.is_lock_free() &&
-           (m_records == nullptr || (m_records[0].m_active.is_lock_free() && m_records[0].m_hazard.is_lock_free())) &&
-           (m_initial == nullptr || (m_initial->m_segmentBits[0].is_lock_free() && m_initial->m_activity.is_lock_free() &&
-               (m_initial->m_nodeWords == 0 || m_initial->m_nodeBits[0].is_lock_free()) &&
-               m_initial->m_externalClaims.is_lock_free() && m_initial->m_externalRefunds.is_lock_free() &&
-               m_initial->m_externalReturns.is_lock_free()));
+        m_capacity.is_lock_free() && m_grows.is_lock_free() &&
+        (m_records == nullptr || (m_records[0].m_active.is_lock_free() && m_records[0].m_hazard.is_lock_free())) &&
+        (m_initial == nullptr || (m_initial->m_segmentBits[0].is_lock_free() && m_initial->m_activity.is_lock_free() &&
+            (m_initial->m_nodeWords == 0 || m_initial->m_nodeBits[0].is_lock_free()) &&
+            m_initial->m_externalClaims.is_lock_free() && m_initial->m_externalRefunds.is_lock_free() &&
+            m_initial->m_externalReturns.is_lock_free()));
 }
 
 template <class T>

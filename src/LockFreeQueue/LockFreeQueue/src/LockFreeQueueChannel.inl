@@ -13,7 +13,8 @@ m_frontCell(first != nullptr ? &first->m_cells[0] : nullptr),
 m_pendingSeal(nullptr),
 m_consumerRemaining(4096),
 m_consumerInterval(4096),
-m_tail(first)
+m_tail(first),
+m_share(0)
 {
 
 }
@@ -30,6 +31,7 @@ void LockFreeQueueChannel<Node, SegmentPool, RecordType>::reset(Segment* first, 
     m_pendingSeal = nullptr;
     m_consumerRemaining = m_consumerInterval;
     m_tail.store(first, std::memory_order_relaxed);
+    m_share.store(0, std::memory_order_relaxed);
 }
 
 template <class Node, class SegmentPool, class RecordType>
@@ -67,8 +69,166 @@ __attribute__((noinline))
 #endif
 void LockFreeQueueChannel<Node, SegmentPool, RecordType>::yieldConsumer()
 {
-    m_consumerRemaining = m_consumerInterval;
+    // 多名生产者同时有交付时，消费者也要给同核的生产者留出执行机会。
+    const uint64_t share = m_share.load(std::memory_order_relaxed);
+    uint32_t active = static_cast<uint32_t>(share) & 1023;
+    // 入队停止后不再更新共享采样。避免空轮询永久沿用多生产者预算。
+    if (active > 1 && ((shareEpoch() - static_cast<uint32_t>(share >> 40)) & 0xffffffu) > 1)
+    {
+        active = 0;
+    }
+    m_consumerRemaining = active > 1 ? (std::min)(m_consumerInterval, uint32_t(128)) : m_consumerInterval;
     std::this_thread::yield();
+}
+
+template <class Node, class SegmentPool, class RecordType>
+bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::shareLockFree() const
+{
+    return m_share.is_lock_free();
+}
+
+template <class Node, class SegmentPool, class RecordType>
+inline void LockFreeQueueChannel<Node, SegmentPool, RecordType>::balanceProducers()
+{
+    // 线程可交替服务多个队列。缓存只保存整数，未命中不影响队列的接纳或返回值。
+#if defined(_MSC_VER) && _MSC_VER == 1800
+    static __declspec(thread) LockFreeQueueShareSample s_samples[4] = {};
+    static __declspec(thread) uint8_t s_missSkip = 0;
+#else
+    static thread_local LockFreeQueueShareSample s_samples[4] = {};
+    static thread_local uint8_t s_missSkip = 0;
+#endif
+    const uintptr_t key = reinterpret_cast<uintptr_t>(this);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        LockFreeQueueShareSample& sample = s_samples[i];
+        if (sample.m_key == key)
+        {
+            if (sample.m_skip != 0)
+            {
+                --sample.m_skip;
+                return;
+            }
+            updateShare(sample);
+            return;
+        }
+    }
+    // 同一时间片已占满时，每 128 次未命中再查一次时钟，已命中的队列不受影响。
+    if (s_missSkip != 0)
+    {
+        --s_missSkip;
+        return;
+    }
+    // 不逐出本时间片内的其他队列，防止反复切换时一条线程被重复登记。
+    const uint32_t now = shareEpoch();
+    for (size_t i = 0; i < 4; ++i)
+    {
+        if (s_samples[i].m_key == 0 || s_samples[i].m_epoch != now)
+        {
+            LockFreeQueueShareSample fresh = {};
+            fresh.m_key = key;
+            fresh.m_epoch = UINT32_MAX;
+            s_samples[i] = fresh;
+            updateShare(s_samples[i]);
+            return;
+        }
+    }
+    s_missSkip = 127;
+}
+
+template <class Node, class SegmentPool, class RecordType>
+inline uint32_t LockFreeQueueChannel<Node, SegmentPool, RecordType>::shareEpoch()
+{
+#if defined(_MSC_VER) && _MSC_VER < 1900
+    const uint64_t milliseconds = LockFreeQueueProgress::performanceMilliseconds();
+#else
+    const uint64_t milliseconds = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+    return static_cast<uint32_t>(milliseconds >> 9) & 0xffffffu;
+}
+
+template <class Node, class SegmentPool, class RecordType>
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void LockFreeQueueChannel<Node, SegmentPool, RecordType>::updateShare(LockFreeQueueShareSample& sample)
+{
+    // 只统计成功量。即使生产者暂停，其他人也能独立提交，不必等它消耗份额。
+    sample.m_skip = 127;
+    const uint32_t kCountMask = 1023;
+    const uint32_t kTotalMask = 0xfffff;
+    uint64_t old = m_share.load(std::memory_order_relaxed);
+    const uint32_t now = shareEpoch();
+    uint32_t participants = 0;
+    uint32_t total = 0;
+    for (size_t attempt = 0; attempt < 4; ++attempt)
+    {
+        const uint32_t epoch = static_cast<uint32_t>(old >> 40);
+        const uint32_t present = static_cast<uint32_t>(old) & kCountMask;
+        const uint32_t prior = now == epoch ? (static_cast<uint32_t>(old) >> 10) & kCountMask :
+            (((now - epoch) & 0xffffffu) == 1 ? present : 0);
+        uint32_t current = epoch == now ? present : 0;
+        if ((sample.m_epoch != now || current == 0) && current < kCountMask)
+        {
+            ++current;
+        }
+        total = (static_cast<uint32_t>(old >> 20) + 1) & kTotalMask;
+        const uint64_t next = (uint64_t(now) << 40) | (uint64_t(total) << 20) | (prior << 10) | current;
+        if (m_share.compare_exchange_strong(old, next, std::memory_order_relaxed))
+        {
+            participants = (std::max)(current, prior);
+            break;
+        }
+        // 竞争者已切换时间片，不得用旧读数覆盖。统计冲突不重试业务操作。
+        if ((old >> 40) != epoch)
+        {
+            return;
+        }
+    }
+    if (participants == 0)
+    {
+        return;
+    }
+    // 每次本线程取样应能看到约 participants 次全局取样。时间片只估算参与数，
+    // 累计领先量跨片保留，避免同一生产者在每个片首都重新取得整份优势。
+    const uint32_t distance = (total - sample.m_total) & kTotalMask;
+    if (sample.m_epoch == UINT32_MAX || ((now - sample.m_epoch) & 0xffffffu) > 1 || participants == 1 || participants == kCountMask)
+    {
+        sample.m_lead = 0;
+        sample.m_cooldown = 0;
+    }
+    else
+    {
+        const int32_t lead = sample.m_lead + static_cast<int32_t>(participants) - static_cast<int32_t>(distance);
+        sample.m_lead = (std::max)(int32_t(-32768), (std::min)(int32_t(32768), lead));
+    }
+    sample.m_epoch = now;
+    sample.m_total = total;
+    if (sample.m_cooldown != 0)
+    {
+        --sample.m_cooldown;
+    }
+    if (sample.m_lead > 1024 && sample.m_cooldown == 0)
+    {
+        // 两次短暂退避至少间隔 256 次成功提交。休眠失败时只让步一次。
+        sample.m_cooldown = 2;
+        LockFreeQueueProgress::pausePublisher();
+        // 活跃人数可能仍包含已完成任务的生产者。退让期间总进展不足一轮采样时，
+        // 重算领先量，避免剩下的几个线程基于过期的参与数轮流休眠。
+        const uint32_t after = static_cast<uint32_t>(m_share.load(std::memory_order_relaxed) >> 20);
+        if (((after - total) & kTotalMask) < participants)
+        {
+            sample.m_lead = 0;
+        }
+    }
+    // 多人活跃时每次成功采样均让步，首次建立全队列统计的单人采样也让步。
+    else if (participants > 1 || old == 0)
+    {
+        std::this_thread::yield();
+    }
 }
 
 template <class Node, class SegmentPool, class RecordType>
@@ -231,6 +391,8 @@ template <class Node, class SegmentPool, class RecordType>
 template <bool Reserved>
 bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishSequential(Node* node, Record& record, SegmentPool& pool)
 {
+    // 仅计算本次调用实际输掉的槽位 CAS，不含前缀跳过和封段。
+    uint32_t collisions = 0;
     for (;;)
     {
         Segment* segment = protect(record);
@@ -266,7 +428,7 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishSequential(Node
             if (expected == 0)
             {
                 if (cell.compare_exchange_strong(expected, reinterpret_cast<uintptr_t>(node), std::memory_order_acq_rel,
-                        std::memory_order_acquire))
+                    std::memory_order_acquire))
                 {
                     // Enqueue LP; the consumer may immediately free the payload.
                     // Default mode publishes a contiguous prefix. A sole reserved
@@ -292,7 +454,11 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::publishSequential(Node
                     break;
                 }
                 record.noteRetry();
-                const bool publisherPause = record.m_progress.waiting() && pool.amplePublisherCapacity();
+                // 尚未采到多人交付时保留首次争用的交接。多人交付后领先者也会主动
+                // 退让，失利者每 16 次才考虑休眠，避免双方同时长时间停止发布。
+                ++collisions;
+                const bool publisherPause = record.m_progress.waiting() && pool.amplePublisherCapacity() &&
+                    ((collisions & 15u) == 0 || (m_share.load(std::memory_order_relaxed) & 1023u) < 2);
                 if (!record.m_progress.retry(64, publisherPause))
                 {
                     return false;
@@ -479,7 +645,7 @@ bool LockFreeQueueChannel<Node, SegmentPool, RecordType>::advanceTail(Segment* s
             return false;
         }
         if (segment->m_next.compare_exchange_strong(
-                next, candidate, std::memory_order_acq_rel, std::memory_order_acquire))
+            next, candidate, std::memory_order_acq_rel, std::memory_order_acquire))
         {
             next = candidate;
         }

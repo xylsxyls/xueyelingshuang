@@ -44,19 +44,21 @@ enum LockFreeQueueResult
 struct LockFreeQueuePoolConfig
 {
 public:
-    // Minimum retained physical node capacity; at least one sentinel.
+    // 初始物理节点数至少 1，永久保留一个哨兵额度。固定容量 1 时不能接纳业务项。
     size_t initialCapacity;
     // Zero grows only on an actual failed node acquisition.
     size_t growThreshold;
     // -1 means no configured limit; other negative values are invalid.
     int64_t maximumCapacity;
-    // Fixed per-instance protection records; no TLS registration or thread handles.
+    // 每实例固定的保护记录数，至少 1。登记不依赖线程句柄或线程本地缓存。
     size_t maximumProducers;
-    // 生产者登记的协作让步间隔，1..65535 次操作，默认 4096
+    // 生产者登记的协作让步间隔，1..65535 次操作，默认 4096。
+    // 本代曾使用多个登记槽的固定池遇满时，下一次让步的剩余预算临时收紧到至多 16。
     uint32_t producerYieldInterval;
     // 成功发布新增块后通知实际新增槽数及成功计数快照，不含初始化；可并发，不可重入本队列，异常忽略
     std::function<void(size_t, uint64_t)> m_onGrowth;
 
+public:
     /** Construct defaults: 64 nodes, threshold 0, unlimited, 1024 producers, producer yield interval 4096
     */
     LockFreeQueuePoolConfig();

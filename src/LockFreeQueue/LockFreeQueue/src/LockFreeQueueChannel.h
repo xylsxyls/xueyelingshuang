@@ -8,6 +8,23 @@
 #include <intrin.h>
 #endif
 
+// 每条调用线程独享的交付采样，只保存数值标识，不拥有或解引用队列、登记和业务数据。
+struct LockFreeQueueShareSample
+{
+    // 采样所属通道的地址数值，只用于匹配同一条线程最近使用的队列。
+    uintptr_t m_key;
+    // 最近一次参与统计的时间片编号，模 2^24。
+    uint32_t m_epoch;
+    // 上次看到的全队列累计采样数，模 2^20。
+    uint32_t m_total;
+    // 本线程领先于同时活跃生产者的累计份额，负数表示落后。
+    int32_t m_lead;
+    // 还需成功提交多少项才再取样。
+    uint8_t m_skip;
+    // 距离允许再次短暂退避的采样次数。
+    uint8_t m_cooldown;
+};
+
 // SegmentPool contract:
 // acquire(): exclusive, reset, non-null segment OR explicit allocation failure.
 // release(candidate): return an unpublished, exclusively owned candidate.
@@ -35,6 +52,15 @@ public:
     @param [in] operations 由所属队列验证为1..65536的操作数量
     */
     void configureConsumerYieldInterval(uint32_t operations);
+
+    /** 成功发布且已释放临时登记后，按调用线程采样并主动让出过多的执行机会
+    */
+    void balanceProducers();
+
+    /** 检查采样计数的原子操作能否无锁执行
+    @return 平台可无锁访问该计数时为 true
+    */
+    bool shareLockFree() const;
 
     /** 将完整载荷以槽位 CAS 发布；成功后生产者不再解引用载荷
     @param [in,out] node 本次操作拥有或唯一消费者借用的非空节点
@@ -105,9 +131,21 @@ private:
     // 发布尾段或已验证的前缀提示，均不预占载荷位置
     LockFreeQueueAtomic<Segment*> m_tail;
     // 缓存行隔离填充，不承载业务状态
-    char m_tailPadding[64];
+    char m_tailPadding[56];
+    // 高 24 位为时间片，中间 20 位为累计取样数，低两组 10 位为前片和本片参与数。
+    LockFreeQueueAtomic<uint64_t> m_share;
 
 private:
+    /** 读取单调时钟，按 512 毫秒分片，仅供线程参与度估算
+    @return 低 24 位时间片序号
+    */
+    static uint32_t shareEpoch();
+
+    /** 低频更新成功量，超过公平份额时做一次有限退让
+    @param [in,out] sample 当前线程独占的采样记录，不保存业务对象的引用
+    */
+    void updateShare(LockFreeQueueShareSample& sample);
+
     /** 累积唯一消费者的实际工作；达到有界预算后让出调度机会
     @param [in] count 本轮消费或探测数量；0不计费，达到剩余额度只让步一次，超额不结转
     */
@@ -154,7 +192,7 @@ private:
 
     /** 默认模式推进已发布前缀；预约切换时使完成槽对有界空洞扫描可见
     @param [in,out] segment 受保护或独占的发布段；借用至返回
-    @param [in] position 已验证的逻辑槽位下标
+    @param [in] position 当前段已确认的发布前缀长度，段末允许为 256
     */
     static void help(Segment* segment, size_t position);
 

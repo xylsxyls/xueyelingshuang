@@ -2,27 +2,13 @@
 
 #include "LockFreeQueuePolicy.h"
 #include "LockFreeQueueChannel.h"
+#include "LockFreeQueueArenaModels.h"
 #include <atomic>
 #include <new>
 #include <limits>
 #include <type_traits>
 #include <chrono>
 #include <utility>
-#if defined(_MSC_VER) && _MSC_VER < 1900
-#pragma push_macro("WIN32_LEAN_AND_MEAN")
-#pragma push_macro("NOMINMAX")
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <Windows.h>
-#pragma pop_macro("NOMINMAX")
-#pragma pop_macro("WIN32_LEAN_AND_MEAN")
-#endif
-
-#include "LockFreeQueueArenaModels.h"
 
 // All payload blocks share this allocator, including initial and grown blocks.
 // A claimed bitmap bit owns storage without per-node hazard retirement. Channel
@@ -92,9 +78,10 @@ public:
     /** 非阻塞申请一个登记槽；TLS 只缓存数字，不保存对象指针
     @param [in] wait 是否重试已观察空槽上的 CAS 竞争；全部槽被占用时仍返回资源不足
     @param [out] result 可空；失败区分 try 竞争 Busy 与登记额度 CapacityLimit
+    @param [in] yielded 本轮是否已执行容量退避，登记被拒时避免重复让步
     @return 独占登记槽，持有到leave或上下文release；未初始化、登记已满或尝试竞争失败时返回nullptr
     */
-    Record* enter(bool wait = false, LockFreeQueueResult* result = nullptr);
+    Record* enter(bool wait = false, LockFreeQueueResult* result = nullptr, bool yielded = false);
 
     /** 结束一次节点保护并按需归还登记槽；不得干预活跃的其他生产者
     @param [in,out] record 本次操作独占的登记槽；借用至返回
@@ -145,13 +132,13 @@ public:
     Segment* acquireSegment(Record& record, bool initialOnly = false, LockFreeQueueResult* result = nullptr);
 
     /** 归还未发布或已证明无保护的发布段；归还后不得再解引用
-    @param [in,out] segment 受保护或独占的发布段；借用至返回
+    @param [in,out] segment 归还给池的独占段，交还后调用方不得再访问
     @param [in,out] producer 可空的本线程独占生产者记录；nullptr为唯一消费者归还，借用至返回
     */
     void releaseSegment(Segment* segment, Record* producer = nullptr);
 
     /** 唯一消费者将摘除段加入退役链；不立即复用
-    @param [in,out] segment 受保护或独占的发布段；借用至返回
+    @param [in,out] segment 已从通道摘除的段，交由池保管至可以安全回收
     */
     void retireSegment(Segment* segment);
 
@@ -294,7 +281,7 @@ private:
     // 发布段代次来源，耗尽显式拒绝且不回绕
     std::atomic<uint64_t> m_segmentSequence;
     // 每个登记最多批量领取其均分容量的四分之一，回收扫描也用此比例计算边界。
-    enum { kBatchDivisor = 4 };
+    static const size_t kBatchDivisor = 4;
     // 校验后的有效物理节点上限
     size_t m_limit;
     // 唯一消费者拥有的待安全回收段链头
@@ -329,10 +316,11 @@ private:
     @param [in,out] rejections Thread-local rejection cadence, borrowed until return
     @param [in] preferred Valid slot already attempted in this scan
     @param [in] competing Whether that attempt observed a free slot
+    @param [in] yielded 本轮是否已因容量不足让步或休眠
     @return Exclusive lease, or nullptr with a resource or try-contention result
     */
     Record* retryEnter(bool wait, LockFreeQueueResult* result, size_t& hint,
-        uint32_t& rejections, size_t preferred, bool competing);
+        uint32_t& rejections, size_t preferred, bool competing, bool yielded);
 
     /** Publish a newly used record in the consumer's sequentially consistent scan bound
     @param [in] index Index of the lease exclusively owned by this caller
@@ -385,7 +373,7 @@ private:
     Block* createBlock(size_t amount, bool initial);
 
     /** 释放无人访问的整块；静止销毁时逐项析构仍有效的载荷
-    @param [in,out] block 受保护或调用者独占的块；借用至返回
+    @param [in,out] block 独占并移交销毁的块，删除后原地址不可再用
     @param [in] empty 是否已经证明全空且无人引用；true 可跳过载荷扫描
     */
     static void deleteBlock(Block* block, bool empty = false);
@@ -411,6 +399,13 @@ private:
     template <bool Fixed>
     void releaseValueNodes(Node* const* nodes, size_t count, Block* const* externalOwners);
 
+    /** 计算本次可缓存的批量上限，仅用于调节批量，所有权仍由后续 CAS 确认
+    @param [in] fixed 当前代是否为不可增长的单块池
+    @param [out] shareLastBatch 固定池尾批是否需要逐项共享
+    @return 最少 1，值池最多 32，外部额度池最多 128
+    */
+    size_t claimBatch(bool fixed, bool& shareLastBatch) const;
+
     /** 从受保护的开放块领取有界节点批次；关闭竞争必须回滚
     @param [in,out] block 受保护或调用者独占的块；借用至返回
     @param [in,out] record 本次操作独占的登记槽；借用至返回
@@ -431,35 +426,36 @@ private:
     Block* protectedFirst(Record& record);
 
     /** 先保护后继，再验证仍连接的前驱；次保护向主保护转交
-    @param [in,out] block 受保护或调用者独占的块；借用至返回
+    @param [in] block 受保护或调用者独占的块；借用至返回
     @param [in,out] record 本次操作独占的登记槽；借用至返回
     @return 由record主保护接手的后继块；链尾或验证被中断时返回nullptr
     */
     Block* protectedNext(Block* block, Record& record);
 
     /** 按次保护、主保护顺序扫描；避免遗漏保护转交窗口
-    @param [in,out] block 受保护或调用者独占的块；借用至返回
+    @param [in] block 受保护或调用者独占的块；借用至返回
     @return true表示至少一条主保护或次保护仍引用该块，不能释放
     */
     bool protectedBlock(Block* block) const;
 
     /** 检查发布段保护；只可取得已空闲登记槽后清除其旧提示保护
-    @param [in,out] segment 受保护或独占的发布段；借用至返回
+    @param [in] segment 受保护或独占的发布段；借用至返回
     @return true表示活跃或绑定登记仍保护该段；false表示本次扫描未发现此类保护
     */
     bool protectedSegment(Segment* segment) const;
 
     /** 检查整块空闲候选；释放还必须关闭、摘除并通过保护扫描
-    @param [in,out] block 受保护或调用者独占的块；借用至返回
+    @param [in] block 受保护或调用者独占的块；借用至返回
     @return true表示节点额度及发布段均已归还；仍须另行验证摘链和保护条件
     */
     bool completelyFree(Block* block) const;
 
     /** 尝试归还不活跃登记槽的私有缓存；不等待暂停生产者
     @param [in,out] caller 当前申请者独占记录，不回收它自身的缓存
+    @param [in] registered 本次扫描前读取的登记槽使用上界
     @return true表示至少归还了一个其他空闲登记的缓存批次；不会等待活跃登记
     */
-    bool reclaimCaches(Record& caller);
+    bool reclaimCaches(Record& caller, size_t registered);
 
     /** 调用一次策略、原子预留额度并发布增长块；失败退还预留
     @param [in,out] record 本次操作独占的生产者登记；指定 push 或 tryPush 的竞争重试方式

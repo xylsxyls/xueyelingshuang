@@ -57,6 +57,7 @@ public:
     void destroy();
 
     /** 设置节点池参数；仅允许未初始化且外部静止时调用
+    固定容量 1 合法但唯一额度用于哨兵，需要存放业务项时物理容量上限至少为 2
     @param [in] config 本实例保存的配置副本；最大容量为 -1 或不小于初始容量，传入的对象只借用至返回
     @return Success表示配置已保存；InvalidState或InvalidConfiguration保持原配置，回调复制失败返回AllocationFailure
     */
@@ -76,6 +77,7 @@ public:
     LockFreeQueueResult configureAutomaticMaintenance(uint32_t interval, size_t workBudget);
 
     /** 设置等待容量的生产者退避，仅限未初始化且外部静止时调用
+    入队等待期间若观察到消费归还，醒来后重新获得快速重试次数。登记等待不重置次数。
     @param [in] retriesBeforeSleep 首次休眠前的重试次数，默认 4096，0 表示直接进入休眠阶段
     @param [in] sleepMilliseconds 后续每次等待的毫秒数，必须为正，默认 1；单线程 Wasm 在此阶段返回资源不可用
     @return Success 表示保存，零时长返回 InvalidConfiguration，已初始化返回 InvalidState；失败保留原设置
@@ -84,7 +86,8 @@ public:
 
     /** 设置唯一消费者的协作让步间隔；仅限未初始化且外部静止时调用
     @param [in] operations 协作记账阈值，1..65536，默认4096。首项探测和其余已消费前缀分别结算
-    每次结算达到剩余额度时让步一次，超额不结转。预约扫描也计费，不承诺每N项或固定时间让步
+    每次结算达到剩余额度时让步一次，超额不结转。观察到多名活跃生产者时下一次预算至多 128。
+    预约扫描也计费，不承诺每N项或固定时间让步
     @return Success表示设置完成；已初始化返回InvalidState，越界返回InvalidConfiguration，失败保留原值
     */
     LockFreeQueueResult configureConsumerYieldInterval(uint32_t operations);
@@ -116,12 +119,14 @@ public:
     /** 由本线程复制并发布一个元素；竞争持续重试并定期让出执行机会
     容量不足持续重试，按 configureCapacityWait 设置从重试切换为休眠；不返回竞争或满载失败
     单线程Wasm不能阻塞等待消费者，容量重试耗尽后返回false；勿在唯一消费者线程向满池push
+    固定容量 1 不存在可用业务额度，在原生平台上等待容量可能永远无法返回
     @param [in] value 待复制的载荷；借用至本次调用返回
     @return true已提交；false为初始化、分配或复制等错误，不传播异常
     */
     bool push(const T& value);
 
     /** 尝试复制并发布；竞争失败为 Busy，额度已满为 CapacityLimit；失败未接纳
+    成功提交后也可能主动让步或短暂退避，不提供调用耗时上限
     单线程Wasm无法完成容量等待时返回ResourceUnavailable；需要等待的业务应在宿主异步重试
     @param [in] value 待复制的载荷；借用至本次调用返回
     @param [in] retryContention true持续重试CAS竞争，false允许返回Busy
@@ -300,17 +305,19 @@ private:
     @param [in] value 待复制的载荷；借用至本次调用返回
     @param [in] wait true 持续重试纯竞争，false 可在第一次竞争失败时返回
     @param [in,out] retained 可空的已绑定登记槽；非空时调用者保留租约
+    @param [in] yielded 本轮已执行容量退避时避免重复让步
     @return 成功或明确失败状态；失败不接纳当前载荷
     */
-    LockFreeQueueResult pushImpl(const T& value, bool wait, Record* retained);
+    LockFreeQueueResult pushImpl(const T& value, bool wait, Record* retained, bool yielded = false);
 
     /** 领取一个物理额度并发布外部载荷地址，不在额度节点中再构造 T
     @param [in,out] entry 调用方独占且尚未入队的载荷
-    @param [in,out] retained 可空的已登记生产者位置
     @param [in] wait 是否内部持续重试CAS竞争
+    @param [in,out] retained 可空的已登记生产者位置
+    @param [in] yielded 本轮已执行容量退避时避免重复让步
     @return 发布或具体失败状态；成功后不再访问 entry
     */
-    LockFreeQueueResult pushImpl(LockFreeQueueEntry<T>& entry, bool wait, Record* retained);
+    LockFreeQueueResult pushImpl(LockFreeQueueEntry<T>& entry, bool wait, Record* retained, bool yielded = false);
 
     /** 值与外部载荷共用重试开关，按实参类型选择单次发布路径
     @param [in,out] value 借用的只读值或独占的外部 Entry，成功后不再访问
@@ -350,7 +357,7 @@ private:
     LockFreeQueueResult publishNode(Node* address, Node* credit, Record& record);
 
     /** 执行单项消费和空轮询维护，clear 传入块指针以跳过载荷赋值
-    @param [in,out] output 值输出指针，或 clear 预先查询的固定外部额度块
+    @param [in,out] output 值输出指针为空时丢弃。clear 传固定外部额度块，其余池传空块指针并按项解析归属
     @return 是否成功消费一项
     */
     template <class Output>
@@ -403,7 +410,7 @@ private:
 
     /** 合并归还已提交前缀，并将异常前提交的项也计入自动维护预算
     @param [in] nodes 本消费者拥有的节点数组，不与其他消费调用重入
-    @param [in] externalOwners 与 nodes 对应的块数组，普通载荷对应 nullptr
+    @param [in] externalOwners 可为空的块数组，非空时与 nodes 一一对应，普通载荷对应 nullptr
     @param [in] count 有效节点数，0 至 64
     */
     void releaseBatch(Node* const* nodes, Block* const* externalOwners, size_t count);
@@ -438,6 +445,7 @@ private:
     */
     static void assign(T& output, T& source, std::false_type copyTag);
 
+    // 只允许同载荷类型的生产者使用私有发布与归还路径，不向调用方暴露裸登记记录。
     friend class LockFreeQueueProducer<T>;
 
 private:

@@ -4,6 +4,19 @@
 #include <cstdint>
 #include <chrono>
 #include <thread>
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#pragma push_macro("WIN32_LEAN_AND_MEAN")
+#pragma push_macro("NOMINMAX")
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#pragma pop_macro("NOMINMAX")
+#pragma pop_macro("WIN32_LEAN_AND_MEAN")
+#endif
 
 // 单执行流拥有的调度让步计数；不执行其他生产者的载荷，不改变系统线程优先级。
 class LockFreeQueueProgress
@@ -50,22 +63,36 @@ public:
 
     /** 累积本线程实际执行的操作，连续成功或空轮询也定期让出执行机会
     @param [in] count 本轮操作数量，0不计费；整批达到剩余额度只让步一次，超额不结转
+    @param [in] alreadyYielded 本次重试已让步或休眠，预算届满时只重置
     */
-    void advance(size_t count = 1);
+    void advance(size_t count = 1, bool alreadyYielded = false);
+
+    /** 固定池多登记争用额度时缩短本登记下一次让步的剩余预算，不等待也不改变配置
+    */
+    void noteCapacityPressure();
 
     /** 容量不足时按配置重试，每16次让步；进入休眠阶段后不再累加计数
     @param [in,out] retries 本次操作的容量重试次数，开始时为0
     @param [in] retriesBeforeSleep 转入休眠前的重试上限，0 直接进入休眠阶段
     @param [in] sleepMilliseconds 等待总毫秒数，调用方已校验为正，单次休眠不超过 INT32_MAX 毫秒
+    @param [out] yielded 可空，成功返回时指明本轮是否已经让步或休眠
     @return true继续重试；宿主不支持阻塞或休眠失败时false
     */
-    static bool waitCapacity(uint32_t& retries, uint32_t retriesBeforeSleep, uint32_t sleepMilliseconds);
+    static bool waitCapacity(uint32_t& retries, uint32_t retriesBeforeSleep, uint32_t sleepMilliseconds,
+        bool* yielded = nullptr);
 
     /** Short scheduler backoff for sustained contention or a lost publication CAS
     Sleep failure falls back to yield; actual wake-up latency is host-controlled
     No ownership is retained on behalf of another producer; it retries itself
     */
     static void pausePublisher();
+
+#if defined(_MSC_VER) && _MSC_VER < 1900
+    /** 避免旧版 steady_clock 受系统校时影响，调度采样和缩容共用性能计数器
+    @return 单调毫秒数，读数无效或无法表示时返回零
+    */
+    static uint64_t performanceMilliseconds();
+#endif
 
 private:
     /** 按配置重置本执行流的操作预算并让出执行机会；仅由预算耗尽路径调用

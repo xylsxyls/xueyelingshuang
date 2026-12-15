@@ -53,6 +53,31 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::takeValue(Record& r
 }
 
 template <class T>
+inline size_t LockFreeQueueArena<T>::claimBatch(bool fixed, bool& shareLastBatch) const
+{
+    const size_t physical = fixed ? m_limit : m_capacity.load(std::memory_order_relaxed);
+    // 不足两个批量份额时，任何登记数下都只领一项。
+    if (physical < kBatchDivisor * 2)
+    {
+        shareLastBatch = false;
+        return 1;
+    }
+    const size_t participants = (std::max)(size_t(1), m_high.load(std::memory_order_relaxed));
+    // 连续相除避免参与者数乘四溢出。固定池尾批逐项领取，避免一个登记拿走全部余量。
+    size_t batch = (std::max)(size_t(1),
+        (std::min)(m_entryOnly ? size_t(128) : size_t(32), physical / participants / kBatchDivisor));
+    shareLastBatch = fixed && participants > 1 && batch > 1;
+    if (!fixed && batch > 1 && m_config.growThreshold != 0)
+    {
+        // 保留触发正阈值的最后一次单项领取，私有缓存不能跨过它。
+        const size_t free = available();
+        const size_t margin = free > m_config.growThreshold ? free - m_config.growThreshold : 0;
+        batch = margin > 1 ? (std::min)(batch, margin - 1) : 1;
+    }
+    return batch;
+}
+
+template <class T>
 typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::takeBlock(Block* block, Record& record)
 {
     const bool fixed = m_fixedBlock != nullptr;
@@ -60,36 +85,10 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::takeBlock(Block* bl
     {
         return nullptr;
     }
-    // 外部块在领取 CAS 前按累计量检查额度，不重复读取归还计数。
-    const size_t freeNodes = m_entryOnly ? 0 : block->freeNodes();
-    if (!m_entryOnly && freeNodes == 0)
-    {
-        return nullptr;
-    }
-    // 所有生产者都可批量领取；小池按实际登记规模限制缓存总量。
-    // 连续相除避免参与者数乘四溢出；外部额度无需节点位图，可领取至多 128 个。
-    const size_t participants = (std::max)(size_t(1), m_high.load(std::memory_order_relaxed));
-    size_t batch = (std::max)(size_t(1),
-        (std::min)(m_entryOnly ? size_t(128) : size_t(32), m_capacity.load(std::memory_order_relaxed) / participants / kBatchDivisor));
-    // 固定池登记过多个生产者时，最后一批按项领取，避免少量归还被一个登记全部缓存。
-    // 空闲快照只影响领取量，所有权仍由位图或累计领取量的 CAS 决定。
-    const bool shareLastBatch = participants > 1 && fixed;
-    if (!m_entryOnly && shareLastBatch && freeNodes <= batch)
-    {
-        batch = 1;
-    }
-    // 固定池不做提前增长，无需为触发增长而限制充足时的批量领取。
-    if (!fixed && batch > 1 && m_config.growThreshold != 0)
-    {
-        // Do not preclaim across the positive threshold. Leave threshold+1
-        // reusable nodes until this cache is consumed, then the next single-node
-        // claim evaluates the threshold at its original serial trigger point.
-        const size_t free = available();
-        const size_t margin = free > m_config.growThreshold ? free - m_config.growThreshold : 0;
-        batch = margin > 1 ? (std::min)(batch, margin - 1) : 1;
-    }
+    bool shareLastBatch = false;
     if (m_entryOnly)
     {
+        size_t batch = 0;
         const uint64_t capacity = block->m_capacity - (block->m_initial ? 1 : 0);
         uint64_t claimed = block->m_externalClaims.load(std::memory_order_acquire);
         for (;;)
@@ -112,7 +111,11 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::takeBlock(Block* bl
             {
                 return nullptr;
             }
-            // 每次竞争后按本轮 CAS 使用的领取量重算剩余额度。
+            // 跳过已满块时无需计算批量。首次有额度后只算一次，竞争失败仍重算剩余额度。
+            if (batch == 0)
+            {
+                batch = claimBatch(fixed, shareLastBatch);
+            }
             const size_t remaining = static_cast<size_t>(capacity - used);
             const size_t wanted = shareLastBatch && remaining <= batch ? 1 : (std::min)(batch, remaining);
             // 余下序号不足一批时仍可逐项用完，先在 64 位域截断再转回本机位宽。
@@ -146,6 +149,16 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::takeBlock(Block* bl
             }
         }
     }
+    const size_t freeNodes = block->freeNodes();
+    if (freeNodes == 0)
+    {
+        return nullptr;
+    }
+    size_t batch = claimBatch(fixed, shareLastBatch);
+    if (shareLastBatch && freeNodes <= batch)
+    {
+        batch = 1;
+    }
     // 近满时消费者往往连续归还同一字内的节点，优先复查上次命中的字。
     size_t word = record.m_wordHint < block->m_nodeWords ? record.m_wordHint : 0;
     for (size_t visited = 0; visited < block->m_nodeWords; ++visited)
@@ -157,7 +170,7 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::takeBlock(Block* bl
             const uint32_t window = batch == 32 ? UINT32_MAX : (uint32_t(0) - low) ^ ((uint32_t(0) - low) << batch);
             const uint32_t taken = bits & window;
             if (block->m_nodeBits[word].compare_exchange_strong(
-                    bits, bits ^ taken, std::memory_order_acquire, std::memory_order_relaxed))
+                bits, bits ^ taken, std::memory_order_acquire, std::memory_order_relaxed))
             {
                 const size_t count = bitCount(taken);
                 block->m_freeNodes.fetch_sub(count, std::memory_order_relaxed);
@@ -235,6 +248,12 @@ template <class T>
 typename LockFreeQueueArena<T>::Block* LockFreeQueueArena<T>::protectedNext(
     Block* block, Record& record)
 {
+    // 初始块始终在尾部且不可摘除，增长只插入表头。到尾部时无需再转移保护。
+    if (block == m_initial)
+    {
+        record.m_block.store(nullptr, std::memory_order_release);
+        return nullptr;
+    }
     Block* next = block->m_next.load();
     LockFreeQueueAtomic<Block*>& traversal = m_traversal[&record - m_records];
     traversal.store(next);
@@ -282,7 +301,8 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::findNode(Record& re
 template <class T>
 void LockFreeQueueArena<T>::releaseNode(Node* node, Record* producer, Block* externalOwner)
 {
-    Block* block = externalOwner != nullptr ? externalOwner : creditOwner(node);
+    // 固定池本代只有一个块，归还时无需解引用节点的所有者字段。
+    Block* block = m_fixedBlock != nullptr ? m_fixedBlock : (externalOwner != nullptr ? externalOwner : creditOwner(node));
     if (producer != nullptr && m_fixedBlock == nullptr)
     {
         producer->m_block.store(block);
@@ -356,6 +376,23 @@ void LockFreeQueueArena<T>::releaseNodes(Node* const* nodes, size_t count, Block
     }
     if (m_fixedBlock != nullptr)
     {
+        if (m_fixedBlock->m_nodeWords == 1)
+        {
+            // 物理容量不超过 32，所有归还位都在同一字。按消费顺序析构自有值。
+            uint32_t mask = 0;
+            for (size_t i = 0; i < count; ++i)
+            {
+                mask |= uint32_t(1) << static_cast<size_t>(nodes[i] - m_fixedBlock->m_nodes);
+                if (externalOwners == nullptr || externalOwners[i] == nullptr)
+                {
+                    nodes[i]->reset();
+                }
+            }
+            m_fixedBlock->m_returnedNodes.store(
+                m_fixedBlock->m_returnedNodes.load(std::memory_order_relaxed) + count, std::memory_order_release);
+            m_fixedBlock->m_nodeBits[0].fetch_or(mask, std::memory_order_release);
+            return;
+        }
         releaseValueNodes<true>(nodes, count, externalOwners);
     }
     else
@@ -477,12 +514,12 @@ size_t LockFreeQueueArena<T>::releaseCache(Record& record)
 }
 
 template <class T>
-bool LockFreeQueueArena<T>::reclaimCaches(Record& caller)
+bool LockFreeQueueArena<T>::reclaimCaches(Record& caller, size_t registered)
 {
     bool reclaimed = false;
     // 登记 i 领取时 m_high 至少为 i+1，批量至少为 2 才可能留下缓存。
     // 按整代容量上限截断扫描，不能用缩容后的当前容量漏掉已有缓存。
-    const size_t high = (std::min)(m_high.load(), m_limit / kBatchDivisor / 2);
+    const size_t high = (std::min)(registered, m_limit / kBatchDivisor / 2);
     for (size_t i = 0; i < high; ++i)
     {
         Record& record = m_records[i];
@@ -672,15 +709,23 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::acquireUncachedNode
     record.m_creditExhausted = false;
     for (;;)
     {
-        // 自定义小步增长可能形成很长的满块链。空闲快照为零且仍有增长预算时，
-        // 只跳过首次遍历。缓存回收、归还进展复核及增长失败前的完整复查均保留。
-        if (!m_growPolicy || m_fixedBlock != nullptr || available() != 0 || m_budget.load() >= m_limit)
+        // 自定义小步增长可能形成很长的满块链。空闲快照为零时先回收缓存，
+        // 不能用快照判满。预算用尽时把实际领取放在归还进度复核内。
+        const bool custom = m_fixedBlock == nullptr && m_growPolicy;
+        const size_t returned = custom ? consumed() : 0;
+        const bool deferred = custom && m_availableBase.load(std::memory_order_acquire) + returned == 0;
+        if (!deferred)
         {
             node = findNode(record);
         }
-        if (node == nullptr && !record.m_progress.interrupted() && reclaimCaches(record))
+        size_t registered = 0;
+        if (node == nullptr && !record.m_progress.interrupted())
         {
-            node = findNode(record);
+            registered = m_high.load();
+            if (reclaimCaches(record, registered))
+            {
+                node = findNode(record);
+            }
         }
         if (node != nullptr)
         {
@@ -696,7 +741,16 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::acquireUncachedNode
             result = LockFreeQueueBusy;
             return nullptr;
         }
-        if (available() != 0)
+        // 共享领取和空闲缓存回收都未取得额度。只在固定池慢路径调整下一次让步，
+        // 不保留空位、不等待其他登记，也不改变后面的归还复查及失败判定。
+        if (m_fixedBlock != nullptr && registered > 1)
+        {
+            record.m_progress.noteCapacityPressure();
+        }
+        const bool limitProbe = deferred && m_budget.load() >= m_limit;
+        // 不同时间读取归还数和领取数可能拼出零。归还数有变化时即使第二次
+        // 快照仍为零也必须实际查找，避免尚有空位时仅凭混合读数调用增长策略。
+        if (limitProbe || available() != 0 || (deferred && consumed() != returned))
         {
             // 扫描期间消费者可能刚归还整批额度。正的可用数不能直接解释为
             // 私有缓存占用；先按新的归还进度复查，避免把正常并发消费误报成资源失败。
@@ -721,9 +775,9 @@ typename LockFreeQueueArena<T>::Node* LockFreeQueueArena<T>::acquireUncachedNode
                 const size_t completed = consumed();
                 if (completed == observed)
                 {
-                    // 固定池复查期间无新的消费归还，且不可能有新块。
-                    // 已按位图或外部额度复查过，不因空闲统计先于位图更新再完整扫描一次。
-                    if (m_fixedBlock != nullptr)
+                    // 已按位图或外部额度完整查找，期间没有新消费归还。
+                    // 动态池再核对增长预算，若缩容或退款已解除上限，仍走必要增长。
+                    if (m_fixedBlock != nullptr || (limitProbe && m_budget.load() >= m_limit))
                     {
                         result = LockFreeQueueCapacityLimit;
                         return nullptr;
@@ -784,20 +838,7 @@ template <class T>
 uint64_t LockFreeQueueArena<T>::now()
 {
 #if defined(_MSC_VER) && _MSC_VER < 1900
-    LARGE_INTEGER counter, frequency;
-    if (!QueryPerformanceCounter(&counter) || !QueryPerformanceFrequency(&frequency) || counter.QuadPart < 0 ||
-        frequency.QuadPart <= 0)
-    {
-        return 0;
-    }
-    const uint64_t seconds = static_cast<uint64_t>(counter.QuadPart / frequency.QuadPart);
-    if (seconds > UINT64_MAX / 1000)
-    {
-        return 0;
-    }
-    const uint64_t fraction = static_cast<uint64_t>(counter.QuadPart % frequency.QuadPart);
-    const uint64_t actual =
-        seconds * 1000 + static_cast<uint64_t>(static_cast<double>(fraction) * 1000.0 / frequency.QuadPart);
+    const uint64_t actual = LockFreeQueueProgress::performanceMilliseconds();
 #else
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())

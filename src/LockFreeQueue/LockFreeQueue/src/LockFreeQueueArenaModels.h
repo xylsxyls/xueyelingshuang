@@ -32,12 +32,12 @@ public:
     uintptr_t m_owner;
     // 延迟构造的T存储，额外字节用于满足过度对齐类型的地址要求
     unsigned char m_storage[sizeof(T) + (std::alignment_of<T>::value > std::alignment_of<uintptr_t>::value
-                                                ? std::alignment_of<T>::value - 1
-                                                : 0)];
+        ? std::alignment_of<T>::value - 1
+        : 0)];
 
 public:
     /** 记录所属块，不构造T；节点存储仅在construct成功后具有有效载荷
-    @param [in,out] block 受保护或调用者独占的块；借用至返回
+    @param [in] block 节点保存所属块地址，块的生命周期必须覆盖本节点
     */
     explicit LockFreeQueueArenaNode(LockFreeQueueArenaBlock<T>* block);
 

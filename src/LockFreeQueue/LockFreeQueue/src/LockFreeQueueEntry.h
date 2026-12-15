@@ -19,6 +19,7 @@ public:
     // 队列独占的额度所属块，固定 EntryOnly 直接使用唯一块，其他模式读取此字段
     void* m_owner;
 
+public:
     /** 创建未入队的外部载荷；复制构造异常由创建者处理
     @param [in] value 初始载荷
     */

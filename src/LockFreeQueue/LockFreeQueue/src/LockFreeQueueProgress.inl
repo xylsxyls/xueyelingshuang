@@ -1,6 +1,26 @@
 ﻿#ifndef LOCK_FREE_QUEUE_PROGRESS_INL
 #define LOCK_FREE_QUEUE_PROGRESS_INL
 
+#if defined(_MSC_VER) && _MSC_VER < 1900
+inline uint64_t LockFreeQueueProgress::performanceMilliseconds()
+{
+    LARGE_INTEGER counter, frequency;
+    if (!QueryPerformanceCounter(&counter) || !QueryPerformanceFrequency(&frequency) || counter.QuadPart < 0 ||
+        frequency.QuadPart <= 0)
+    {
+        return 0;
+    }
+    const uint64_t seconds = static_cast<uint64_t>(counter.QuadPart / frequency.QuadPart);
+    if (seconds > (UINT64_MAX - 999) / 1000)
+    {
+        return 0;
+    }
+    const uint64_t fraction = static_cast<uint64_t>(counter.QuadPart % frequency.QuadPart);
+    const uint64_t milliseconds = static_cast<uint64_t>(static_cast<double>(fraction) * 1000.0 / frequency.QuadPart);
+    return seconds * 1000 + (milliseconds < 1000 ? milliseconds : 999);
+}
+#endif
+
 inline LockFreeQueueProgress::LockFreeQueueProgress() :
 m_remaining(4096), m_interval(4096), m_state(kWaiting)
 {
@@ -40,8 +60,13 @@ inline bool LockFreeQueueProgress::retry(uint8_t attemptBudget, bool publisherPa
     return true;
 }
 
-inline bool LockFreeQueueProgress::waitCapacity(uint32_t& retries, uint32_t retriesBeforeSleep, uint32_t sleepMilliseconds)
+inline bool LockFreeQueueProgress::waitCapacity(uint32_t& retries, uint32_t retriesBeforeSleep, uint32_t sleepMilliseconds,
+    bool* yielded)
 {
+    if (yielded != nullptr)
+    {
+        *yielded = true;
+    }
     if (retries < retriesBeforeSleep)
     {
         ++retries;
@@ -49,6 +74,10 @@ inline bool LockFreeQueueProgress::waitCapacity(uint32_t& retries, uint32_t retr
         if ((retries & 15) == 0)
         {
             std::this_thread::yield();
+        }
+        else if (yielded != nullptr)
+        {
+            *yielded = false;
         }
         return true;
     }
@@ -97,6 +126,16 @@ inline void LockFreeQueueProgress::pausePublisher()
 #endif
 }
 
+inline void LockFreeQueueProgress::noteCapacityPressure()
+{
+    // 在恢复连续提交后尽早让其他生产者参与。再次遇满不能推迟原有让步点。
+    const uint16_t kPressureBudget = 16;
+    if (m_remaining > kPressureBudget)
+    {
+        m_remaining = kPressureBudget;
+    }
+}
+
 inline void LockFreeQueueProgress::interrupt()
 {
     m_state |= kInterrupted;
@@ -117,27 +156,27 @@ inline bool LockFreeQueueProgress::waiting() const
     return (m_state & kWaiting) != 0;
 }
 
-inline void LockFreeQueueProgress::advance(size_t count)
+inline void LockFreeQueueProgress::advance(size_t count, bool alreadyYielded)
 {
     if (count == 1)
     {
-        // The common one-operation path is a decrement and zero test.
-        // The constructor and every slow path keep the counter in 1..m_interval.
-        if (--m_remaining == 0)
+        if (--m_remaining != 0)
         {
-            yieldOperations();
+            return;
         }
     }
-    else if (count >= m_remaining)
+    else if (count < m_remaining)
     {
-        // Compare before narrowing: even SIZE_MAX requests exactly one yield,
-        // discarding the excess just as the original accumulated budget did.
-        yieldOperations();
+        m_remaining -= static_cast<uint16_t>(count);
+        return;
     }
-    else
+    // 容量退避已让出执行机会，仍然结算登记的操作预算，避免同轮连续让步。
+    if (alreadyYielded)
     {
-        m_remaining = static_cast<uint16_t>(m_remaining - count);
+        m_remaining = m_interval;
+        return;
     }
+    yieldOperations();
 }
 
 #if defined(_MSC_VER)

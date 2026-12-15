@@ -91,7 +91,10 @@ private:
     */
     LockFreeQueueProducer& operator=(LockFreeQueueProducer&& other) = delete;
 
+    // 仅由同载荷类型的队列写入独占租约，不提供可伪造绑定关系的公开写入口。
     friend class LockFreeQueue<T>;
+
+private:
     // 借用的所属队列；nullptr表示未绑定，队列必须存活至release完成
     LockFreeQueue<T>* m_owner;
     // 借用的独占生产者记录；nullptr 表示未绑定，绑定期间与m_owner属于同一队列
